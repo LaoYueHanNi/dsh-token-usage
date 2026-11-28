@@ -22,7 +22,7 @@ import { SessionMetaStore } from './session-meta.ts'
 import { projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets } from './trend-bucket.ts'
 import { decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH, UNPRICED_KEY } from './wire.ts'
-import type { ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
+import type { ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -130,6 +130,14 @@ export interface StatsRouteOptions {
     snapshot: (sessionIds: readonly string[]) => LiveSnapshot
     capability: SessionRequestDetails['liveCapability']
   }
+  /** Optional single-session runtime context health provider (`fields=session` only). */
+  contextHealth?: (input: {
+    sessionId: string
+    records: readonly UsageRecord[]
+    pricing: PricingContext
+    currency: DisplayCurrency
+    costState: CostedSummary['costState']
+  }) => Promise<SessionContextHealthSnapshot | undefined>
 }
 
 /** Live progress of a data-directory relocation; undefined when none runs. */
@@ -418,8 +426,9 @@ function slimSessionPayload(input: {
   requestDetails: SessionRequestDetails | undefined
   providerNames: Readonly<Record<string, string>> | undefined
   subagents: SubagentRoster | undefined
+  contextHealth: SessionContextHealthSnapshot | undefined
 }): unknown {
-  const { summary, sessionIds, series, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents } = input
+  const { summary, sessionIds, series, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
@@ -466,6 +475,8 @@ function slimSessionPayload(input: {
     // The subagent table's identity block rides `session` only: the name
     // badge, the external rows and the team-mode badge are that table's.
     ...(subagents !== undefined ? { subagents } : {}),
+    // Context health snapshot rides `session` only: chip and whole stay slim.
+    ...(contextHealth !== undefined ? { contextHealth } : {}),
   }
 }
 
@@ -630,6 +641,24 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const subagents = filter.root !== undefined && filter.fields === 'session'
           ? buildSubagentRoster(meta, filter.root)
           : undefined
+        // Single-session context health always evaluates the focused main session
+        // (subagents own independent context windows and must not be summed).
+        const contextHealthSessionId = filter.root ?? filter.sessionIds[0]
+        const contextHealth = scoped !== undefined
+          && filter.fields === 'session'
+          && contextHealthSessionId !== undefined
+          && options.contextHealth !== undefined
+          ? await options.contextHealth({
+            sessionId: contextHealthSessionId,
+            records: scoped,
+            pricing: context,
+            currency,
+            costState: summary.costState,
+          }).catch((error: unknown) => {
+            logger.warn('[token-usage] context health computation failed:', error)
+            return undefined
+          })
+          : undefined
         const payload = scoped !== undefined
           ? slimSessionPayload({
             summary,
@@ -643,6 +672,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             requestDetails,
             providerNames,
             subagents,
+            contextHealth,
           })
           : {
             ...summaryRest,

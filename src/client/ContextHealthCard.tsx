@@ -1,0 +1,843 @@
+/**
+ * Single-session runtime context health UI components (ADR-0001 / Step 1):
+ * - {@link ContextHealthPill}: lightweight top-toolbar anchor capsule;
+ * - {@link CompactionRoiInline}: expandable real ROI + working-set page-fault
+ *   audit badge attached to Compaction rows in the live request pool;
+ * - {@link ContextHealthCard}: standalone orthogonal health diagnostic card
+ *   mounted directly below the live request pool.
+ *
+ * All monetary figures carried by `SessionContextHealthSnapshot` are already
+ * expressed in `snapshot.currency` (`'CNY' | 'USD'`), or `null` when unpriced.
+ *
+ * @module token-usage/client/ContextHealthCard
+ */
+
+import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type {
+  CompactionRoiRecord,
+  HealthLevel,
+  SessionContextHealthSnapshot,
+} from '../wire.ts'
+import { formatTokens } from './format.ts'
+import styles from './ContextHealthCard.module.css'
+import surface from './surface.module.css'
+
+/** Anchor id of the bottom context health section for smooth jump scrolling. */
+export const CONTEXT_HEALTH_SECTION_ID = 'context-health-section'
+
+/** Above this break-even turn count, show "no need yet" instead of suggesting compaction. */
+const BREAK_EVEN_DISPLAY_MAX_TURNS = 20
+/** Below this collapsible history size on a healthy session, never advise manual compaction. */
+const MIN_COLLAPSIBLE_TOKENS_FOR_COMPACT_ADVICE = 50_000
+/** Below this effective trigger pressure on a healthy session, never advise manual compaction. */
+const MIN_PRESSURE_FOR_HEALTHY_COMPACT_ADVICE = 0.25
+/** Above this remaining-turn estimate, omit the noisy "in ~N turns" forecast suffix. */
+const TURNS_TO_TRIGGER_DISPLAY_MAX = 30
+/** Minimum rounded monetary amount considered non-zero at 2 decimal places. */
+const MIN_VISIBLE_WASTE = 0.005
+
+/** Format a snapshot-currency amount (already converted by the host) with 2–3 decimals. */
+export function formatHealthAmount(
+  amount: number | null,
+  currency: 'CNY' | 'USD' | null,
+  options?: { signed?: boolean; preciseSmall?: boolean },
+): string {
+  if (amount === null || currency === null || !Number.isFinite(amount)) return '—'
+  const sym = currency === 'USD' ? '$' : '¥'
+  const abs = Math.abs(amount)
+  const digits = options?.preciseSmall === true && abs > 0 && abs < 0.1 ? 3 : 2
+  const sign = amount < 0 ? '−' : options?.signed === true && amount > 0 ? '+' : ''
+  return `${sign}${sym}${abs.toFixed(digits)}`
+}
+
+function formatPct(ratio: number): string {
+  const pct = ratio * 100
+  const text = pct.toFixed(1)
+  return text.endsWith('.0') ? text.slice(0, -2) : text
+}
+
+function badgeClassOf(level: HealthLevel): string {
+  if (level === 'critical') return styles['badgeCritical'] ?? ''
+  if (level === 'warn') return styles['badgeWarn'] ?? ''
+  return styles['badgeOk'] ?? ''
+}
+
+function toneClassOf(level: HealthLevel): string {
+  if (level === 'critical') return styles['toneCritical'] ?? ''
+  if (level === 'warn') return styles['toneWarn'] ?? ''
+  return styles['toneOk'] ?? ''
+}
+
+function reasonTextOf(
+  snapshot: SessionContextHealthSnapshot,
+  t: TranslateNS<'token-usage'>,
+): string {
+  switch (snapshot.triggerReason) {
+    case 'healthy':
+      return t('contextHealth.reason.healthy')
+    case 'materiality-gated':
+      return t('contextHealth.reason.materiality-gated')
+    case 'axis-locality':
+      return t('contextHealth.reason.axis-locality')
+    case 'axis-rot':
+      return t('contextHealth.reason.axis-rot')
+    case 'axis-pressure':
+      return t('contextHealth.reason.axis-pressure')
+    case 'multiplier-pressure-x-locality':
+      return t('contextHealth.reason.multiplier-pressure-x-locality')
+    case 'compaction-page-fault':
+      return t('contextHealth.reason.compaction-page-fault', {
+        count: String(snapshot.axes.pressure.latestCompactionPageFaults),
+      })
+  }
+}
+
+function adviceTextOf(
+  snapshot: SessionContextHealthSnapshot,
+  t: TranslateNS<'token-usage'>,
+): string {
+  switch (snapshot.triggerReason) {
+    case 'healthy':
+      return t('contextHealth.advice.healthy')
+    case 'materiality-gated':
+      return t('contextHealth.advice.gated')
+    case 'axis-rot': {
+      const isManySmall = snapshot.axes.rot.staleCount >= 6
+        && (snapshot.axes.rot.topStaleItems[0]?.estimatedTokens ?? 0) < 8_000
+      if (isManySmall) {
+        return snapshot.economics.breakEvenTurns !== null
+          ? t('contextHealth.advice.rotSnowballWithBe', {
+              count: String(snapshot.axes.rot.staleCount),
+              turns: String(snapshot.economics.breakEvenTurns),
+            })
+          : t('contextHealth.advice.rotSnowball', {
+              count: String(snapshot.axes.rot.staleCount),
+            })
+      }
+      return snapshot.economics.breakEvenTurns !== null
+        ? t('contextHealth.advice.rotWithBe', { turns: String(snapshot.economics.breakEvenTurns) })
+        : t('contextHealth.advice.rot')
+    }
+    case 'axis-locality':
+      return t('contextHealth.advice.locality')
+    case 'axis-pressure':
+      return t('contextHealth.advice.pressure')
+    case 'multiplier-pressure-x-locality':
+      return t('contextHealth.advice.multiplier')
+    case 'compaction-page-fault':
+      return t('contextHealth.advice.pageFault', {
+        count: String(snapshot.axes.pressure.latestCompactionPageFaults),
+      })
+  }
+}
+
+/**
+ * Addition #1: Top-toolbar lightweight context health capsule.
+ * Hidden for cold / zero-request sessions; subdued grey-green when `level === 'ok'`.
+ */
+export function ContextHealthPill(props: {
+  snapshot: SessionContextHealthSnapshot | undefined
+  hasRequests: boolean
+  isTreeScope: boolean
+  onJump: () => void
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const { snapshot, hasRequests, isTreeScope, onJump, t } = props
+  if (!hasRequests || snapshot === undefined) return null
+
+  const pillTone = snapshot.level === 'critical'
+    ? styles['healthPillCritical']
+    : snapshot.level === 'warn'
+      ? styles['healthPillWarn']
+      : styles['healthPillOk']
+  const dotTone = snapshot.level === 'critical'
+    ? styles['dotCritical']
+    : snapshot.level === 'warn'
+      ? styles['dotWarn']
+      : styles['dotOk']
+
+  let label: string
+  if (snapshot.level === 'ok') {
+    label = t('contextHealth.pill.ok')
+  } else if (snapshot.triggerReason === 'compaction-page-fault') {
+    label = `${t('contextHealth.pill.warn')} · ${t('contextHealth.pill.pageFault', {
+      count: String(snapshot.axes.pressure.latestCompactionPageFaults),
+    })}`
+  } else {
+    const base = snapshot.level === 'critical'
+      ? t('contextHealth.pill.critical')
+      : t('contextHealth.pill.warn')
+    const wasteStr = snapshot.pricingReliable && snapshot.avoidableWaste.total !== null
+      ? t('contextHealth.pill.waste', {
+          amount: formatHealthAmount(snapshot.avoidableWaste.total, snapshot.currency),
+        })
+      : t('contextHealth.kpi.effectivePressure', {
+          pct: formatPct(snapshot.axes.pressure.effectivePressure),
+        })
+    label = `${base} · ${wasteStr}`
+  }
+
+  return (
+    <button
+      type="button"
+      className={`${styles['healthPill']} ${pillTone ?? ''}`}
+      title={t('contextHealth.pill.title')}
+      onClick={onJump}
+    >
+      <span className={`${styles['healthDot']} ${dotTone ?? ''}`} aria-hidden="true" />
+      <span>{label}</span>
+      {isTreeScope && (
+        <span className={styles['pillMainTag']}>{t('contextHealth.pill.mainSessionNote')}</span>
+      )}
+      <span className={styles['pillJump']} aria-hidden="true">{t('contextHealth.pill.jump')}</span>
+    </button>
+  )
+}
+
+/**
+ * Addition #2: Expandable real ROI + working-set page-fault audit badge for a
+ * Compaction row in the live request pool.
+ */
+export function CompactionRoiInline(props: {
+  roi: CompactionRoiRecord
+  currency: 'CNY' | 'USD' | null
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const { roi, currency, t } = props
+  const [expanded, setExpanded] = useState(false)
+  const faults = roi.workingSetPageFaultFiles.length
+  const hasFault = faults > 0
+  const isPositive = roi.netSavings !== null && roi.netSavings >= 0 && !hasFault
+  const isWarn = (roi.netSavings !== null && roi.netSavings < 0) || hasFault
+
+  const badgeTone = isWarn
+    ? styles['roiBadgeWarn']
+    : isPositive
+      ? styles['roiBadgePositive']
+      : styles['roiBadgeNeutral']
+
+  const baseBadgeText = roi.netSavings !== null && currency !== null
+    ? (roi.netSavings >= 0
+        ? t('contextHealth.roi.badgePositive', {
+            dropped: formatTokens(roi.droppedTokens),
+            amount: formatHealthAmount(roi.netSavings, currency),
+            turns: String(roi.subsequentTurns),
+          })
+        : t('contextHealth.roi.badgeNegative', {
+            amount: formatHealthAmount(Math.abs(roi.netSavings), currency),
+            turns: String(roi.subsequentTurns),
+          }))
+    : t('contextHealth.roi.badgeUnpriced', {
+        dropped: formatTokens(roi.droppedTokens),
+        turns: String(roi.subsequentTurns),
+      })
+  const badgeText = hasFault
+    ? `${baseBadgeText}${t('contextHealth.roi.badgeFaultSuffix', { faults: String(faults) })}`
+    : baseBadgeText
+
+  const formulaText = roi.netSavings !== null
+    && roi.compactionCallCost !== null
+    && roi.cacheReadUnitPricePerM !== null
+    && currency !== null
+    ? t('contextHealth.roi.formulaValue', {
+        dropped: formatTokens(roi.droppedTokens),
+        turns: String(roi.subsequentTurns),
+        unitPrice: formatHealthAmount(roi.cacheReadUnitPricePerM, currency, { preciseSmall: true }),
+        callCost: formatHealthAmount(roi.compactionCallCost, currency, { preciseSmall: true }),
+        net: formatHealthAmount(roi.netSavings, currency, { signed: true }),
+      })
+    : t('contextHealth.roi.formulaUnpriced', {
+        before: formatTokens(roi.beforePromptTokens),
+        after: formatTokens(roi.afterPromptTokens),
+        dropped: formatTokens(roi.droppedTokens),
+        turns: String(roi.subsequentTurns),
+      })
+
+  const auditText = hasFault
+    ? t('contextHealth.roi.auditFault', {
+        count: String(faults),
+        files: roi.workingSetPageFaultFiles.join(', '),
+      })
+    : t('contextHealth.roi.auditPass')
+
+  return (
+    <div className={styles['roiRowWrap']}>
+      <button
+        type="button"
+        className={`${styles['roiBadgeBtn']} ${badgeTone ?? ''}`}
+        aria-expanded={expanded}
+        onClick={() => setExpanded(prev => !prev)}
+      >
+        <span>{badgeText}</span>
+        <span aria-hidden="true">{expanded ? '▴' : '▾'}</span>
+      </button>
+      {expanded && (
+        <div className={styles['roiDetailsBox']}>
+          <div>
+            <span className={styles['roiFormulaLabel']}>{t('contextHealth.roi.formulaLabel')}</span>
+            <span className={styles['roiFormulaCode']}>{formulaText}</span>
+          </div>
+          <div>
+            <span className={styles['roiAuditLabel']}>{t('contextHealth.roi.auditLabel')}</span>
+            <span>{auditText}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Addition #3: Standalone context burden & orthogonal health card placed
+ * immediately below the live request pool.
+ */
+export function ContextHealthCard(props: {
+  snapshot: SessionContextHealthSnapshot | undefined
+  hasRequests: boolean
+  isTreeScope: boolean
+  /** Incremented when the top health pill is clicked to expand axes & highlight the card. */
+  expandSignal: number
+  /** Optional host callback to jump to a tool call inside the official Trajectory view and open its details drawer. */
+  onInspectCall?: (callId: string, seq?: number) => void
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const { snapshot, hasRequests, isTreeScope, expandSignal, onInspectCall, t } = props
+  const level = snapshot?.level ?? 'ok'
+  const hasStaleItems = (snapshot?.axes.rot.topStaleItems.length ?? 0) > 0
+
+  const [axesOpen, setAxesOpen] = useState(level !== 'ok')
+  const [staleOpen, setStaleOpen] = useState(level !== 'ok' && hasStaleItems)
+  const [staleExpandedAll, setStaleExpandedAll] = useState(false)
+  const [formulaOpen, setFormulaOpen] = useState(false)
+  const [flash, setFlash] = useState(false)
+
+  // Preserve manual expand/collapse toggles within the same session; only reset
+  // unconditionally on session switch, or auto-sync untouched panels on severity change.
+  const prevSessionIdRef = useRef(snapshot?.sessionId ?? '')
+  const prevLevelRef = useRef<HealthLevel | undefined>(snapshot?.level)
+  const userToggledAxesRef = useRef(false)
+  const userToggledStaleRef = useRef(false)
+  useEffect(() => {
+    if (snapshot === undefined) return
+    if (prevSessionIdRef.current !== snapshot.sessionId) {
+      prevSessionIdRef.current = snapshot.sessionId
+      prevLevelRef.current = snapshot.level
+      userToggledAxesRef.current = false
+      userToggledStaleRef.current = false
+      setAxesOpen(snapshot.level !== 'ok')
+      setStaleOpen(snapshot.level !== 'ok' && snapshot.axes.rot.topStaleItems.length > 0)
+      setStaleExpandedAll(false)
+      setFormulaOpen(false)
+      return
+    }
+    if (prevLevelRef.current !== snapshot.level) {
+      prevLevelRef.current = snapshot.level
+      if (!userToggledAxesRef.current) setAxesOpen(snapshot.level !== 'ok')
+      if (!userToggledStaleRef.current) setStaleOpen(snapshot.level !== 'ok' && snapshot.axes.rot.topStaleItems.length > 0)
+    }
+  }, [snapshot])
+
+  // Expand 3-axis diagnostics & briefly highlight border on top pill jump.
+  useEffect(() => {
+    if (expandSignal <= 0) return
+    userToggledAxesRef.current = true
+    setAxesOpen(true)
+    setFlash(true)
+    const timer = window.setTimeout(() => setFlash(false), 1_100)
+    return () => { window.clearTimeout(timer) }
+  }, [expandSignal])
+
+  if (!hasRequests || snapshot === undefined) {
+    return (
+      <section
+        id={CONTEXT_HEALTH_SECTION_ID}
+        className={`${surface['surface']} ${styles['card']}`}
+        aria-label={t('contextHealth.card.title')}
+      >
+        <div className={styles['cardHead']}>
+          <h3 className={styles['cardTitle']}>{t('contextHealth.card.title')}</h3>
+        </div>
+        <p className={styles['emptyState']}>{t('contextHealth.card.empty')}</p>
+      </section>
+    )
+  }
+
+  const { composition, avoidableWaste, economics, axes, currency, pricingReliable } = snapshot
+  const windowTokens = Math.max(1, composition.contextWindow)
+  const activePct = Math.min(100, (composition.activeTokens / windowTokens) * 100)
+  const sysPct = Math.min(100, (composition.buckets.systemAndToolsDefTokens / windowTokens) * 100)
+  const chatPct = Math.min(100, (composition.buckets.conversationAndInjectedTokens / windowTokens) * 100)
+  const reasoningPct = Math.min(100, (composition.buckets.activeReasoningTokens / windowTokens) * 100)
+  const toolsPct = Math.min(100, (composition.buckets.toolCallsAndResultsTokens / windowTokens) * 100)
+  const usedSumPct = sysPct + chatPct + reasoningPct + toolsPct
+  const compactReservePct = Math.min(Math.max(0, 100 - usedSumPct), (composition.compactionHeadroomTokens / windowTokens) * 100)
+  const outputReservePct = Math.min(Math.max(0, 100 - usedSumPct - compactReservePct), (composition.outputReserveTokens / windowTokens) * 100)
+  const freePct = Math.max(0, 100 - usedSumPct - compactReservePct - outputReservePct)
+  const triggerPct = Math.min(96, Math.max(4, (composition.compactionTriggerTokens / windowTokens) * 100))
+
+  const shareOfActive = (tokens: number): string =>
+    composition.activeTokens > 0 ? `${formatPct(tokens / composition.activeTokens)}%` : '0%'
+
+  const hasAvoidableWaste = pricingReliable
+    && avoidableWaste.total !== null
+    && avoidableWaste.total >= MIN_VISIBLE_WASTE
+  const hasCacheWaste = pricingReliable
+    && axes.locality.cacheWasteCost !== null
+    && axes.locality.cacheWasteCost >= MIN_VISIBLE_WASTE
+
+  const collapsibleTokens = composition.buckets.conversationAndInjectedTokens
+    + composition.buckets.activeReasoningTokens
+    + composition.buckets.toolCallsAndResultsTokens
+  const isHealthyLightContext = level === 'ok'
+    && (collapsibleTokens < MIN_COLLAPSIBLE_TOKENS_FOR_COMPACT_ADVICE
+      || axes.pressure.effectivePressure < MIN_PRESSURE_FOR_HEALTHY_COMPACT_ADVICE)
+
+  const actionableBreakEvenTurns = !snapshot.materialityGateApplied
+    && !isHealthyLightContext
+    && economics.breakEvenTurns !== null
+    && economics.breakEvenTurns <= BREAK_EVEN_DISPLAY_MAX_TURNS
+    ? economics.breakEvenTurns
+    : null
+
+  const breakEvenHeadline = !pricingReliable && economics.breakEvenTurns === null
+    ? (level === 'ok'
+        ? t('contextHealth.kpi.breakEvenNa')
+        : t('contextHealth.kpi.breakEvenUnpricedVal'))
+    : actionableBreakEvenTurns === null
+      ? t('contextHealth.kpi.breakEvenNa')
+      : actionableBreakEvenTurns <= 5
+        ? t('contextHealth.kpi.breakEvenFastVal', { turns: String(actionableBreakEvenTurns) })
+        : t('contextHealth.kpi.breakEvenMediumVal', { turns: String(actionableBreakEvenTurns) })
+
+  const breakEvenAdvice = !pricingReliable && economics.breakEvenTurns === null
+    ? t('contextHealth.kpi.breakEvenUnpriced')
+    : actionableBreakEvenTurns === null
+      ? t('contextHealth.kpi.breakEvenSlow')
+      : actionableBreakEvenTurns <= 5
+        ? t('contextHealth.kpi.breakEvenFast')
+        : t('contextHealth.kpi.breakEvenMedium', { turns: String(actionableBreakEvenTurns) })
+
+  const sourceLabel = economics.breakEvenBreakdown?.retainRatioSource === 'session-history'
+    ? t('contextHealth.kpi.sourceHistory')
+    : t('contextHealth.kpi.sourceDefault')
+
+  const formulaText = economics.breakEvenBreakdown === null
+    ? ''
+    : economics.breakEvenTurns !== null
+      && economics.breakEvenBreakdown.estimatedCapex !== null
+      && economics.breakEvenBreakdown.estimatedSavingPerTurn !== null
+      && currency !== null
+      ? t('contextHealth.kpi.formulaDetail', {
+          capex: formatHealthAmount(economics.breakEvenBreakdown.estimatedCapex, currency, { preciseSmall: true }),
+          saving: formatHealthAmount(economics.breakEvenBreakdown.estimatedSavingPerTurn, currency, { preciseSmall: true }),
+          turns: String(economics.breakEvenTurns),
+          active: formatTokens(composition.activeTokens),
+          post: formatTokens(economics.breakEvenBreakdown.estimatedPostTokens),
+          source: sourceLabel,
+        })
+      : t('contextHealth.kpi.formulaUnpriced', {
+          active: formatTokens(composition.activeTokens),
+          post: formatTokens(economics.breakEvenBreakdown.estimatedPostTokens),
+          source: sourceLabel,
+        })
+
+  const localityDetail = axes.locality.level === 'critical'
+    ? t('contextHealth.axis.locality.detailCritical')
+    : axes.locality.level === 'warn'
+      ? t('contextHealth.axis.locality.detailWarn')
+      : t('contextHealth.axis.locality.detailOk')
+
+  const rotDetail = axes.rot.level === 'critical'
+    ? t('contextHealth.axis.rot.detailCritical')
+    : axes.rot.level === 'warn'
+      ? t('contextHealth.axis.rot.detailWarn', { tau: String(axes.rot.graceTurnsTau) })
+      : t('contextHealth.axis.rot.detailOk', { tau: String(axes.rot.graceTurnsTau) })
+
+  const pressureDetail = axes.pressure.level === 'critical'
+    ? t('contextHealth.axis.pressure.detailCritical')
+    : axes.pressure.level === 'warn'
+      ? (axes.pressure.latestCompactionPageFaults >= 2 && axes.pressure.effectivePressure < 0.75
+          ? t('contextHealth.axis.pressure.detailWarnFault', { count: String(axes.pressure.latestCompactionPageFaults) })
+          : t('contextHealth.axis.pressure.detailWarnPressure'))
+      : t('contextHealth.axis.pressure.detailOk')
+
+  const pressureSecondary = axes.pressure.latestCompactionPageFaults >= 2
+    ? t('contextHealth.axis.pressure.secondaryFaults', { count: String(axes.pressure.latestCompactionPageFaults) })
+    : actionableBreakEvenTurns !== null
+      ? t('contextHealth.axis.pressure.secondaryBe', { turns: String(actionableBreakEvenTurns) })
+      : t('contextHealth.axis.pressure.secondarySpare', { tokens: formatTokens(economics.tokensToTrigger) })
+
+  return (
+    <section
+      id={CONTEXT_HEALTH_SECTION_ID}
+      className={`${surface['surface']} ${styles['card']} ${flash ? (styles['cardFlash'] ?? '') : ''}`}
+      aria-label={t('contextHealth.card.title')}
+    >
+      {/* Header row */}
+      <div className={styles['cardHead']}>
+        <div className={styles['cardTitleGroup']}>
+          <h3 className={styles['cardTitle']}>
+            {t('contextHealth.card.headingWithUsage', {
+              active: formatTokens(composition.activeTokens),
+              window: formatTokens(composition.contextWindow),
+              pct: activePct.toFixed(1),
+            })}
+          </h3>
+          <span className={`${styles['levelBadge']} ${badgeClassOf(level)}`}>
+            {t(`contextHealth.level.${level}`)}
+          </span>
+          <span className={styles['reasonChip']}>{reasonTextOf(snapshot, t)}</span>
+          {snapshot.isStreamingStale && (
+            <span className={styles['metaTag']}>{t('contextHealth.card.streamingStale')}</span>
+          )}
+          {composition.source === 'heuristic-fallback' && (
+            <span className={styles['metaTag']}>{t('contextHealth.card.heuristicFallback')}</span>
+          )}
+        </div>
+
+        <div className={styles['cardActions']}>
+          <button
+            type="button"
+            className={styles['toggleBtn']}
+            aria-expanded={axesOpen}
+            onClick={() => {
+              userToggledAxesRef.current = true
+              setAxesOpen(prev => !prev)
+            }}
+          >
+            <span>{t('contextHealth.toggle.axes')}</span>
+            <span aria-hidden="true">{axesOpen ? '▴' : '▾'}</span>
+          </button>
+          <button
+            type="button"
+            className={styles['toggleBtn']}
+            aria-expanded={staleOpen}
+            onClick={() => {
+              userToggledStaleRef.current = true
+              setStaleOpen(prev => !prev)
+            }}
+          >
+            <span>{t('contextHealth.toggle.staleTop', { count: String(axes.rot.staleCount) })}</span>
+            <span aria-hidden="true">{staleOpen ? '▴' : '▾'}</span>
+          </button>
+        </div>
+      </div>
+
+      {isTreeScope && (
+        <p className={styles['scopeBanner']}>{t('contextHealth.card.mainSessionScopeNote')}</p>
+      )}
+
+      {/* 1. Stacked context occupancy bar with T_trigger dashed marker and reserve hatches */}
+      <div className={styles['barWrap']}>
+        <div className={styles['triggerLabel']} style={{ left: `${triggerPct.toFixed(1)}%` }}>
+          {t('contextHealth.bar.triggerLine', {
+            tokens: formatTokens(composition.compactionTriggerTokens),
+            pct: String(Math.round((composition.compactionTriggerTokens / windowTokens) * 100)),
+          })}
+        </div>
+        <div className={styles['barTrack']} role="img" aria-label={t('contextHealth.card.title')}>
+          <div className={styles['segSystem']} style={{ width: `${sysPct.toFixed(2)}%` }} title={t('contextHealth.bar.system')} />
+          <div className={styles['segChat']} style={{ width: `${chatPct.toFixed(2)}%` }} title={t('contextHealth.bar.chat')} />
+          <div className={styles['segReasoning']} style={{ width: `${reasoningPct.toFixed(2)}%` }} title={t('contextHealth.bar.reasoning')} />
+          <div className={styles['segTools']} style={{ width: `${toolsPct.toFixed(2)}%` }} title={t('contextHealth.bar.tools')} />
+          <div className={styles['segFree']} style={{ width: `${freePct.toFixed(2)}%` }} title={t('contextHealth.bar.free')} />
+          <div className={styles['segCompactReserve']} style={{ width: `${compactReservePct.toFixed(2)}%` }} title={t('contextHealth.bar.reserve')} />
+          <div className={styles['segOutputReserve']} style={{ width: `${outputReservePct.toFixed(2)}%` }} title={t('contextHealth.bar.reserve')} />
+        </div>
+        <div className={styles['triggerLine']} style={{ left: `${triggerPct.toFixed(1)}%` }} aria-hidden="true" />
+      </div>
+
+      {/* Composition legend */}
+      <div className={styles['legend']}>
+        <span className={styles['legendItem']}>
+          <span className={`${styles['legendDot']} ${styles['segSystem']}`} aria-hidden="true" />
+          {t('contextHealth.bar.system')} <b>{formatTokens(composition.buckets.systemAndToolsDefTokens)}</b> ({shareOfActive(composition.buckets.systemAndToolsDefTokens)})
+        </span>
+        <span className={styles['legendItem']}>
+          <span className={`${styles['legendDot']} ${styles['segChat']}`} aria-hidden="true" />
+          {t('contextHealth.bar.chat')} <b>{formatTokens(composition.buckets.conversationAndInjectedTokens)}</b> ({shareOfActive(composition.buckets.conversationAndInjectedTokens)})
+        </span>
+        {composition.buckets.activeReasoningTokens > 0 && (
+          <span className={styles['legendItem']}>
+            <span className={`${styles['legendDot']} ${styles['segReasoning']}`} aria-hidden="true" />
+            {t('contextHealth.bar.reasoning')} <b>{formatTokens(composition.buckets.activeReasoningTokens)}</b> ({shareOfActive(composition.buckets.activeReasoningTokens)})
+          </span>
+        )}
+        <span className={styles['legendItem']}>
+          <span className={`${styles['legendDot']} ${styles['segTools']}`} aria-hidden="true" />
+          {t('contextHealth.bar.tools')} <b>{formatTokens(composition.buckets.toolCallsAndResultsTokens)}</b> ({shareOfActive(composition.buckets.toolCallsAndResultsTokens)})
+        </span>
+        <span className={styles['legendItem']}>
+          <span className={`${styles['legendSwatch']} ${styles['segCompactReserve']}`} aria-hidden="true" />
+          {t('contextHealth.bar.reserve')}
+        </span>
+      </div>
+
+      {/* 2. Three decision KPI cards */}
+      <div className={styles['kpiGrid']}>
+        <div className={styles['kpiCard']}>
+          <div className={styles['kpiTop']}>
+            <span>{t('contextHealth.kpi.avoidableWaste')}</span>
+            {hasAvoidableWaste && avoidableWaste.shareOfSessionCost !== null && (
+              <span className={`${styles['axisPrimary']} ${badgeClassOf(level)}`}>
+                {t('contextHealth.kpi.wasteShare', { pct: formatPct(avoidableWaste.shareOfSessionCost) })}
+              </span>
+            )}
+          </div>
+          <div className={`${styles['kpiValue']} ${toneClassOf(level)}`}>
+            {pricingReliable ? formatHealthAmount(avoidableWaste.total, currency) : '—'}
+          </div>
+          <div className={styles['kpiSub']}>
+            {pricingReliable
+              ? (hasAvoidableWaste
+                  ? t('contextHealth.kpi.wasteBreak', {
+                      cache: formatHealthAmount(avoidableWaste.cacheWasteCost, currency),
+                      stale: formatHealthAmount(avoidableWaste.staleDragCost, currency),
+                      retry: formatHealthAmount(avoidableWaste.failedRetryCost, currency),
+                    })
+                  : t('contextHealth.kpi.wasteNone'))
+              : t('contextHealth.kpi.unpriced')}
+          </div>
+        </div>
+
+        <div className={styles['kpiCard']}>
+          <div className={styles['kpiTop']}>
+            <span>
+              {pricingReliable && economics.turnFloorCost !== null
+                ? t('contextHealth.kpi.turnFloor')
+                : t('contextHealth.kpi.turnFloorTokens')}
+            </span>
+            <span className={styles['metaTag']}>
+              {t('contextHealth.kpi.effectivePressure', { pct: formatPct(axes.pressure.effectivePressure) })}
+            </span>
+          </div>
+          <div className={`${styles['kpiValue']} ${toneClassOf(axes.pressure.level)}`}>
+            {pricingReliable && economics.turnFloorCost !== null
+              ? t('contextHealth.kpi.perTurn', {
+                  amount: formatHealthAmount(economics.turnFloorCost, currency, { preciseSmall: true }),
+                })
+              : t('contextHealth.kpi.perTurnTokens', {
+                  tokens: formatTokens(composition.activeTokens),
+                })}
+          </div>
+          <div className={styles['kpiSub']}>
+            {t('contextHealth.kpi.tokensToTrigger', { tokens: formatTokens(economics.tokensToTrigger) })}
+            {economics.estimatedTurnsToTrigger !== null
+              && economics.estimatedTurnsToTrigger <= TURNS_TO_TRIGGER_DISPLAY_MAX
+              ? t('contextHealth.kpi.turnsToTrigger', { turns: String(economics.estimatedTurnsToTrigger) })
+              : ''}
+          </div>
+        </div>
+
+        <div className={styles['kpiCard']}>
+          <div className={styles['kpiTop']}>
+            <span>{t('contextHealth.kpi.breakEven')}</span>
+            {economics.breakEvenBreakdown !== null && (
+              <button
+                type="button"
+                className={styles['formulaBtn']}
+                aria-expanded={formulaOpen}
+                onClick={() => setFormulaOpen(prev => !prev)}
+              >
+                {t('contextHealth.kpi.formulaToggle')} {formulaOpen ? '▴' : '▾'}
+              </button>
+            )}
+          </div>
+          <div className={styles['kpiValue']}>
+            {breakEvenHeadline}
+          </div>
+          <div className={styles['kpiSub']}>{breakEvenAdvice}</div>
+        </div>
+      </div>
+
+      {/* Expandable break-even estimate breakdown */}
+      {formulaOpen && formulaText !== '' && (
+        <div className={styles['formulaBox']}>{formulaText}</div>
+      )}
+
+      {/* 3. Collapsible diagnostic details */}
+      {axesOpen && (
+        <div className={styles['axesGrid']}>
+          <div className={styles['axisCard']}>
+            <div className={styles['axisHead']}>
+              <span className={styles['axisTitle']}>{t('contextHealth.axis.locality.title')}</span>
+              <span className={`${styles['axisPrimary']} ${badgeClassOf(axes.locality.level)}`}>
+                {axes.locality.recentAvgPrefixRetention !== null
+                  ? t('contextHealth.axis.locality.primary', { pct: formatPct(axes.locality.recentAvgPrefixRetention) })
+                  : t('contextHealth.axis.locality.primaryNone')}
+              </span>
+            </div>
+            <div className={`${styles['axisSecondary']} ${toneClassOf(axes.locality.level)}`}>
+              {pricingReliable
+                ? (hasCacheWaste
+                    ? t('contextHealth.axis.locality.secondary', {
+                        amount: formatHealthAmount(axes.locality.cacheWasteCost, currency),
+                      })
+                    : t('contextHealth.axis.locality.secondaryNone'))
+                : t('contextHealth.axis.locality.secondaryTurns', { count: String(axes.locality.steadyTurnCount) })}
+            </div>
+            <p className={styles['axisDetail']}>{localityDetail}</p>
+          </div>
+
+          <div className={styles['axisCard']}>
+            <div className={styles['axisHead']}>
+              <span className={styles['axisTitle']}>
+                {t('contextHealth.axis.rot.title')}
+              </span>
+              <span className={`${styles['axisPrimary']} ${badgeClassOf(axes.rot.level)}`}>
+                {axes.rot.staleTaxRatio !== null
+                  ? t('contextHealth.axis.rot.primaryTax', { pct: formatPct(axes.rot.staleTaxRatio) })
+                  : t('contextHealth.axis.rot.primaryRot', { pct: formatPct(axes.rot.rotRatio) })}
+              </span>
+            </div>
+            <div className={`${styles['axisSecondary']} ${toneClassOf(axes.rot.level)}`}>
+              {axes.rot.staleTokens > 0
+                ? (axes.rot.staleTaxRatio !== null
+                    ? t('contextHealth.axis.rot.secondary', {
+                        pct: formatPct(axes.rot.rotRatio),
+                        tokens: formatTokens(axes.rot.staleTokens),
+                      })
+                    : t('contextHealth.axis.rot.secondaryTokens', {
+                        tokens: formatTokens(axes.rot.staleTokens),
+                      }))
+                : t('contextHealth.axis.rot.secondaryNone')}
+            </div>
+            <p className={styles['axisDetail']}>{rotDetail}</p>
+          </div>
+
+          <div className={styles['axisCard']}>
+            <div className={styles['axisHead']}>
+              <span className={styles['axisTitle']}>{t('contextHealth.axis.pressure.title')}</span>
+              <span className={`${styles['axisPrimary']} ${badgeClassOf(axes.pressure.level)}`}>
+                {t('contextHealth.axis.pressure.primary', { pct: formatPct(axes.pressure.effectivePressure) })}
+              </span>
+            </div>
+            <div className={`${styles['axisSecondary']} ${toneClassOf(axes.pressure.level)}`}>
+              {pressureSecondary}
+            </div>
+            <p className={styles['axisDetail']}>{pressureDetail}</p>
+          </div>
+        </div>
+      )}
+
+      {/* 4. Collapsible heavy old tool outputs (metadata only, zero body) */}
+      {staleOpen && (
+        <div className={styles['stalePanel']}>
+          <div className={styles['staleHeader']}>
+            <span>
+              {t('contextHealth.stale.header', {
+                tau: String(axes.rot.graceTurnsTau),
+                count: String(axes.rot.staleCount),
+              })}
+            </span>
+            <span className={`${styles['staleTotal']} ${toneClassOf(axes.rot.level)}`}>
+              {pricingReliable && axes.rot.staleDragCost !== null
+                ? t('contextHealth.stale.totalCost', {
+                    amount: formatHealthAmount(axes.rot.staleDragCost, currency),
+                  })
+                : t('contextHealth.stale.totalTokens', { tokens: formatTokens(axes.rot.staleTokens) })}
+            </span>
+          </div>
+          {axes.rot.topStaleItems.length === 0
+            ? (
+                <div className={styles['staleEmpty']}>
+                  {t('contextHealth.stale.empty', { tau: String(axes.rot.graceTurnsTau) })}
+                </div>
+              )
+            : (
+                <>
+                  <div className={styles['staleList']}>
+                    {(staleExpandedAll ? axes.rot.topStaleItems : axes.rot.topStaleItems.slice(0, 3)).map((item, idx) => {
+                      const callId = item.callId
+                      const canInspect = onInspectCall !== undefined && callId !== undefined && callId !== ''
+                      return (
+                        <div key={`${callId ?? item.toolName}-${item.targetSummary}-${String(idx)}`} className={styles['staleRow']}>
+                          <div className={styles['staleLeft']}>
+                            <span className={styles['staleRank']}>{idx + 1}</span>
+                            <span className={styles['staleTool']}>{item.toolName}</span>
+                            <Tooltip label={item.targetSummary} side="top" maxWidth={420} portal>
+                              <span className={styles['staleTarget']}>{item.targetSummary}</span>
+                            </Tooltip>
+                          </div>
+                          <div className={styles['staleRight']}>
+                            <span className={styles['staleMeta']}>
+                              {item.overAgeTurns < item.stayedTurns
+                                ? t('contextHealth.stale.metaBilled', {
+                                    size: formatTokens(item.estimatedTokens),
+                                    stayed: String(item.stayedTurns),
+                                    overAge: String(item.overAgeTurns),
+                                  })
+                                : t('contextHealth.stale.meta', {
+                                    size: formatTokens(item.estimatedTokens),
+                                    stayed: String(item.stayedTurns),
+                                  })}
+                            </span>
+                            {pricingReliable && item.dragCost !== null && (
+                              <span className={`${styles['staleCost']} ${toneClassOf(axes.rot.level)}`}>
+                                {t('contextHealth.stale.dragCost', {
+                                  amount: formatHealthAmount(item.dragCost, currency),
+                                })}
+                              </span>
+                            )}
+                            {canInspect && (
+                              <button
+                                type="button"
+                                className={styles['staleInspectBtn']}
+                                title={t('contextHealth.stale.inspectTitle')}
+                                onClick={() => onInspectCall(callId, item.seq)}
+                              >
+                                {t('contextHealth.stale.inspect')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                  {axes.rot.topStaleItems.length > 3 && (
+                    <div className={styles['staleFooter']}>
+                      <button
+                        type="button"
+                        className={styles['staleMoreBtn']}
+                        aria-expanded={staleExpandedAll}
+                        onClick={() => setStaleExpandedAll(prev => !prev)}
+                      >
+                        {staleExpandedAll
+                          ? t('contextHealth.stale.showLess')
+                          : (axes.rot.staleCount > axes.rot.topStaleItems.length
+                              ? t('contextHealth.stale.showMoreCapped', {
+                                  shown: String(axes.rot.topStaleItems.length),
+                                  total: String(axes.rot.staleCount),
+                                })
+                              : t('contextHealth.stale.showMore', {
+                                  rest: String(axes.rot.topStaleItems.length - 3),
+                                }))}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+        </div>
+      )}
+
+      {/* Footer action advice */}
+      <div className={styles['footer']}>
+        <span className={`${styles['advice']} ${toneClassOf(level)}`}>{adviceTextOf(snapshot, t)}</span>
+        <Tooltip
+          label={t('contextHealth.footer.basisTooltip', { tau: String(axes.rot.graceTurnsTau) })}
+          side="top"
+          align="end"
+          maxWidth={340}
+          portal
+        >
+          <span className={styles['basis']} tabIndex={0}>
+            {t('contextHealth.footer.basis')}
+          </span>
+        </Tooltip>
+      </div>
+    </section>
+  )
+}

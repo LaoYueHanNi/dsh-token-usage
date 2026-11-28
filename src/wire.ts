@@ -950,7 +950,174 @@ export type StatsPayload = (CostedSummaryWire & {
    * each direct child's name / label / mode (external children included)
    * and the lineage root's team-mode selection. Absent on chip / whole. */
   subagents?: SubagentRoster
+  /** Single-session runtime context health snapshot on `fields=session` reads only. */
+  contextHealth?: SessionContextHealthSnapshot
 })
+
+/** Runtime context health severity level. */
+export type HealthLevel = 'ok' | 'warn' | 'critical'
+
+/** Configurable thresholds of the orthogonal context health model (ADR-0001). */
+export interface ContextHealthConfig {
+  /** Working-set grace window in user conversation turns (default 3, allowed range [1, 10]). */
+  workingSetGraceTurns: number
+  /** Materiality gate: minimum steady turns before non-page-fault alerts fire (default 6). */
+  materialityMinSteadyTurns: number
+  /** Materiality gate: maximum effective pressure ratio for silent suppression (default 0.40). */
+  materialityMaxEffectivePressure: number
+  /** Materiality gate: minimum avoidable waste threshold by currency (default CNY 0.05 / USD 0.01). */
+  materialityMinWasteAmount: { cny: number; usd: number }
+}
+
+/** One over-age tool result contributing to working-set rot (metadata only, never body text). */
+export interface StaleToolDragItem {
+  /** Durable tool-call identifier for jumping to the host's official Trajectory inspector, when available. */
+  callId?: string
+  /** Durable session event sequence number so the client can page older history before focusing Trajectory. */
+  seq?: number
+  toolName: string
+  /** Sanitized/truncated target summary (e.g. file path or command <= 180 chars); never tool body. */
+  targetSummary: string
+  estimatedTokens: number
+  /** Main model requests elapsed since entering the active context. */
+  stayedTurns: number
+  /** Model requests elapsed after leaving the working-set grace window (used for re-read cost). */
+  overAgeTurns: number
+  /** Accumulated over-age re-read cost in snapshot currency; null when pricing is unavailable/unreliable. */
+  dragCost: number | null
+}
+
+/** Rolling real net savings and working-set page-fault audit for one completed compaction. */
+export interface CompactionRoiRecord {
+  /** Associated compaction request/attempt id (`compaction:<sessionId>:<seq>`). */
+  attemptId: string
+  beforePromptTokens: number
+  afterPromptTokens: number
+  droppedTokens: number
+  /** Main conversation turns completed after this compaction (up to next compaction or now). */
+  subsequentTurns: number
+  /** Actual summarization call cost in snapshot currency; null when unpriced. */
+  compactionCallCost: number | null
+  /** Rolling real net savings = droppedTokens * subsequentTurns * P_cr - compactionCallCost. */
+  netSavings: number | null
+  /** Deduplicated read-only file paths read within 10 turns before and re-read within 3 turns after compaction. */
+  workingSetPageFaultFiles: string[]
+  /** Transparent cache-read unit price per million tokens in snapshot currency; null when unpriced. */
+  cacheReadUnitPricePerM: number | null
+}
+
+/** Active context occupancy and composition aligned with host projection / compaction trigger. */
+export interface ContextCompositionSnapshot {
+  /** Measurement source: host official tokenMeter projection or fallback heuristic over session surface. */
+  source: 'official-projection' | 'heuristic-fallback'
+  contextWindow: number
+  activeTokens: number
+  /** Effective compaction trigger threshold T_trigger aligned with dsh-compaction-basic. */
+  compactionTriggerTokens: number
+  /** Automatic compaction headroom reserve (headroomTokens). */
+  compactionHeadroomTokens: number
+  /** Reserved completion output window (maxOutputTokens). */
+  outputReserveTokens: number
+  buckets: {
+    systemAndToolsDefTokens: number
+    conversationAndInjectedTokens: number
+    activeReasoningTokens: number
+    toolCallsAndResultsTokens: number
+  }
+}
+
+/** Trigger attribution code for the session's overall context health verdict. */
+export type ContextHealthTriggerReason =
+  | 'healthy'
+  | 'materiality-gated'
+  | 'axis-locality'
+  | 'axis-rot'
+  | 'axis-pressure'
+  | 'multiplier-pressure-x-locality'
+  | 'compaction-page-fault'
+
+/** Full single-session context health diagnostic snapshot served on `fields=session`. */
+export interface SessionContextHealthSnapshot {
+  sessionId: string
+  computedAt: number
+  /** Last durable session event sequence number used for LRU cache invalidation. */
+  lastSeq: number
+  /** True when the session is currently streaming (snapshot reflects the last settled turn). */
+  isStreamingStale: boolean
+  /** Currency unit of every monetary field in this snapshot; null when pricing is unavailable. */
+  currency: 'CNY' | 'USD' | null
+  pricingReliable: boolean
+
+  level: HealthLevel
+  /** True when the materiality gate suppressed alerts to `ok`. */
+  materialityGateApplied: boolean
+  triggerReason: ContextHealthTriggerReason
+
+  composition: ContextCompositionSnapshot
+
+  /** Unified avoidable waste metric (null fields when pricingReliable is false). */
+  avoidableWaste: {
+    total: number | null
+    shareOfSessionCost: number | null
+    cacheWasteCost: number | null
+    staleDragCost: number | null
+    failedRetryCost: number | null
+  }
+
+  /** Marginal turn floor cost and compaction CapEx/OpEx break-even economics. */
+  economics: {
+    turnFloorCost: number | null
+    tokensToTrigger: number
+    estimatedTurnsToTrigger: number | null
+    breakEvenTurns: number | null
+    breakEvenBreakdown: {
+      estimatedPostTokens: number
+      estimatedCapex: number | null
+      estimatedSavingPerTurn: number | null
+      retainRatioSource: 'session-history' | 'default-basic'
+    } | null
+  }
+
+  /** Three orthogonal diagnostic axes. */
+  axes: {
+    locality: {
+      level: HealthLevel
+      steadyTurnCount: number
+      recentAvgPrefixRetention: number | null
+      cacheWasteCost: number | null
+    }
+    rot: {
+      level: HealthLevel
+      graceTurnsTau: number
+      /** Total number of active tool results past the working-set grace window. */
+      staleCount: number
+      staleTokens: number
+      rotRatio: number
+      staleTaxRatio: number | null
+      staleDragCost: number | null
+      /** Up to top 10 over-age tool results ordered by re-read cost (metadata only). */
+      topStaleItems: StaleToolDragItem[]
+    }
+    pressure: {
+      level: HealthLevel
+      effectivePressure: number
+      latestCompactionPageFaults: number
+    }
+  }
+
+  /** Completed compaction ROI and page-fault audit records in this session. */
+  compactionRois: CompactionRoiRecord[]
+}
+
+/** Six lightweight scalars persisted to the session rollup (Step 2 zero-refactor contract). */
+export interface ContextHealthRollupSummary {
+  peakContextTokens: number
+  avoidableWaste: number | null
+  prefixRetention: number | null
+  staleDragCost: number | null
+  effectivePressure: number
+  healthLevel: HealthLevel
+}
 
 /**
  * 会话用量页「最新请求 / 实时请求」区的请求池默认上限。池包含顶部最新一条
@@ -1156,6 +1323,9 @@ export interface UsageSummary extends Omit<CostedSummary, 'bySession'> {
   /** Session-scoped `fields=session` reads only: the subagent table's
    * identity block (see {@link SubagentRoster}). Absent on older hosts. */
   subagents?: SubagentRoster
+  /** Session-scoped `fields=session` reads only: the main session's runtime
+   * context health diagnostic snapshot (see {@link SessionContextHealthSnapshot}). */
+  contextHealth?: SessionContextHealthSnapshot
 }
 
 /** One normalized quota window tier, mirroring the tier vocabulary the

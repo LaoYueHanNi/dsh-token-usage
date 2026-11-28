@@ -56,12 +56,14 @@ import { WebCallTracker } from './web-call.ts'
 import { classifyAuxRequest, recordFromAuxRequest } from './aux-request.ts'
 import { markFieldCompletionOutcome, markTimingSynced, pendingCompleterIds, readSyncState } from './sync-state.ts'
 import { autoSyncIfNeeded, isOwnSessionEvent, subagentCatalogOfEvent, subagentDescriptorOfEvent, syncHistory, teamModeOfEvent, titleOfEvent } from './sync.ts'
-import { clearRecordCache, warmRecordCache } from './record-cache.ts'
+import { clearRecordCache, readCachedRecords, warmRecordCache } from './record-cache.ts'
 import { invalidateSummary } from './stats.ts'
 import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, createPricingRoute, createPricingSyncRoute, createStatsRoute, type FullSyncTrigger } from './stats-route.ts'
+import { ContextHealthService } from './context-health-service.ts'
+import { WORKING_SET_GRACE_MAX, WORKING_SET_GRACE_MIN } from './context-health.ts'
 import {
   REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN, currencyOfRegion, resolveRequestPoolLimit,
-  type DirectoryGuardView, type FullSyncView, type QuotaPayload,
+  type ContextHealthConfig, type DirectoryGuardView, type FullSyncView, type QuotaPayload,
 } from './wire.ts'
 import { createQuotaRoute } from './quota/quota-route.ts'
 import { QuotaService } from './quota/quota-service.ts'
@@ -132,6 +134,9 @@ export interface Config {
    * (default `20`, integer within `1–1000`). Volatile so a settings edit
    * commits live and the next stats fetch uses it without a reload. */
   requestPoolLimit?: Volatile<number | undefined> | number
+  /** Optional overrides for the single-session context health diagnostic model
+   * (ADR-0001). Composition-only. */
+  contextHealth?: Partial<ContextHealthConfig>
 }
 
 /** Composition knobs of the quota feature (cordis.yml level). */
@@ -172,6 +177,15 @@ export const Config: z<any> = z.object({
     enabled: z.boolean(),
     intervalSec: z.number().min(15).max(3600),
   }),
+  contextHealth: z.object({
+    workingSetGraceTurns: z.number().min(WORKING_SET_GRACE_MIN).max(WORKING_SET_GRACE_MAX),
+    materialityMinSteadyTurns: z.number().min(0),
+    materialityMaxEffectivePressure: z.number().min(0).max(1),
+    materialityMinWasteAmount: z.object({
+      cny: z.number().min(0),
+      usd: z.number().min(0),
+    }),
+  }),
 })
 
 /** Reject stale or misspelled config keys before defaults can hide them. */
@@ -182,7 +196,8 @@ export function validateConfig(config: Config): void {
     && key !== 'recordCompaction' && key !== 'recordAux'
     && key !== 'sidebarPinned' && key !== 'settingsSectionEnabled'
     && key !== 'requestPoolLimit'
-    && key !== 'quota')
+    && key !== 'quota'
+    && key !== 'contextHealth')
   if (unknown !== undefined) {
     throw new Error(`TokenUsageConfig: unknown key "${unknown}"`)
   }
@@ -243,6 +258,28 @@ export function validateConfig(config: Config): void {
     if (intervalSec !== undefined
         && (!Number.isFinite(intervalSec) || intervalSec < 15 || intervalSec > 3600)) {
       throw new Error('TokenUsageConfig: quota "intervalSec" must be a number within 15–3600')
+    }
+  }
+  if (config.contextHealth !== undefined) {
+    if (typeof config.contextHealth !== 'object' || config.contextHealth === null) {
+      throw new Error('TokenUsageConfig: "contextHealth" must be an object')
+    }
+    const chUnknown = Object.keys(config.contextHealth).find(key =>
+      key !== 'workingSetGraceTurns'
+      && key !== 'materialityMinSteadyTurns'
+      && key !== 'materialityMaxEffectivePressure'
+      && key !== 'materialityMinWasteAmount')
+    if (chUnknown !== undefined) {
+      throw new Error(`TokenUsageConfig: unknown contextHealth key "${chUnknown}"`)
+    }
+    const { workingSetGraceTurns } = config.contextHealth
+    if (workingSetGraceTurns !== undefined
+        && (!Number.isInteger(workingSetGraceTurns)
+          || workingSetGraceTurns < WORKING_SET_GRACE_MIN
+          || workingSetGraceTurns > WORKING_SET_GRACE_MAX)) {
+      throw new Error(
+        `TokenUsageConfig: contextHealth "workingSetGraceTurns" must be an integer within ${String(WORKING_SET_GRACE_MIN)}–${String(WORKING_SET_GRACE_MAX)}`,
+      )
     }
   }
 }
@@ -543,6 +580,7 @@ export function apply(ctx: Context, config: Config = {}) {
       const moved = await log.refileByEventDay()
       current = { dir: nextDir, log, meta: new SessionMetaStore(nextDir, logger), names: new ProviderNameStore(nextDir, logger) }
       associations.directoryChanged()
+      contextHealthService.clear()
       clearRecordCache(previous.dir)
       if (moved > 0) invalidateDerivedState(nextDir)
       void warmRecordCache(nextDir, undefined, logger)
@@ -874,6 +912,16 @@ export function apply(ctx: Context, config: Config = {}) {
   })
   requestObserver.attachSessions(ctx)
   ctx.effect(() => () => requestObserver.dispose(), 'token-usage: live request observer dispose')
+
+  const contextHealthService = new ContextHealthService({
+    ctx,
+    currentDir,
+    currentMeta: () => current?.meta,
+    currency: () => currencyOfRegion(effectiveInput().pricingRegion),
+    config: () => currentConfig().contextHealth,
+    isSessionStreaming: sessionId => requestObserver.snapshot([sessionId]).activeCount > 0,
+    logger,
+  })
 
   // Whether compaction summarize requests join the billing chain. Resolved
   // once at apply: the composition config is immutable for the runtime.
@@ -1252,18 +1300,39 @@ export function apply(ctx: Context, config: Config = {}) {
         event, session.id, resolvedModel ?? '', recordCompaction, timing,
         resolvedProvider ?? '', failureUsage,
       )
-      if (record === null) return
-      // The attribution lands only on plain-request rows: the compaction
-      // row is the rewrite's own billing row, a failure row has no cache
-      // figures to explain, and the window then survives to the next plain
-      // request, whose prefix the rewrite still precedes.
-      if (record.kind === undefined || record.kind === 'request') {
-        const attribution = attributionWindow.consumeForRequest()
-        if (attribution !== undefined) record.compactionAttribution = attribution
+      if (record !== null) {
+        // The attribution lands only on plain-request rows: the compaction
+        // row is the rewrite's own billing row, a failure row has no cache
+        // figures to explain, and the window then survives to the next plain
+        // request, whose prefix the rewrite still precedes.
+        if (record.kind === undefined || record.kind === 'request') {
+          const attribution = attributionWindow.consumeForRequest()
+          if (attribution !== undefined) record.compactionAttribution = attribution
+        }
+        if (record.provider !== undefined) rememberProviderNames([record.provider])
+        // Fire-and-forget: the log serializes appends and reports its own failures.
+        const decorated = requestObserver.decorateRecord(record)
+        const recorded = current?.log.record(decorated)
+        if (event.type === 'assistant/message') {
+          void (recorded ?? Promise.resolve()).then(async () => {
+            const liveDir = current?.dir
+            if (liveDir === undefined) return
+            const all = await readCachedRecords(liveDir, undefined, logger)
+            await contextHealthService.onSessionSettled(session, all)
+          }).catch((error: unknown) => {
+            logger.warn('[token-usage] context health settlement refresh failed:', error)
+          })
+        }
+      } else if (event.type === 'compaction/end') {
+        void (async () => {
+          const liveDir = current?.dir
+          if (liveDir === undefined) return
+          const all = await readCachedRecords(liveDir, undefined, logger)
+          await contextHealthService.onSessionSettled(session, all)
+        })().catch((error: unknown) => {
+          logger.warn('[token-usage] context health compaction refresh failed:', error)
+        })
       }
-      if (record.provider !== undefined) rememberProviderNames([record.provider])
-      // Fire-and-forget: the log serializes appends and reports its own failures.
-      void current?.log.record(requestObserver.decorateRecord(record))
     })
 
     // Refile rows that an older build parked in the sync-day file, then the
@@ -1356,6 +1425,7 @@ export function apply(ctx: Context, config: Config = {}) {
             },
             capability: 'lifecycle',
           }),
+          contextHealth: input => contextHealthService.getSnapshot(input),
         }),
       ), 'token-usage: stats route')
       webCtx.effect(() => webCtx.webServer.register(

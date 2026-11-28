@@ -229,12 +229,28 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   // by the session header's tab ring, one at a time). Registration is the
   // same trajectory pattern — a label thunk follows the active locale, and
   // the component reads the session through the standard kit.
+  const ensureHistoryThrough = async (targetSessionId: SessionId, seq: number): Promise<void> => {
+    const sessions = getSessions() as {
+      binding?: (id: SessionId) => {
+        session?: {
+          loadThrough?: (targetSeq: number) => Promise<void>
+        }
+      } | undefined
+    } | undefined
+    const session = sessions?.binding?.(targetSessionId)?.session
+    if (typeof session?.loadThrough === 'function') {
+      await session.loadThrough(seq).catch(() => undefined)
+    }
+  }
   ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'usage',
     order: 20,
     label: () => t('view.usage'),
     locale: NS,
+    inject: (sessionId: SessionId) => ({
+      ensureHistoryThrough: (seq: number) => ensureHistoryThrough(sessionId, seq),
+    }),
   }, UsageView))
 
   // The composer-dock usage pill: one entry of the

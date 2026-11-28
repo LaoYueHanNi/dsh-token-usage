@@ -1,0 +1,497 @@
+// @vitest-environment jsdom
+/**
+ * Client UI tests for single-session context health enhancements (Step 1):
+ * 1. Preserves original 6 KPI cards & 4-bucket billing strip with zero intrusion;
+ * 2. Places the standalone ContextHealthCard directly below the live request pool;
+ * 3. Renders top-toolbar health pill with smooth scroll + auto-expand axes;
+ * 4. Renders expandable Compaction ROI + working-set page-fault audit badge in RequestPool;
+ * 5. Handles unpriced degradation, cold/empty session state, and tree-scope main-session note.
+ */
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
+import { UsageView } from '../src/client/UsageView.tsx'
+import { CONTEXT_HEALTH_SECTION_ID } from '../src/client/ContextHealthCard.tsx'
+import { zh } from '../src/client/locales.ts'
+import type { SessionContextHealthSnapshot, SessionRequestDetails, UsageSummary } from '../src/wire.ts'
+import { makeUseProjection, useSessionsFromState } from './test-kit.ts'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
+  const { cloneElement, useState } = await import('react')
+  return {
+    Tooltip: ({ label, disabled, children }: {
+      label: string
+      disabled?: boolean
+      children: React.ReactElement<{ onMouseEnter?: () => void; onMouseLeave?: () => void }>
+    }) => {
+      const [visible, setVisible] = useState(false)
+      return (
+        <>
+          {cloneElement(children, {
+            onMouseEnter: () => { if (disabled !== true) setVisible(true) },
+            onMouseLeave: () => setVisible(false),
+          })}
+          {visible ? <span role="tooltip">{label}</span> : null}
+        </>
+      )
+    },
+  }
+})
+
+const COMMON_ZH: Record<string, string> = {
+  loading: '加载中…',
+  retry: '重试',
+}
+
+const t = ((key: string, params?: Record<string, unknown>): string => {
+  const text = (zh as Record<string, string>)[key] ?? COMMON_ZH[key] ?? key
+  return text.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
+}) as TranslateNS<'token-usage'>
+
+const LIVE_STATS: SessionStatsProjection = {
+  turns: 5, steps: 8, llmMs: 10_000, toolMs: 500, ttftMs: 1_200, ttftSteps: 4, decodeMs: 6_000, decodeTokens: 3_600,
+}
+
+const SESSION_STATE = {
+  ids: ['root', 'child'],
+  byId: {
+    root: { id: 'root', displayTitle: 'Main Session', parentId: undefined, blank: false, running: false, updatedAt: 10 },
+    child: { id: 'child', displayTitle: 'Subagent', parentId: 'root', origin: 'subagent', blank: false, running: false, updatedAt: 11 },
+  },
+  current: 'root',
+  phase: 'ready',
+  subagentsByParent: {},
+  jobsBySession: {},
+  currentAddress: undefined,
+} as SessionListState
+
+const WARN_HEALTH: SessionContextHealthSnapshot = {
+  sessionId: 'root',
+  computedAt: 1_700_000_000_000,
+  lastSeq: 40,
+  isStreamingStale: false,
+  currency: 'CNY',
+  pricingReliable: true,
+  level: 'warn',
+  materialityGateApplied: false,
+  triggerReason: 'axis-rot',
+  composition: {
+    source: 'official-projection',
+    contextWindow: 1_048_576,
+    activeTokens: 168_400,
+    compactionTriggerTokens: 800_000,
+    compactionHeadroomTokens: 65_536,
+    outputReserveTokens: 186_000,
+    buckets: {
+      systemAndToolsDefTokens: 14_600,
+      conversationAndInjectedTokens: 35_800,
+      activeReasoningTokens: 6_400,
+      toolCallsAndResultsTokens: 111_600,
+    },
+  },
+  avoidableWaste: {
+    total: 0.61,
+    shareOfSessionCost: 0.215,
+    cacheWasteCost: 0.03,
+    staleDragCost: 0.56,
+    failedRetryCost: 0.02,
+  },
+  economics: {
+    turnFloorCost: 0.042,
+    tokensToTrigger: 631_600,
+    estimatedTurnsToTrigger: 28,
+    breakEvenTurns: 6,
+    breakEvenBreakdown: {
+      estimatedPostTokens: 48_000,
+      estimatedCapex: 0.118,
+      estimatedSavingPerTurn: 0.022,
+      retainRatioSource: 'default-basic',
+    },
+  },
+  axes: {
+    locality: {
+      level: 'ok',
+      steadyTurnCount: 16,
+      recentAvgPrefixRetention: 0.962,
+      cacheWasteCost: 0.03,
+    },
+    rot: {
+      level: 'warn',
+      graceTurnsTau: 3,
+      staleCount: 4,
+      staleTokens: 89_700,
+      rotRatio: 0.533,
+      staleTaxRatio: 0.197,
+      staleDragCost: 0.56,
+      topStaleItems: [
+        { callId: 'call-read-1', seq: 12, toolName: 'read_file', targetSummary: 'src/client/dashboard.tsx', estimatedTokens: 42_100, stayedTurns: 14, overAgeTurns: 8, dragCost: 0.31 },
+        { callId: 'call-bash-2', seq: 18, toolName: 'bash', targetSummary: 'pnpm test --run', estimatedTokens: 28_400, stayedTurns: 11, overAgeTurns: 5, dragCost: 0.16 },
+        { callId: 'call-grep-3', seq: 22, toolName: 'grep', targetSummary: 'packages/compaction', estimatedTokens: 12_200, stayedTurns: 9, overAgeTurns: 4, dragCost: 0.06 },
+        { callId: 'call-read-4', seq: 25, toolName: 'read_file', targetSummary: 'src/fourth-item.ts', estimatedTokens: 7_000, stayedTurns: 8, overAgeTurns: 3, dragCost: 0.03 },
+      ],
+    },
+    pressure: {
+      level: 'ok',
+      effectivePressure: 0.211,
+      latestCompactionPageFaults: 0,
+    },
+  },
+  compactionRois: [
+    {
+      attemptId: 'compaction:root:15',
+      beforePromptTokens: 210_400,
+      afterPromptTokens: 68_100,
+      droppedTokens: 142_300,
+      subsequentTurns: 18,
+      compactionCallCost: 0.13,
+      netSavings: 1.84,
+      workingSetPageFaultFiles: [],
+      cacheReadUnitPricePerM: 0.77,
+    },
+  ],
+}
+
+const REQUEST_DETAILS: SessionRequestDetails = {
+  limit: 20,
+  asOf: 1_700_000_050_000,
+  activeCount: 0,
+  liveCapability: 'lifecycle',
+  items: [
+    {
+      id: 'req-latest',
+      durableRequestId: 'req-latest',
+      sessionId: 'root',
+      state: 'completed',
+      kind: 'request',
+      requestedModel: 'deepseek-chat',
+      orderAt: 1_700_000_040_000,
+      orderBasis: 'record',
+      recordTime: 1_700_000_040_000,
+      inputTokens: 8_000,
+      outputTokens: 600,
+      cacheReadTokens: 160_400,
+      cost: 0.044,
+      pricingStatus: 'priced',
+      cache: { rate: 0.952, eligibility: 'eligible', band: 'normal' },
+    },
+    {
+      id: 'compaction:root:15',
+      durableRequestId: 'compaction:root:15',
+      sessionId: 'root',
+      state: 'completed',
+      kind: 'compaction',
+      requestedModel: 'deepseek-chat',
+      orderAt: 1_700_000_010_000,
+      orderBasis: 'record',
+      recordTime: 1_700_000_010_000,
+      inputTokens: 50_000,
+      outputTokens: 2_000,
+      cacheReadTokens: 160_000,
+      cost: 0.13,
+      pricingStatus: 'priced',
+      cache: { eligibility: 'ineligible', band: 'excluded', reason: 'compaction' },
+    },
+  ],
+}
+
+function makeSummary(overrides: Partial<UsageSummary> = {}): UsageSummary {
+  return {
+    dataDir: 'C:/data/token-usage',
+    costState: 'ready',
+    modelResolutions: [],
+    currency: 'CNY',
+    usdExchangeRate: 7,
+    total: {
+      requests: 20,
+      inputTokens: 247_000,
+      outputTokens: 206_000,
+      cacheReadTokens: 3_210_000,
+      cacheWriteTokens: 453_000,
+    },
+    totalCost: 2.84,
+    unpricedModels: [],
+    pricing: {},
+    byDay: [],
+    byHour: [],
+    byModel: [{
+      model: 'deepseek-chat',
+      totals: { requests: 20, inputTokens: 247_000, outputTokens: 206_000, cacheReadTokens: 3_210_000, cacheWriteTokens: 453_000 },
+      cost: 2.84,
+    }],
+    byProvider: [],
+    rateRows: [],
+    auxRows: [],
+    aux: { total: { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0, byKind: [] },
+    web: { calls: 0, failures: 0, byTool: [] },
+    recent: [],
+    requestDetails: REQUEST_DETAILS,
+    contextHealth: WARN_HEALTH,
+    ...overrides,
+  }
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+describe('UsageView — Step 1 single-session context health UI', () => {
+  it('keeps original 6 stat cards & 4-bucket strip untouched, mounts ContextHealthCard directly below RequestPool, and supports pill jump + ROI expand', async () => {
+    const summary = makeSummary()
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => summary,
+    })))
+
+    const callOrder: string[] = []
+    const inspectCall = vi.fn((id: string) => { callOrder.push(`inspect:${id}`) })
+    const ensureHistoryThrough = vi.fn(async (seq: number) => {
+      await Promise.resolve()
+      callOrder.push(`load:${String(seq)}`)
+    })
+    const { container } = render(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        inspectCall={inspectCall}
+        ensureHistoryThrough={ensureHistoryThrough}
+        t={t}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/上下文占用 · 168K/)).toBeTruthy()
+    })
+
+    // Original 6 KPI cards & 4-bucket billing strip remain intact.
+    expect(screen.getAllByText(zh['stat.requests']).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(zh['stat.cost']).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(zh['stat.totalTokens']).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(zh['stat.hitRate']).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(zh['view.ttft']).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(zh['view.speed']).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('3.2M').length).toBeGreaterThan(0)
+
+    // DOM order: RequestPool ("实时请求") comes BEFORE ContextHealthCard (#context-health-section), which comes BEFORE Subagents.
+    const poolSection = screen.getByRole('region', { name: zh['pool.title'] })
+    const healthSection = container.querySelector(`#${CONTEXT_HEALTH_SECTION_ID}`)
+    const subagentsHeading = screen.getByText(/子会话（/)
+    expect(healthSection).not.toBeNull()
+    expect(poolSection.compareDocumentPosition(healthSection!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(healthSection!.compareDocumentPosition(subagentsHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Addition #1: Top pill jumps smoothly & re-expands diagnostics if collapsed.
+    const axesToggle = screen.getByRole('button', { name: /诊断明细/ })
+    fireEvent.click(axesToggle)
+    expect(screen.queryByText('缓存稳定性')).toBeNull()
+
+    const scrollSpy = vi.fn()
+    ;(healthSection as HTMLElement).scrollIntoView = scrollSpy
+    const pillBtn = screen.getByRole('button', { name: /上下文偏重/ })
+    fireEvent.click(pillBtn)
+    expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' })
+    expect(screen.getByText('缓存稳定性')).toBeTruthy()
+
+    // Formula toggle expands plain-language savings breakdown.
+    fireEvent.click(screen.getByRole('button', { name: /估算明细/ }))
+    expect(screen.getByText(/预计压缩耗费/)).toBeTruthy()
+
+    // Stale tool list shows total staleCount (4) on toggle, renders top 3 by default, and expands the rest on click.
+    expect(screen.getByRole('button', { name: /占空间的工具 \(4\)/ })).toBeTruthy()
+    expect(screen.queryByText('src/fourth-item.ts')).toBeNull()
+    const inspectBtns = screen.getAllByRole('button', { name: zh['contextHealth.stale.inspect'] })
+    expect(inspectBtns).toHaveLength(3)
+    expect(screen.getByText(/超龄计费 8 次/)).toBeTruthy()
+    fireEvent.click(inspectBtns[0]!)
+    await waitFor(() => {
+      expect(inspectCall).toHaveBeenCalledWith('call-read-1')
+    })
+    expect(ensureHistoryThrough).toHaveBeenCalledWith(12)
+    expect(callOrder).toEqual(['load:12', 'inspect:call-read-1'])
+
+    fireEvent.click(screen.getByRole('button', { name: /展开其余 1 项/ }))
+    expect(screen.getByText('src/fourth-item.ts')).toBeTruthy()
+
+    // Hovering "口径说明" reveals the methodology tooltip without cluttering the footer.
+    const basisTrigger = screen.getByText(zh['contextHealth.footer.basis'])
+    fireEvent.mouseEnter(basisTrigger)
+    expect(screen.getByRole('tooltip').textContent).toContain('超过 3 轮用户对话')
+    fireEvent.mouseLeave(basisTrigger)
+
+    // Addition #2: Compaction row ROI badge omits "0 faults" noise and expands plain-language details in place.
+    const roiBtn = screen.getByRole('button', { name: /减负 142K · 净省 ¥1\.84/ })
+    expect(roiBtn.textContent).not.toContain('缺页')
+    expect(screen.queryByText(/省钱明细/)).toBeNull()
+    fireEvent.click(roiBtn)
+    expect(screen.getByText(/省钱明细/)).toBeTruthy()
+    expect(screen.getByText(/压缩时机复盘/)).toBeTruthy()
+
+    // Switching to "含子会话" clearly marks the card & pill as main-session snapshot.
+    fireEvent.click(screen.getByRole('button', { name: zh['view.scope.tree'] }))
+    await waitFor(() => {
+      expect(screen.getByText(zh['contextHealth.card.mainSessionScopeNote'])).toBeTruthy()
+    })
+  })
+
+  it('keeps healthy light sessions uncluttered: collapses diagnostics by default and shows "无需压缩" instead of extreme break-even counts', async () => {
+    const lightHealthy: SessionContextHealthSnapshot = {
+      ...WARN_HEALTH,
+      level: 'ok',
+      materialityGateApplied: false,
+      triggerReason: 'healthy',
+      composition: {
+        ...WARN_HEALTH.composition,
+        activeTokens: 33_000,
+        compactionTriggerTokens: 599_000,
+        buckets: {
+          systemAndToolsDefTokens: 15_000,
+          conversationAndInjectedTokens: 5_000,
+          activeReasoningTokens: 900,
+          toolCallsAndResultsTokens: 12_100,
+        },
+      },
+      avoidableWaste: {
+        total: 0,
+        shareOfSessionCost: 0,
+        cacheWasteCost: 0,
+        staleDragCost: 0,
+        failedRetryCost: 0,
+      },
+      economics: {
+        turnFloorCost: 0.001,
+        tokensToTrigger: 566_000,
+        estimatedTurnsToTrigger: 240,
+        breakEvenTurns: 18,
+        breakEvenBreakdown: {
+          estimatedPostTokens: 18_000,
+          estimatedCapex: 0.013,
+          estimatedSavingPerTurn: 0.0007,
+          retainRatioSource: 'session-history',
+        },
+      },
+      axes: {
+        locality: { level: 'ok', steadyTurnCount: 8, recentAvgPrefixRetention: 0.96, cacheWasteCost: 0 },
+        rot: { level: 'ok', graceTurnsTau: 3, staleCount: 0, staleTokens: 0, rotRatio: 0, staleTaxRatio: 0, staleDragCost: 0, topStaleItems: [] },
+        pressure: { level: 'ok', effectivePressure: 0.055, latestCompactionPageFaults: 0 },
+      },
+      compactionRois: [],
+    }
+    const summary = makeSummary({ contextHealth: lightHealthy })
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => summary,
+    })))
+
+    render(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        t={t}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('占用合理，缓存稳定')).toBeTruthy()
+    })
+    // Healthy light sessions (even after a prior compaction, materialityGateApplied=false) collapse diagnostics
+    // and show "无需压缩" instead of suggesting /compact at 33K.
+    expect(screen.queryByText('缓存稳定性')).toBeNull()
+    expect(screen.getByText('无需压缩')).toBeTruthy()
+    expect(screen.queryByText(/18 轮/)).toBeNull()
+    expect(screen.getByText('暂无明显额外损耗')).toBeTruthy()
+
+    // Clicking "诊断明细" expands the 3 plain-language diagnostic cards on demand.
+    fireEvent.click(screen.getByRole('button', { name: /诊断明细/ }))
+    expect(screen.getByText('缓存稳定性')).toBeTruthy()
+    expect(screen.getByText('暂无较久工具残留')).toBeTruthy()
+  })
+
+  it('degrades gracefully when pricingReliable is false (hides ¥/$ amounts, preserves structural diagnostics)', async () => {
+    const unpricedHealth: SessionContextHealthSnapshot = {
+      ...WARN_HEALTH,
+      currency: null,
+      pricingReliable: false,
+      avoidableWaste: { total: null, shareOfSessionCost: null, cacheWasteCost: null, staleDragCost: null, failedRetryCost: null },
+      economics: {
+        ...WARN_HEALTH.economics,
+        turnFloorCost: null,
+        breakEvenTurns: null,
+        breakEvenBreakdown: { estimatedPostTokens: 48_000, estimatedCapex: null, estimatedSavingPerTurn: null, retainRatioSource: 'default-basic' },
+      },
+      axes: {
+        ...WARN_HEALTH.axes,
+        locality: { ...WARN_HEALTH.axes.locality, cacheWasteCost: null },
+        rot: {
+          ...WARN_HEALTH.axes.rot,
+          staleCount: 1,
+          staleTaxRatio: null,
+          staleDragCost: null,
+          topStaleItems: [{ toolName: 'read_file', targetSummary: 'src/unpriced.ts', estimatedTokens: 42_100, stayedTurns: 14, overAgeTurns: 8, dragCost: null }],
+        },
+      },
+      compactionRois: [],
+    }
+    const summary = makeSummary({ contextHealth: unpricedHealth })
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => summary,
+    })))
+
+    render(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        t={t}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(zh['contextHealth.kpi.unpriced'])).toBeTruthy()
+    })
+    expect(screen.getByText('src/unpriced.ts')).toBeTruthy()
+    expect(screen.getByText(zh['contextHealth.kpi.turnFloorTokens'])).toBeTruthy()
+    expect(screen.getByText('168K / 轮')).toBeTruthy()
+    expect(screen.getByText(zh['contextHealth.kpi.breakEvenUnpricedVal'])).toBeTruthy()
+    expect(screen.getByText('占上下文 53.3%')).toBeTruthy()
+    expect(screen.getByText('较久输出合计 90K')).toBeTruthy()
+    expect(screen.queryByText(/较久输出占 53\.3%/)).toBeNull()
+    expect(screen.getAllByText(/压缩进度 21\.1%/).length).toBeGreaterThan(0)
+  })
+
+  it('hides the top pill and shows a friendly empty state for a cold zero-request session', async () => {
+    const emptySummary = makeSummary({
+      total: { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      totalCost: 0,
+      byModel: [],
+      requestDetails: undefined,
+      contextHealth: undefined,
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => emptySummary,
+    })))
+
+    render(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        t={t}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(zh['contextHealth.card.empty'])).toBeTruthy()
+    })
+    expect(screen.queryByRole('button', { name: /详情 ↓/ })).toBeNull()
+  })
+})

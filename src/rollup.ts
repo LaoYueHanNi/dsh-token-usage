@@ -11,15 +11,34 @@
  * @module token-usage/rollup
  */
 
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { coerceRecord, AUX_KINDS, isWebTool, WEB_SEARCH_TOOL } from './usage-record.ts'
 import type { AuxKind, UsageRecord } from './usage-record.ts'
-import type { RateKey, UsageAuxRow, UsageDayRow, UsageHourRow, UsageModelRow, UsageProviderRow, UsageRateRow, UsageSessionRow, UsageTotals, UsageWebRow } from './wire.ts'
+import type { ContextHealthRollupSummary, HealthLevel, RateKey, UsageAuxRow, UsageDayRow, UsageHourRow, UsageModelRow, UsageProviderRow, UsageRateRow, UsageSessionRow, UsageTotals, UsageWebRow } from './wire.ts'
 
 const ROLLUP_FILE = 'rollup.json'
 const TMP_FILE = 'rollup.json.tmp'
+
+const rollupQueues = new Map<string, Promise<unknown>>()
+let rollupTmpSeq = 0
+
+/**
+ * Serialize every read-modify-write and invalidation of `<dir>/rollup.json`
+ * within this process so concurrent settlements, summary rebuilds, and
+ * invalidations never interleave writes or race on temp files.
+ */
+export async function withRollupLock<T>(dir: string, task: () => Promise<T>): Promise<T> {
+  const previous = rollupQueues.get(dir) ?? Promise.resolve()
+  const run = previous.catch(() => undefined).then(task)
+  rollupQueues.set(dir, run)
+  try {
+    return await run
+  } finally {
+    if (rollupQueues.get(dir) === run) rollupQueues.delete(dir)
+  }
+}
 
 /**
  * The aggregate shape this build writes and expects. Bump when a totals
@@ -93,6 +112,9 @@ export interface RollupFile {
   webRows?: UsageWebRow[]
   /** The newest absorbed records, descending by time (bounded window). */
   recent: UsageRecord[]
+  /** Per-session 6-scalar context health rollup summaries (ADR-0001 / Step 2 contract).
+   * Strictly scalar metadata — never carries tool bodies or prompt text. */
+  contextHealthBySession?: Record<string, ContextHealthRollupSummary>
 }
 
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/u
@@ -174,6 +196,42 @@ function isNonNegative(value: unknown): boolean {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
+function isHealthLevel(value: unknown): value is HealthLevel {
+  return value === 'ok' || value === 'warn' || value === 'critical'
+}
+
+/** Validate and strip any unknown keys from a persisted 6-scalar context health summary. */
+export function coerceContextHealthRollupSummary(value: unknown): ContextHealthRollupSummary | null {
+  if (typeof value !== 'object' || value === null) return null
+  const raw = value as Record<string, unknown>
+  if (!isNonNegative(raw.peakContextTokens)) return null
+  if (raw.avoidableWaste !== null && !isNonNegative(raw.avoidableWaste)) return null
+  if (raw.prefixRetention !== null && (typeof raw.prefixRetention !== 'number' || !Number.isFinite(raw.prefixRetention) || raw.prefixRetention < 0 || raw.prefixRetention > 1)) return null
+  if (raw.staleDragCost !== null && !isNonNegative(raw.staleDragCost)) return null
+  if (!isNonNegative(raw.effectivePressure)) return null
+  if (!isHealthLevel(raw.healthLevel)) return null
+  return {
+    peakContextTokens: raw.peakContextTokens as number,
+    avoidableWaste: raw.avoidableWaste as number | null,
+    prefixRetention: raw.prefixRetention as number | null,
+    staleDragCost: raw.staleDragCost as number | null,
+    effectivePressure: raw.effectivePressure as number,
+    healthLevel: raw.healthLevel,
+  }
+}
+
+function coerceContextHealthMap(value: unknown): Record<string, ContextHealthRollupSummary> | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const out: Record<string, ContextHealthRollupSummary> = {}
+  for (const [sessionId, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (sessionId === '') continue
+    const summary = coerceContextHealthRollupSummary(entry)
+    if (summary !== null) out[sessionId] = summary
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 type StoredWebRow = Omit<UsageWebRow, 'tool'> & { tool?: UsageWebRow['tool'] }
 
 function isWebRow(value: unknown): value is StoredWebRow {
@@ -249,12 +307,15 @@ export async function readRollup(dir: string, logger: LoggerLike = consoleLogger
   const recent = (value.recent as unknown[])
     .map(coerceRecord)
     .filter((record): record is UsageRecord => record !== null)
+  const contextHealthBySession = coerceContextHealthMap((value as Record<string, unknown>).contextHealthBySession)
+  const { contextHealthBySession: _rawContextHealth, ...rest } = value
   return {
-    ...value,
+    ...rest,
     recent,
     auxRows: value.auxRows ?? [],
     webRows: (value.webRows ?? []).map(row => ({ ...row, tool: row.tool ?? WEB_SEARCH_TOOL })),
     byProvider: value.byProvider ?? [],
+    ...(contextHealthBySession !== undefined ? { contextHealthBySession } : {}),
     // A missing provider dimension needs the rebuild, like the missing
     // session dimension: the aggregate rebuilds from the day files, so the
     // dimension backfills over the absorbed history. Reading it as an empty
@@ -273,7 +334,55 @@ export async function readRollup(dir: string, logger: LoggerLike = consoleLogger
  */
 export async function writeRollup(dir: string, rollup: RollupFile): Promise<void> {
   const target = join(dir, ROLLUP_FILE)
-  const tmp = join(dir, TMP_FILE)
-  await writeFile(tmp, JSON.stringify(rollup), 'utf8')
-  await rename(tmp, target)
+  rollupTmpSeq += 1
+  const tmp = join(dir, `${TMP_FILE}.${String(process.pid)}.${String(rollupTmpSeq)}`)
+  const sanitizedHealth = coerceContextHealthMap(rollup.contextHealthBySession)
+  const toWrite: RollupFile = sanitizedHealth !== undefined
+    ? { ...rollup, contextHealthBySession: sanitizedHealth }
+    : (() => {
+        const { contextHealthBySession: _dropped, ...plain } = rollup
+        return plain
+      })()
+  try {
+    await writeFile(tmp, JSON.stringify(toWrite), 'utf8')
+    await rename(tmp, target)
+  } catch (error: unknown) {
+    await unlink(tmp).catch(() => undefined)
+    throw error
+  }
+}
+
+/**
+ * Patch one session's 6-scalar context health summary into an existing on-disk
+ * rollup when one is present. Serialized via {@link withRollupLock} so
+ * concurrent settlements never race with `buildSummary` or `invalidateSummary`.
+ * No-op when `rollup.json` does not exist yet (same-day sessions persist
+ * immediately through `SessionMetaStore` and merge once the rollup is written).
+ */
+export async function patchRollupContextHealth(
+  dir: string,
+  sessionId: string,
+  summary: ContextHealthRollupSummary,
+  logger: LoggerLike = consoleLogger,
+): Promise<boolean> {
+  if (sessionId === '') return false
+  const clean = coerceContextHealthRollupSummary(summary)
+  if (clean === null) return false
+  return withRollupLock(dir, async () => {
+    const rollup = await readRollup(dir, logger)
+    if (rollup === null) return false
+    const prev = rollup.contextHealthBySession?.[sessionId]
+    const merged: ContextHealthRollupSummary = {
+      ...clean,
+      peakContextTokens: Math.max(prev?.peakContextTokens ?? 0, clean.peakContextTokens),
+    }
+    await writeRollup(dir, {
+      ...rollup,
+      contextHealthBySession: {
+        ...(rollup.contextHealthBySession ?? {}),
+        [sessionId]: merged,
+      },
+    })
+    return true
+  })
 }

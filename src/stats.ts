@@ -20,7 +20,7 @@ import { fileDay, listDayFiles, readDayFile, readDayFileChecked } from './record
 import { consoleLogger, type LoggerLike } from './log.ts'
 import type { AuxKind, UsageRecord, WebTool } from './usage-record.ts'
 import { AUX_KINDS, effectiveModelOf, isWebTool, WEB_SEARCH_TOOL, WEB_TOOLS } from './usage-record.ts'
-import { readRollup, writeRollup, ROLLUP_FILE_NAME, ROLLUP_TMP_FILE_NAME, ROLLUP_AGGREGATE_FORMAT } from './rollup.ts'
+import { readRollup, withRollupLock, writeRollup, ROLLUP_FILE_NAME, ROLLUP_TMP_FILE_NAME, ROLLUP_AGGREGATE_FORMAT } from './rollup.ts'
 import type { RollupFile } from './rollup.ts'
 import type { SessionMeta } from './session-meta.ts'
 import type {
@@ -1363,20 +1363,15 @@ interface PricingBuildOptions {
   isCurrent: () => Promise<boolean>
 }
 
-const summaryQueues = new Map<string, Promise<unknown>>()
-
-/** History sync invalidations share the rebuild queue, including temp files. */
+/** History sync invalidations share the rollup lock queue, including temp files. */
 export async function invalidateSummary(dir: string): Promise<void> {
-  const previous = summaryQueues.get(dir) ?? Promise.resolve()
-  const task = previous.catch(() => undefined).then(async () => {
+  return withRollupLock(dir, async () => {
     for (const name of [ROLLUP_FILE_NAME, ROLLUP_TMP_FILE_NAME]) {
       await unlink(join(dir, name)).catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       })
     }
   })
-  summaryQueues.set(dir, task)
-  try { await task } finally { if (summaryQueues.get(dir) === task) summaryQueues.delete(dir) }
 }
 
 export async function buildSummary(
@@ -1386,10 +1381,7 @@ export async function buildSummary(
   logger: LoggerLike = consoleLogger,
   pricing?: PricingBuildOptions,
 ): Promise<TokenSummary & { dataDir: string; costState?: CostState }> {
-  const previous = summaryQueues.get(dir) ?? Promise.resolve()
-  const task = previous.catch(() => undefined).then(() => buildSummaryLocked(dir, now, resolve, logger, pricing))
-  summaryQueues.set(dir, task)
-  try { return await task } finally { if (summaryQueues.get(dir) === task) summaryQueues.delete(dir) }
+  return withRollupLock(dir, () => buildSummaryLocked(dir, now, resolve, logger, pricing))
 }
 
 async function buildSummaryLocked(
@@ -1447,6 +1439,7 @@ async function buildSummaryLocked(
       aggregateFormat: ROLLUP_AGGREGATE_FORMAT,
       ...(pricing !== undefined ? { pricingFingerprint: pricing.fingerprint } : {}),
       sourceFiles: [...new Set([...rollup.sourceFiles ?? [], ...cold])].sort(),
+      ...(stored.contextHealthBySession !== undefined ? { contextHealthBySession: stored.contextHealthBySession } : {}),
     }
     if (pricing === undefined || await pricing.isCurrent()) {
       await writeRollup(dir, absorbed).catch((error: unknown) => {

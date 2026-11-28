@@ -21,7 +21,8 @@
 import { readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { consoleLogger, type LoggerLike } from './log.ts'
-import { isSubagentMode, type SubagentMode } from './wire.ts'
+import { coerceContextHealthRollupSummary } from './rollup.ts'
+import { isSubagentMode, type ContextHealthRollupSummary, type SubagentMode } from './wire.ts'
 
 const SESSIONS_FILE = 'sessions.json'
 const TMP_FILE = 'sessions.json.tmp'
@@ -57,11 +58,14 @@ export interface SessionMeta {
    * root; children inherit it by walking up to their root). Omitted when
    * the log never recorded one. */
   teamMode?: boolean
+  /** 6-scalar context health rollup summary persisted on session settlement
+   * (ADR-0001 / Step 2 zero-refactor contract). Never carries tool bodies. */
+  contextHealth?: ContextHealthRollupSummary
 }
 
 /** Every mergeable field, in file order. */
 const META_TEXT_KEYS = ['title', 'cwd', 'parentSession', 'subagentName', 'subagentLabel'] as const
-const META_KEYS = [...META_TEXT_KEYS, 'origin', 'subagentMode', 'teamMode'] as const
+const META_KEYS = [...META_TEXT_KEYS, 'origin', 'subagentMode', 'teamMode', 'contextHealth'] as const
 
 /** The on-disk shape: one entry per known session id. */
 export type SessionMetaIndex = Record<string, SessionMeta>
@@ -77,6 +81,8 @@ function isMeta(value: unknown): SessionMeta | null {
   if (raw.origin === 'subagent') meta.origin = raw.origin
   if (isSubagentMode(raw.subagentMode)) meta.subagentMode = raw.subagentMode
   if (typeof raw.teamMode === 'boolean') meta.teamMode = raw.teamMode
+  const contextHealth = coerceContextHealthRollupSummary(raw.contextHealth)
+  if (contextHealth !== null) meta.contextHealth = contextHealth
   // A row with no usable field is dropped: it carries nothing the table
   // or the fold reads, and skipping it keeps a hand-edited file honest.
   return Object.keys(meta).length === 0 ? null : meta
@@ -115,6 +121,19 @@ export interface SessionMetaPatch {
   fillOnly?: boolean
 }
 
+function sameContextHealth(
+  left: ContextHealthRollupSummary | undefined,
+  right: ContextHealthRollupSummary | undefined,
+): boolean {
+  if (left === undefined || right === undefined) return left === right
+  return left.peakContextTokens === right.peakContextTokens
+    && left.avoidableWaste === right.avoidableWaste
+    && left.prefixRetention === right.prefixRetention
+    && left.staleDragCost === right.staleDragCost
+    && left.effectivePressure === right.effectivePressure
+    && left.healthLevel === right.healthLevel
+}
+
 /** Merge `patch` onto `current` (latest-wins per key, or fill-only). */
 function mergeMeta(current: SessionMeta | undefined, patch: SessionMeta, fillOnly: boolean): SessionMeta {
   const merged: SessionMeta = { ...current }
@@ -122,6 +141,16 @@ function mergeMeta(current: SessionMeta | undefined, patch: SessionMeta, fillOnl
     const value = patch[key]
     if (value === undefined) continue
     if (fillOnly && merged[key] !== undefined) continue
+    if (key === 'contextHealth') {
+      const clean = coerceContextHealthRollupSummary(value)
+      if (clean === null) continue
+      const prevPeak = merged.contextHealth?.peakContextTokens ?? 0
+      merged.contextHealth = {
+        ...clean,
+        peakContextTokens: Math.max(prevPeak, clean.peakContextTokens),
+      }
+      continue
+    }
     // Every key of META_KEYS exists on SessionMeta with patch's own type.
     (merged as Record<string, unknown>)[key] = value
   }
@@ -132,7 +161,9 @@ function mergeMeta(current: SessionMeta | undefined, patch: SessionMeta, fillOnl
  * to an absent one). */
 function sameMeta(left: SessionMeta | undefined, right: SessionMeta | undefined): boolean {
   if (left === undefined || right === undefined) return left === right
-  return META_KEYS.every(key => left[key] === right[key])
+  return META_KEYS.every(key => key === 'contextHealth'
+    ? sameContextHealth(left.contextHealth, right.contextHealth)
+    : left[key] === right[key])
 }
 
 /** Cached parse keyed by the on-disk stamp that produced it. */

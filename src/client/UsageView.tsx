@@ -48,6 +48,7 @@ import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import { ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
 import { HitRateText } from './HitRateText.tsx'
+import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, ContextHealthPill } from './ContextHealthCard.tsx'
 import { RequestPoolSections } from './RequestPool.tsx'
 import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
 import type { SubagentRow } from './session-stats.ts'
@@ -79,6 +80,10 @@ export interface UsageViewProps {
   useSessions: SnapshotSelectorHook<SessionListState>
   useProjection: UseProjection
   sessionId: SessionId
+  /** Host conversation-view callback that jumps to the Trajectory inspector for a tool call. */
+  inspectCall?: ((callId: string) => void) | undefined
+  /** Optional session-controller helper that pages older history through `seq` so Trajectory can focus & open details. */
+  ensureHistoryThrough?: ((seq: number) => Promise<void> | void) | undefined
   t: TranslateNS<'token-usage'>
 }
 
@@ -161,7 +166,7 @@ function SubagentNameCell(props: {
  * @returns the dashboard: header (title, scope switch, back), stat cards
  * and the 4-token strip, the chart/model columns, and the subagent table.
  */
-export function UsageView({ useSessions, useProjection, sessionId, t }: UsageViewProps): ReactNode {
+export function UsageView({ useSessions, useProjection, sessionId, inspectCall, ensureHistoryThrough, t }: UsageViewProps): ReactNode {
   const rootRef = useRef<HTMLDivElement>(null)
   useColorSchemeMirror(rootRef)
   const [scope, setScope] = useState<UsageScope>('session')
@@ -176,6 +181,15 @@ export function UsageView({ useSessions, useProjection, sessionId, t }: UsageVie
   const [retryToken, setRetryToken] = useState(0)
   const retry = (): void => { setRetryToken(token => token + 1) }
   usePricingAssociationRefresh(retry)
+  const [healthExpandSignal, setHealthExpandSignal] = useState(0)
+  const inspectTokenRef = useRef(0)
+  const jumpToContextHealth = (): void => {
+    setHealthExpandSignal(n => n + 1)
+    const target = rootRef.current?.querySelector(`#${CONTEXT_HEALTH_SECTION_ID}`) ?? document.getElementById(CONTEXT_HEALTH_SECTION_ID)
+    if (target !== null && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }
   // The subagent list's fade scrollbar: the list scrolls only once it has
   // the focus (see `.subagentsWrap:focus-within` in the stylesheet — a
   // plain hover must leave the page's wheel alone), and the thumb tints in
@@ -345,6 +359,10 @@ export function UsageView({ useSessions, useProjection, sessionId, t }: UsageVie
     [scopeIds, byId, sessionId, liveStats],
   )
 
+  const readySummary = summaryState.status === 'ready' ? summaryState.value : undefined
+  const hasAnyRequests = readySummary !== undefined
+    && (readySummary.total.requests > 0 || (readySummary.total.failures ?? 0) > 0)
+
   const header = (
     <header className={styles['head']}>
       <div className={styles['headRight']}>
@@ -366,6 +384,13 @@ export function UsageView({ useSessions, useProjection, sessionId, t }: UsageVie
             {t('view.scope.tree')}
           </button>
         </div>
+        <ContextHealthPill
+          snapshot={readySummary?.contextHealth}
+          hasRequests={hasAnyRequests}
+          isTreeScope={scope === 'tree'}
+          onJump={jumpToContextHealth}
+          t={t}
+        />
       </div>
     </header>
   )
@@ -571,6 +596,36 @@ export function UsageView({ useSessions, useProjection, sessionId, t }: UsageVie
           focusId={focusId}
           view={view}
           {...staleAt !== undefined ? { staleAt } : {}}
+          {...summary.contextHealth !== undefined ? {
+            compactionRois: summary.contextHealth.compactionRois,
+            compactionCurrency: summary.contextHealth.currency,
+          } : {}}
+          t={t}
+        />
+      )}
+      {(summary.contextHealth !== undefined || !hasAnyRequests) && (
+        <ContextHealthCard
+          snapshot={summary.contextHealth}
+          hasRequests={hasAnyRequests}
+          isTreeScope={scope === 'tree'}
+          expandSignal={healthExpandSignal}
+          {...focusId === sessionId && typeof inspectCall === 'function'
+            ? {
+                onInspectCall: (callId: string, seq?: number): void => {
+                  const token = inspectTokenRef.current + 1
+                  inspectTokenRef.current = token
+                  if (seq !== undefined && typeof ensureHistoryThrough === 'function') {
+                    void Promise.resolve(ensureHistoryThrough(seq))
+                      .catch(() => undefined)
+                      .finally(() => {
+                        if (inspectTokenRef.current === token) inspectCall(callId)
+                      })
+                  } else {
+                    inspectCall(callId)
+                  }
+                },
+              }
+            : {}}
           t={t}
         />
       )}

@@ -17,16 +17,18 @@
  * @module token-usage/client/RequestPool
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { CompactionRoiInline } from './ContextHealthCard.tsx'
 import type { CurrencyView } from './format.ts'
 import { bandOf, formatCost, formatRequestRate, formatRequestRateExact, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
 import { bandClassOf } from './HitRateText.tsx'
-import type { CompactionAttributionItem, RequestDetailCache, RequestDetailView, SessionRequestDetails } from '../wire.ts'
+import type { CompactionAttributionItem, CompactionRoiRecord, RequestDetailCache, RequestDetailView, SessionRequestDetails } from '../wire.ts'
 import type { ConversationStatus } from '../wire.ts'
 import styles from './UsageView.module.css'
+import healthStyles from './ContextHealthCard.module.css'
 import surface from './surface.module.css'
 
 export interface RequestPoolProps {
@@ -38,6 +40,10 @@ export interface RequestPoolProps {
   /** Epoch ms of the last successful refresh; set while the latest refresh
    * failed and the panel kept its previous snapshot (the stale notice). */
   staleAt?: number
+  /** Optional completed compaction ROI + working-set page-fault records. */
+  compactionRois?: readonly CompactionRoiRecord[]
+  /** Snapshot currency for ROI figures; null when unpriced. */
+  compactionCurrency?: 'CNY' | 'USD' | null
   t: TranslateNS<'token-usage'>
 }
 
@@ -296,27 +302,48 @@ const POOL_COL_FLOOR_CACHE_WRITE = 56
 /** One history row: the metrics stay in the visible order cache hit, input,
  * output, cache read, optional cache write, first token, latency, speed, cost.
  * Numbers right-aligned via the shared table CSS. */
-function PoolRow({ detail, focusId, view, showCacheWrite, fresh, t }: { detail: RequestDetailView; focusId: string; view: CurrencyView; showCacheWrite: boolean; fresh: boolean; t: TranslateNS<'token-usage'> }): ReactNode {
+function PoolRow({
+  detail, focusId, view, showCacheWrite, fresh, colCount, roi, roiCurrency, t,
+}: {
+  detail: RequestDetailView
+  focusId: string
+  view: CurrencyView
+  showCacheWrite: boolean
+  fresh: boolean
+  colCount: number
+  roi: CompactionRoiRecord | undefined
+  roiCurrency: 'CNY' | 'USD' | null
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
   const origin = detail.sessionId === focusId
   const time = detail.orderBasis === 'record'
     ? detail.recordTime ?? detail.orderAt
     : detail.startedAt ?? detail.orderAt
   return (
-    <tr className={fresh ? styles['poolRowFresh'] : undefined}>
-      <td data-label={t('pool.col.origin')} className={styles['poolOrigin']}>{t(origin ? 'pool.origin.self' : 'pool.origin.child')}</td>
-      <td data-label={t('pool.col.state')} className={`${styles['poolState']} ${stateClassOf(detail.state)}`}>{stateTextOf(detail, t)}</td>
-      <td data-label={t('pool.col.time')} className={styles['poolTime']}><time dateTime={new Date(time).toISOString()}>{formatTimeOfDay(time)}</time></td>
-      <td data-label={t('pool.col.model')} className={styles['poolModel']}><ModelCell detail={detail} cache={detail.cache} t={t} /></td>
-      <td data-label={t('pool.col.hit')}><HitCell cache={detail.cache} attribution={detail.compactionAttribution} t={t} /></td>
-      <td data-label={t('pool.col.input')} title={t('pool.metric.hitInput')}>{tokenTextOf(detail.inputTokens)}</td>
-      <td data-label={t('pool.col.output')}>{tokenTextOf(detail.outputTokens)}</td>
-      <td data-label={t('pool.col.cacheRead')}>{tokenTextOf(detail.cacheReadTokens)}</td>
-      {showCacheWrite && <td data-label={t('pool.col.cacheWrite')}>{tokenTextOf(detail.cacheWriteTokens)}</td>}
-      <td data-label={t('pool.col.ttft')}>{detail.firstTokenLatencyMs !== undefined ? formatTtft(detail.firstTokenLatencyMs) : '—'}</td>
-      <td data-label={t('pool.col.latency')}>{latencyTextOf(detail)}</td>
-      <td data-label={t('pool.col.speed')} title={detail.state === 'waiting' || detail.state === 'streaming' ? t('pool.metric.speedSettled') : undefined}>{speedTextOf(detail)}</td>
-      <td data-label={t('pool.col.cost')} className={styles['costCol']}>{costTextOf(detail, view)}</td>
-    </tr>
+    <Fragment>
+      <tr className={fresh ? styles['poolRowFresh'] : undefined}>
+        <td data-label={t('pool.col.origin')} className={styles['poolOrigin']}>{t(origin ? 'pool.origin.self' : 'pool.origin.child')}</td>
+        <td data-label={t('pool.col.state')} className={`${styles['poolState']} ${stateClassOf(detail.state)}`}>{stateTextOf(detail, t)}</td>
+        <td data-label={t('pool.col.time')} className={styles['poolTime']}><time dateTime={new Date(time).toISOString()}>{formatTimeOfDay(time)}</time></td>
+        <td data-label={t('pool.col.model')} className={styles['poolModel']}><ModelCell detail={detail} cache={detail.cache} t={t} /></td>
+        <td data-label={t('pool.col.hit')}><HitCell cache={detail.cache} attribution={detail.compactionAttribution} t={t} /></td>
+        <td data-label={t('pool.col.input')} title={t('pool.metric.hitInput')}>{tokenTextOf(detail.inputTokens)}</td>
+        <td data-label={t('pool.col.output')}>{tokenTextOf(detail.outputTokens)}</td>
+        <td data-label={t('pool.col.cacheRead')}>{tokenTextOf(detail.cacheReadTokens)}</td>
+        {showCacheWrite && <td data-label={t('pool.col.cacheWrite')}>{tokenTextOf(detail.cacheWriteTokens)}</td>}
+        <td data-label={t('pool.col.ttft')}>{detail.firstTokenLatencyMs !== undefined ? formatTtft(detail.firstTokenLatencyMs) : '—'}</td>
+        <td data-label={t('pool.col.latency')}>{latencyTextOf(detail)}</td>
+        <td data-label={t('pool.col.speed')} title={detail.state === 'waiting' || detail.state === 'streaming' ? t('pool.metric.speedSettled') : undefined}>{speedTextOf(detail)}</td>
+        <td data-label={t('pool.col.cost')} className={styles['costCol']}>{costTextOf(detail, view)}</td>
+      </tr>
+      {detail.kind === 'compaction' && roi !== undefined && (
+        <tr className={healthStyles['roiRow']}>
+          <td colSpan={colCount}>
+            <CompactionRoiInline roi={roi} currency={roiCurrency} t={t} />
+          </td>
+        </tr>
+      )}
+    </Fragment>
   )
 }
 
@@ -341,12 +368,20 @@ function latestGlowClassOf(detail: RequestDetailView): string {
  * zero completed requests but one waiting must still show the area, with
  * the waiting row in it.
  */
-export function RequestPoolSections({ details, focusId, view, staleAt, t }: RequestPoolProps): ReactNode {
+export function RequestPoolSections({ details, focusId, view, staleAt, compactionRois, compactionCurrency = null, t }: RequestPoolProps): ReactNode {
   const { items, limit, activeCount } = details
   const latest = items[0]
   const history = items.slice(1)
   const showCacheWrite = items.some(item => item.cacheWriteTokens !== undefined)
   const colFloors = showCacheWrite ? [...POOL_COL_FLOORS, POOL_COL_FLOOR_CACHE_WRITE] : POOL_COL_FLOORS
+  const roiByAttempt = new Map<string, CompactionRoiRecord>()
+  if (compactionRois !== undefined) {
+    for (const roi of compactionRois) roiByAttempt.set(roi.attemptId, roi)
+  }
+  const roiOf = (detail: RequestDetailView): CompactionRoiRecord | undefined => {
+    if (detail.kind !== 'compaction') return undefined
+    return roiByAttempt.get(detail.durableRequestId ?? detail.id) ?? roiByAttempt.get(detail.id)
+  }
   const beyond = Math.max(0, activeCount - items.filter(item => item.state === 'waiting' || item.state === 'streaming').length)
   // Arrival micro-motion: ignore the initial snapshot and focus switches,
   // then highlight newly demoted history rows and gently lift a new latest
@@ -489,6 +524,15 @@ export function RequestPoolSections({ details, focusId, view, staleAt, t }: Requ
                         ? <span className={styles['poolContext']}>{t('pool.asOf', { time: formatTimeOfDay(staleAt) })}</span>
                         : null}
                   </div>
+                  {(() => {
+                    const latestRoi = roiOf(latest)
+                    if (latestRoi === undefined) return null
+                    return (
+                      <div style={{ marginTop: 8 }}>
+                        <CompactionRoiInline roi={latestRoi} currency={compactionCurrency} t={t} />
+                      </div>
+                    )
+                  })()}
                 </div>
               )
             })()
@@ -539,7 +583,20 @@ export function RequestPoolSections({ details, focusId, view, staleAt, t }: Requ
                   </tr>
                 </thead>
                 <tbody>
-                  {history.map(detail => <PoolRow key={detail.id} detail={detail} focusId={focusId} view={view} showCacheWrite={showCacheWrite} fresh={freshIds.has(detail.id)} t={t} />)}
+                  {history.map(detail => (
+                    <PoolRow
+                      key={detail.id}
+                      detail={detail}
+                      focusId={focusId}
+                      view={view}
+                      showCacheWrite={showCacheWrite}
+                      fresh={freshIds.has(detail.id)}
+                      colCount={colFloors.length}
+                      roi={roiOf(detail)}
+                      roiCurrency={compactionCurrency}
+                      t={t}
+                    />
+                  ))}
                 </tbody>
               </table>
             </div>

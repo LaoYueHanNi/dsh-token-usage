@@ -1,0 +1,1312 @@
+/**
+ * Host-side context health projection service: reads official host projections
+ * (`ctx.tokenMeter`, `ctx.sessionProjections`, `ctx.compaction`) with graceful
+ * fallback to `ctx.sessionQuery.readSurface` / `ctx.sessionPersistence.load`,
+ * caches snapshots by `(sessionId, lastSeq)` in an in-memory LRU (max 50), and
+ * persists the 6 scalar rollup fields on request settlement / compaction end.
+ *
+ * Never recalculates during streaming deltas and never persists tool bodies.
+ *
+ * @module token-usage/context-health-service
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import {
+  computeCompactionTriggerTokens,
+  computeSessionContextHealth,
+  DEFAULT_COMPACTION_HEADROOM_TOKENS,
+  DEFAULT_COMPACTION_RETAIN_RATIO,
+  DEFAULT_COMPACTION_THRESHOLD_RATIO,
+  DEFAULT_CONTEXT_HEALTH_CONFIG,
+  normalizeAuditFilePath,
+  resolveContextHealthConfig,
+  sanitizeContextHealthRollup,
+  truncateTargetSummary,
+  type ActiveToolResultItem,
+  type CompactionEventSample,
+  type ContextHealthTurnSample,
+  type ContextHealthUnitRates,
+} from './context-health.ts'
+import { consoleLogger, type LoggerLike } from './log.ts'
+import { costOf, readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
+import { patchRollupContextHealth } from './rollup.ts'
+import type { SessionMetaStore } from './session-meta.ts'
+import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
+import type {
+  ContextCompositionSnapshot,
+  ContextHealthConfig,
+  ContextHealthRollupSummary,
+  CostState,
+  DisplayCurrency,
+  SessionContextHealthSnapshot,
+} from './wire.ts'
+
+/** Maximum number of sessions held in the in-memory LRU snapshot cache. */
+export const CONTEXT_HEALTH_LRU_CAPACITY = 50
+
+const DEFAULT_FALLBACK_CONTEXT_WINDOW = 128_000
+const DEFAULT_FALLBACK_OUTPUT_RESERVE = 8_192
+
+const READ_ONLY_FILE_TOOLS = new Set([
+  'read_file',
+  'view_file',
+  'file_read',
+  'read',
+  'read_text_file',
+  'open_file',
+  'cat',
+  'view_file_outline',
+  'view_code_item',
+])
+
+const FILE_PATH_ARG_KEYS = [
+  'path',
+  'file_path',
+  'filePath',
+  'AbsolutePath',
+  'absolute_path',
+  'target_file',
+  'targetFile',
+  'filename',
+  'file',
+] as const
+
+const TARGET_SUMMARY_ARG_KEYS = [
+  ...FILE_PATH_ARG_KEYS,
+  'command',
+  'cmd',
+  'CommandLine',
+  'pattern',
+  'query',
+  'Query',
+  'url',
+  'Url',
+] as const
+
+/** Minimal structural shape of a session event for pure log/surface analysis. */
+export interface SessionEventLike {
+  seq: number
+  type: string
+  time?: number
+  data?: unknown
+  surfaceOp?: 'append' | { startSeq: number; endSeq: number }
+}
+
+/** Optional host projection inputs discovered via feature detection. */
+export interface HostProjectionData {
+  source: 'official-projection' | 'heuristic-fallback'
+  contextWindow?: number
+  activeTokens?: number
+  systemTokens?: number
+  toolsTokens?: number
+  messageTokens?: number
+  outputReserveTokens?: number
+  compactionThresholdRatio?: number
+  compactionHeadroomTokens?: number
+  compactionRetainRatio?: number
+  /** Per-seq node tokens from `tokenMeter.measure(session).nodes` when available. */
+  nodeTokensBySeq?: ReadonlyMap<number, number>
+}
+
+interface ExtractedCompactionFact {
+  attemptId: string
+  summarySeq: number
+  endSeq: number
+  compactionTurn: number
+  shadowedTokenCount: number
+  beforePromptTokens: number
+  afterPromptTokens: number
+  subsequentTurns: number
+  summaryOutputTokens?: number
+  preReadFiles: string[]
+  postReadFiles: string[]
+}
+
+/** Pure intermediate facts extracted from a session's event stream. */
+export interface ExtractedSessionContextFacts {
+  lastSeq: number
+  activeToolItems: ActiveToolResultItem[]
+  compactions: ExtractedCompactionFact[]
+  /** Message ids of the first `assistant/message` following a committed compaction or tool-result prune. */
+  postRewriteRequestIds: ReadonlySet<string>
+  heuristicBuckets: ContextCompositionSnapshot['buckets']
+  latestPromptTokens: number
+  latestModel?: string
+  latestProvider?: string
+  latestMaxTokens?: number
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+/** Script-aware heuristic token estimate (~4 ASCII chars/tok, ~1.5 non-ASCII chars/tok). */
+export function estimateHeuristicTokens(value: unknown): number {
+  if (value === null || value === undefined) return 0
+  const text = typeof value === 'string' ? value : (() => {
+    try { return JSON.stringify(value) } catch { return '' }
+  })()
+  if (text.length === 0) return 0
+  let ascii = 0
+  let nonAscii = 0
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) < 128) ascii += 1
+    else nonAscii += 1
+  }
+  return Math.max(1, Math.ceil(ascii / 4 + nonAscii / 1.5))
+}
+
+function extractStringArg(args: unknown, keys: readonly string[]): string | undefined {
+  let obj = asRecord(args)
+  if (obj === undefined && typeof args === 'string' && args.trim().startsWith('{')) {
+    try { obj = asRecord(JSON.parse(args)) } catch { obj = undefined }
+  }
+  if (obj === undefined) return undefined
+  for (const key of keys) {
+    const val = obj[key]
+    if (typeof val === 'string' && val.trim() !== '') return val.trim()
+  }
+  return undefined
+}
+
+function extractToolCallMeta(
+  toolName: string,
+  args: unknown,
+): { toolName: string; targetSummary: string; readFilePath?: string } {
+  const lower = toolName.toLowerCase()
+  const rawFilePath = READ_ONLY_FILE_TOOLS.has(lower) ? extractStringArg(args, FILE_PATH_ARG_KEYS) : undefined
+  const readFilePath = rawFilePath !== undefined ? normalizeAuditFilePath(rawFilePath) : undefined
+  const rawSummary = (readFilePath !== undefined && readFilePath !== '' ? readFilePath : undefined)
+    ?? extractStringArg(args, TARGET_SUMMARY_ARG_KEYS)
+    ?? toolName
+  return {
+    toolName,
+    targetSummary: truncateTargetSummary(rawSummary, 180),
+    ...(readFilePath !== undefined && readFilePath !== '' ? { readFilePath } : {}),
+  }
+}
+
+function extractMessageUsagePrompt(data: Record<string, unknown>): number | undefined {
+  const usage = asRecord(data.usage)
+  if (usage === undefined) return undefined
+  const input = typeof usage.inputTokens === 'number' && Number.isFinite(usage.inputTokens) ? usage.inputTokens : undefined
+  if (input === undefined) return undefined
+  const cacheRead = typeof usage.cacheReadTokens === 'number' && Number.isFinite(usage.cacheReadTokens) ? usage.cacheReadTokens : 0
+  const cacheWrite = typeof usage.cacheWriteTokens === 'number' && Number.isFinite(usage.cacheWriteTokens) ? usage.cacheWriteTokens : 0
+  return Math.max(0, input + cacheRead + cacheWrite)
+}
+
+/**
+ * Whether an event represents a genuine human user turn rather than synthetic
+ * `agent.inject()` context, goal continuation, or a compaction checkpoint.
+ */
+function isRealUserMessage(event: SessionEventLike): boolean {
+  if (event.type !== 'user/message') return false
+  if (event.surfaceOp !== 'append' && event.surfaceOp !== undefined) return false
+  const data = asRecord(event.data)
+  const source = asRecord(data?.source) ?? asRecord(asRecord(data?.message)?.source)
+  if (source !== undefined && typeof source.kind === 'string' && source.kind !== '') {
+    return source.kind === 'user'
+  }
+  return true
+}
+
+interface NodeBucketSplit {
+  system: number
+  conversation: number
+  reasoning: number
+  tool: number
+}
+
+function scaleBucketSplit(split: NodeBucketSplit, targetTokens: number): NodeBucketSplit {
+  const sum = split.system + split.conversation + split.reasoning + split.tool
+  if (targetTokens <= 0) return { system: 0, conversation: 0, reasoning: 0, tool: 0 }
+  if (sum <= 0) return { system: 0, conversation: targetTokens, reasoning: 0, tool: 0 }
+  if (sum === targetTokens) return split
+  const scale = targetTokens / sum
+  const system = Math.round(split.system * scale)
+  const reasoning = Math.round(split.reasoning * scale)
+  const tool = Math.round(split.tool * scale)
+  const conversation = Math.max(0, targetTokens - system - reasoning - tool)
+  return { system, conversation, reasoning, tool }
+}
+
+function classifySurfaceEvent(event: SessionEventLike): {
+  category: 'system' | 'conversation' | 'reasoning' | 'tool'
+  toolCallId?: string
+  toolName?: string
+  tokens: number
+  buckets: NodeBucketSplit
+} {
+  const data = asRecord(event.data)
+  if (event.type === 'system/message') {
+    const tokens = estimateHeuristicTokens(data?.message ?? data)
+    return {
+      category: 'system',
+      tokens,
+      buckets: { system: tokens, conversation: 0, reasoning: 0, tool: 0 },
+    }
+  }
+  if (event.type === 'tool/result') {
+    const message = asRecord(data?.message)
+    const source = asRecord(message?.source)
+    const callId = typeof data?.callId === 'string'
+      ? data.callId
+      : typeof data?.toolCallId === 'string'
+        ? data.toolCallId
+        : typeof source?.callId === 'string'
+          ? source.callId
+          : typeof message?.toolCallId === 'string'
+            ? message.toolCallId
+            : undefined
+    const toolName = typeof data?.name === 'string'
+      ? data.name
+      : typeof data?.toolName === 'string'
+        ? data.toolName
+        : typeof message?.toolName === 'string'
+          ? message.toolName
+          : undefined
+    const tokens = estimateHeuristicTokens(data?.message ?? data?.result ?? data?.content ?? data)
+    return {
+      category: 'tool',
+      ...(callId !== undefined ? { toolCallId: callId } : {}),
+      ...(toolName !== undefined ? { toolName } : {}),
+      tokens,
+      buckets: { system: 0, conversation: 0, reasoning: 0, tool: tokens },
+    }
+  }
+  if (event.type === 'tool/call') {
+    const tokens = estimateHeuristicTokens(data)
+    return {
+      category: 'tool',
+      tokens,
+      buckets: { system: 0, conversation: 0, reasoning: 0, tool: tokens },
+    }
+  }
+  if (event.type === 'assistant/message') {
+    const message = asRecord(data?.message)
+    const content = Array.isArray(message?.content) ? message.content : undefined
+    if (content !== undefined) {
+      let reasoningTokens = 0
+      let toolCallTokens = 0
+      let textTokens = 0
+      for (const block of content) {
+        const b = asRecord(block)
+        if (b === undefined) continue
+        if (b.type === 'thinking' || b.type === 'reasoning') reasoningTokens += estimateHeuristicTokens(b)
+        else if (b.type === 'tool-call' || b.type === 'tool_use') toolCallTokens += estimateHeuristicTokens(b)
+        else textTokens += estimateHeuristicTokens(b)
+      }
+      const tokens = reasoningTokens + textTokens + toolCallTokens
+      const category: 'conversation' | 'reasoning' | 'tool' = reasoningTokens > textTokens && reasoningTokens >= toolCallTokens
+        ? 'reasoning'
+        : toolCallTokens > textTokens
+          ? 'tool'
+          : 'conversation'
+      return {
+        category,
+        tokens,
+        buckets: {
+          system: 0,
+          conversation: textTokens,
+          reasoning: reasoningTokens,
+          tool: toolCallTokens,
+        },
+      }
+    }
+    const tokens = estimateHeuristicTokens(message ?? data)
+    return {
+      category: 'conversation',
+      tokens,
+      buckets: { system: 0, conversation: tokens, reasoning: 0, tool: 0 },
+    }
+  }
+  const tokens = estimateHeuristicTokens(data)
+  return {
+    category: 'conversation',
+    tokens,
+    buckets: { system: 0, conversation: tokens, reasoning: 0, tool: 0 },
+  }
+}
+
+/**
+ * Walk a chronological session event stream to extract active surface buckets,
+ * post-compaction surviving tool results, and compaction before/after/page-fault facts.
+ * Never retains raw tool output bodies.
+ */
+export function extractSessionContextFacts(
+  sessionId: string,
+  events: readonly SessionEventLike[],
+  nodeTokensBySeq?: ReadonlyMap<number, number>,
+  graceUserTurns = DEFAULT_CONTEXT_HEALTH_CONFIG.workingSetGraceTurns,
+): ExtractedSessionContextFacts {
+  interface SurfaceNode {
+    seq: number
+    type: string
+    category: 'system' | 'conversation' | 'reasoning' | 'tool'
+    tokens: number
+    buckets: NodeBucketSplit
+    enteredMainTurn: number
+    enteredUserTurn: number
+    toolCallId?: string
+    toolName?: string
+  }
+
+  const surface: SurfaceNode[] = []
+  const callRegistry = new Map<string, { toolName: string; targetSummary: string; readFilePath?: string; callSeq?: number }>()
+  const readFilesByTurn = new Map<number, string[]>()
+  const userTurnStartRequest = new Map<number, number>()
+  const postRewriteRequestIds = new Set<string>()
+
+  let lastSeq = -1
+  let mainTurnCount = 0
+  let userTurnCount = 0
+  let latestPromptTokens = 0
+  let latestModel: string | undefined
+  let latestProvider: string | undefined
+  let latestMaxTokens: number | undefined
+  let toolsDefTokens = 0
+  let latestCompactionEndSeq = -1
+  let pendingPostRewrite = false
+
+  interface PendingCompaction {
+    compactionId?: string
+    summarySeq: number
+    shadowedTokenCount: number
+    beforePromptTokens: number
+    compactionTurn: number
+    summaryOutputTokens?: number
+  }
+  let pendingCompaction: PendingCompaction | undefined
+  const compactions: ExtractedCompactionFact[] = []
+
+  const recordReadFile = (turn: number, filePath: string | undefined): void => {
+    if (filePath === undefined || filePath === '') return
+    const list = readFilesByTurn.get(turn)
+    if (list === undefined) readFilesByTurn.set(turn, [filePath])
+    else list.push(filePath)
+  }
+
+  const registerToolCall = (callId: string | undefined, toolName: string, args: unknown, callSeq?: number): void => {
+    const meta = extractToolCallMeta(toolName, args)
+    if (callId !== undefined && callId !== '') {
+      callRegistry.set(callId, {
+        ...meta,
+        ...(typeof callSeq === 'number' && Number.isFinite(callSeq) && callSeq >= 0 ? { callSeq } : {}),
+      })
+    }
+    recordReadFile(mainTurnCount, meta.readFilePath)
+  }
+
+  for (const event of events) {
+    if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq
+    const data = asRecord(event.data)
+
+    if (event.type === 'request/header') {
+      const header = asRecord(data?.header)
+      const config = asRecord(header?.config)
+      if (typeof config?.model === 'string' && config.model !== '') latestModel = config.model
+      if (typeof config?.provider === 'string' && config.provider !== '') latestProvider = config.provider
+      if (typeof config?.maxTokens === 'number' && Number.isFinite(config.maxTokens) && config.maxTokens > 0) {
+        latestMaxTokens = Math.round(config.maxTokens)
+      }
+      if (header?.tools !== undefined) {
+        toolsDefTokens = estimateHeuristicTokens(header.tools)
+      }
+    } else if (event.type === 'request/context') {
+      if (typeof data?.model === 'string' && data.model !== '') latestModel = data.model
+      if (typeof data?.provider === 'string' && data.provider !== '') latestProvider = data.provider
+    } else if (event.type === 'tool/call') {
+      const toolName = typeof data?.name === 'string'
+        ? data.name
+        : typeof data?.toolName === 'string'
+          ? data.toolName
+          : 'tool'
+      const callId = typeof data?.callId === 'string'
+        ? data.callId
+        : typeof data?.id === 'string'
+          ? data.id
+          : undefined
+      registerToolCall(callId, toolName, data?.arguments ?? data?.input ?? data?.args, event.seq)
+    } else if (event.type === 'assistant/message') {
+      mainTurnCount += 1
+      const message = asRecord(data?.message)
+      if (pendingPostRewrite) {
+        const messageId = typeof message?.id === 'string' && message.id !== '' ? message.id : undefined
+        if (messageId !== undefined) postRewriteRequestIds.add(messageId)
+        pendingPostRewrite = false
+      }
+      const source = asRecord(message?.source)
+      if (typeof source?.model === 'string' && source.model !== '') latestModel = source.model
+      if (typeof source?.provider === 'string' && source.provider !== '') latestProvider = source.provider
+      const prompt = data !== undefined ? extractMessageUsagePrompt(data) : undefined
+      if (prompt !== undefined && prompt > 0) {
+        // Fill afterPromptTokens on the latest compaction if not yet anchored.
+        const lastComp = compactions[compactions.length - 1]
+        if (lastComp !== undefined && lastComp.subsequentTurns === 0 && lastComp.afterPromptTokens === 0) {
+          lastComp.afterPromptTokens = prompt
+        }
+        latestPromptTokens = prompt
+      }
+      const lastComp = compactions[compactions.length - 1]
+      if (lastComp !== undefined) lastComp.subsequentTurns += 1
+
+      // Also scan embedded tool-call blocks inside assistant messages.
+      const content = Array.isArray(message?.content) ? message.content : undefined
+      if (content !== undefined) {
+        for (const block of content) {
+          const b = asRecord(block)
+          if (b === undefined) continue
+          if (b.type === 'tool-call' || b.type === 'tool_use') {
+            const toolName = typeof b.name === 'string' ? b.name : 'tool'
+            const callId = typeof b.id === 'string'
+              ? b.id
+              : typeof b.callId === 'string'
+                ? b.callId
+                : undefined
+            registerToolCall(callId, toolName, b.arguments ?? b.input ?? b.args, event.seq)
+          }
+        }
+      }
+    } else if (event.type === 'compaction/summary') {
+      const shadowedTokenCount = typeof data?.shadowedTokenCount === 'number' && Number.isFinite(data.shadowedTokenCount)
+        ? Math.max(0, Math.round(data.shadowedTokenCount))
+        : 0
+      const usage = asRecord(data?.usage)
+      const summaryOutputTokens = typeof usage?.outputTokens === 'number' && Number.isFinite(usage.outputTokens)
+        ? Math.round(usage.outputTokens)
+        : undefined
+      pendingCompaction = {
+        ...(typeof data?.compactionId === 'string' ? { compactionId: data.compactionId } : {}),
+        summarySeq: event.seq,
+        shadowedTokenCount,
+        beforePromptTokens: latestPromptTokens > 0 ? latestPromptTokens : shadowedTokenCount,
+        compactionTurn: mainTurnCount,
+        ...(summaryOutputTokens !== undefined ? { summaryOutputTokens } : {}),
+      }
+    } else if (event.type === 'compaction/prune') {
+      pendingPostRewrite = true
+    } else if (event.type === 'compaction/end') {
+      const failed = typeof data?.error === 'string' && data.error !== ''
+      if (!failed) {
+        latestCompactionEndSeq = event.seq
+        pendingPostRewrite = true
+        if (pendingCompaction !== undefined) {
+          compactions.push({
+            attemptId: `compaction:${sessionId}:${String(pendingCompaction.summarySeq)}`,
+            summarySeq: pendingCompaction.summarySeq,
+            endSeq: event.seq,
+            compactionTurn: pendingCompaction.compactionTurn,
+            shadowedTokenCount: pendingCompaction.shadowedTokenCount,
+            beforePromptTokens: pendingCompaction.beforePromptTokens,
+            afterPromptTokens: 0,
+            subsequentTurns: 0,
+            ...(pendingCompaction.summaryOutputTokens !== undefined ? { summaryOutputTokens: pendingCompaction.summaryOutputTokens } : {}),
+            preReadFiles: [],
+            postReadFiles: [],
+          })
+        }
+      }
+      pendingCompaction = undefined
+    }
+
+    // Track surface mutations (append or replace).
+    const op = event.surfaceOp
+    const isImplicitSurface = op === undefined && (
+      event.type === 'system/message'
+      || event.type === 'user/message'
+      || event.type === 'assistant/message'
+      || event.type === 'tool/result'
+    )
+    if (isRealUserMessage(event)) {
+      userTurnCount += 1
+      userTurnStartRequest.set(userTurnCount, mainTurnCount)
+    }
+    if (op === 'append' || isImplicitSurface) {
+      const classified = classifySurfaceEvent(event)
+      const officialNodeTokens = nodeTokensBySeq?.get(event.seq)
+      const nodeTokens = officialNodeTokens ?? classified.tokens
+      const nodeBuckets = officialNodeTokens !== undefined
+        ? scaleBucketSplit(classified.buckets, officialNodeTokens)
+        : classified.buckets
+      surface.push({
+        seq: event.seq,
+        type: event.type,
+        category: classified.category,
+        tokens: nodeTokens,
+        buckets: nodeBuckets,
+        enteredMainTurn: mainTurnCount,
+        enteredUserTurn: userTurnCount,
+        ...(classified.toolCallId !== undefined ? { toolCallId: classified.toolCallId } : {}),
+        ...(classified.toolName !== undefined ? { toolName: classified.toolName } : {}),
+      })
+    } else if (op !== undefined && typeof op === 'object') {
+      let startIdx = surface.findIndex(node => node.seq === op.startSeq)
+      let endIdx = surface.findIndex(node => node.seq === op.endSeq)
+      // Fallback range match when start/end seqs were partially shadowed or sliced.
+      if (startIdx < 0 || endIdx < startIdx) {
+        startIdx = surface.findIndex(node => node.seq >= op.startSeq && node.seq <= op.endSeq)
+        endIdx = -1
+        if (startIdx >= 0) {
+          for (let idx = surface.length - 1; idx >= startIdx; idx -= 1) {
+            if (surface[idx]!.seq <= op.endSeq) {
+              endIdx = idx
+              break
+            }
+          }
+        }
+      }
+      const classified = classifySurfaceEvent(event)
+      const officialNodeTokens = nodeTokensBySeq?.get(event.seq)
+      const nodeTokens = officialNodeTokens ?? classified.tokens
+      const nodeBuckets = officialNodeTokens !== undefined
+        ? scaleBucketSplit(classified.buckets, officialNodeTokens)
+        : classified.buckets
+      const priorSingle = startIdx >= 0 && startIdx === endIdx ? surface[startIdx] : undefined
+      // Single-node tool-result replacement (e.g. `compaction/prune`) shrinks content
+      // in place without making an old tool result young again.
+      const preserveToolAge = priorSingle !== undefined
+        && event.type === 'tool/result'
+        && priorSingle.type === 'tool/result'
+      const toolCallId = classified.toolCallId ?? (preserveToolAge ? priorSingle.toolCallId : undefined)
+      const toolName = classified.toolName ?? (preserveToolAge ? priorSingle.toolName : undefined)
+      const replacement: SurfaceNode = {
+        seq: event.seq,
+        type: event.type,
+        category: classified.category,
+        tokens: nodeTokens,
+        buckets: nodeBuckets,
+        enteredMainTurn: preserveToolAge ? priorSingle.enteredMainTurn : mainTurnCount,
+        enteredUserTurn: preserveToolAge ? priorSingle.enteredUserTurn : userTurnCount,
+        ...(toolCallId !== undefined ? { toolCallId } : {}),
+        ...(toolName !== undefined ? { toolName } : {}),
+      }
+      if (startIdx >= 0 && endIdx >= startIdx) {
+        surface.splice(startIdx, endIdx - startIdx + 1, replacement)
+      } else if (surface.length === 0) {
+        surface.push(replacement)
+      }
+    }
+  }
+
+  // Finalize compaction before/after fallback and pre/post read-file sets.
+  for (const comp of compactions) {
+    if (comp.afterPromptTokens === 0 && comp.beforePromptTokens > 0) {
+      comp.afterPromptTokens = Math.max(0, comp.beforePromptTokens - comp.shadowedTokenCount)
+    }
+    const pre: string[] = []
+    for (let t = Math.max(0, comp.compactionTurn - 9); t <= comp.compactionTurn; t += 1) {
+      const files = readFilesByTurn.get(t)
+      if (files !== undefined) pre.push(...files)
+    }
+    const post: string[] = []
+    for (let t = comp.compactionTurn + 1; t <= comp.compactionTurn + 3; t += 1) {
+      const files = readFilesByTurn.get(t)
+      if (files !== undefined) post.push(...files)
+    }
+    comp.preReadFiles = pre
+    comp.postReadFiles = post
+  }
+
+  // Aggregate surface buckets & post-compaction surviving tool results.
+  let systemTokens = 0
+  let conversationTokens = 0
+  let reasoningTokens = 0
+  let toolTokens = 0
+  const activeToolItems: ActiveToolResultItem[] = []
+
+  for (const node of surface) {
+    systemTokens += node.buckets.system
+    conversationTokens += node.buckets.conversation
+    reasoningTokens += node.buckets.reasoning
+    toolTokens += node.buckets.tool
+
+    // ADR-0001 §3.2: only scan tool results surviving AFTER the latest compaction/end.
+    if (node.type === 'tool/result' && node.seq > latestCompactionEndSeq) {
+      const callMeta = node.toolCallId !== undefined ? callRegistry.get(node.toolCallId) : undefined
+      const toolName = callMeta?.toolName ?? node.toolName ?? 'tool'
+      const targetSummary = callMeta?.targetSummary ?? truncateTargetSummary(toolName, 180)
+      const stayedTurns = Math.max(0, mainTurnCount - node.enteredMainTurn)
+      const anchorSeq = callMeta?.callSeq !== undefined ? Math.min(callMeta.callSeq, node.seq) : node.seq
+      let stayedUserTurns: number | undefined
+      let overAgeRequests: number | undefined
+      if (userTurnCount > 0 && node.enteredUserTurn > 0) {
+        stayedUserTurns = Math.max(0, userTurnCount - node.enteredUserTurn)
+        if (stayedUserTurns > graceUserTurns) {
+          const graceEndTurn = node.enteredUserTurn + graceUserTurns + 1
+          const graceEndReq = userTurnStartRequest.get(graceEndTurn) ?? node.enteredMainTurn
+          overAgeRequests = Math.max(1, mainTurnCount - graceEndReq)
+        }
+      }
+      activeToolItems.push({
+        ...(node.toolCallId !== undefined && node.toolCallId !== '' ? { callId: node.toolCallId } : {}),
+        ...(anchorSeq >= 0 ? { seq: anchorSeq } : {}),
+        toolName,
+        targetSummary,
+        estimatedTokens: node.tokens,
+        stayedTurns,
+        ...(stayedUserTurns !== undefined ? { stayedUserTurns } : {}),
+        ...(overAgeRequests !== undefined ? { overAgeRequests } : {}),
+      })
+    }
+  }
+
+  return {
+    lastSeq,
+    activeToolItems,
+    compactions,
+    postRewriteRequestIds,
+    heuristicBuckets: {
+      systemAndToolsDefTokens: systemTokens + toolsDefTokens,
+      conversationAndInjectedTokens: conversationTokens,
+      activeReasoningTokens: reasoningTokens,
+      toolCallsAndResultsTokens: toolTokens,
+    },
+    latestPromptTokens,
+    ...(latestModel !== undefined ? { latestModel } : {}),
+    ...(latestProvider !== undefined ? { latestProvider } : {}),
+    ...(latestMaxTokens !== undefined ? { latestMaxTokens } : {}),
+  }
+}
+
+function fingerprintConfig(cfg: ContextHealthConfig): string {
+  return [
+    cfg.workingSetGraceTurns,
+    cfg.materialityMinSteadyTurns,
+    cfg.materialityMaxEffectivePressure,
+    cfg.materialityMinWasteAmount.cny,
+    cfg.materialityMinWasteAmount.usd,
+  ].join('|')
+}
+
+interface CacheEntry {
+  lastSeq: number
+  pricingFingerprint: string
+  configFingerprint: string
+  currency: DisplayCurrency
+  costState: CostState
+  recordCount: number
+  isStreamingStale: boolean
+  snapshot: SessionContextHealthSnapshot
+}
+
+/** Options wiring {@link ContextHealthService} into the host runtime. */
+export interface ContextHealthServiceOptions {
+  ctx: Context
+  currentDir: () => string
+  currentMeta: () => SessionMetaStore | undefined
+  currency: () => DisplayCurrency
+  config: () => Partial<ContextHealthConfig> | undefined
+  isSessionStreaming: (sessionId: string) => boolean
+  logger?: LoggerLike
+}
+
+/**
+ * Host service owning LRU caching, feature-detected projection reads, and
+ * 6-scalar rollup persistence for single-session context health.
+ */
+export class ContextHealthService {
+  private readonly cache = new Map<string, CacheEntry>()
+  private readonly logger: LoggerLike
+
+  constructor(private readonly options: ContextHealthServiceOptions) {
+    this.logger = options.logger ?? consoleLogger
+  }
+
+  /** Drop cached snapshots (e.g. after data-directory relocation). */
+  clear(): void {
+    this.cache.clear()
+  }
+
+  /**
+   * Called on settled `assistant/message` or `compaction/end` events (never on
+   * streaming deltas). Computes the snapshot, refreshes the LRU, and persists
+   * the 6 scalar rollup fields without blocking the event loop.
+   */
+  async onSessionSettled(
+    session: Session,
+    records: readonly UsageRecord[],
+  ): Promise<SessionContextHealthSnapshot | undefined> {
+    try {
+      const dir = this.options.currentDir()
+      const pricing = await readPricingContext(dir, this.logger)
+      const currency = this.options.currency()
+      const costState: CostState = pricing.available ? 'ready' : 'pricing-unavailable'
+      const snapshot = await this.computeForSession({
+        sessionId: session.id,
+        liveSession: session,
+        records,
+        pricing,
+        currency,
+        costState,
+      })
+      if (snapshot === undefined) return undefined
+      await this.persistRollupScalars(dir, session.id, snapshot)
+      return snapshot
+    } catch (error: unknown) {
+      this.logger.warn('[token-usage] context health settlement update failed:', error)
+      return undefined
+    }
+  }
+
+  /**
+   * Read (or lazily compute and cache) one session's context health snapshot
+   * for `fields=session` stats responses.
+   */
+  async getSnapshot(input: {
+    sessionId: string
+    records: readonly UsageRecord[]
+    pricing: PricingContext
+    currency: DisplayCurrency
+    costState: CostState
+  }): Promise<SessionContextHealthSnapshot | undefined> {
+    const liveSession = this.findLiveSession(input.sessionId)
+    return this.computeForSession({ ...input, liveSession })
+  }
+
+  private findLiveSession(sessionId: string): Session | undefined {
+    try {
+      const sessions = this.options.ctx.sessions
+      if (typeof sessions?.list === 'function') {
+        return sessions.list().find(item => item.id === sessionId)
+      }
+    } catch {
+      // Inactive context: degrade to persisted session log reads.
+    }
+    return undefined
+  }
+
+  private readHostProjection(session: Session | undefined, route: { provider?: string; model?: string }): HostProjectionData {
+    if (session === undefined) return { source: 'heuristic-fallback' }
+    const ctx = this.options.ctx
+    let source: 'official-projection' | 'heuristic-fallback' = 'heuristic-fallback'
+    let contextWindow: number | undefined
+    let activeTokens: number | undefined
+    let systemTokens: number | undefined
+    let toolsTokens: number | undefined
+    let messageTokens: number | undefined
+    let outputReserveTokens: number | undefined
+    let compactionThresholdRatio: number | undefined
+    let compactionHeadroomTokens: number | undefined
+    let compactionRetainRatio: number | undefined
+    let nodeTokensBySeq: Map<number, number> | undefined
+
+    try {
+      const tokenMeter = ctx.get?.('tokenMeter' as never) as {
+        contextPressure?: (s: Session) => { pressureTokens?: number; projectedTokens?: number; contextWindow?: number }
+        measure?: (s: Session) => { totalTokens?: number; nodes?: readonly { seq: number; tokens: number }[] }
+      } | undefined
+      if (tokenMeter !== undefined) {
+        if (typeof tokenMeter.contextPressure === 'function') {
+          const cp = tokenMeter.contextPressure(session)
+          if (typeof cp?.contextWindow === 'number' && cp.contextWindow > 0) contextWindow = cp.contextWindow
+          const pressure = typeof cp?.projectedTokens === 'number' && cp.projectedTokens >= 0
+            ? cp.projectedTokens
+            : typeof cp?.pressureTokens === 'number' && cp.pressureTokens >= 0
+              ? cp.pressureTokens
+              : undefined
+          if (pressure !== undefined) {
+            activeTokens = pressure
+            source = 'official-projection'
+          }
+        }
+        if (typeof tokenMeter.measure === 'function') {
+          const measured = tokenMeter.measure(session)
+          if (activeTokens === undefined && typeof measured?.totalTokens === 'number' && measured.totalTokens >= 0) {
+            activeTokens = measured.totalTokens
+            source = 'official-projection'
+          }
+          if (Array.isArray(measured?.nodes)) {
+            nodeTokensBySeq = new Map()
+            for (const node of measured.nodes) {
+              if (typeof node.seq === 'number' && typeof node.tokens === 'number' && node.tokens >= 0) {
+                nodeTokensBySeq.set(node.seq, node.tokens)
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Optional host seam unavailable or inactive: fall back gracefully.
+    }
+
+    try {
+      const projections = ctx.get?.('sessionProjections' as never) as {
+        snapshot?: (s: Session, keys?: readonly string[]) => { values?: Record<string, unknown> }
+        viewOf?: (key: string, s: Session) => unknown
+        stateOf?: (key: string, s: Session) => unknown
+      } | undefined
+      const snapValues = typeof projections?.snapshot === 'function'
+        ? asRecord(projections.snapshot(session, ['contextPressure', 'contextBreakdown'])?.values)
+        : undefined
+      const readProj = (key: string): Record<string, unknown> | undefined => {
+        if (snapValues !== undefined) return asRecord(snapValues[key])
+        if (typeof projections?.viewOf === 'function') return asRecord(projections.viewOf(key, session))
+        if (typeof projections?.stateOf === 'function') return asRecord(projections.stateOf(key, session))
+        return undefined
+      }
+      const pressureProj = readProj('contextPressure')
+      if (pressureProj !== undefined) {
+        if (typeof pressureProj.contextWindow === 'number' && pressureProj.contextWindow > 0) {
+          contextWindow = pressureProj.contextWindow
+        }
+        if (typeof pressureProj.projectedTokens === 'number' && pressureProj.projectedTokens >= 0) {
+          activeTokens = pressureProj.projectedTokens
+          source = 'official-projection'
+        } else if (activeTokens === undefined && typeof pressureProj.pressureTokens === 'number' && pressureProj.pressureTokens >= 0) {
+          activeTokens = pressureProj.pressureTokens
+          source = 'official-projection'
+        }
+      }
+      const breakdownProj = readProj('contextBreakdown')
+      const breakdown = asRecord(breakdownProj?.breakdown) ?? breakdownProj
+      if (breakdown !== undefined
+        && typeof breakdown.systemTokens === 'number'
+        && typeof breakdown.toolsTokens === 'number'
+        && typeof breakdown.messageTokens === 'number') {
+        systemTokens = breakdown.systemTokens
+        toolsTokens = breakdown.toolsTokens
+        messageTokens = breakdown.messageTokens
+        source = 'official-projection'
+      }
+    } catch {
+      // Optional projection seam unavailable.
+    }
+
+    // Read effective compaction-basic policy if mounted.
+    try {
+      const compaction = ctx.get?.('compaction' as never) as {
+        config?: {
+          thresholdRatio?: number
+          headroomTokens?: number
+          retainRatio?: number
+          modelPolicies?: readonly {
+            provider?: string
+            model?: string
+            thresholdRatio?: number
+            headroomTokens?: number
+            retainRatio?: number
+          }[]
+        }
+      } | undefined
+      const cfg = compaction?.config
+      if (cfg !== undefined) {
+        const override = cfg.modelPolicies?.find(p =>
+          p.provider === route.provider && p.model === route.model)
+        compactionThresholdRatio = override?.thresholdRatio ?? cfg.thresholdRatio
+        compactionHeadroomTokens = override?.headroomTokens ?? cfg.headroomTokens
+        compactionRetainRatio = override?.retainRatio ?? cfg.retainRatio
+      }
+    } catch {
+      // Optional compaction seam unavailable.
+    }
+
+    // Read request header maxTokens as output reserve if available.
+    try {
+      const header = (session as { requestHeader?: () => { config?: { maxTokens?: number } } | undefined }).requestHeader?.()
+      if (typeof header?.config?.maxTokens === 'number' && header.config.maxTokens > 0) {
+        outputReserveTokens = Math.round(header.config.maxTokens)
+      }
+    } catch {
+      // Ignore optional method failure.
+    }
+
+    return {
+      source,
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(activeTokens !== undefined ? { activeTokens } : {}),
+      ...(systemTokens !== undefined ? { systemTokens } : {}),
+      ...(toolsTokens !== undefined ? { toolsTokens } : {}),
+      ...(messageTokens !== undefined ? { messageTokens } : {}),
+      ...(outputReserveTokens !== undefined ? { outputReserveTokens } : {}),
+      ...(compactionThresholdRatio !== undefined ? { compactionThresholdRatio } : {}),
+      ...(compactionHeadroomTokens !== undefined ? { compactionHeadroomTokens } : {}),
+      ...(compactionRetainRatio !== undefined ? { compactionRetainRatio } : {}),
+      ...(nodeTokensBySeq !== undefined ? { nodeTokensBySeq } : {}),
+    }
+  }
+
+  private async loadSessionEvents(sessionId: string, liveSession: Session | undefined): Promise<readonly SessionEventLike[]> {
+    // 1. Live session in memory (zero disk I/O).
+    if (liveSession !== undefined) {
+      const candidate = liveSession as unknown as {
+        seq?: number
+        eventAt?: (seq: number) => SessionEvent | undefined
+        snapshotEvents?: () => readonly SessionEvent[]
+      }
+      if (typeof candidate.seq === 'number' && typeof candidate.eventAt === 'function') {
+        const out: SessionEventLike[] = []
+        for (let i = 0; i < candidate.seq; i += 1) {
+          const ev = candidate.eventAt(i)
+          if (ev !== undefined) out.push(ev as unknown as SessionEventLike)
+        }
+        return out
+      }
+      if (typeof candidate.snapshotEvents === 'function') {
+        return candidate.snapshotEvents() as unknown as readonly SessionEventLike[]
+      }
+    }
+    // 2. Persisted session log via `ctx.sessionPersistence.load`.
+    try {
+      const persistence = this.options.ctx.sessionPersistence as {
+        load?: (id: string) => Promise<{ events?: readonly SessionEventLike[] } | null | undefined>
+      } | undefined
+      if (typeof persistence?.load === 'function') {
+        const loaded = await persistence.load(sessionId)
+        if (Array.isArray(loaded?.events)) return loaded.events
+      }
+    } catch {
+      // Fall through to sessionQuery.readSurface.
+    }
+    // 3. Fallback via `ctx.sessionQuery.readSurface` when available.
+    try {
+      const query = this.options.ctx.get?.('sessionQuery' as never) as {
+        readSurface?: (id: string) => Promise<{ events?: readonly SessionEventLike[] }>
+      } | undefined
+      if (typeof query?.readSurface === 'function') {
+        const surface = await query.readSurface(sessionId)
+        if (Array.isArray(surface?.events)) return surface.events
+      }
+    } catch {
+      // No session events readable; caller still computes from UsageRecords.
+    }
+    return []
+  }
+
+  private async computeForSession(input: {
+    sessionId: string
+    liveSession: Session | undefined
+    records: readonly UsageRecord[]
+    pricing: PricingContext
+    currency: DisplayCurrency
+    costState: CostState
+  }): Promise<SessionContextHealthSnapshot | undefined> {
+    const sessionRecords = input.records.filter(r => r.sessionId === input.sessionId)
+    const isStreamingStale = this.options.isSessionStreaming(input.sessionId)
+    const resolvedCfg = resolveContextHealthConfig(this.options.config())
+    const configFingerprint = fingerprintConfig(resolvedCfg)
+
+    // Determine quick seq watermark on live sessions so streaming reads hit cache without scanning.
+    const liveSeq = typeof (input.liveSession as { seq?: unknown } | undefined)?.seq === 'number'
+      ? ((input.liveSession as { seq: number }).seq - 1)
+      : undefined
+    const cached = this.cache.get(input.sessionId)
+    if (cached !== undefined) {
+      const sameKey = cached.pricingFingerprint === input.pricing.fingerprint
+        && cached.configFingerprint === configFingerprint
+        && cached.currency === input.currency
+        && cached.costState === input.costState
+        && cached.recordCount === sessionRecords.length
+      // During streaming deltas, reuse the last settled snapshot without rescanning the log.
+      if (sameKey && (isStreamingStale || (liveSeq !== undefined && cached.lastSeq === liveSeq))) {
+        this.touchLru(input.sessionId, cached)
+        return cached.isStreamingStale === isStreamingStale
+          ? cached.snapshot
+          : { ...cached.snapshot, isStreamingStale }
+      }
+    }
+
+    const events = await this.loadSessionEvents(input.sessionId, input.liveSession)
+    if (sessionRecords.length === 0 && events.length === 0) return undefined
+
+    const lastEventSeq = events.length > 0 ? (events[events.length - 1]?.seq ?? -1) : -1
+    if (cached !== undefined
+      && cached.lastSeq === lastEventSeq
+      && cached.pricingFingerprint === input.pricing.fingerprint
+      && cached.configFingerprint === configFingerprint
+      && cached.currency === input.currency
+      && cached.costState === input.costState
+      && cached.recordCount === sessionRecords.length) {
+      this.touchLru(input.sessionId, cached)
+      return cached.isStreamingStale === isStreamingStale
+        ? cached.snapshot
+        : { ...cached.snapshot, isStreamingStale }
+    }
+
+    // Chronological records for this session.
+    const orderedRecords = [...sessionRecords].sort((a, b) => a.time - b.time)
+    const lastMainRecord = [...orderedRecords]
+      .reverse()
+      .find(r => r.kind === undefined || r.kind === 'request')
+
+    const initialRoute = {
+      ...(lastMainRecord?.provider !== undefined ? { provider: lastMainRecord.provider } : {}),
+      ...(lastMainRecord !== undefined ? { model: effectiveModelOf(lastMainRecord) } : {}),
+    }
+    const hostProj = this.readHostProjection(input.liveSession, initialRoute)
+    const facts = extractSessionContextFacts(
+      input.sessionId,
+      events,
+      hostProj.nodeTokensBySeq,
+      resolvedCfg.workingSetGraceTurns,
+    )
+
+    const divisor = input.currency === 'USD' ? input.pricing.usdExchangeRate : 1
+    const pricingBaseReady = input.costState === 'ready' && input.pricing.available
+
+    const resolveUnitRates = (model: string, timeMs: number, promptTokens: number): ContextHealthUnitRates | null => {
+      if (!pricingBaseReady || model === '') return null
+      const rules = input.pricing.ratesForModel(model)
+      if (rules === undefined) return null
+      const { prices } = resolveRate(rules, timeMs, promptTokens)
+      return {
+        inputPerM: prices.inputPerMillion / divisor,
+        outputPerM: prices.outputPerMillion / divisor,
+        cacheReadPerM: (prices.cacheReadPerMillion ?? prices.inputPerMillion) / divisor,
+        ...(prices.cacheWritePerMillion !== undefined ? { cacheWritePerM: prices.cacheWritePerMillion / divisor } : {}),
+      }
+    }
+
+    const activeModel = lastMainRecord !== undefined ? effectiveModelOf(lastMainRecord) : (facts.latestModel ?? '')
+    const latestRecordPrompt = lastMainRecord?.usage !== undefined
+      ? lastMainRecord.usage.inputTokens
+        + (lastMainRecord.usage.cacheReadTokens ?? 0)
+        + (lastMainRecord.usage.cacheWriteTokens ?? 0)
+      : 0
+
+    const activeTokens = hostProj.activeTokens
+      ?? (facts.latestPromptTokens > 0 ? facts.latestPromptTokens : latestRecordPrompt)
+      ?? 0
+
+    const activeRates = resolveUnitRates(
+      activeModel,
+      lastMainRecord?.time ?? Date.now(),
+      activeTokens,
+    )
+    const pricingReliable = pricingBaseReady && activeRates !== null
+
+    // Build main turns, compaction costs, failed retry cost, and total session cost.
+    const mainTurns: ContextHealthTurnSample[] = []
+    const compactionRecordCosts = new Map<string, { cost: number | null; cacheReadPerM: number | null; outputTokens?: number }>()
+    let sessionTotalCost = 0
+    let failedRetryCost = 0
+    // Only use record-level compaction fallback when no durable event stream is available.
+    const hasEventStream = events.length > 0
+    let pendingFallbackCompaction = false
+
+    for (const record of orderedRecords) {
+      if (record.kind === 'web') continue
+      const model = effectiveModelOf(record)
+      const usage = record.usage
+      const promptTokens = usage !== undefined
+        ? usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+        : 0
+      const rates = resolveUnitRates(model, record.time, promptTokens)
+      let rowCost = 0
+      if (pricingBaseReady && usage !== undefined && model !== '') {
+        const rules = input.pricing.ratesForModel(model)
+        if (rules !== undefined) {
+          const { prices } = resolveRate(rules, record.time, promptTokens)
+          rowCost = costOf({
+            requests: 1,
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            cacheReadTokens: usage.cacheReadTokens ?? 0,
+            cacheWriteTokens: usage.cacheWriteTokens ?? 0,
+          }, prices) / divisor
+        }
+      }
+      sessionTotalCost += rowCost
+
+      if (record.kind === 'failure' || record.failureCode !== undefined) {
+        failedRetryCost += rowCost
+        continue
+      }
+      if (record.kind === 'compaction') {
+        if (!hasEventStream) pendingFallbackCompaction = true
+        compactionRecordCosts.set(record.requestId, {
+          cost: pricingReliable && rates !== null ? rowCost : null,
+          cacheReadPerM: pricingReliable && rates !== null ? rates.cacheReadPerM : null,
+          ...(usage !== undefined ? { outputTokens: usage.outputTokens } : {}),
+        })
+        continue
+      }
+      if (record.kind === 'aux') continue
+      if (usage === undefined) continue
+
+      const afterCompaction = (record.compactionAttribution !== undefined && record.compactionAttribution.length > 0)
+        || facts.postRewriteRequestIds.has(record.requestId)
+        || pendingFallbackCompaction
+      mainTurns.push({
+        time: record.time,
+        promptTokens,
+        inputTokens: usage.inputTokens,
+        ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+        ...(usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
+        ...(record.provider !== undefined ? { provider: record.provider } : {}),
+        model,
+        ...(afterCompaction ? { afterCompaction: true } : {}),
+        rates,
+      })
+      pendingFallbackCompaction = false
+    }
+
+    // Build composition buckets aligned with activeTokens.
+    const heuristic = facts.heuristicBuckets
+    const heuristicSum = heuristic.systemAndToolsDefTokens
+      + heuristic.conversationAndInjectedTokens
+      + heuristic.activeReasoningTokens
+      + heuristic.toolCallsAndResultsTokens
+
+    let buckets: ContextCompositionSnapshot['buckets']
+    if (hostProj.systemTokens !== undefined && hostProj.toolsTokens !== undefined && hostProj.messageTokens !== undefined) {
+      const sysDef = hostProj.systemTokens + hostProj.toolsTokens
+      const msgHeuristic = heuristic.conversationAndInjectedTokens
+        + heuristic.activeReasoningTokens
+        + heuristic.toolCallsAndResultsTokens
+      const msgBudget = Math.max(0, activeTokens - sysDef)
+      if (msgHeuristic > 0 && msgBudget > 0) {
+        const conv = Math.round(msgBudget * (heuristic.conversationAndInjectedTokens / msgHeuristic))
+        const reas = Math.round(msgBudget * (heuristic.activeReasoningTokens / msgHeuristic))
+        const tools = Math.max(0, msgBudget - conv - reas)
+        buckets = {
+          systemAndToolsDefTokens: Math.min(activeTokens, sysDef),
+          conversationAndInjectedTokens: conv,
+          activeReasoningTokens: reas,
+          toolCallsAndResultsTokens: tools,
+        }
+      } else {
+        buckets = {
+          systemAndToolsDefTokens: Math.min(activeTokens, sysDef),
+          conversationAndInjectedTokens: msgBudget,
+          activeReasoningTokens: 0,
+          toolCallsAndResultsTokens: 0,
+        }
+      }
+    } else if (heuristicSum > 0 && activeTokens > 0) {
+      const scale = activeTokens / heuristicSum
+      const sysDef = Math.round(heuristic.systemAndToolsDefTokens * scale)
+      const conv = Math.round(heuristic.conversationAndInjectedTokens * scale)
+      const reas = Math.round(heuristic.activeReasoningTokens * scale)
+      const tools = Math.max(0, activeTokens - sysDef - conv - reas)
+      buckets = {
+        systemAndToolsDefTokens: sysDef,
+        conversationAndInjectedTokens: conv,
+        activeReasoningTokens: reas,
+        toolCallsAndResultsTokens: tools,
+      }
+    } else {
+      buckets = {
+        systemAndToolsDefTokens: 0,
+        conversationAndInjectedTokens: activeTokens,
+        activeReasoningTokens: 0,
+        toolCallsAndResultsTokens: 0,
+      }
+    }
+
+    const fallbackWindow = activeTokens > 200_000
+      ? 1_048_576
+      : activeTokens > 128_000
+        ? 200_000
+        : DEFAULT_FALLBACK_CONTEXT_WINDOW
+    const contextWindow = hostProj.contextWindow ?? fallbackWindow
+    const outputReserveTokens = hostProj.outputReserveTokens ?? facts.latestMaxTokens ?? DEFAULT_FALLBACK_OUTPUT_RESERVE
+    const thresholdRatio = hostProj.compactionThresholdRatio ?? DEFAULT_COMPACTION_THRESHOLD_RATIO
+    const defaultHeadroom = contextWindow > DEFAULT_COMPACTION_HEADROOM_TOKENS + outputReserveTokens
+      ? DEFAULT_COMPACTION_HEADROOM_TOKENS
+      : Math.min(DEFAULT_COMPACTION_HEADROOM_TOKENS, Math.floor(contextWindow * 0.2))
+    const compactionHeadroomTokens = hostProj.compactionHeadroomTokens ?? defaultHeadroom
+    const compactionTriggerTokens = computeCompactionTriggerTokens({
+      contextWindow,
+      thresholdRatio,
+      headroomTokens: compactionHeadroomTokens,
+      outputReserveTokens,
+    })
+
+    const compactions: CompactionEventSample[] = facts.compactions.map((fact) => {
+      const billed = compactionRecordCosts.get(fact.attemptId)
+      const summaryOutputTokens = fact.summaryOutputTokens ?? billed?.outputTokens
+      return {
+        attemptId: fact.attemptId,
+        beforePromptTokens: fact.beforePromptTokens,
+        afterPromptTokens: fact.afterPromptTokens,
+        subsequentTurns: fact.subsequentTurns,
+        compactionCallCost: billed?.cost ?? null,
+        cacheReadUnitPricePerM: billed?.cacheReadPerM ?? activeRates?.cacheReadPerM ?? null,
+        ...(summaryOutputTokens !== undefined ? { summaryOutputTokens } : {}),
+        preReadFiles: fact.preReadFiles,
+        postReadFiles: fact.postReadFiles,
+      }
+    })
+
+    const snapshot = computeSessionContextHealth({
+      sessionId: input.sessionId,
+      computedAt: Date.now(),
+      lastSeq: lastEventSeq,
+      isStreamingStale,
+      currency: pricingReliable ? input.currency : null,
+      pricingReliable,
+      sessionTotalCost: pricingReliable ? sessionTotalCost : null,
+      failedRetryCost: pricingReliable ? failedRetryCost : null,
+      activeRates,
+      composition: {
+        source: hostProj.source,
+        contextWindow,
+        activeTokens,
+        compactionTriggerTokens,
+        compactionHeadroomTokens,
+        outputReserveTokens,
+        buckets,
+      },
+      compactionRetainRatio: hostProj.compactionRetainRatio ?? DEFAULT_COMPACTION_RETAIN_RATIO,
+      mainTurns,
+      activeToolItems: facts.activeToolItems,
+      compactions,
+      config: resolvedCfg,
+    })
+
+    this.putLru(input.sessionId, {
+      lastSeq: lastEventSeq,
+      pricingFingerprint: input.pricing.fingerprint,
+      configFingerprint,
+      currency: input.currency,
+      costState: input.costState,
+      recordCount: sessionRecords.length,
+      isStreamingStale,
+      snapshot,
+    })
+
+    return snapshot
+  }
+
+  private async persistRollupScalars(
+    dir: string,
+    sessionId: string,
+    snapshot: SessionContextHealthSnapshot,
+  ): Promise<ContextHealthRollupSummary> {
+    const metaStore = this.options.currentMeta()
+    let prevPeak = 0
+    if (metaStore !== undefined) {
+      const index = await metaStore.read().catch(() => ({}))
+      prevPeak = (index as Record<string, { contextHealth?: ContextHealthRollupSummary }>)[sessionId]?.contextHealth?.peakContextTokens ?? 0
+    }
+    const summary = sanitizeContextHealthRollup(snapshot, prevPeak)
+    if (metaStore !== undefined) {
+      await metaStore.upsert(sessionId, { contextHealth: summary }).catch((error: unknown) => {
+        this.logger.warn('[token-usage] context health session-meta upsert failed:', error)
+      })
+    }
+    await patchRollupContextHealth(dir, sessionId, summary, this.logger).catch((error: unknown) => {
+      this.logger.warn('[token-usage] context health rollup patch failed:', error)
+    })
+    return summary
+  }
+
+  private touchLru(sessionId: string, entry: CacheEntry): void {
+    this.cache.delete(sessionId)
+    this.cache.set(sessionId, entry)
+  }
+
+  private putLru(sessionId: string, entry: CacheEntry): void {
+    this.cache.delete(sessionId)
+    this.cache.set(sessionId, entry)
+    while (this.cache.size > CONTEXT_HEALTH_LRU_CAPACITY) {
+      const oldest = this.cache.keys().next().value
+      if (oldest === undefined) break
+      this.cache.delete(oldest)
+    }
+  }
+}
