@@ -397,7 +397,7 @@ export function GlobalContextHealthPanel({
 
   useEffect(() => {
     setPage(1)
-  }, [reasonFilter, severityFilter, reviewSort])
+  }, [overview, reasonFilter, severityFilter, reviewSort])
 
   const total = overview?.totalSessions ?? 0
   const scanned = overview?.scannedSessions ?? 0

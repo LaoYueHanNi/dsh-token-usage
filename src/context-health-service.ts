@@ -238,6 +238,36 @@ function scaleBucketSplit(split: NodeBucketSplit, targetTokens: number): NodeBuc
   return { system, conversation, reasoning, tool }
 }
 
+function extractToolResultIdentity(event: SessionEventLike): {
+  toolCallId?: string
+  toolName?: string
+} {
+  if (event.type !== 'tool/result') return {}
+  const data = asRecord(event.data)
+  const message = asRecord(data?.message)
+  const source = asRecord(message?.source)
+  const callId = typeof data?.callId === 'string'
+    ? data.callId
+    : typeof data?.toolCallId === 'string'
+      ? data.toolCallId
+      : typeof source?.callId === 'string'
+        ? source.callId
+        : typeof message?.toolCallId === 'string'
+          ? message.toolCallId
+          : undefined
+  const toolName = typeof data?.name === 'string'
+    ? data.name
+    : typeof data?.toolName === 'string'
+      ? data.toolName
+      : typeof message?.toolName === 'string'
+        ? message.toolName
+        : undefined
+  return {
+    ...(callId !== undefined ? { toolCallId: callId } : {}),
+    ...(toolName !== undefined ? { toolName } : {}),
+  }
+}
+
 function classifySurfaceEvent(event: SessionEventLike): {
   category: 'system' | 'conversation' | 'reasoning' | 'tool'
   toolCallId?: string
@@ -255,29 +285,11 @@ function classifySurfaceEvent(event: SessionEventLike): {
     }
   }
   if (event.type === 'tool/result') {
-    const message = asRecord(data?.message)
-    const source = asRecord(message?.source)
-    const callId = typeof data?.callId === 'string'
-      ? data.callId
-      : typeof data?.toolCallId === 'string'
-        ? data.toolCallId
-        : typeof source?.callId === 'string'
-          ? source.callId
-          : typeof message?.toolCallId === 'string'
-            ? message.toolCallId
-            : undefined
-    const toolName = typeof data?.name === 'string'
-      ? data.name
-      : typeof data?.toolName === 'string'
-        ? data.toolName
-        : typeof message?.toolName === 'string'
-          ? message.toolName
-          : undefined
+    const identity = extractToolResultIdentity(event)
     const tokens = estimateHeuristicTokens(data?.message ?? data?.result ?? data?.content ?? data)
     return {
       category: 'tool',
-      ...(callId !== undefined ? { toolCallId: callId } : {}),
-      ...(toolName !== undefined ? { toolName } : {}),
+      ...identity,
       tokens,
       buckets: { system: 0, conversation: 0, reasoning: 0, tool: tokens },
     }
@@ -347,19 +359,16 @@ export function extractSessionContextFacts(
   nodeTokensBySeq?: ReadonlyMap<number, number>,
   graceUserTurns = DEFAULT_CONTEXT_HEALTH_CONFIG.workingSetGraceTurns,
 ): ExtractedSessionContextFacts {
-  interface SurfaceNode {
+  interface PendingSurfaceNode {
     seq: number
-    type: string
-    category: 'system' | 'conversation' | 'reasoning' | 'tool'
-    tokens: number
-    buckets: NodeBucketSplit
+    event: SessionEventLike
     enteredMainTurn: number
     enteredUserTurn: number
-    toolCallId?: string
-    toolName?: string
+    fallbackToolCallId?: string
+    fallbackToolName?: string
   }
 
-  const surface: SurfaceNode[] = []
+  const surface: PendingSurfaceNode[] = []
   const callRegistry = new Map<string, { toolName: string; targetSummary: string; readFilePath?: string; callSeq?: number }>()
   const readFilesByTurn = new Map<number, string[]>()
   const userTurnStartRequest = new Map<number, number>()
@@ -373,7 +382,8 @@ export function extractSessionContextFacts(
   let latestProvider: string | undefined
   let latestMaxTokens: number | undefined
   let latestContextWindow: number | undefined
-  let toolsDefTokens = 0
+  let latestHeaderTools: unknown
+  let hasHeaderTools = false
   let latestCompactionEndSeq = -1
   let pendingPostRewrite = false
 
@@ -419,7 +429,8 @@ export function extractSessionContextFacts(
         latestMaxTokens = Math.round(config.maxTokens)
       }
       if (header?.tools !== undefined) {
-        toolsDefTokens = estimateHeuristicTokens(header.tools)
+        latestHeaderTools = header.tools
+        hasHeaderTools = true
       }
     } else if (event.type === 'request/context') {
       if (typeof data?.model === 'string' && data.model !== '') latestModel = data.model
@@ -534,22 +545,11 @@ export function extractSessionContextFacts(
       userTurnStartRequest.set(userTurnCount, mainTurnCount)
     }
     if (op === 'append' || isImplicitSurface) {
-      const classified = classifySurfaceEvent(event)
-      const officialNodeTokens = nodeTokensBySeq?.get(event.seq)
-      const nodeTokens = officialNodeTokens ?? classified.tokens
-      const nodeBuckets = officialNodeTokens !== undefined
-        ? scaleBucketSplit(classified.buckets, officialNodeTokens)
-        : classified.buckets
       surface.push({
         seq: event.seq,
-        type: event.type,
-        category: classified.category,
-        tokens: nodeTokens,
-        buckets: nodeBuckets,
+        event,
         enteredMainTurn: mainTurnCount,
         enteredUserTurn: userTurnCount,
-        ...(classified.toolCallId !== undefined ? { toolCallId: classified.toolCallId } : {}),
-        ...(classified.toolName !== undefined ? { toolName: classified.toolName } : {}),
       })
     } else if (op !== undefined && typeof op === 'object') {
       let startIdx = surface.findIndex(node => node.seq === op.startSeq)
@@ -567,30 +567,22 @@ export function extractSessionContextFacts(
           }
         }
       }
-      const classified = classifySurfaceEvent(event)
-      const officialNodeTokens = nodeTokensBySeq?.get(event.seq)
-      const nodeTokens = officialNodeTokens ?? classified.tokens
-      const nodeBuckets = officialNodeTokens !== undefined
-        ? scaleBucketSplit(classified.buckets, officialNodeTokens)
-        : classified.buckets
       const priorSingle = startIdx >= 0 && startIdx === endIdx ? surface[startIdx] : undefined
       // Single-node tool-result replacement (e.g. `compaction/prune`) shrinks content
       // in place without making an old tool result young again.
       const preserveToolAge = priorSingle !== undefined
         && event.type === 'tool/result'
-        && priorSingle.type === 'tool/result'
-      const toolCallId = classified.toolCallId ?? (preserveToolAge ? priorSingle.toolCallId : undefined)
-      const toolName = classified.toolName ?? (preserveToolAge ? priorSingle.toolName : undefined)
-      const replacement: SurfaceNode = {
+        && priorSingle.event.type === 'tool/result'
+      const priorIdentity = preserveToolAge ? extractToolResultIdentity(priorSingle.event) : undefined
+      const fallbackToolCallId = priorSingle?.fallbackToolCallId ?? priorIdentity?.toolCallId
+      const fallbackToolName = priorSingle?.fallbackToolName ?? priorIdentity?.toolName
+      const replacement: PendingSurfaceNode = {
         seq: event.seq,
-        type: event.type,
-        category: classified.category,
-        tokens: nodeTokens,
-        buckets: nodeBuckets,
+        event,
         enteredMainTurn: preserveToolAge ? priorSingle.enteredMainTurn : mainTurnCount,
         enteredUserTurn: preserveToolAge ? priorSingle.enteredUserTurn : userTurnCount,
-        ...(toolCallId !== undefined ? { toolCallId } : {}),
-        ...(toolName !== undefined ? { toolName } : {}),
+        ...(fallbackToolCallId !== undefined ? { fallbackToolCallId } : {}),
+        ...(fallbackToolName !== undefined ? { fallbackToolName } : {}),
       }
       if (startIdx >= 0 && endIdx >= startIdx) {
         surface.splice(startIdx, endIdx - startIdx + 1, replacement)
@@ -599,6 +591,8 @@ export function extractSessionContextFacts(
       }
     }
   }
+
+  const toolsDefTokens = hasHeaderTools ? estimateHeuristicTokens(latestHeaderTools) : 0
 
   // Finalize compaction before/after fallback and pre/post read-file sets.
   for (const comp of compactions) {
@@ -627,15 +621,24 @@ export function extractSessionContextFacts(
   const activeToolItems: ActiveToolResultItem[] = []
 
   for (const node of surface) {
-    systemTokens += node.buckets.system
-    conversationTokens += node.buckets.conversation
-    reasoningTokens += node.buckets.reasoning
-    toolTokens += node.buckets.tool
+    // Classify & estimate tokens only on nodes that survived compaction splicing.
+    const classified = classifySurfaceEvent(node.event)
+    const officialNodeTokens = nodeTokensBySeq?.get(node.seq)
+    const nodeTokens = officialNodeTokens ?? classified.tokens
+    const nodeBuckets = officialNodeTokens !== undefined
+      ? scaleBucketSplit(classified.buckets, officialNodeTokens)
+      : classified.buckets
+
+    systemTokens += nodeBuckets.system
+    conversationTokens += nodeBuckets.conversation
+    reasoningTokens += nodeBuckets.reasoning
+    toolTokens += nodeBuckets.tool
 
     // ADR-0001 §3.2: only scan tool results surviving AFTER the latest compaction/end.
-    if (node.type === 'tool/result' && node.seq > latestCompactionEndSeq) {
-      const callMeta = node.toolCallId !== undefined ? callRegistry.get(node.toolCallId) : undefined
-      const toolName = callMeta?.toolName ?? node.toolName ?? 'tool'
+    if (node.event.type === 'tool/result' && node.seq > latestCompactionEndSeq) {
+      const toolCallId = classified.toolCallId ?? node.fallbackToolCallId
+      const callMeta = toolCallId !== undefined ? callRegistry.get(toolCallId) : undefined
+      const toolName = callMeta?.toolName ?? classified.toolName ?? node.fallbackToolName ?? 'tool'
       const targetSummary = callMeta?.targetSummary ?? truncateTargetSummary(toolName, 180)
       const stayedTurns = Math.max(0, mainTurnCount - node.enteredMainTurn)
       const anchorSeq = callMeta?.callSeq !== undefined ? Math.min(callMeta.callSeq, node.seq) : node.seq
@@ -646,15 +649,15 @@ export function extractSessionContextFacts(
         if (stayedUserTurns > graceUserTurns) {
           const graceEndTurn = node.enteredUserTurn + graceUserTurns + 1
           const graceEndReq = userTurnStartRequest.get(graceEndTurn) ?? node.enteredMainTurn
-          overAgeRequests = Math.max(1, mainTurnCount - graceEndReq)
+          overAgeRequests = Math.max(0, mainTurnCount - graceEndReq)
         }
       }
       activeToolItems.push({
-        ...(node.toolCallId !== undefined && node.toolCallId !== '' ? { callId: node.toolCallId } : {}),
+        ...(toolCallId !== undefined && toolCallId !== '' ? { callId: toolCallId } : {}),
         ...(anchorSeq >= 0 ? { seq: anchorSeq } : {}),
         toolName,
         targetSummary,
-        estimatedTokens: node.tokens,
+        estimatedTokens: nodeTokens,
         stayedTurns,
         ...(stayedUserTurns !== undefined ? { stayedUserTurns } : {}),
         ...(overAgeRequests !== undefined ? { overAgeRequests } : {}),
@@ -775,6 +778,7 @@ export class ContextHealthService {
     session: Session,
     records: readonly UsageRecord[],
   ): Promise<SessionContextHealthSnapshot | undefined> {
+    if ((session as { header?: { origin?: string } }).header?.origin === 'subagent') return undefined
     try {
       const dir = this.options.currentDir()
       const pricing = await readPricingContext(dir, this.logger)
@@ -787,6 +791,7 @@ export class ContextHealthService {
         pricing,
         currency,
         costState,
+        bypassStreamingLru: true,
       })
       if (snapshot === undefined) return undefined
       await this.persistRollupScalars(dir, session.id, snapshot)
@@ -1112,6 +1117,7 @@ export class ContextHealthService {
     pricing: PricingContext
     currency: DisplayCurrency
     costState: CostState
+    bypassStreamingLru?: boolean
   }): Promise<SessionContextHealthSnapshot | undefined> {
     const sessionRecords = input.records.filter(r => r.sessionId === input.sessionId)
     const isStreamingStale = this.options.isSessionStreaming(input.sessionId)
@@ -1123,7 +1129,7 @@ export class ContextHealthService {
       ? ((input.liveSession as { seq: number }).seq - 1)
       : undefined
     const cached = this.cache.get(input.sessionId)
-    if (cached !== undefined) {
+    if (cached !== undefined && input.bypassStreamingLru !== true) {
       const sameKey = cached.pricingFingerprint === input.pricing.fingerprint
         && cached.configFingerprint === configFingerprint
         && cached.currency === input.currency

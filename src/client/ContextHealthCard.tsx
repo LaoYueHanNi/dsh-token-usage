@@ -536,7 +536,10 @@ export function ContextHealthCard(props: {
 
       {/* 1. Stacked context occupancy bar with T_trigger dashed marker and reserve hatches */}
       <div className={styles['barWrap']}>
-        <div className={styles['triggerLabel']} style={{ left: `${triggerPct.toFixed(1)}%` }}>
+        <div
+          className={styles['triggerLabel']}
+          style={{ left: `${Math.min(92, Math.max(8, triggerPct)).toFixed(1)}%` }}
+        >
           {t('contextHealth.bar.triggerLine', {
             tokens: formatTokens(composition.compactionTriggerTokens),
             pct: String(Math.round((composition.compactionTriggerTokens / windowTokens) * 100)),

@@ -430,6 +430,30 @@ describe('Step 2A Global Context Health — Host & Pure Logic', () => {
       contextHealthSynced: true,
     })
     expect(postScanOverview.unscannedReason).toBe('unavailable-logs')
+
+    // With contextHealthSyncedAt timestamp: an unscanned session created while Beta was off
+    // (lastTime > syncedAt) must still report 'needs-scan' even when older unavailable logs exist.
+    const syncedAt = 5_000_000
+    const mixedAfterBetaReenable = buildGlobalContextHealthOverview([
+      { ...makeRow('old-missing-log'), lastTime: syncedAt - 10_000 },
+      { ...makeRow('new-while-beta-off'), lastTime: syncedAt + 10_000 },
+    ], {
+      displayCurrency: 'CNY',
+      usdExchangeRate: 7.2,
+      contextHealthSynced: true,
+      contextHealthSyncedAt: syncedAt,
+    })
+    expect(mixedAfterBetaReenable.unscannedReason).toBe('needs-scan')
+
+    const onlyOlderMissing = buildGlobalContextHealthOverview([
+      { ...makeRow('old-missing-log'), lastTime: syncedAt - 10_000 },
+    ], {
+      displayCurrency: 'CNY',
+      usdExchangeRate: 7.2,
+      contextHealthSynced: true,
+      contextHealthSyncedAt: syncedAt,
+    })
+    expect(onlyOlderMissing.unscannedReason).toBe('unavailable-logs')
   })
 
   it('T2: syncHistory evaluates non-subagent sessions in one pass, skips subagents, isolates failures, and strips tool text', async () => {

@@ -202,10 +202,20 @@ export function computeCompactionTriggerTokens(params: {
   headroomTokens?: number
   outputReserveTokens?: number
 }): number {
-  const windowTokens = Math.max(1, Math.floor(params.contextWindow))
-  const thresholdRatio = params.thresholdRatio ?? DEFAULT_COMPACTION_THRESHOLD_RATIO
-  const headroomTokens = Math.max(0, Math.floor(params.headroomTokens ?? DEFAULT_COMPACTION_HEADROOM_TOKENS))
-  const outputReserveTokens = Math.max(0, Math.floor(params.outputReserveTokens ?? 0))
+  const safeWindow = Number.isFinite(params.contextWindow) && params.contextWindow > 0 ? params.contextWindow : 1
+  const windowTokens = Math.max(1, Math.floor(safeWindow))
+  const rawRatio = params.thresholdRatio
+  const thresholdRatio = typeof rawRatio === 'number' && Number.isFinite(rawRatio) && rawRatio > 0
+    ? Math.min(1, rawRatio)
+    : DEFAULT_COMPACTION_THRESHOLD_RATIO
+  const rawHeadroom = params.headroomTokens
+  const headroomTokens = typeof rawHeadroom === 'number' && Number.isFinite(rawHeadroom) && rawHeadroom >= 0
+    ? Math.floor(rawHeadroom)
+    : DEFAULT_COMPACTION_HEADROOM_TOKENS
+  const rawOutputReserve = params.outputReserveTokens
+  const outputReserveTokens = typeof rawOutputReserve === 'number' && Number.isFinite(rawOutputReserve) && rawOutputReserve >= 0
+    ? Math.floor(rawOutputReserve)
+    : 0
   const ratioLimit = Math.floor(windowTokens * thresholdRatio)
   const remainingBudget = windowTokens - outputReserveTokens - headroomTokens
   // When outputReserve + headroom exhausts or leaves less than 15% of the window
@@ -496,8 +506,9 @@ export function computeSessionContextHealth(
       const stayedUserTurns = Math.floor(item.stayedUserTurns)
       if (stayedUserTurns <= tau) continue
       overAgeTurns = isFiniteNonNegative(item.overAgeRequests)
-        ? Math.max(1, Math.floor(item.overAgeRequests))
+        ? Math.floor(item.overAgeRequests)
         : Math.max(1, stayedTurns)
+      if (overAgeTurns <= 0) continue
     } else {
       overAgeTurns = Math.max(0, stayedTurns - tau)
       if (overAgeTurns <= 0) continue

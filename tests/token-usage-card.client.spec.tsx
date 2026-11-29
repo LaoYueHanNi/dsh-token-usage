@@ -623,4 +623,29 @@ describe('TokenUsageCard', () => {
       expect(screen.queryByText(t('card.unsaved'))).toBeNull()
     })
   })
+
+  it('preserves contextHealthScanned from /token-usage/full-sync polling responses', async () => {
+    const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') return new Response(null, { status: 202 })
+      return Response.json({
+        status: 'done',
+        processed: 10,
+        total: 10,
+        added: 2,
+        skipped: 8,
+        removed: 0,
+        failedSessions: 0,
+        contextHealthScanned: 8,
+      })
+    })
+    vi.stubGlobal('fetch', fetch)
+    render(<TokenUsageCard {...propsOf(new FakeScope(ready({})))} view="page" />)
+
+    fireEvent.click(screen.getByRole('button', { name: '开始扫描' }))
+    await vi.waitFor(() => {
+      const status = screen.getByRole('status')
+      expect(status.textContent).toContain(t('card.fullSync.done'))
+      expect(status.textContent).toContain(t('card.fullSync.contextHealthNote'))
+    })
+  })
 })

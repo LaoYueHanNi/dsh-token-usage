@@ -283,7 +283,12 @@ export function validateConfig(config: Config): void {
     if (chUnknown !== undefined) {
       throw new Error(`TokenUsageConfig: unknown contextHealth key "${chUnknown}"`)
     }
-    const { workingSetGraceTurns } = config.contextHealth
+    const {
+      workingSetGraceTurns,
+      materialityMinSteadyTurns,
+      materialityMaxEffectivePressure,
+      materialityMinWasteAmount,
+    } = config.contextHealth
     if (workingSetGraceTurns !== undefined
         && (!Number.isInteger(workingSetGraceTurns)
           || workingSetGraceTurns < WORKING_SET_GRACE_MIN
@@ -291,6 +296,35 @@ export function validateConfig(config: Config): void {
       throw new Error(
         `TokenUsageConfig: contextHealth "workingSetGraceTurns" must be an integer within ${String(WORKING_SET_GRACE_MIN)}–${String(WORKING_SET_GRACE_MAX)}`,
       )
+    }
+    if (materialityMinSteadyTurns !== undefined
+        && (typeof materialityMinSteadyTurns !== 'number'
+          || !Number.isFinite(materialityMinSteadyTurns)
+          || materialityMinSteadyTurns < 0)) {
+      throw new Error('TokenUsageConfig: contextHealth "materialityMinSteadyTurns" must be a non-negative number')
+    }
+    if (materialityMaxEffectivePressure !== undefined
+        && (typeof materialityMaxEffectivePressure !== 'number'
+          || !Number.isFinite(materialityMaxEffectivePressure)
+          || materialityMaxEffectivePressure < 0
+          || materialityMaxEffectivePressure > 1)) {
+      throw new Error('TokenUsageConfig: contextHealth "materialityMaxEffectivePressure" must be a number within 0–1')
+    }
+    if (materialityMinWasteAmount !== undefined) {
+      if (typeof materialityMinWasteAmount !== 'object' || materialityMinWasteAmount === null) {
+        throw new Error('TokenUsageConfig: contextHealth "materialityMinWasteAmount" must be an object')
+      }
+      const wasteUnknown = Object.keys(materialityMinWasteAmount).find(key => key !== 'cny' && key !== 'usd')
+      if (wasteUnknown !== undefined) {
+        throw new Error(`TokenUsageConfig: unknown contextHealth.materialityMinWasteAmount key "${wasteUnknown}"`)
+      }
+      const { cny, usd } = materialityMinWasteAmount
+      if (cny !== undefined && (typeof cny !== 'number' || !Number.isFinite(cny) || cny < 0)) {
+        throw new Error('TokenUsageConfig: contextHealth.materialityMinWasteAmount "cny" must be a non-negative number')
+      }
+      if (usd !== undefined && (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0)) {
+        throw new Error('TokenUsageConfig: contextHealth.materialityMinWasteAmount "usd" must be a non-negative number')
+      }
     }
   }
 }
@@ -968,7 +1002,9 @@ export function apply(ctx: Context, config: Config = {}) {
     currentMeta: () => current?.meta,
     currency: () => currencyOfRegion(effectiveInput().pricingRegion),
     config: () => currentConfig().contextHealth,
-    isSessionStreaming: sessionId => requestObserver.snapshot([sessionId]).activeCount > 0,
+    isSessionStreaming: sessionId => requestObserver.snapshot([sessionId]).attempts.some(
+      attempt => (attempt.state === 'waiting' || attempt.state === 'streaming') && attempt.auxKind === undefined,
+    ),
     logger,
   })
 
@@ -1362,7 +1398,8 @@ export function apply(ctx: Context, config: Config = {}) {
         // Fire-and-forget: the log serializes appends and reports its own failures.
         const decorated = requestObserver.decorateRecord(record)
         const recorded = current?.log.record(decorated)
-        if (event.type === 'assistant/message' && isContextHealthEnabled()) {
+        const isSubagentSession = (session as { header?: { origin?: string } }).header?.origin === 'subagent'
+        if (event.type === 'assistant/message' && isContextHealthEnabled() && !isSubagentSession) {
           void (recorded ?? Promise.resolve()).then(async () => {
             const liveDir = current?.dir
             if (liveDir === undefined) return
@@ -1372,7 +1409,8 @@ export function apply(ctx: Context, config: Config = {}) {
             logger.warn('[token-usage] context health settlement refresh failed:', error)
           })
         }
-      } else if (event.type === 'compaction/end' && isContextHealthEnabled()) {
+      } else if (event.type === 'compaction/end' && isContextHealthEnabled()
+        && (session as { header?: { origin?: string } }).header?.origin !== 'subagent') {
         void (async () => {
           const liveDir = current?.dir
           if (liveDir === undefined) return

@@ -70,6 +70,29 @@ describe('validateConfig', () => {
     expect(() => validateConfig({ contextHealthEnabled: 'yes' } as unknown as Config)).toThrow(/contextHealthEnabled/)
   })
 
+  it('validates contextHealth nested thresholds and rejects unknown or invalid values', () => {
+    expect(() => validateConfig({
+      contextHealth: {
+        workingSetGraceTurns: 4,
+        materialityMinSteadyTurns: 6,
+        materialityMaxEffectivePressure: 0.4,
+        materialityMinWasteAmount: { cny: 0.2, usd: 0.03 },
+      },
+    })).not.toThrow()
+    expect(() => validateConfig({
+      contextHealth: { materialityMinSteadyTurns: -1 },
+    })).toThrow(/materialityMinSteadyTurns/)
+    expect(() => validateConfig({
+      contextHealth: { materialityMaxEffectivePressure: 1.5 },
+    })).toThrow(/materialityMaxEffectivePressure/)
+    expect(() => validateConfig({
+      contextHealth: { materialityMinWasteAmount: { cny: -0.1 } },
+    })).toThrow(/materialityMinWasteAmount/)
+    expect(() => validateConfig({
+      contextHealth: { materialityMinWasteAmount: { eur: 1 } as unknown as { cny?: number } },
+    })).toThrow(/unknown.*key "eur"/)
+  })
+
   it('accepts an integer requestPoolLimit within 1–1000 and rejects out-of-range or non-integer values', () => {
     expect(() => validateConfig({ requestPoolLimit: 1 })).not.toThrow()
     expect(() => validateConfig({ requestPoolLimit: 20 })).not.toThrow()

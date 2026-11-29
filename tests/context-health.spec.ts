@@ -1072,4 +1072,93 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
     expect(finalRollup?.contextHealthBySession?.['sess-b']?.peakContextTokens).toBe(20_000)
     expect(finalRollup?.contextHealthBySession?.['sess-c']?.peakContextTokens).toBe(30_000)
   })
+
+  it('skips subagent settlement, bypasses streaming LRU on compaction/end, guards NaN trigger inputs, and ignores 0 over-age requests', async () => {
+    // 1. computeCompactionTriggerTokens rejects NaN/non-positive values cleanly.
+    expect(computeCompactionTriggerTokens({ contextWindow: Number.NaN })).toBe(1)
+    expect(computeCompactionTriggerTokens({
+      contextWindow: 128_000,
+      thresholdRatio: Number.NaN,
+      headroomTokens: Number.NaN,
+      outputReserveTokens: Number.NaN,
+    })).toBe(128_000 - 65_536)
+
+    // 2. When a tool output just crossed graceUserTurns on user/message before any model request ran,
+    //    overAgeRequests is 0 and staleDragCost stays 0 (not inflated to 1 request).
+    const beforeReqFacts = extractSessionContextFacts('s-zero-req', [
+      { seq: 0, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: 'u1' } },
+      { seq: 1, type: 'tool/call', data: { callId: 'c1', name: 'read_file', arguments: { path: 'src/x.ts' } } },
+      { seq: 2, type: 'tool/result', surfaceOp: 'append', data: { callId: 'c1', name: 'read_file', content: 'x'.repeat(2000) } },
+      { seq: 3, type: 'assistant/message', surfaceOp: 'append', data: { message: { source: { model: 'deepseek-chat' } }, usage: { inputTokens: 10_000, outputTokens: 200 } } },
+      { seq: 4, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: 'u2' } },
+      { seq: 5, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: 'u3' } },
+      { seq: 6, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: 'u4' } },
+      { seq: 7, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: 'u5' } },
+    ])
+    expect(beforeReqFacts.activeToolItems[0]?.overAgeRequests).toBe(0)
+    const zeroOverAgeSnap = computeSessionContextHealth({
+      sessionId: 's-zero-req',
+      computedAt: 1_700_000_000_000,
+      lastSeq: beforeReqFacts.lastSeq,
+      isStreamingStale: false,
+      currency: 'CNY',
+      pricingReliable: true,
+      sessionTotalCost: 0.1,
+      failedRetryCost: 0,
+      activeRates: DEEPSEEK_CNY_RATES,
+      composition: makeComposition({ activeTokens: 20_000 }),
+      mainTurns: [],
+      activeToolItems: beforeReqFacts.activeToolItems,
+      compactions: [],
+    })
+    expect(zeroOverAgeSnap.axes.rot.staleCount).toBe(0)
+
+    // 3. Subagent settlement skips computation/persistence, while root compaction/end settlement
+    //    bypasses streaming LRU shortcut even when recordCount stays unchanged.
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-context-health-settle-'))
+    const meta = new SessionMetaStore(dir)
+    const rootEvents: SessionEventLike[] = [
+      { seq: 0, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: 'hi' } },
+      { seq: 1, type: 'tool/call', data: { callId: 'c1', name: 'read_file', arguments: { path: 'src/big.ts' } } },
+      { seq: 2, type: 'tool/result', surfaceOp: 'append', data: { callId: 'c1', name: 'read_file', content: 'z'.repeat(8000) } },
+      { seq: 3, type: 'assistant/message', surfaceOp: 'append', data: { message: { id: 'm1', source: { model: 'deepseek-chat' } }, usage: { inputTokens: 80_000, outputTokens: 500 } } },
+    ]
+    const subSession = {
+      id: 'sub-skip',
+      header: { origin: 'subagent', parentSession: 'root-settle' },
+      snapshotEvents: () => rootEvents,
+    } as unknown as Session
+    const rootSession = {
+      id: 'root-settle',
+      header: { origin: 'user' },
+      snapshotEvents: () => rootEvents,
+    } as unknown as Session
+
+    const service = new ContextHealthService({
+      ctx: { sessions: { list: () => [subSession, rootSession] }, get: () => undefined } as unknown as Context,
+      currentDir: () => dir,
+      currentMeta: () => meta,
+      currency: () => 'CNY',
+      config: () => undefined,
+      isSessionStreaming: () => true,
+    })
+
+    const records: UsageRecord[] = [
+      { requestId: 'm1', time: 1_700_000_001_000, sessionId: 'root-settle', model: 'deepseek-chat', provider: 'deepseek', usage: { inputTokens: 80_000, outputTokens: 500 } },
+    ]
+    expect(await service.onSessionSettled(subSession, records)).toBeUndefined()
+    expect((await meta.read())['sub-skip']).toBeUndefined()
+
+    const preCompaction = await service.onSessionSettled(rootSession, records)
+    expect(preCompaction?.compactionRois).toHaveLength(0)
+
+    // Append compaction events without changing root UsageRecord count while streaming flag is true.
+    rootEvents.push(
+      { seq: 4, type: 'compaction/summary', data: { shadowedTokenCount: 60_000, usage: { inputTokens: 80_000, outputTokens: 1_000 } } },
+      { seq: 5, type: 'user/message', surfaceOp: { startSeq: 0, endSeq: 3 }, data: { content: 'summary' } },
+      { seq: 6, type: 'compaction/end', data: { compactionId: 'cmp-live' } },
+    )
+    const postCompaction = await service.onSessionSettled(rootSession, records)
+    expect(postCompaction?.compactionRois).toHaveLength(1)
+  })
 })

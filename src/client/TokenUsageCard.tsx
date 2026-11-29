@@ -128,6 +128,8 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
             failedSessions: typeof body.failedSessions === 'number' ? body.failedSessions : 0,
             ...(typeof body.ignoredImported === 'number' && body.ignoredImported > 0
               ? { ignoredImported: body.ignoredImported } : {}),
+            ...(typeof body.contextHealthScanned === 'number' && body.contextHealthScanned > 0
+              ? { contextHealthScanned: body.contextHealthScanned } : {}),
           }
         }
         return null

@@ -1254,7 +1254,7 @@ export interface GlobalContextHealthOverview {
     highPressureSessionCount: number
     modelSwitchSessionCount?: number
   }
-  /** Top abnormal sessions ordered by severity/loss priority (bounded to top 20). */
+  /** Top abnormal sessions ordered by severity/loss priority (bounded by `abnormalLimit`, default 500). */
   abnormalSessions: readonly GlobalAbnormalSessionRow[]
   /** Total number of abnormal (`warn` + `critical`) sessions in the window. */
   abnormalTotalCount: number

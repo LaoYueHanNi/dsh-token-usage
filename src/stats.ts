@@ -1499,11 +1499,16 @@ export function buildGlobalContextHealthOverview(
     abnormalLimit?: number
     canonical?: ReadonlyMap<string, string>
     contextHealthSynced?: boolean
+    /** Epoch ms of the most recent historical context-health scan (`state.json`).
+     * Used to distinguish pre-scan unreadable logs (`lastTime <= syncedAt`) from
+     * newer sessions recorded after a scan or while Beta was disabled (`lastTime > syncedAt`). */
+    contextHealthSyncedAt?: number
   },
 ): GlobalContextHealthOverview {
   const totalSessions = allSessionRows.length
   let scannedSessions = 0
   let unscannedSessions = 0
+  let hasNewerUnscanned = false
   const distribution = { ok: 0, warn: 0, critical: 0 }
   let unpricedAbnormalCount = 0
 
@@ -1530,6 +1535,9 @@ export function buildGlobalContextHealthOverview(
     const ch = row.contextHealth
     if (ch === undefined) {
       unscannedSessions += 1
+      if (options.contextHealthSyncedAt !== undefined && row.lastTime > options.contextHealthSyncedAt) {
+        hasNewerUnscanned = true
+      }
       continue
     }
     scannedSessions += 1
@@ -1665,8 +1673,12 @@ export function buildGlobalContextHealthOverview(
   })
 
   const limit = options.abnormalLimit ?? GLOBAL_ABNORMAL_SESSION_LIMIT
-  const unscannedReason = unscannedSessions > 0 && options.contextHealthSynced !== undefined
-    ? (options.contextHealthSynced ? 'unavailable-logs' as const : 'needs-scan' as const)
+  const unscannedReason = unscannedSessions > 0
+    ? options.contextHealthSyncedAt !== undefined
+      ? (hasNewerUnscanned ? 'needs-scan' as const : 'unavailable-logs' as const)
+      : options.contextHealthSynced !== undefined
+        ? (options.contextHealthSynced ? 'unavailable-logs' as const : 'needs-scan' as const)
+        : undefined
     : undefined
   return {
     totalSessions,

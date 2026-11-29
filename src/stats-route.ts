@@ -664,15 +664,18 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           healthEnabled,
         )
         const sessionRows: readonly SessionUsageRow[] = allSessionRows.slice(0, SESSION_ROW_LIMIT)
-        const contextHealthSynced = healthEnabled && scoped === undefined
-          ? (await readSyncState(dataDir, logger))?.contextHealthSyncedAt !== undefined
-          : false
+        const syncState = healthEnabled && scoped === undefined
+          ? await readSyncState(dataDir, logger)
+          : null
+        const contextHealthSyncedAt = syncState?.contextHealthSyncedAt
+        const contextHealthSynced = contextHealthSyncedAt !== undefined
         const contextHealthOverview = healthEnabled && scoped === undefined
           ? buildGlobalContextHealthOverview(allSessionRows, {
             displayCurrency: currency,
             usdExchangeRate,
             canonical,
             contextHealthSynced,
+            ...(contextHealthSyncedAt !== undefined ? { contextHealthSyncedAt } : {}),
           })
           : undefined
         // Strip the granular cells from the whole-scope payload: the client
