@@ -95,3 +95,4 @@ jobs:
               ARGS+=(--generate-notes)
             fi
             gh release create "${ARGS[@]}"
+          fi
