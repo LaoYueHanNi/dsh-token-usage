@@ -79,9 +79,9 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 
 ### 1. Full-Width Dashboard & Web Settings Page
 
-- **Two synchronized surfaces**: the sidebar **Token Usage** entry opens a five-board full-width dashboard (auto-collapses to one column on narrow viewports); the same statistics live in **Settings → Token Usage** behind five tabs (**Projects / Models / Sessions / Providers / Runtime overhead**).
-- **Flexible filtering & navigation**: shared date range + model filter + `1d` / `7d` / `30d` shortcuts, eight compact summary cards (with **failed** and **overhead** pills), and an hourly (single-day) or daily (multi-day) trend chart. Sort rows by tokens, cost, or last activity; **Ctrl+click** a session row to jump directly to that conversation.
-- **Sidebar & visibility toggles**: in the host **Plugins** page configuration card, enable **Pin to sidebar** to move the entry out of **More** into a resident sidebar row (mutually exclusive), or toggle **Show Token Usage in Settings** (on by default).
+- **Two synchronized surfaces**: the sidebar **Usage Analytics** entry opens a five-board full-width dashboard (auto-collapses to one column on narrow viewports); **Settings → Token Usage** keeps the five pure billing tabs (**Projects / Models / Sessions / Providers / Runtime overhead**).
+- **Flexible filtering & navigation**: shared date range + project + model filters + `1d` / `7d` / `30d` shortcuts, eight compact summary cards (with **failed** and **overhead** pills), and an hourly (single-day) or daily (multi-day) trend chart. Sort rows by tokens, cost, or last activity; **Ctrl+click** a session row to jump directly to that conversation.
+- **Sidebar & visibility toggles**: in the host **Plugins** page configuration card, enable **Pin to sidebar** to move the entry out of **More** into a resident sidebar row (mutually exclusive), toggle **Show Token Usage in Settings** (on by default), or enable **Context checkup (Beta, off by default)** to unlock the global Context Checkup view and single-session diagnostics.
 
 <p align="center">
   <img src="docs/images/settings-usage.png" alt="Token Usage settings page" width="100%" />
@@ -197,10 +197,11 @@ All options can be edited directly on this plugin's **configuration card** in th
 ```yml
 plugins:
   token-usage:
-    path: D:/data/token-usage   # default: ~/.dsh/token-usage/ (migrates history automatically)
-    pricingRegion: overseas     # domestic (Gitee, ¥ RMB) | overseas (GitHub mirror, $ USD)
+    path: D:/data/token-usage    # default: ~/.dsh/token-usage/ (migrates history automatically)
+    pricingRegion: overseas      # domestic (Gitee, ¥ RMB) | overseas (GitHub mirror, $ USD)
+    contextHealthEnabled: false  # Beta: context checkup (off by default; set true to enable session & global diagnostics)
     quota:
-      enabled: true             # set false to hide the input-bar quota button
+      enabled: true              # set false to hide the input-bar quota button
 ```
 
 > Changing `path` via the Plugins page migrates existing history automatically with no restart (blocked while a conversation is actively streaming).
