@@ -29,7 +29,8 @@ const PANEL_CLASS = `${surface['surface']} ${styles['panel']}`
  * activity. The models' performance view is a separate head toggle, not a
  * sort pick. */
 const SORT_PROJECT: readonly RowSort[] = ['tokens', 'cost']
-const SORT_SESSION: readonly RowSort[] = ['tokens', 'cost', 'loss', 'recent']
+const SORT_SESSION_BILLING: readonly RowSort[] = ['tokens', 'cost', 'recent']
+const SORT_SESSION_WITH_HEALTH: readonly RowSort[] = ['tokens', 'cost', 'loss', 'recent']
 const SORT_MODEL: readonly RowSort[] = ['tokens', 'cost']
 const SORT_PROVIDER: readonly RowSort[] = ['tokens', 'cost']
 
@@ -65,6 +66,8 @@ export interface DashboardCardsProps {
   onSessionSortChange: (next: RowSort) => void
   sessionOnlyAbnormal?: boolean | undefined
   onSessionOnlyAbnormalChange?: ((next: boolean) => void) | undefined
+  /** Whether the Beta Context Checkup features are enabled (default `false`). */
+  contextHealthEnabled?: boolean | undefined
   /** The auxiliary layer (overhead card; absent renders the empty hint). */
   aux: AuxSummary | undefined
   /** The web-search layer (overhead card; absent on legacy payloads). */
@@ -107,6 +110,7 @@ export function DashboardCards({
   onSessionSortChange,
   sessionOnlyAbnormal = false,
   onSessionOnlyAbnormalChange,
+  contextHealthEnabled = false,
   aux,
   web,
   pricing,
@@ -123,10 +127,13 @@ export function DashboardCards({
   // The unattributed remainder is the difference between the named routes
   // and the top line, not a route: it never counts as a provider.
   const namedProviderCount = providerRows.filter(row => row.provider !== '').length
-  const abnormalSessionCount = sessionRows.filter(row => {
-    const level = row.contextHealth?.healthLevel
-    return level === 'warn' || level === 'critical'
-  }).length
+  const abnormalSessionCount = contextHealthEnabled
+    ? sessionRows.filter(row => {
+      const level = row.contextHealth?.healthLevel
+      return level === 'warn' || level === 'critical'
+    }).length
+    : 0
+  const effectiveSessionSort: RowSort = !contextHealthEnabled && sessionSort === 'loss' ? 'cost' : sessionSort
   return (
     <div className={styles['grid2']}>
       <div className={PANEL_CLASS}>
@@ -168,7 +175,7 @@ export function DashboardCards({
             </span>
           </span>
           <span className={styles['panelHeadRight']}>
-            {onSessionOnlyAbnormalChange !== undefined && (
+            {contextHealthEnabled && onSessionOnlyAbnormalChange !== undefined && (
               <AbnormalFilterToggle
                 pressed={sessionOnlyAbnormal}
                 abnormalCount={abnormalSessionCount}
@@ -177,8 +184,8 @@ export function DashboardCards({
               />
             )}
             <RowSortControl
-              value={sessionSort}
-              options={SORT_SESSION}
+              value={effectiveSessionSort}
+              options={contextHealthEnabled ? SORT_SESSION_WITH_HEALTH : SORT_SESSION_BILLING}
               onChange={onSessionSortChange}
               ariaLabel={t('board.sessions')}
               t={t}
@@ -188,9 +195,9 @@ export function DashboardCards({
         <UsageRows
           kind="session"
           sessionRows={sessionRows}
-          sort={sessionSort}
-          onlyAbnormal={sessionOnlyAbnormal}
-          showContextHealth
+          sort={effectiveSessionSort}
+          onlyAbnormal={contextHealthEnabled ? sessionOnlyAbnormal : false}
+          showContextHealth={contextHealthEnabled}
           costState={costState}
           view={view}
           t={t}

@@ -13,6 +13,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中的默认无条件启用方式已于 2026-11-29 由 [DR: 上下文体检（单会话与全局分析）作为 Beta 功能默认关闭](../implemented/2026-11-29-context-health-beta-opt-in.md) 部分取代：单会话上下文健康监控改为通过插件设置「上下文体检（Beta）」控制，默认关闭，开启后生效。
+
 在 `dsh-token-usage` 中落地单会话运行时上下文健康监控（Step 1）及面向未来全局看板的 6 标量 Rollup 契约：
 
 1. **纯函数三维正交计算引擎（`src/context-health.ts`）**：

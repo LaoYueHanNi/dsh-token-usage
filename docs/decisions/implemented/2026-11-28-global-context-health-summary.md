@@ -11,6 +11,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中的全局视图默认暴露与自动接入扫描策略已于 2026-11-29 由 [DR: 上下文体检（单会话与全局分析）作为 Beta 功能默认关闭](../implemented/2026-11-29-context-health-beta-opt-in.md) 部分取代：全局「上下文体检」Tab、异常筛选排序与历史扫描中的上下文评估均由设置项「上下文体检（Beta）」控制，默认关闭，开启后生效。
+
 在严格复用 Step 1 三维体检算法与大白话语义的基础上，将上下文健康汇总以只读方式接入全局双视图与既有历史扫描管线：
 
 1. **向后兼容的轻量标量契约（`src/wire.ts`、`src/context-health.ts`、`src/rollup.ts`、`src/session-meta.ts`）**：

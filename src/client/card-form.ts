@@ -53,6 +53,12 @@ export interface CardFormTarget<T = SectionValue> {
   unset(field: string): Promise<boolean>
 }
 
+/** Read-only observable flag source backing live Beta feature gating in UI slots. */
+export interface ContextHealthFeatureSource {
+  getSnapshot(): boolean
+  subscribe(listener: () => void): () => void
+}
+
 /** Placeholder target while the configForms service has not mounted (or its
  * describe mirror does not serve this namespace yet); the card renders
  * nothing and never throws. */
@@ -80,6 +86,7 @@ export interface SectionValue {
   pricingRegion?: string
   sidebarPinned?: boolean
   settingsSectionEnabled?: boolean
+  contextHealthEnabled?: boolean
   requestPoolLimit?: number
 }
 
@@ -156,6 +163,10 @@ export interface CardState {
   /** Staged settings-section toggle; undefined while untouched. A staged edit
    * shows in the checkbox and commits only on save. */
   settingsSectionDraft: boolean | undefined
+  /** Whether the Beta Context Checkup features are enabled (default false). */
+  contextHealthEnabled: boolean
+  /** Staged Context Checkup toggle; undefined while untouched. */
+  contextHealthDraft: boolean | undefined
   /** Draft or resolved text for the request-pool display cap ('' means default). */
   requestPoolLimitText: string
   /** Whether saving the current request-pool cap leaves a user override. */
@@ -191,6 +202,8 @@ export interface CardActions {
   editPinned: (value: boolean) => void
   /** Stage the settings-section toggle; it commits only on save. */
   editSettingsSection: (value: boolean) => void
+  /** Stage the Beta Context Checkup toggle; it commits only on save. */
+  editContextHealth: (value: boolean) => void
   /** Stage draft text for the request-pool display cap ('' restores default). */
   editRequestPoolLimit: (text: string) => void
   /** Stage a clear for one field, so saving lets it re-inherit the composition layer. */
@@ -218,6 +231,8 @@ export class CardForm {
   private draftPinned: boolean | undefined
   /** Staged settings-section toggle; undefined while untouched. */
   private draftSettingsSection: boolean | undefined
+  /** Staged Beta Context Checkup toggle; undefined while untouched. */
+  private draftContextHealth: boolean | undefined
   /** Staged request-pool cap text; undefined while untouched. */
   private draftPoolLimit: string | undefined
   private saving = false
@@ -270,6 +285,12 @@ export class CardForm {
         this.refusal = undefined
         this.publish()
       },
+      editContextHealth: (value) => {
+        this.draftContextHealth = value
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
       editRequestPoolLimit: (text) => {
         this.draftPoolLimit = text
         this.failed = false
@@ -287,11 +308,13 @@ export class CardForm {
         if (Object.keys(this.drafts).length === 0
           && this.draftPinned === undefined
           && this.draftSettingsSection === undefined
+          && this.draftContextHealth === undefined
           && this.draftPoolLimit === undefined
           && !this.failed) return
         this.drafts = {}
         this.draftPinned = undefined
         this.draftSettingsSection = undefined
+        this.draftContextHealth = undefined
         this.draftPoolLimit = undefined
         this.failed = false
         this.refusal = undefined
@@ -324,10 +347,11 @@ export class CardForm {
     // can still be switched from the card.
     const pinEdit = this.draftPinned
     const sectionEdit = this.draftSettingsSection
+    const contextHealthEdit = this.draftContextHealth
     const poolEffective = this.effectivePoolLimit()
     const poolChanged = this.draftPoolLimit !== undefined && this.draftPoolLimit.trim() !== poolEffective
     const poolEdit = poolChanged ? parseRequestPoolLimitInput(this.draftPoolLimit!) : undefined
-    if ((edited.length === 0 && pinEdit === undefined && sectionEdit === undefined && poolEdit === undefined) || this.saving) return
+    if ((edited.length === 0 && pinEdit === undefined && sectionEdit === undefined && contextHealthEdit === undefined && poolEdit === undefined) || this.saving) return
     if (poolEdit?.kind === 'invalid') {
       this.failed = true
       this.refusal = undefined
@@ -362,6 +386,7 @@ export class CardForm {
       }
       if (pinEdit !== undefined) await this.target.set('sidebarPinned', pinEdit)
       if (sectionEdit !== undefined) await this.target.set('settingsSectionEnabled', sectionEdit)
+      if (contextHealthEdit !== undefined) await this.target.set('contextHealthEnabled', contextHealthEdit)
       if (poolEdit?.kind === 'unset') await this.target.unset('requestPoolLimit')
       else if (poolEdit?.kind === 'value') await this.target.set('requestPoolLimit', poolEdit.value)
       // Read back: the Host's validators own the constraints no schema
@@ -374,6 +399,7 @@ export class CardForm {
       }
       if (pinEdit !== undefined && this.storedValue('sidebarPinned') !== pinEdit) landed = false
       if (sectionEdit !== undefined && this.storedValue('settingsSectionEnabled') !== sectionEdit) landed = false
+      if (contextHealthEdit !== undefined && this.storedValue('contextHealthEnabled') !== contextHealthEdit) landed = false
       if (poolEdit?.kind === 'unset' && this.stored('requestPoolLimit')) landed = false
       if (poolEdit?.kind === 'value' && this.storedValue('requestPoolLimit') !== poolEdit.value) landed = false
     } catch (_settingsWriteFailure) {
@@ -390,6 +416,7 @@ export class CardForm {
       for (const [field, _text] of intended) delete this.drafts[field]
       this.draftPinned = undefined
       this.draftSettingsSection = undefined
+      this.draftContextHealth = undefined
       if (poolChanged) this.draftPoolLimit = undefined
     }
     this.saving = false
@@ -503,6 +530,7 @@ export class CardForm {
     const snapshot = this.snapshot()
     const pinnedEffective = snapshot.value?.sidebarPinned === true
     const sectionEffective = snapshot.value?.settingsSectionEnabled !== false
+    const contextHealthEffective = snapshot.value?.contextHealthEnabled === true
     const poolEffective = this.effectivePoolLimit()
     const poolText = this.draftPoolLimit ?? poolEffective
     const poolDirty = this.draftPoolLimit !== undefined && this.draftPoolLimit.trim() !== poolEffective
@@ -531,6 +559,8 @@ export class CardForm {
       pinnedDraft: this.draftPinned,
       settingsSectionEnabled: sectionEffective,
       settingsSectionDraft: this.draftSettingsSection,
+      contextHealthEnabled: contextHealthEffective,
+      contextHealthDraft: this.draftContextHealth,
       requestPoolLimitText: poolText,
       requestPoolLimitOverridden: poolOverridden,
       requestPoolLimitInvalid: poolInvalid,
@@ -539,6 +569,7 @@ export class CardForm {
       dirty: textDirty
         || (this.draftPinned !== undefined && this.draftPinned !== pinnedEffective)
         || (this.draftSettingsSection !== undefined && this.draftSettingsSection !== sectionEffective)
+        || (this.draftContextHealth !== undefined && this.draftContextHealth !== contextHealthEffective)
         || poolDirty,
       textDirty,
       saving: this.saving,

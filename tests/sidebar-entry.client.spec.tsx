@@ -418,4 +418,57 @@ describe('sidebar pin row (sidebarPinned setting)', () => {
     expect(slots.registered.filter(row => row.name === 'sidebar.panellist.actions')).toHaveLength(1)
     expect(slots.registered.filter(row => row.name === 'settings.section')).toHaveLength(1)
   })
+
+  it('defaults contextHealthFeature to false and pushes live updates from SyncedConfig or configForms', () => {
+    const makeRef = <T,>(initial: T) => {
+      let current = initial
+      const listeners = new Set<() => void>()
+      return {
+        get: () => current,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        set: (next: T) => {
+          current = next
+          for (const listener of [...listeners]) listener()
+        },
+      }
+    }
+
+    // 1. SyncedConfig path (defaults to false when ref reads undefined)
+    const syncedApp = createAppWithConfig({ status: 'loading' })
+    const contextHealthRef = makeRef<boolean | undefined>(undefined)
+    client.apply(syncedApp.ctx, { contextHealthEnabled: contextHealthRef })
+    const mainSlot = syncedApp.slots.registered.find(row => row.name === 'main')!
+    const viewSlot = syncedApp.slots.registered.find(row => row.name === 'conversation.view')!
+    const mainFeature = (mainSlot.inject!() as { contextHealthFeature: { getSnapshot(): boolean; subscribe(l: () => void): () => void } }).contextHealthFeature
+    const viewFeature = (viewSlot.inject!() as { contextHealthFeature: { getSnapshot(): boolean; subscribe(l: () => void): () => void } }).contextHealthFeature
+    expect(mainFeature.getSnapshot()).toBe(false)
+    expect(viewFeature.getSnapshot()).toBe(false)
+
+    const onMainChange = vi.fn()
+    const onViewChange = vi.fn()
+    const unsubMain = mainFeature.subscribe(onMainChange)
+    const unsubView = viewFeature.subscribe(onViewChange)
+    contextHealthRef.set(true)
+    expect(mainFeature.getSnapshot()).toBe(true)
+    expect(viewFeature.getSnapshot()).toBe(true)
+    expect(onMainChange).toHaveBeenCalledTimes(1)
+    expect(onViewChange).toHaveBeenCalledTimes(1)
+    unsubMain()
+    unsubView()
+
+    // 2. configForms fallback path
+    const fallbackApp = createAppWithConfig({ status: 'ready', value: {} })
+    client.apply(fallbackApp.ctx)
+    const fbMain = fallbackApp.slots.registered.find(row => row.name === 'main')!
+    const fbFeature = (fbMain.inject!() as { contextHealthFeature: { getSnapshot(): boolean; subscribe(l: () => void): () => void } }).contextHealthFeature
+    expect(fbFeature.getSnapshot()).toBe(false)
+    const onFallbackChange = vi.fn()
+    fbFeature.subscribe(onFallbackChange)
+    fallbackApp.setSnapshot({ status: 'ready', writable: true, value: { contextHealthEnabled: true } })
+    expect(fbFeature.getSnapshot()).toBe(true)
+    expect(onFallbackChange).toHaveBeenCalledTimes(1)
+  })
 })

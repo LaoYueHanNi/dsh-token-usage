@@ -259,6 +259,7 @@ describe('UsageView — Step 1 single-session context health UI', () => {
         sessionId={'root' as never}
         inspectCall={inspectCall}
         ensureHistoryThrough={ensureHistoryThrough}
+        contextHealthEnabled
         t={t}
       />,
     )
@@ -400,6 +401,7 @@ describe('UsageView — Step 1 single-session context health UI', () => {
         useSessions={useSessionsFromState(SESSION_STATE)}
         useProjection={makeUseProjection(LIVE_STATS)}
         sessionId={'root' as never}
+        contextHealthEnabled
         t={t}
       />,
     )
@@ -457,6 +459,7 @@ describe('UsageView — Step 1 single-session context health UI', () => {
         useSessions={useSessionsFromState(SESSION_STATE)}
         useProjection={makeUseProjection(LIVE_STATS)}
         sessionId={'root' as never}
+        contextHealthEnabled
         t={t}
       />,
     )
@@ -493,6 +496,7 @@ describe('UsageView — Step 1 single-session context health UI', () => {
         useSessions={useSessionsFromState(SESSION_STATE)}
         useProjection={makeUseProjection(LIVE_STATS)}
         sessionId={'root' as never}
+        contextHealthEnabled
         t={t}
       />,
     )
@@ -541,6 +545,7 @@ describe('UsageView — Step 1 single-session context health UI', () => {
         useSessions={useSessionsFromState(SESSION_STATE)}
         useProjection={makeUseProjection(LIVE_STATS)}
         sessionId={'root' as never}
+        contextHealthEnabled
         t={t}
       />,
     )
@@ -585,6 +590,7 @@ describe('UsageView — Step 1 single-session context health UI', () => {
         useSessions={useSessionsFromState(SESSION_STATE)}
         useProjection={makeUseProjection(LIVE_STATS)}
         sessionId={'root' as never}
+        contextHealthEnabled
         t={t}
       />,
     )
@@ -592,5 +598,30 @@ describe('UsageView — Step 1 single-session context health UI', () => {
     await waitFor(() => {
       expect(screen.getByText(zh['contextHealth.advice.rot'])).toBeTruthy()
     })
+  })
+
+  it('keeps single-session context health pill, compaction ROI badge, and ContextHealthCard completely off by default', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => makeSummary(),
+    })))
+
+    const { container } = render(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        t={t}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getAllByText(zh['stat.requests']).length).toBeGreaterThan(0)
+    })
+    expect(container.querySelector(`#${CONTEXT_HEALTH_SECTION_ID}`)).toBeNull()
+    expect(screen.queryByRole('button', { name: /上下文偏重/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /减负 142K/ })).toBeNull()
+    expect(screen.queryByText(/上下文占用/)).toBeNull()
   })
 })

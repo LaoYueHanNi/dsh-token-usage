@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   computeCompactionTriggerTokens,
   computeSessionContextHealth,
@@ -877,6 +877,49 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
 
     const wholePayload = await invoke('/token-usage/stats')
     expect(wholePayload.contextHealth).toBeUndefined()
+
+    // Verify contextHealthEnabled Beta gate: when false, both session contextHealth and
+    // whole contextHealthOverview (+ row contextHealth) are omitted without invoking compute.
+    const metaStore = new SessionMetaStore(dir)
+    await metaStore.upsert('s-route', {
+      contextHealth: {
+        peakContextTokens: 80_000,
+        avoidableWaste: 1.2,
+        prefixRetention: 0.7,
+        staleDragCost: 0.8,
+        effectivePressure: 0.65,
+        healthLevel: 'warn',
+      },
+    })
+    let enabledFlag = false
+    const computeSpy = vi.fn(async () => stubSnapshot)
+    const gatedRoute = createStatsRoute(() => dir, {
+      contextHealthEnabled: () => enabledFlag,
+      contextHealth: computeSpy,
+    })
+    const invokeGated = async (url: string): Promise<Record<string, unknown>> => {
+      let body = ''
+      const res = {
+        writeHead: () => res,
+        end: (chunk?: string) => { if (chunk !== undefined) body += chunk },
+      } as unknown as ServerResponse
+      await gatedRoute.handler({ method: 'GET', url, headers: {} } as unknown as IncomingMessage, res)
+      return JSON.parse(body) as Record<string, unknown>
+    }
+
+    const gatedSessionOff = await invokeGated('/token-usage/stats?root=s-route&fields=session')
+    expect(gatedSessionOff.contextHealth).toBeUndefined()
+    expect(computeSpy).not.toHaveBeenCalled()
+    const gatedWholeOff = await invokeGated('/token-usage/stats')
+    expect(gatedWholeOff.contextHealthOverview).toBeUndefined()
+    expect((gatedWholeOff.sessionRows as Array<{ contextHealth?: unknown }> | undefined)?.every(r => r.contextHealth === undefined)).toBe(true)
+
+    enabledFlag = true
+    const gatedSessionOn = await invokeGated('/token-usage/stats?root=s-route&fields=session')
+    expect(gatedSessionOn.contextHealth).toEqual(stubSnapshot)
+    expect(computeSpy).toHaveBeenCalledTimes(1)
+    const gatedWholeOn = await invokeGated('/token-usage/stats')
+    expect(gatedWholeOn.contextHealthOverview).toBeDefined()
   })
 
   it('filters injected user/messages, preserves pruned tool age, splits assistant buckets by block, reads sessionProjections.snapshot, and serializes concurrent rollup patches', async () => {

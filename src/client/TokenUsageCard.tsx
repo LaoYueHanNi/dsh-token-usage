@@ -274,6 +274,21 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
               </label>
               <p className={css.hint}>{t('card.settingsSectionEnabled.hint')}</p>
             </div>
+            <div className={css.field}>
+              <label className={css.pinRow} htmlFor="token-usage-card-context-health">
+                <input
+                  id="token-usage-card-context-health"
+                  type="checkbox"
+                  className={css.pinCheck}
+                  checked={state.contextHealthDraft ?? state.contextHealthEnabled}
+                  disabled={lockInput}
+                  onChange={event => { props.editContextHealth(event.target.checked) }}
+                />
+                <span className={css.fieldLabel}>{t('card.contextHealthEnabled.label')}</span>
+                <span className={css.betaBadge}>{t('card.betaBadge')}</span>
+              </label>
+              <p className={css.hint}>{t('card.contextHealthEnabled.hint')}</p>
+            </div>
             <label className={css.field} htmlFor="token-usage-card-pool-limit">
               <span className={css.fieldLabel}>{t('card.requestPoolLimit.label')}</span>
               <input

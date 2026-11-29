@@ -326,6 +326,7 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
       <TokenUsageSection
         t={t}
         variant="page"
+        contextHealthEnabled
         sessionListed={() => true}
         openSession={openSession}
         openPluginSettings={openPluginSettings}
@@ -487,6 +488,7 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
       <TokenUsageSection
         t={t}
         variant="page"
+        contextHealthEnabled
       />,
     )
 
@@ -495,6 +497,24 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
       expect(container.querySelector('[data-global-context-health-panel]')).not.toBeNull()
     })
     expect(container.querySelector('[data-unscanned-notice]')).toBeNull()
+  })
+
+  it('disables peer "上下文体检" tab and session context health controls by default when Beta is off', async () => {
+    mockFetchOnce(makeSummary(1))
+
+    const { container } = render(
+      <TokenUsageSection
+        t={t}
+        variant="page"
+      />,
+    )
+
+    await screen.findByText('重构定价关联模块')
+    expect(screen.queryByRole('tab', { name: '上下文体检' })).toBeNull()
+    expect(container.querySelector('[data-global-context-health-panel]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /仅看异常/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: '额外损耗' })).toBeNull()
+    expect(container.querySelector('[data-session-health-badge]')).toBeNull()
   })
 
   it('keeps Settings panel completely free of context health UI', async () => {

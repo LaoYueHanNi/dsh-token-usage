@@ -42,6 +42,7 @@ import type {} from '@deepseek-ai/dsh-session-stats/client'
 import type { UsageSummary } from '../wire.ts'
 import { encodeStatsQuery, STATS_PATH } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
+import type { ContextHealthFeatureSource } from './card-form.ts'
 import { totalTokens } from './day.ts'
 import { currencyViewOf, formatCost, formatSpeed, formatTokens, formatTtft } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
@@ -84,6 +85,10 @@ export interface UsageViewProps {
   inspectCall?: ((callId: string) => void) | undefined
   /** Optional session-controller helper that pages older history through `seq` so Trajectory can focus & open details. */
   ensureHistoryThrough?: ((seq: number) => Promise<void> | void) | undefined
+  /** Explicit Beta Context Checkup override (defaults to `false`). */
+  contextHealthEnabled?: boolean | undefined
+  /** Live-subscribed Beta Context Checkup feature source injected by the client plugin entry. */
+  contextHealthFeature?: ContextHealthFeatureSource | undefined
   t: TranslateNS<'token-usage'>
 }
 
@@ -166,9 +171,32 @@ function SubagentNameCell(props: {
  * @returns the dashboard: header (title, scope switch, back), stat cards
  * and the 4-token strip, the chart/model columns, and the subagent table.
  */
-export function UsageView({ useSessions, useProjection, sessionId, inspectCall, ensureHistoryThrough, t }: UsageViewProps): ReactNode {
+export function UsageView({
+  useSessions,
+  useProjection,
+  sessionId,
+  inspectCall,
+  ensureHistoryThrough,
+  contextHealthEnabled,
+  contextHealthFeature,
+  t,
+}: UsageViewProps): ReactNode {
   const rootRef = useRef<HTMLDivElement>(null)
   useColorSchemeMirror(rootRef)
+  const [subscribedContextHealth, setSubscribedContextHealth] = useState(
+    () => contextHealthFeature?.getSnapshot() ?? false,
+  )
+  useEffect(() => {
+    if (contextHealthFeature === undefined) {
+      setSubscribedContextHealth(false)
+      return
+    }
+    setSubscribedContextHealth(contextHealthFeature.getSnapshot())
+    return contextHealthFeature.subscribe(() => {
+      setSubscribedContextHealth(contextHealthFeature.getSnapshot())
+    })
+  }, [contextHealthFeature])
+  const effectiveContextHealthEnabled = contextHealthEnabled === true || subscribedContextHealth
   const [scope, setScope] = useState<UsageScope>('session')
   // The trend chart's y-axis reading: per-interval totals or their running
   // cumulative sum. Session-local like the scope switch (no persistence).
@@ -267,6 +295,7 @@ export function UsageView({ useSessions, useProjection, sessionId, inspectCall, 
     idsKey: string
     retryToken: number
     pollTick: number
+    contextHealthEnabled: boolean
     at: number
     value: UsageSummary
     coalesced: boolean
@@ -288,9 +317,19 @@ export function UsageView({ useSessions, useProjection, sessionId, inspectCall, 
         && recent.scopeKey === scopeKey
         && recent.retryToken === retryToken
         && recent.pollTick === pollTick
+        && recent.contextHealthEnabled === effectiveContextHealthEnabled
         && Date.now() - recent.at < REFRESH_DEBOUNCE_MS * 2
       const settle = (value: UsageSummary): UsageSummary => {
-        recentRef.current = { scopeKey, idsKey: scopeIdsKey, retryToken, pollTick, at: Date.now(), value, coalesced: canReuse }
+        recentRef.current = {
+          scopeKey,
+          idsKey: scopeIdsKey,
+          retryToken,
+          pollTick,
+          contextHealthEnabled: effectiveContextHealthEnabled,
+          at: Date.now(),
+          value,
+          coalesced: canReuse,
+        }
         if (!signal.aborted) {
           lastOkAtRef.current = Date.now()
           setStaleAt(undefined)
@@ -320,7 +359,7 @@ export function UsageView({ useSessions, useProjection, sessionId, inspectCall, 
           }
         })
     },
-    [debouncedFreshnessKey, retryToken, pollTick],
+    [debouncedFreshnessKey, retryToken, pollTick, effectiveContextHealthEnabled],
     { silentAfterFirst: true, retryToken, scopeKey },
   )
   // A range switch also drops the freshness stamp — it belonged to the
@@ -384,13 +423,15 @@ export function UsageView({ useSessions, useProjection, sessionId, inspectCall, 
             {t('view.scope.tree')}
           </button>
         </div>
-        <ContextHealthPill
-          snapshot={readySummary?.contextHealth}
-          hasRequests={hasAnyRequests}
-          isTreeScope={scope === 'tree'}
-          onJump={jumpToContextHealth}
-          t={t}
-        />
+        {effectiveContextHealthEnabled && (
+          <ContextHealthPill
+            snapshot={readySummary?.contextHealth}
+            hasRequests={hasAnyRequests}
+            isTreeScope={scope === 'tree'}
+            onJump={jumpToContextHealth}
+            t={t}
+          />
+        )}
       </div>
     </header>
   )
@@ -596,14 +637,14 @@ export function UsageView({ useSessions, useProjection, sessionId, inspectCall, 
           focusId={focusId}
           view={view}
           {...staleAt !== undefined ? { staleAt } : {}}
-          {...summary.contextHealth !== undefined ? {
+          {...effectiveContextHealthEnabled && summary.contextHealth !== undefined ? {
             compactionRois: summary.contextHealth.compactionRois,
             compactionCurrency: summary.contextHealth.currency,
           } : {}}
           t={t}
         />
       )}
-      {(summary.contextHealth !== undefined || !hasAnyRequests) && (
+      {effectiveContextHealthEnabled && (summary.contextHealth !== undefined || !hasAnyRequests) && (
         <ContextHealthCard
           snapshot={summary.contextHealth}
           hasRequests={hasAnyRequests}

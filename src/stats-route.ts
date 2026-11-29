@@ -138,6 +138,11 @@ export interface StatsRouteOptions {
     snapshot: (sessionIds: readonly string[]) => LiveSnapshot
     capability: SessionRequestDetails['liveCapability']
   }
+  /** Optional Beta gate for single-session and global context health features.
+   * When provided and returning `false`, the route omits `contextHealth`,
+   * `contextHealthOverview`, and per-row `contextHealth` summaries. Defaults to
+   * enabled (`true`) when omitted so unit callers remain backward-compatible. */
+  contextHealthEnabled?: () => boolean
   /** Optional single-session runtime context health provider (`fields=session` only). */
   contextHealth?: (input: {
     sessionId: string
@@ -649,12 +654,20 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // subagents badge through childCount, never their own rows.
         // Project totals must see every root, not just the most expensive
         // sessions retained in the bounded session-list payload.
-        const allSessionRows = buildSessionRows(summary, meta, Infinity, whole.contextHealthBySession, canonical)
+        const healthEnabled = options.contextHealthEnabled?.() ?? true
+        const allSessionRows = buildSessionRows(
+          summary,
+          meta,
+          Infinity,
+          healthEnabled ? whole.contextHealthBySession : undefined,
+          canonical,
+          healthEnabled,
+        )
         const sessionRows: readonly SessionUsageRow[] = allSessionRows.slice(0, SESSION_ROW_LIMIT)
-        const contextHealthSynced = scoped === undefined
+        const contextHealthSynced = healthEnabled && scoped === undefined
           ? (await readSyncState(dataDir, logger))?.contextHealthSyncedAt !== undefined
           : false
-        const contextHealthOverview = scoped === undefined
+        const contextHealthOverview = healthEnabled && scoped === undefined
           ? buildGlobalContextHealthOverview(allSessionRows, {
             displayCurrency: currency,
             usdExchangeRate,
@@ -705,7 +718,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // Single-session context health always evaluates the focused main session
         // (subagents own independent context windows and must not be summed).
         const contextHealthSessionId = filter.root ?? filter.sessionIds[0]
-        const contextHealth = scoped !== undefined
+        const contextHealth = healthEnabled
+          && scoped !== undefined
           && filter.fields === 'session'
           && contextHealthSessionId !== undefined
           && options.contextHealth !== undefined

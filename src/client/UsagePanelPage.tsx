@@ -18,6 +18,7 @@ import type { ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: pulls the `main` keyed SlotMap key (declared by ui-layout).
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type { ContextHealthFeatureSource } from './card-form.ts'
 import { TokenUsageSection } from './TokenUsageSection.tsx'
 import css from './UsagePanelPage.module.css'
 
@@ -31,6 +32,10 @@ export type UsagePanelPageProps =
     openPluginSettings?: () => void
     /** Return the main column to the conversation (the page's "close"). */
     returnToConversation?: () => void
+    /** Explicit Beta Context Checkup override (defaults to false when neither prop nor feature source enables it). */
+    contextHealthEnabled?: boolean
+    /** Live-subscribed Beta Context Checkup feature source injected by the client plugin entry. */
+    contextHealthFeature?: ContextHealthFeatureSource
   }
 
 /**
@@ -42,7 +47,15 @@ export type UsagePanelPageProps =
  * framework's (empty) main-panel owner share.
  * @returns the shelled section content.
  */
-export function UsagePanelPage({ t, sessionListed, openSession, openPluginSettings, returnToConversation }: UsagePanelPageProps): ReactNode {
+export function UsagePanelPage({
+  t,
+  sessionListed,
+  openSession,
+  openPluginSettings,
+  returnToConversation,
+  contextHealthEnabled,
+  contextHealthFeature,
+}: UsagePanelPageProps): ReactNode {
   return (
     <div className={css.page}>
       <div className={css.pageScroll}>
@@ -54,6 +67,8 @@ export function UsagePanelPage({ t, sessionListed, openSession, openPluginSettin
             sessionListed={sessionListed}
             openSession={openSession}
             openPluginSettings={openPluginSettings}
+            contextHealthEnabled={contextHealthEnabled}
+            contextHealthFeature={contextHealthFeature}
           />
         </div>
       </div>

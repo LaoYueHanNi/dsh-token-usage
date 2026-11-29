@@ -130,6 +130,11 @@ export interface Config {
    * browser half registers/unregisters the `settings.section` entry without
    * a reload; the host only stores the field. */
   settingsSectionEnabled?: Volatile<boolean | undefined> | boolean
+  /** Whether the Beta Context Checkup features (single-session context health
+   * diagnostics and the global Context Checkup analysis view) are enabled
+   * (default `false`). Volatile so toggling in plugin settings takes effect
+   * without a reload. */
+  contextHealthEnabled?: Volatile<boolean | undefined> | boolean
   /** Maximum number of requests retained in the session usage request pool
    * (default `20`, integer within `1–1000`). Volatile so a settings edit
    * commits live and the next stats fetch uses it without a reload. */
@@ -172,6 +177,7 @@ export const Config: z<any> = z.object({
   recordAux: z.boolean(),
   sidebarPinned: z.boolean().volatile(),
   settingsSectionEnabled: z.boolean().volatile(),
+  contextHealthEnabled: z.boolean().volatile(),
   requestPoolLimit: z.number().min(REQUEST_POOL_LIMIT_MIN).max(REQUEST_POOL_LIMIT_MAX).volatile(),
   quota: z.object({
     enabled: z.boolean(),
@@ -195,6 +201,7 @@ export function validateConfig(config: Config): void {
     && key !== 'pricingUrlOverseas' && key !== 'pricingRegion'
     && key !== 'recordCompaction' && key !== 'recordAux'
     && key !== 'sidebarPinned' && key !== 'settingsSectionEnabled'
+    && key !== 'contextHealthEnabled'
     && key !== 'requestPoolLimit'
     && key !== 'quota'
     && key !== 'contextHealth')
@@ -234,6 +241,10 @@ export function validateConfig(config: Config): void {
   const settingsSectionEnabled = readVolatile(config.settingsSectionEnabled)
   if (settingsSectionEnabled !== undefined && typeof settingsSectionEnabled !== 'boolean') {
     throw new Error('TokenUsageConfig: "settingsSectionEnabled" must be a boolean')
+  }
+  const contextHealthEnabled = readVolatile(config.contextHealthEnabled)
+  if (contextHealthEnabled !== undefined && typeof contextHealthEnabled !== 'boolean') {
+    throw new Error('TokenUsageConfig: "contextHealthEnabled" must be a boolean')
   }
   const requestPoolLimit = readVolatile(config.requestPoolLimit)
   if (requestPoolLimit !== undefined
@@ -454,6 +465,7 @@ export function apply(ctx: Context, config: Config = {}) {
   // ctx.fiber.config in place (no reload), so every read goes through the
   // fiber first and falls back to the apply argument only off-fiber.
   const currentConfig = (): Config => (ctx.fiber?.config as Config | undefined) ?? config
+  const isContextHealthEnabled = (): boolean => readVolatile(currentConfig().contextHealthEnabled) === true
   // The section source, as a thunk: reads see the current resolution at
   // call time, so both the pricing region and the data directory follow a
   // stored edit the moment the loader commits it.
@@ -723,8 +735,9 @@ export function apply(ctx: Context, config: Config = {}) {
     if (target === undefined) return { started: false, reason: 'already-running' }
     fullSyncRunning = true
     fullSyncStatus = { status: 'running', processed: 0, total: 0, added: 0, skipped: 0, removed: 0, failedSessions: 0 }
-    void buildHistoricalHealthEvaluator(target.dir)
-      .catch(() => undefined)
+    void (isContextHealthEnabled()
+      ? buildHistoricalHealthEvaluator(target.dir).catch(() => undefined)
+      : Promise.resolve(undefined))
       .then(async (evaluateContextHealth) => {
         const result = await syncHistory({
           persistence: ctx.sessionPersistence,
@@ -1349,7 +1362,7 @@ export function apply(ctx: Context, config: Config = {}) {
         // Fire-and-forget: the log serializes appends and reports its own failures.
         const decorated = requestObserver.decorateRecord(record)
         const recorded = current?.log.record(decorated)
-        if (event.type === 'assistant/message') {
+        if (event.type === 'assistant/message' && isContextHealthEnabled()) {
           void (recorded ?? Promise.resolve()).then(async () => {
             const liveDir = current?.dir
             if (liveDir === undefined) return
@@ -1359,7 +1372,7 @@ export function apply(ctx: Context, config: Config = {}) {
             logger.warn('[token-usage] context health settlement refresh failed:', error)
           })
         }
-      } else if (event.type === 'compaction/end') {
+      } else if (event.type === 'compaction/end' && isContextHealthEnabled()) {
         void (async () => {
           const liveDir = current?.dir
           if (liveDir === undefined) return
@@ -1387,7 +1400,8 @@ export function apply(ctx: Context, config: Config = {}) {
           // Existing upgraded installs already carry `metaSyncedAt` and skip
           // startup full-scans completely.
           const syncState = await readSyncState(dir, logger)
-          const evaluateContextHealth = syncState === null || syncState.metaSyncedAt === undefined
+          const evaluateContextHealth = isContextHealthEnabled()
+            && (syncState === null || syncState.metaSyncedAt === undefined)
             ? await buildHistoricalHealthEvaluator(dir).catch(() => undefined)
             : undefined
           return autoSyncIfNeeded({
@@ -1480,6 +1494,7 @@ export function apply(ctx: Context, config: Config = {}) {
             },
             capability: 'lifecycle',
           }),
+          contextHealthEnabled: isContextHealthEnabled,
           contextHealth: input => contextHealthService.getSnapshot(input),
         }),
       ), 'token-usage: stats route')
@@ -1546,5 +1561,9 @@ export function apply(ctx: Context, config: Config = {}) {
   // section-driven start: a directory change relocates, a region switch
   // re-syncs the pricing mirror.
   startFromSource()
-  ctx.on('loader/volatile-update', () => { start(); requestSync() })
+  ctx.on('loader/volatile-update', () => {
+    if (!isContextHealthEnabled()) contextHealthService.clear()
+    start()
+    requestSync()
+  })
 }

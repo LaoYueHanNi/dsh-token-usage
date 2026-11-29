@@ -1319,6 +1319,7 @@ export function buildSessionRows(
   limit: number,
   rollupContextHealth?: Readonly<Record<string, ContextHealthRollupSummary>>,
   canonical?: ReadonlyMap<string, string>,
+  includeContextHealth = true,
 ): SessionUsageRow[] {
   interface Accum {
     totals: UsageTotals
@@ -1431,7 +1432,9 @@ export function buildSessionRows(
   }
   const out: SessionUsageRow[] = [...rows.entries()].map(([sessionId, { accum, childCount, selfSuppliers }]) => {
     const entry = entryOf(sessionId)
-    const contextHealth = meta.get(sessionId)?.contextHealth ?? rollupContextHealth?.[sessionId]
+    const contextHealth = includeContextHealth
+      ? (meta.get(sessionId)?.contextHealth ?? rollupContextHealth?.[sessionId])
+      : undefined
     const { modelSummary, rawModelSummary } = formatSessionModelSummaries(accum.modelUsage, canonical)
     const row: SessionUsageRow = {
       sessionId,

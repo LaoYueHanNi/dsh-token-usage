@@ -66,7 +66,11 @@ interface WorkspacesLike {
     getSnapshot(): WorkspaceSnapshotLike
   }
 }
-import { CardForm, createFallbackTarget, type CardFormTarget, type SectionValue } from './card-form.ts'
+import {
+  CardForm, createFallbackTarget,
+  type CardFormTarget, type ContextHealthFeatureSource, type SectionValue,
+} from './card-form.ts'
+export type { ContextHealthFeatureSource }
 import { CostPill } from './CostPill.tsx'
 import { PanellistMoreEntry } from './PanellistMoreEntry.tsx'
 import { PanellistPinEntry } from './PanellistPinEntry.tsx'
@@ -145,6 +149,7 @@ export interface SyncedConfigRefLike<T = unknown> {
 export interface SyncedConfigLike {
   readonly sidebarPinned?: SyncedConfigRefLike<boolean | undefined>
   readonly settingsSectionEnabled?: SyncedConfigRefLike<boolean | undefined>
+  readonly contextHealthEnabled?: SyncedConfigRefLike<boolean | undefined>
 }
 
 const hasSyncedRef = <T>(ref: SyncedConfigRefLike<T> | undefined): ref is SyncedConfigRefLike<T> =>
@@ -231,97 +236,6 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     selectMainPanel('plugins' as MainPanelId)
   }
 
-  ctx.slots.inject('main', () => ctx.slots.register({
-    name: 'main',
-    key: USAGE_PANEL_ID,
-    locale: NS,
-    inject: () => ({
-      sessionListed,
-      openSession,
-      openPluginSettings,
-      returnToConversation: () => selectMainPanel(null),
-    }),
-  }, UsagePanelPage))
-
-  // The Usage view tab: one entry of the conversation view ring (beside the
-  // built-in Chat tab and the Trajectory tab from ui-trajectory, rendered
-  // by the session header's tab ring, one at a time). Registration is the
-  // same trajectory pattern — a label thunk follows the active locale, and
-  // the component reads the session through the standard kit.
-  const ensureHistoryThrough = async (targetSessionId: SessionId, seq: number): Promise<void> => {
-    const sessions = getSessions() as {
-      binding?: (id: SessionId) => {
-        session?: {
-          loadThrough?: (targetSeq: number) => Promise<void>
-        }
-      } | undefined
-    } | undefined
-    const session = sessions?.binding?.(targetSessionId)?.session
-    if (typeof session?.loadThrough === 'function') {
-      await session.loadThrough(seq).catch(() => undefined)
-    }
-  }
-  ctx.slots.inject('conversation.view', () => ctx.slots.register({
-    name: 'conversation.view',
-    id: 'usage',
-    order: 20,
-    label: () => t('view.usage'),
-    locale: NS,
-    inject: (sessionId: SessionId) => ({
-      ensureHistoryThrough: (seq: number) => ensureHistoryThrough(sessionId, seq),
-    }),
-  }, UsageView))
-
-  // The composer-dock usage pill: one entry of the
-  // `conversation.composer.dock` slot list (`order: 10`, after the
-  // official stats pills' `order: 0`), wearing the official pill skin so
-  // the row reads as one family. The figure is the WITH-SUBAGENTS fold —
-  // the one number no official surface carries; a solo session renders it
-  // bare, and a subtree scope adds a quiet "with subagents" badge. The
-  // click-open detail panel carries the folded token figure and cache-hit
-  // rate (official pills show only the single-session token count), the
-  // session / subagents split, and the per-model breakdown. The component
-  // self-gates: a session with zero recorded requests renders nothing; a
-  // transient fetch miss keeps the previous render.
-  ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-    name: 'conversation.composer.dock',
-    id: 'token-usage-cost',
-    order: 10,
-    locale: NS,
-  }, CostPill))
-
-  // The input-bar quota button: one entry of the `conversation.input.right`
-  // slot list (the tool row's right end, before the send button — the host
-  // renders slot entries left of the model chip). The button polls the
-  // host's `/token-usage/quota` route for the ACTIVE session's provider and
-  // self-gates: it renders nothing while the provider is undeterminable or
-  // has no quota adapter, so the toolbar stays clean on unsupported
-  // providers and the button reappears when a supported one takes over.
-  // `order: 10` keeps it after any future lower-order utilities in the
-  // same slot.
-  //
-  // Provider resolution follows the model CHIP: the shell's model-selection
-  // service (`ctx.modelDirectories`, from ui-model-selection — the same
-  // shared per-session directory the chip renders from) reports the host's
-  // NEXT selection live, so the button appears the moment the user picks a
-  // provider, before any request is sent. The service attaches through an
-  // OPTIONAL inject — a shell without it falls back to the host's own
-  // resolution (last request's provider, else the default selection).
-  const modelDirectory: { service: ModelSelectionSource | undefined } = { service: undefined }
-  ctx.inject(['modelDirectories'], (modelCtx) => {
-    modelCtx.effect(() => {
-      modelDirectory.service = (modelCtx as unknown as { modelDirectories?: ModelSelectionSource }).modelDirectories
-      return () => { modelDirectory.service = undefined }
-    }, 'token-usage: model directory seam')
-  })
-  ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
-    name: 'conversation.input.right',
-    id: 'token-usage-quota',
-    order: 10,
-    locale: NS,
-    inject: () => ({ modelDirectory }),
-  }, QuotaButton))
-
   // Configuration source resolution: ctx.configForms provides the ConfigForm
   // (keyed by the entry id the describe mirror actually serves; see
   // resolveConfigFormsTarget). Before the service mounts, the placeholder
@@ -380,6 +294,124 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     unset: (field) => activeTarget.unset(field),
   }
 
+  const pinnedRef = hasSyncedRef(config?.sidebarPinned) ? config.sidebarPinned : undefined
+  const sectionRef = hasSyncedRef(config?.settingsSectionEnabled) ? config.settingsSectionEnabled : undefined
+  const contextHealthRef = hasSyncedRef(config?.contextHealthEnabled) ? config.contextHealthEnabled : undefined
+
+  const readContextHealthEnabled = (): boolean => (
+    contextHealthRef !== undefined
+      ? contextHealthRef.get()
+      : activeTarget.getSnapshot().value?.contextHealthEnabled
+  ) === true
+  let currentContextHealthEnabled = readContextHealthEnabled()
+  const contextHealthListeners = new Set<() => void>()
+  const notifyContextHealth = (): void => {
+    const next = readContextHealthEnabled()
+    if (next === currentContextHealthEnabled) return
+    currentContextHealthEnabled = next
+    for (const listener of [...contextHealthListeners]) listener()
+  }
+  const contextHealthFeature: ContextHealthFeatureSource = {
+    getSnapshot: () => readContextHealthEnabled(),
+    subscribe: (listener) => {
+      contextHealthListeners.add(listener)
+      return () => { contextHealthListeners.delete(listener) }
+    },
+  }
+
+  ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: USAGE_PANEL_ID,
+    locale: NS,
+    inject: () => ({
+      sessionListed,
+      openSession,
+      openPluginSettings,
+      contextHealthFeature,
+      returnToConversation: () => selectMainPanel(null),
+    }),
+  }, UsagePanelPage))
+
+  // The Usage view tab: one entry of the conversation view ring (beside the
+  // built-in Chat tab and the Trajectory tab from ui-trajectory, rendered
+  // by the session header's tab ring, one at a time). Registration is the
+  // same trajectory pattern — a label thunk follows the active locale, and
+  // the component reads the session through the standard kit.
+  const ensureHistoryThrough = async (targetSessionId: SessionId, seq: number): Promise<void> => {
+    const sessions = getSessions() as {
+      binding?: (id: SessionId) => {
+        session?: {
+          loadThrough?: (targetSeq: number) => Promise<void>
+        }
+      } | undefined
+    } | undefined
+    const session = sessions?.binding?.(targetSessionId)?.session
+    if (typeof session?.loadThrough === 'function') {
+      await session.loadThrough(seq).catch(() => undefined)
+    }
+  }
+  ctx.slots.inject('conversation.view', () => ctx.slots.register({
+    name: 'conversation.view',
+    id: 'usage',
+    order: 20,
+    label: () => t('view.usage'),
+    locale: NS,
+    inject: (sessionId: SessionId) => ({
+      ensureHistoryThrough: (seq: number) => ensureHistoryThrough(sessionId, seq),
+      contextHealthFeature,
+    }),
+  }, UsageView))
+
+  // The composer-dock usage pill: one entry of the
+  // `conversation.composer.dock` slot list (`order: 10`, after the
+  // official stats pills' `order: 0`), wearing the official pill skin so
+  // the row reads as one family. The figure is the WITH-SUBAGENTS fold —
+  // the one number no official surface carries; a solo session renders it
+  // bare, and a subtree scope adds a quiet "with subagents" badge. The
+  // click-open detail panel carries the folded token figure and cache-hit
+  // rate (official pills show only the single-session token count), the
+  // session / subagents split, and the per-model breakdown. The component
+  // self-gates: a session with zero recorded requests renders nothing; a
+  // transient fetch miss keeps the previous render.
+  ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+    name: 'conversation.composer.dock',
+    id: 'token-usage-cost',
+    order: 10,
+    locale: NS,
+  }, CostPill))
+
+  // The input-bar quota button: one entry of the `conversation.input.right`
+  // slot list (the tool row's right end, before the send button — the host
+  // renders slot entries left of the model chip). The button polls the
+  // host's `/token-usage/quota` route for the ACTIVE session's provider and
+  // self-gates: it renders nothing while the provider is undeterminable or
+  // has no quota adapter, so the toolbar stays clean on unsupported
+  // providers and the button reappears when a supported one takes over.
+  // `order: 10` keeps it after any future lower-order utilities in the
+  // same slot.
+  //
+  // Provider resolution follows the model CHIP: the shell's model-selection
+  // service (`ctx.modelDirectories`, from ui-model-selection — the same
+  // shared per-session directory the chip renders from) reports the host's
+  // NEXT selection live, so the button appears the moment the user picks a
+  // provider, before any request is sent. The service attaches through an
+  // OPTIONAL inject — a shell without it falls back to the host's own
+  // resolution (last request's provider, else the default selection).
+  const modelDirectory: { service: ModelSelectionSource | undefined } = { service: undefined }
+  ctx.inject(['modelDirectories'], (modelCtx) => {
+    modelCtx.effect(() => {
+      modelDirectory.service = (modelCtx as unknown as { modelDirectories?: ModelSelectionSource }).modelDirectories
+      return () => { modelDirectory.service = undefined }
+    }, 'token-usage: model directory seam')
+  })
+  ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+    name: 'conversation.input.right',
+    id: 'token-usage-quota',
+    order: 10,
+    locale: NS,
+    inject: () => ({ modelDirectory }),
+  }, QuotaButton))
+
   // The two sidebar entries are mutually exclusive — exactly one exists at
   // any time. The `sidebarPinned` volatile setting picks which: while it
   // reads true the usage entry is a resident `sidebar.panellist` row, and the
@@ -391,9 +423,6 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   // registered. All registrations wait on their shell declarations via
   // slots.inject (old shells never run undeclared callbacks); a rejected cell
   // (a same-priority occupant) likewise just means that entry stays absent.
-  const pinnedRef = hasSyncedRef(config?.sidebarPinned) ? config.sidebarPinned : undefined
-  const sectionRef = hasSyncedRef(config?.settingsSectionEnabled) ? config.settingsSectionEnabled : undefined
-
   let settingsSectionDisposer: (() => void) | undefined
   let residentDisposer: (() => void) | undefined
   let moreDisposer: (() => void) | undefined
@@ -462,13 +491,18 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   ctx.effect(() => {
     const unsubPinned = pinnedRef?.subscribe(syncEntries)
     const unsubSection = sectionRef?.subscribe(syncEntries)
+    const unsubContextHealth = contextHealthRef?.subscribe(notifyContextHealth)
     const fallbackToTarget = pinnedRef === undefined || sectionRef === undefined
     if (fallbackToTarget) targetListeners.add(syncEntries)
+    if (contextHealthRef === undefined) targetListeners.add(notifyContextHealth)
     syncEntries()
+    notifyContextHealth()
     return () => {
       unsubPinned?.()
       unsubSection?.()
+      unsubContextHealth?.()
       if (fallbackToTarget) targetListeners.delete(syncEntries)
+      if (contextHealthRef === undefined) targetListeners.delete(notifyContextHealth)
       if (settingsSectionDisposer !== undefined) {
         const dispose = settingsSectionDisposer
         settingsSectionDisposer = undefined

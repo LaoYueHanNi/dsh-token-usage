@@ -331,6 +331,7 @@ describe('TokenUsageCard', () => {
       editField: actions.editField,
       editPinned: actions.editPinned,
       editSettingsSection: actions.editSettingsSection,
+      editContextHealth: actions.editContextHealth,
       editRequestPoolLimit: actions.editRequestPoolLimit,
       clearField: actions.clearField,
       save: actions.save,
@@ -598,5 +599,28 @@ describe('TokenUsageCard', () => {
     fireEvent.click(discard)
     expect(input.value).toBe('')
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('defaults contextHealthEnabled (Beta) to false, renders Beta badge, and stages/saves without blocking pricing sync', async () => {
+    const fetch = vi.fn(async () => Response.json({ version: 12, updatedAt: 1, models: 3, aliasPatterns: 1, usdExchangeRate: 7 }))
+    vi.stubGlobal('fetch', fetch)
+    const scope = new FakeScope(ready({}))
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
+
+    const checkbox = screen.getByLabelText(/上下文体检/) as HTMLInputElement
+    expect(checkbox.checked).toBe(false)
+    expect(screen.getByText('Beta')).not.toBeNull()
+
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+    expect(screen.getByText(t('card.unsaved'))).not.toBeNull()
+    expect((screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(scope.set).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() => {
+      expect(scope.set).toHaveBeenCalledWith('contextHealthEnabled', true)
+      expect(screen.queryByText(t('card.unsaved'))).toBeNull()
+    })
   })
 })

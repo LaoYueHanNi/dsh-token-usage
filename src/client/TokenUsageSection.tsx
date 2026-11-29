@@ -21,6 +21,7 @@ import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-pri
 import type { UsageSummary } from '../wire.ts'
 import { STATS_PATH } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
+import type { ContextHealthFeatureSource } from './card-form.ts'
 import { DateRangePicker } from './DateRangePicker.tsx'
 import { shiftedDayKey } from './day.ts'
 import { auxCallCount, currencyViewOf } from './format.ts'
@@ -250,7 +251,16 @@ function FilterBar({
  * to the conversation). Absent `close` just skips the dismiss step.
  * @returns the section, one of loading / error / ready.
  */
-export function TokenUsageSection({ t, close, sessionListed, openSession, openPluginSettings, variant }: {
+export function TokenUsageSection({
+  t,
+  close,
+  sessionListed,
+  openSession,
+  openPluginSettings,
+  variant,
+  contextHealthEnabled,
+  contextHealthFeature,
+}: {
   t: TranslateNS<'token-usage'>
   /** Dismiss the hosting surface after a successful session jump. */
   close?: (() => void) | undefined
@@ -261,7 +271,25 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, openPl
   /** Hosting surface: the settings panel (default) or the main-column page,
    * which only restyles the title step and lifts the table's height cap. */
   variant?: ('panel' | 'page') | undefined
+  /** Explicit Beta Context Checkup override (defaults to `false`). */
+  contextHealthEnabled?: boolean | undefined
+  /** Live-subscribed Beta Context Checkup feature source injected by the client plugin entry. */
+  contextHealthFeature?: ContextHealthFeatureSource | undefined
 }): ReactNode {
+  const [subscribedContextHealth, setSubscribedContextHealth] = useState(
+    () => contextHealthFeature?.getSnapshot() ?? false,
+  )
+  useEffect(() => {
+    if (contextHealthFeature === undefined) {
+      setSubscribedContextHealth(false)
+      return
+    }
+    setSubscribedContextHealth(contextHealthFeature.getSnapshot())
+    return contextHealthFeature.subscribe(() => {
+      setSubscribedContextHealth(contextHealthFeature.getSnapshot())
+    })
+  }, [contextHealthFeature])
+  const effectiveContextHealthEnabled = contextHealthEnabled === true || subscribedContextHealth
   const rootClass = variant === 'page' ? `${styles['section']} ${styles['pageVariant']}` : styles['section']
   const rootRef = useRef<HTMLDivElement>(null)
   useColorSchemeMirror(rootRef)
@@ -361,7 +389,15 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, openPl
   const retry = useCallback(() => { setRetryToken(previous => previous + 1) }, [])
   usePricingAssociationRefresh(retry)
 
-  const showContextPage = variant === 'page' && pageView === 'context'
+  useEffect(() => {
+    if (effectiveContextHealthEnabled) return
+    if (pageView !== 'usage') setPageView('usage')
+    if (contextReason !== '') setContextReason('')
+    if (sessionOnlyAbnormal) setSessionOnlyAbnormal(false)
+    if (sessionSort === 'loss') setSessionSort('cost')
+  }, [effectiveContextHealthEnabled, pageView, contextReason, sessionOnlyAbnormal, sessionSort])
+
+  const showContextPage = effectiveContextHealthEnabled && variant === 'page' && pageView === 'context'
   // Context Analysis evaluates whole sessions (including mid-session model
   // switches), so it intentionally omits any model filter from the stats query.
   const query = filterQuery(filters, !showContextPage)
@@ -375,7 +411,7 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, openPl
   const fetchQuery = query ?? lastValidQueryRef.current
   const [state] = useAsyncResource<UsageSummary>(
     signal => fetchSummary(fetchQuery, signal),
-    [fetchQuery, retryToken],
+    [fetchQuery, retryToken, effectiveContextHealthEnabled],
     { silentAfterFirst: false, retryToken },
   )
 
@@ -450,7 +486,7 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, openPl
     <div ref={rootRef} className={rootClass}>
     <PricingAssociationProvider resolutions={state.value.modelResolutions} feedVersion={state.value.feedVersion} view={view} t={t}>
       {pricingOverview}
-      {variant === 'page'
+      {variant === 'page' && effectiveContextHealthEnabled
         ? (
           <div className={styles['pageViewTabs']} role="tablist" aria-label={t('page.viewSwitch.label')}>
             <button
@@ -555,6 +591,7 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, openPl
                   onSessionSortChange={setSessionSort}
                   sessionOnlyAbnormal={sessionOnlyAbnormal}
                   onSessionOnlyAbnormalChange={setSessionOnlyAbnormal}
+                  contextHealthEnabled={effectiveContextHealthEnabled}
                   aux={state.value.aux}
                   web={state.value.web}
                   pricing={state.value.pricing}

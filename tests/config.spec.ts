@@ -64,6 +64,12 @@ describe('validateConfig', () => {
     expect(() => validateConfig({ settingsSectionEnabled: 'no' } as unknown as Config)).toThrow(/settingsSectionEnabled/)
   })
 
+  it('accepts a contextHealthEnabled boolean and rejects a non-boolean', () => {
+    expect(() => validateConfig({ contextHealthEnabled: true })).not.toThrow()
+    expect(() => validateConfig({ contextHealthEnabled: false })).not.toThrow()
+    expect(() => validateConfig({ contextHealthEnabled: 'yes' } as unknown as Config)).toThrow(/contextHealthEnabled/)
+  })
+
   it('accepts an integer requestPoolLimit within 1–1000 and rejects out-of-range or non-integer values', () => {
     expect(() => validateConfig({ requestPoolLimit: 1 })).not.toThrow()
     expect(() => validateConfig({ requestPoolLimit: 20 })).not.toThrow()
