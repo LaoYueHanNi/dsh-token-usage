@@ -27,6 +27,8 @@ export type UsagePanelPageProps =
   & {
     sessionListed?: (id: string) => boolean
     openSession?: (id: string) => { ok: boolean; reason?: string } | boolean
+    /** Open the plugin's settings card so the user can start a historical scan. */
+    openPluginSettings?: () => void
     /** Return the main column to the conversation (the page's "close"). */
     returnToConversation?: () => void
   }
@@ -40,12 +42,19 @@ export type UsagePanelPageProps =
  * framework's (empty) main-panel owner share.
  * @returns the shelled section content.
  */
-export function UsagePanelPage({ t, sessionListed, openSession, returnToConversation }: UsagePanelPageProps): ReactNode {
+export function UsagePanelPage({ t, sessionListed, openSession, openPluginSettings, returnToConversation }: UsagePanelPageProps): ReactNode {
   return (
     <div className={css.page}>
       <div className={css.pageScroll}>
         <div className={css.pageContent}>
-          <TokenUsageSection t={t} variant="page" close={returnToConversation} sessionListed={sessionListed} openSession={openSession} />
+          <TokenUsageSection
+            t={t}
+            variant="page"
+            close={returnToConversation}
+            sessionListed={sessionListed}
+            openSession={openSession}
+            openPluginSettings={openPluginSettings}
+          />
         </div>
       </div>
     </div>

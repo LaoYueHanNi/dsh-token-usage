@@ -217,11 +217,30 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   const selectMainPanel = (id: MainPanelId | null): void => {
     ;(ctx.get?.('layout') as { selectPanel?: (id: MainPanelId | null) => void } | undefined)?.selectPanel?.(id)
   }
+  // Navigate to this plugin's settings card (where full scan lives) via the
+  // host pluginNavigation seam, falling back to the plugins main panel on
+  // older shells.
+  const openPluginSettings = (): void => {
+    const pluginNav = ctx.get('pluginNavigation' as never) as {
+      openBundle?: (bundleName: string) => void
+    } | undefined
+    if (typeof pluginNav?.openBundle === 'function') {
+      pluginNav.openBundle('@laoyuehanni/dsh-token-usage')
+      return
+    }
+    selectMainPanel('plugins' as MainPanelId)
+  }
+
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: USAGE_PANEL_ID,
     locale: NS,
-    inject: () => ({ sessionListed, openSession, returnToConversation: () => selectMainPanel(null) }),
+    inject: () => ({
+      sessionListed,
+      openSession,
+      openPluginSettings,
+      returnToConversation: () => selectMainPanel(null),
+    }),
   }, UsagePanelPage))
 
   // The Usage view tab: one entry of the conversation view ring (beside the
@@ -409,7 +428,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
           id: USAGE_PANEL_ID,
           order: 50,
           locale: NS,
-          label: () => t('nav.label'),
+          label: () => t('sidebar.label'),
         }, PanellistPinEntry)
       } catch {
         residentDisposer = undefined

@@ -26,31 +26,108 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { CostState, CostedModelRow, CostedProviderRow, ModelPerf, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
-import { MIN_PERF_SAMPLES } from '../wire.ts'
+import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
+import { hasReliableContextLoss, MIN_PERF_SAMPLES, sortSessionRowsByLoss } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { dayKeyOf, totalTokens } from './day.ts'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatSpeed, formatTokens, formatTtft, hitRateDisplay, providerLabel } from './format.ts'
+import { formatHealthAmount } from './GlobalContextHealthPanel.tsx'
 import { ModelAssociationBadge, UnpricedModelTag } from './PricingAssociations.tsx'
 import type { ProjectUsageRow } from './project-rows.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import styles from './UsageRows.module.css'
+
+export { sortSessionRowsByLoss }
 
 /** Which row shape the list renders. */
 export type UsageRowsKind = 'project' | 'model' | 'session' | 'provider'
 
 /** The row lists' controlled sort. `tokens` on projects passes the fold's
  * native order through; `cost` on sessions passes the served order
- * through; models re-sort under both picks (they arrive request-count
- * descending), ties broken by name. Sorting never carries the performance
- * view — that is a content switch ({@link UsageRowsProps.perfView}), not
- * a third pick. */
-export type RowSort = 'tokens' | 'cost' | 'recent'
+ * through; `loss` sorts sessions by context extra overhead (priced loss desc,
+ * then unpriced abnormal by severity & old-tool ratio, then scanned ok, with
+ * unscanned rows pinned at the bottom). */
+export type RowSort = 'tokens' | 'cost' | 'loss' | 'recent'
 
 /** The label of one sort pick. */
 function sortLabelOf(sort: RowSort, t: TranslateNS<'token-usage'>): string {
-  return sort === 'tokens' ? t('sort.tokens') : sort === 'cost' ? t('stat.cost') : t('session.lastActive')
+  if (sort === 'tokens') return t('sort.tokens')
+  if (sort === 'cost') return t('stat.cost')
+  if (sort === 'loss') return t('sort.extraLoss')
+  return t('session.lastActive')
+}
+
+function displayCurrencyOfView(view: CurrencyView): DisplayCurrency {
+  return view.symbol === '$' ? 'USD' : 'CNY'
+}
+
+const hasReliableLossAmount = hasReliableContextLoss
+
+/** Compact session-row toggle for filtering to abnormal (`warn`/`critical`) rows only. */
+export function AbnormalFilterToggle({ pressed, abnormalCount, onToggle, t, compact = false }: {
+  pressed: boolean
+  abnormalCount: number
+  onToggle: (next: boolean) => void
+  t: TranslateNS<'token-usage'>
+  compact?: boolean
+}): ReactNode {
+  const label = abnormalCount > 0
+    ? t('session.onlyAbnormalCount', { count: abnormalCount.toLocaleString() })
+    : t('session.onlyAbnormal')
+  return (
+    <button
+      type="button"
+      className={[
+        styles['abnormalToggle'],
+        pressed ? styles['abnormalOn'] : '',
+        compact ? styles['abnormalCompact'] : '',
+      ].filter(Boolean).join(' ')}
+      aria-pressed={pressed}
+      onClick={() => onToggle(!pressed)}
+    >
+      {label}
+    </button>
+  )
+}
+
+function sessionHealthBadgeText(
+  ch: ContextHealthRollupSummary,
+  displayCurrency: DisplayCurrency,
+  t: TranslateNS<'token-usage'>,
+): string {
+  const level = ch.healthLevel === 'critical'
+    ? t('globalContext.level.critical')
+    : t('globalContext.level.warn')
+  if (hasReliableLossAmount(ch) && ch.avoidableWaste !== null) {
+    const cur = ch.currency ?? displayCurrency
+    return t('session.health.badgeLoss', {
+      level,
+      amount: formatHealthAmount(ch.avoidableWaste, cur),
+    })
+  }
+  if (ch.triggerReason === 'compaction-page-fault' || (ch.latestCompactionPageFaults ?? 0) >= 2) {
+    return t('session.health.badgeFault', {
+      level,
+      count: String(Math.max(1, ch.latestCompactionPageFaults ?? 0)),
+    })
+  }
+  if (typeof ch.oldToolRatio === 'number' && ch.oldToolRatio > 0 && ch.triggerReason !== 'axis-pressure' && ch.triggerReason !== 'axis-locality') {
+    return t('session.health.badgeRot', {
+      level,
+      pct: String(Math.round(ch.oldToolRatio * 100)),
+    })
+  }
+  if (ch.triggerReason === 'axis-locality' && ch.prefixRetention !== null) {
+    return t('session.health.badgeLocality', {
+      level,
+      pct: String(Math.round(ch.prefixRetention * 100)),
+    })
+  }
+  return t('session.health.badgePressure', {
+    level,
+    pct: String(Math.round(ch.effectivePressure * 100)),
+  })
 }
 
 /** Sort toggle rendered in a card head / above a tab's list. Controlled —
@@ -198,6 +275,13 @@ export interface UsageRowsProps {
   view: CurrencyView
   /** Locale function. */
   t: TranslateNS<'token-usage'>
+  /** Session rows only: show only sessions whose persisted context health is
+   * `warn` or `critical`. */
+  onlyAbnormal?: boolean | undefined
+  /** Session rows only: render compact context health badges on warning/abnormal
+   * rows. Enabled on the main full-width dashboard; omitted in Settings so the
+   * settings modal stays a pure billing view. */
+  showContextHealth?: boolean | undefined
   /** Session jump seats: whether the controller lists a session, and the
    * open callback (the parent closes its panel on success). */
   sessionListed?: ((id: string) => boolean) | undefined
@@ -225,6 +309,8 @@ export function UsageRows({
   costState,
   view,
   t,
+  onlyAbnormal,
+  showContextHealth = false,
   sessionListed,
   onSessionOpen,
   onToggleModel,
@@ -254,12 +340,20 @@ export function UsageRows({
   // view replaces the pick entirely — its order is speed-fixed.
   const perfMode = perfView === true && kind === 'model'
   const active = sort ?? (kind === 'session' ? 'cost' : 'tokens')
+  const displayCurrency = displayCurrencyOfView(view)
   const rows = useMemo<readonly (ProjectUsageRow | CostedModelRow | SessionUsageRow | CostedProviderRow)[]>(() => {
     const base = kind === 'project' ? projectRows : kind === 'model' ? modelRows : kind === 'session' ? sessionRows : providerRows
     if (base === undefined) return []
     if (kind === 'session') {
-      if (active === 'cost') return base
-      const sessions = [...base] as SessionUsageRow[]
+      const source = onlyAbnormal === true
+        ? (base as readonly SessionUsageRow[]).filter(row => {
+          const level = row.contextHealth?.healthLevel
+          return level === 'warn' || level === 'critical'
+        })
+        : base as readonly SessionUsageRow[]
+      if (active === 'cost') return source
+      if (active === 'loss') return sortSessionRowsByLoss(source, displayCurrency)
+      const sessions = [...source]
       return sessions.sort(active === 'recent'
         ? (left, right) => right.lastTime - left.lastTime || (left.sessionId < right.sessionId ? -1 : 1)
         : (left, right) => totalTokens(right.totals) - totalTokens(left.totals) || (left.sessionId < right.sessionId ? -1 : 1))
@@ -300,7 +394,7 @@ export function UsageRows({
     return models.sort(active === 'tokens'
       ? (left, right) => totalTokens(right.totals) - totalTokens(left.totals) || (left.model < right.model ? -1 : 1)
       : (left, right) => right.cost - left.cost || (left.model < right.model ? -1 : 1))
-  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode])
+  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode, onlyAbnormal, displayCurrency])
 
   // The bar scale: the tallest row of the *rendered* set is 100%,
   // measured in the active unit — a cost-sorted list bars by cost, the
@@ -391,7 +485,7 @@ export function UsageRows({
   return (
     <div className={styles['rows']} ref={scrollRef} onScroll={handleScroll} role="list" aria-label={ariaLabel}>
         {rows.length === 0
-          ? <div className={styles['empty']}>{t('chart.empty')}</div>
+          ? <div className={styles['empty']}>{kind === 'session' && onlyAbnormal === true ? t('session.health.emptyAbnormal') : t('chart.empty')}</div>
           : rows.map(row => {
             if (kind === 'project') {
               const project = row as ProjectUsageRow
@@ -537,12 +631,33 @@ export function UsageRows({
             // click re-checks through onSessionOpen (the list may have moved
             // between hover and click).
             const jump = ctrlHeld && sessionListed !== undefined && onSessionOpen !== undefined && sessionListed(session.sessionId)
+            const ch = session.contextHealth
+            const isAbnormal = showContextHealth && ch !== undefined && (ch.healthLevel === 'warn' || ch.healthLevel === 'critical')
+            const lossFigure = (): ReactNode => {
+              if (ch === undefined) {
+                return <span className={`${styles['rowCost']} ${styles['rowLossMuted']}`}>{t('session.health.unscanned')}</span>
+              }
+              if (!hasReliableLossAmount(ch) || ch.avoidableWaste === null) {
+                return <span className={`${styles['rowCost']} ${styles['rowLossMuted']}`}>—</span>
+              }
+              const cur = ch.currency ?? displayCurrency
+              const toneClass = ch.healthLevel === 'critical'
+                ? styles['rowLossCritical']
+                : ch.healthLevel === 'warn'
+                  ? styles['rowLossWarn']
+                  : ''
+              return (
+                <span className={[styles['rowCost'], toneClass].filter(Boolean).join(' ')}>
+                  {formatHealthAmount(ch.avoidableWaste, cur)}
+                </span>
+              )
+            }
             return (
-              <div className={`${styles['row']} ${styles['srow']}`} role="listitem" key={session.sessionId}>
+              <div className={`${styles['row']} ${styles['srow']}`} role="listitem" key={session.sessionId} data-session-row={session.sessionId}>
                 {/* The top line reads like every other row: name | total
-                 * tokens · cache share | cost (the same figures cell, same
-                 * hover tooltip — no cost row, no model mix to apportion
-                 * against). The second line keeps directory · activity. */}
+                 * tokens · cache share | cost (or extra loss when sorted by loss).
+                 * Abnormal rows surface a compact health pill; healthy and unscanned
+                 * rows stay quiet. */}
                 <div className={styles['rowTop']}>
                   <span className={styles['rowName']}>
                     <span className={styles['nameLine']}>
@@ -561,6 +676,17 @@ export function UsageRows({
                           ? session.title
                           : `${shortIdOf(session.sessionId)} · ${dayKeyOf(new Date(session.firstTime))} – ${dayKeyOf(new Date(session.lastTime))}`}
                       </button>
+                      {isAbnormal && (
+                        <span
+                          className={[
+                            styles['healthBadge'],
+                            ch.healthLevel === 'critical' ? styles['healthBadgeCritical'] : styles['healthBadgeWarn'],
+                          ].join(' ')}
+                          data-session-health-badge={ch.healthLevel}
+                        >
+                          {sessionHealthBadgeText(ch, displayCurrency, t)}
+                        </span>
+                      )}
                       {session.childCount !== undefined && session.childCount > 0
                         ? (
                           <span
@@ -574,7 +700,9 @@ export function UsageRows({
                     </span>
                   </span>
                   {numsCell(session.totals)}
-                  <span className={styles['rowCost']}>{costText(session.cost)}</span>
+                  {active === 'loss'
+                    ? lossFigure()
+                    : <span className={styles['rowCost']}>{costText(session.cost)}</span>}
                 </div>
                 <div className={styles['rowSub']}>
                   {session.cwd === undefined ? t('session.untitledDir') : dirTailOf(belongedCwdOf(session.cwd))}

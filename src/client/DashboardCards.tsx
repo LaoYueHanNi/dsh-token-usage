@@ -14,7 +14,7 @@ import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AuxSummary, CostState, CostedModelRow, CostedProviderRow, PricingTable, SessionUsageRow, WebSearchSummary } from '../wire.ts'
 import { OverheadRows } from './OverheadRows.tsx'
-import { UsageRows, RowSortControl, PerfToggle } from './UsageRows.tsx'
+import { UsageRows, RowSortControl, PerfToggle, AbnormalFilterToggle } from './UsageRows.tsx'
 import type { RowSort } from './UsageRows.tsx'
 import type { ProjectUsageRow } from './project-rows.ts'
 import type { CurrencyView } from './format.ts'
@@ -25,10 +25,11 @@ import surface from './surface.module.css'
 const PANEL_CLASS = `${surface['surface']} ${styles['panel']}`
 
 /** The cards' fixed sort options: projects, models and providers pick
- * between token size and billed cost; sessions add last activity. The
- * models' performance view is a separate head toggle, not a sort pick. */
+ * between token size and billed cost; sessions add extra overhead and last
+ * activity. The models' performance view is a separate head toggle, not a
+ * sort pick. */
 const SORT_PROJECT: readonly RowSort[] = ['tokens', 'cost']
-const SORT_SESSION: readonly RowSort[] = ['tokens', 'cost', 'recent']
+const SORT_SESSION: readonly RowSort[] = ['tokens', 'cost', 'loss', 'recent']
 const SORT_MODEL: readonly RowSort[] = ['tokens', 'cost']
 const SORT_PROVIDER: readonly RowSort[] = ['tokens', 'cost']
 
@@ -62,6 +63,8 @@ export interface DashboardCardsProps {
   onProviderSortChange: (next: RowSort) => void
   sessionSort: RowSort
   onSessionSortChange: (next: RowSort) => void
+  sessionOnlyAbnormal?: boolean | undefined
+  onSessionOnlyAbnormalChange?: ((next: boolean) => void) | undefined
   /** The auxiliary layer (overhead card; absent renders the empty hint). */
   aux: AuxSummary | undefined
   /** The web-search layer (overhead card; absent on legacy payloads). */
@@ -102,6 +105,8 @@ export function DashboardCards({
   onProviderSortChange,
   sessionSort,
   onSessionSortChange,
+  sessionOnlyAbnormal = false,
+  onSessionOnlyAbnormalChange,
   aux,
   web,
   pricing,
@@ -118,6 +123,10 @@ export function DashboardCards({
   // The unattributed remainder is the difference between the named routes
   // and the top line, not a route: it never counts as a provider.
   const namedProviderCount = providerRows.filter(row => row.provider !== '').length
+  const abnormalSessionCount = sessionRows.filter(row => {
+    const level = row.contextHealth?.healthLevel
+    return level === 'warn' || level === 'critical'
+  }).length
   return (
     <div className={styles['grid2']}>
       <div className={PANEL_CLASS}>
@@ -150,24 +159,38 @@ export function DashboardCards({
       </div>
       <div className={PANEL_CLASS}>
         <div className={styles['panelHead']}>
-          <span className={styles['panelTitle']}>
-            {t('board.sessions')}
-            <span className={styles['panelCount']}>
-              {t('board.sessionsCount', { count: sessionRows.length.toLocaleString() })}
+          <span className={styles['panelHeadLeft']}>
+            <span className={styles['panelTitle']}>
+              {t('board.sessions')}
+              <span className={styles['panelCount']}>
+                {t('board.sessionsCount', { count: sessionRows.length.toLocaleString() })}
+              </span>
             </span>
           </span>
-          <RowSortControl
-            value={sessionSort}
-            options={SORT_SESSION}
-            onChange={onSessionSortChange}
-            ariaLabel={t('board.sessions')}
-            t={t}
-          />
+          <span className={styles['panelHeadRight']}>
+            {onSessionOnlyAbnormalChange !== undefined && (
+              <AbnormalFilterToggle
+                pressed={sessionOnlyAbnormal}
+                abnormalCount={abnormalSessionCount}
+                onToggle={onSessionOnlyAbnormalChange}
+                t={t}
+              />
+            )}
+            <RowSortControl
+              value={sessionSort}
+              options={SORT_SESSION}
+              onChange={onSessionSortChange}
+              ariaLabel={t('board.sessions')}
+              t={t}
+            />
+          </span>
         </div>
         <UsageRows
           kind="session"
           sessionRows={sessionRows}
           sort={sessionSort}
+          onlyAbnormal={sessionOnlyAbnormal}
+          showContextHealth
           costState={costState}
           view={view}
           t={t}

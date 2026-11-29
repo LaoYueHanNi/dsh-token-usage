@@ -34,6 +34,9 @@ export interface SyncState {
   /** Epoch milliseconds when timing figures (latencyMs, firstTokenLatencyMs)
    * were backfilled into day files; absent on pre-timing installs. */
   timingSyncedAt?: number
+  /** Epoch milliseconds when a full history sync last ran Step 2A context health
+   * evaluation across all readable sessions; absent before the first health scan. */
+  contextHealthSyncedAt?: number
   /** Field-completer ids whose candidate sessions were all readable on a
    * finished pass, or whose retry budget for unreadable sessions ran out.
    * Absent means none of them have completed. */
@@ -173,6 +176,7 @@ export async function markInitialized(
     ...(existing?.timingSyncedAt !== undefined
       ? { timingSyncedAt: existing.timingSyncedAt }
       : withTiming ? { timingSyncedAt: now().getTime() } : {}),
+    ...(existing?.contextHealthSyncedAt !== undefined ? { contextHealthSyncedAt: existing.contextHealthSyncedAt } : {}),
     ...completedFieldsOf(existing),
     ...fieldAttemptsField(fieldAttemptsOf(existing)),
   })
@@ -190,6 +194,7 @@ export async function markMetaSynced(dir: string, now: () => Date = () => new Da
     initializedAt,
     metaSyncedAt: now().getTime(),
     ...(existing?.timingSyncedAt !== undefined ? { timingSyncedAt: existing.timingSyncedAt } : {}),
+    ...(existing?.contextHealthSyncedAt !== undefined ? { contextHealthSyncedAt: existing.contextHealthSyncedAt } : {}),
     ...completedFieldsOf(existing),
     ...fieldAttemptsField(fieldAttemptsOf(existing)),
   })
@@ -207,6 +212,26 @@ export async function markTimingSynced(dir: string, now: () => Date = () => new 
     initializedAt,
     ...(existing?.metaSyncedAt !== undefined ? { metaSyncedAt: existing.metaSyncedAt } : {}),
     timingSyncedAt: now().getTime(),
+    ...(existing?.contextHealthSyncedAt !== undefined ? { contextHealthSyncedAt: existing.contextHealthSyncedAt } : {}),
+    ...completedFieldsOf(existing),
+    ...fieldAttemptsField(fieldAttemptsOf(existing)),
+  })
+}
+
+/**
+ * Stamp the Step 2A context-health full history pass as done, preserving all
+ * existing initialization, meta, timing, and field-completion markers.
+ * @param dir - the data directory holding the marker.
+ * @param now - clock source (test seam).
+ */
+export async function markContextHealthSynced(dir: string, now: () => Date = () => new Date()): Promise<void> {
+  const existing = await readSyncState(dir)
+  const initializedAt = existing?.initializedAt ?? now().getTime()
+  await writeSyncState(dir, {
+    initializedAt,
+    ...(existing?.metaSyncedAt !== undefined ? { metaSyncedAt: existing.metaSyncedAt } : {}),
+    ...(existing?.timingSyncedAt !== undefined ? { timingSyncedAt: existing.timingSyncedAt } : {}),
+    contextHealthSyncedAt: now().getTime(),
     ...completedFieldsOf(existing),
     ...fieldAttemptsField(fieldAttemptsOf(existing)),
   })
@@ -255,6 +280,7 @@ export async function markFieldCompletionOutcome(
     initializedAt: existing.initializedAt,
     ...(existing.metaSyncedAt !== undefined ? { metaSyncedAt: existing.metaSyncedAt } : {}),
     ...(existing.timingSyncedAt !== undefined ? { timingSyncedAt: existing.timingSyncedAt } : {}),
+    ...(existing.contextHealthSyncedAt !== undefined ? { contextHealthSyncedAt: existing.contextHealthSyncedAt } : {}),
     ...completedFieldsOf({ completedFields: [...stamped] }),
     ...fieldAttemptsField(attempts),
   })

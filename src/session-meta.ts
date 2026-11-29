@@ -121,17 +121,44 @@ export interface SessionMetaPatch {
   fillOnly?: boolean
 }
 
+function sameModelTrail(
+  left: ContextHealthRollupSummary['modelTrail'],
+  right: ContextHealthRollupSummary['modelTrail'],
+): boolean {
+  if (left === undefined || right === undefined) return left === right
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!
+    const b = right[i]!
+    if (a.model !== b.model || a.provider !== b.provider || a.turns !== b.turns) return false
+  }
+  return true
+}
+
 function sameContextHealth(
   left: ContextHealthRollupSummary | undefined,
   right: ContextHealthRollupSummary | undefined,
 ): boolean {
   if (left === undefined || right === undefined) return left === right
-  return left.peakContextTokens === right.peakContextTokens
+  return left.version === right.version
+    && left.scannedAt === right.scannedAt
+    && left.peakContextTokens === right.peakContextTokens
     && left.avoidableWaste === right.avoidableWaste
     && left.prefixRetention === right.prefixRetention
     && left.staleDragCost === right.staleDragCost
     && left.effectivePressure === right.effectivePressure
     && left.healthLevel === right.healthLevel
+    && left.triggerReason === right.triggerReason
+    && left.currency === right.currency
+    && left.pricingReliable === right.pricingReliable
+    && left.cacheWasteCost === right.cacheWasteCost
+    && left.failedRetryCost === right.failedRetryCost
+    && left.contextWindow === right.contextWindow
+    && left.activeContextTokens === right.activeContextTokens
+    && left.oldToolRatio === right.oldToolRatio
+    && left.latestCompactionPageFaults === right.latestCompactionPageFaults
+    && left.modelSwitchCount === right.modelSwitchCount
+    && sameModelTrail(left.modelTrail, right.modelTrail)
 }
 
 /** Merge `patch` onto `current` (latest-wins per key, or fill-only). */

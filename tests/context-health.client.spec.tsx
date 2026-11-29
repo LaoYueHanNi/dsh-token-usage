@@ -330,6 +330,14 @@ describe('UsageView — Step 1 single-session context health UI', () => {
     expect(screen.getByText(/省钱明细/)).toBeTruthy()
     expect(screen.getByText(/压缩时机复盘/)).toBeTruthy()
 
+    // 第 3 张 KPI 卡只做客观经济测算，中排「容量与压缩」优先显示剩余空间，低压力 axis-rot 使用温和建议
+    expect(screen.getByText('约 6 轮回本')).toBeTruthy()
+    expect(screen.getByText('若继续多轮对话，约 6 轮后压缩成本可回本')).toBeTruthy()
+    expect(screen.queryByText(/建议压缩/)).toBeNull()
+    expect(screen.queryByText(/^续聊 \d+ 轮回本$/)).toBeNull()
+    expect(screen.getByText(/离压缩线还剩/)).toBeTruthy()
+    expect(screen.getByText(zh['contextHealth.advice.rotLowPressure'])).toBeTruthy()
+
     // Switching to "含子会话" clearly marks the card & pill as main-session snapshot.
     fireEvent.click(screen.getByRole('button', { name: zh['view.scope.tree'] }))
     await waitFor(() => {
@@ -337,7 +345,7 @@ describe('UsageView — Step 1 single-session context health UI', () => {
     })
   })
 
-  it('keeps healthy light sessions uncluttered: collapses diagnostics by default and shows "无需压缩" instead of extreme break-even counts', async () => {
+  it('keeps healthy light sessions uncluttered: collapses diagnostics by default and shows "暂不划算" instead of extreme break-even counts', async () => {
     const lightHealthy: SessionContextHealthSnapshot = {
       ...WARN_HEALTH,
       level: 'ok',
@@ -400,9 +408,9 @@ describe('UsageView — Step 1 single-session context health UI', () => {
       expect(screen.getByText('占用合理，缓存稳定')).toBeTruthy()
     })
     // Healthy light sessions (even after a prior compaction, materialityGateApplied=false) collapse diagnostics
-    // and show "无需压缩" instead of suggesting /compact at 33K.
+    // and show "暂不划算" instead of triggering break-even noise at 33K.
     expect(screen.queryByText('缓存稳定性')).toBeNull()
-    expect(screen.getByText('无需压缩')).toBeTruthy()
+    expect(screen.getByText('暂不划算')).toBeTruthy()
     expect(screen.queryByText(/18 轮/)).toBeNull()
     expect(screen.getByText('暂无明显额外损耗')).toBeTruthy()
 
@@ -493,5 +501,96 @@ describe('UsageView — Step 1 single-session context health UI', () => {
       expect(screen.getByText(zh['contextHealth.card.empty'])).toBeTruthy()
     })
     expect(screen.queryByRole('button', { name: /详情 ↓/ })).toBeNull()
+  })
+
+  it('uses neutral critical status labels and softens rot-only advice below 40% pressure vs >= 40% pressure', async () => {
+    const criticalLowPressureRot: SessionContextHealthSnapshot = {
+      ...WARN_HEALTH,
+      level: 'critical',
+      triggerReason: 'axis-rot',
+      economics: {
+        ...WARN_HEALTH.economics,
+        breakEvenTurns: 3,
+      },
+      axes: {
+        ...WARN_HEALTH.axes,
+        rot: {
+          ...WARN_HEALTH.axes.rot,
+          level: 'critical',
+          staleCount: 7,
+          topStaleItems: [
+            { callId: 'call-s1', seq: 2, toolName: 'read_file', targetSummary: 'src/a.ts', estimatedTokens: 4_000, stayedTurns: 10, overAgeTurns: 7, dragCost: 0.1 },
+          ],
+        },
+        pressure: {
+          level: 'ok',
+          effectivePressure: 0.35,
+          latestCompactionPageFaults: 0,
+        },
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => makeSummary({ contextHealth: criticalLowPressureRot }),
+    })))
+
+    const { rerender } = render(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        t={t}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('负担过重')).toBeTruthy()
+    })
+    expect(screen.getByRole('button', { name: /负担过重/ })).toBeTruthy()
+    expect(screen.queryByText(/建议清理/)).toBeNull()
+    expect(screen.getByText('约 3 轮回本')).toBeTruthy()
+    expect(screen.getByText('单轮读取成本较高，若继续对话，约 3 轮后压缩成本可回本')).toBeTruthy()
+    expect(screen.getByText('已有 7 条较早工具输出持续参与后续请求，但当前空间仍充裕，可在当前小任务收尾后再视情况 /compact。')).toBeTruthy()
+
+    const criticalHighPressureRot: SessionContextHealthSnapshot = {
+      ...criticalLowPressureRot,
+      axes: {
+        ...criticalLowPressureRot.axes,
+        rot: {
+          ...criticalLowPressureRot.axes.rot,
+          staleCount: 2,
+          topStaleItems: [
+            { callId: 'call-big', seq: 2, toolName: 'read_file', targetSummary: 'src/big.ts', estimatedTokens: 42_000, stayedTurns: 10, overAgeTurns: 7, dragCost: 0.4 },
+          ],
+        },
+        pressure: {
+          level: 'warn',
+          effectivePressure: 0.55,
+          latestCompactionPageFaults: 0,
+        },
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => makeSummary({ contextHealth: criticalHighPressureRot }),
+    })))
+
+    rerender(
+      <UsageView
+        key="high-pressure"
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        t={t}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(zh['contextHealth.advice.rot'])).toBeTruthy()
+    })
   })
 })

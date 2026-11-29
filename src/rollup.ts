@@ -16,7 +16,8 @@ import { join } from 'node:path'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { coerceRecord, AUX_KINDS, isWebTool, WEB_SEARCH_TOOL } from './usage-record.ts'
 import type { AuxKind, UsageRecord } from './usage-record.ts'
-import type { ContextHealthRollupSummary, HealthLevel, RateKey, UsageAuxRow, UsageDayRow, UsageHourRow, UsageModelRow, UsageProviderRow, UsageRateRow, UsageSessionRow, UsageTotals, UsageWebRow } from './wire.ts'
+import type { ContextHealthRollupSummary, ContextHealthTriggerReason, DisplayCurrency, HealthLevel, ModelSwitchSegment, RateKey, UsageAuxRow, UsageDayRow, UsageHourRow, UsageModelRow, UsageProviderRow, UsageRateRow, UsageSessionRow, UsageTotals, UsageWebRow } from './wire.ts'
+import { MAX_PERSISTED_MODEL_TRAIL_SEGMENTS } from './wire.ts'
 
 const ROLLUP_FILE = 'rollup.json'
 const TMP_FILE = 'rollup.json.tmp'
@@ -200,7 +201,27 @@ function isHealthLevel(value: unknown): value is HealthLevel {
   return value === 'ok' || value === 'warn' || value === 'critical'
 }
 
-/** Validate and strip any unknown keys from a persisted 6-scalar context health summary. */
+const TRIGGER_REASON_SET = new Set<string>([
+  'healthy',
+  'materiality-gated',
+  'axis-locality',
+  'axis-rot',
+  'axis-pressure',
+  'multiplier-pressure-x-locality',
+  'compaction-page-fault',
+])
+
+function isTriggerReason(value: unknown): value is ContextHealthTriggerReason {
+  return typeof value === 'string' && TRIGGER_REASON_SET.has(value)
+}
+
+function isDisplayCurrency(value: unknown): value is DisplayCurrency {
+  return value === 'CNY' || value === 'USD'
+}
+
+/** Validate and strip any unknown keys from a persisted context health summary.
+ * Accepts both the legacy 6-scalar Step 1 shape and the extended Step 2A shape,
+ * physically dropping any unexpected keys (tool outputs, file lists, etc.). */
 export function coerceContextHealthRollupSummary(value: unknown): ContextHealthRollupSummary | null {
   if (typeof value !== 'object' || value === null) return null
   const raw = value as Record<string, unknown>
@@ -210,7 +231,7 @@ export function coerceContextHealthRollupSummary(value: unknown): ContextHealthR
   if (raw.staleDragCost !== null && !isNonNegative(raw.staleDragCost)) return null
   if (!isNonNegative(raw.effectivePressure)) return null
   if (!isHealthLevel(raw.healthLevel)) return null
-  return {
+  const out: ContextHealthRollupSummary = {
     peakContextTokens: raw.peakContextTokens as number,
     avoidableWaste: raw.avoidableWaste as number | null,
     prefixRetention: raw.prefixRetention as number | null,
@@ -218,6 +239,47 @@ export function coerceContextHealthRollupSummary(value: unknown): ContextHealthR
     effectivePressure: raw.effectivePressure as number,
     healthLevel: raw.healthLevel,
   }
+  if (raw.version === 1) out.version = 1
+  if (typeof raw.scannedAt === 'number' && Number.isFinite(raw.scannedAt) && raw.scannedAt > 0) {
+    out.scannedAt = Math.round(raw.scannedAt)
+  }
+  if (isTriggerReason(raw.triggerReason)) out.triggerReason = raw.triggerReason
+  if (raw.currency === null || isDisplayCurrency(raw.currency)) out.currency = raw.currency
+  if (typeof raw.pricingReliable === 'boolean') out.pricingReliable = raw.pricingReliable
+  if (raw.cacheWasteCost === null || isNonNegative(raw.cacheWasteCost)) {
+    out.cacheWasteCost = raw.cacheWasteCost as number | null
+  }
+  if (raw.failedRetryCost === null || isNonNegative(raw.failedRetryCost)) {
+    out.failedRetryCost = raw.failedRetryCost as number | null
+  }
+  if (isNonNegative(raw.contextWindow)) out.contextWindow = Math.round(raw.contextWindow as number)
+  if (isNonNegative(raw.activeContextTokens)) out.activeContextTokens = Math.round(raw.activeContextTokens as number)
+  if (typeof raw.oldToolRatio === 'number' && Number.isFinite(raw.oldToolRatio) && raw.oldToolRatio >= 0 && raw.oldToolRatio <= 1) {
+    out.oldToolRatio = raw.oldToolRatio
+  }
+  if (isNonNegative(raw.latestCompactionPageFaults)) {
+    out.latestCompactionPageFaults = Math.floor(raw.latestCompactionPageFaults as number)
+  }
+  if (isNonNegative(raw.modelSwitchCount) && (raw.modelSwitchCount as number) > 0) {
+    out.modelSwitchCount = Math.floor(raw.modelSwitchCount as number)
+  }
+  if (Array.isArray(raw.modelTrail)) {
+    const trail: ModelSwitchSegment[] = []
+    for (const item of raw.modelTrail) {
+      if (typeof item !== 'object' || item === null) continue
+      const seg = item as Record<string, unknown>
+      if (typeof seg.model !== 'string' || seg.model === '') continue
+      if (typeof seg.turns !== 'number' || !Number.isFinite(seg.turns) || seg.turns < 1) continue
+      trail.push({
+        model: seg.model,
+        ...(typeof seg.provider === 'string' && seg.provider !== '' ? { provider: seg.provider } : {}),
+        turns: Math.floor(seg.turns),
+      })
+      if (trail.length >= MAX_PERSISTED_MODEL_TRAIL_SEGMENTS) break
+    }
+    if (trail.length > 0) out.modelTrail = trail
+  }
+  return out
 }
 
 function coerceContextHealthMap(value: unknown): Record<string, ContextHealthRollupSummary> | undefined {

@@ -26,6 +26,7 @@ import { shiftedDayKey } from './day.ts'
 import { auxCallCount, currencyViewOf } from './format.ts'
 import { MenuSelect } from './MenuSelect.tsx'
 import { DashboardCards } from './DashboardCards.tsx'
+import { GlobalContextHealthPanel, type ContextReasonFilter } from './GlobalContextHealthPanel.tsx'
 import { OverheadRows } from './OverheadRows.tsx'
 import { OverviewBoard } from './OverviewBoard.tsx'
 import { PricingDialog } from './PricingDialog.tsx'
@@ -39,16 +40,18 @@ import { useColorSchemeMirror } from './use-color-scheme.ts'
 import styles from './TokenUsageSection.module.css'
 import surface from './surface.module.css'
 
-/** The detail tabs' fixed sort options: projects, models and providers pick
- * between token size and billed cost; sessions add last activity. */
+/** The settings detail tabs' fixed sort options: pure billing views. */
 const PROJECT_SORT: readonly RowSort[] = ['tokens', 'cost']
 const MODEL_SORT: readonly RowSort[] = ['tokens', 'cost']
 const PROVIDER_SORT: readonly RowSort[] = ['tokens', 'cost']
 const SESSION_SORT: readonly RowSort[] = ['tokens', 'cost', 'recent']
 
-/** The detail switch's tab labels, one per mode. */
+/** The settings detail switch's tab labels (pure 5-tab billing view). */
 const DETAIL_MODES = ['project', 'model', 'session', 'provider', 'aux'] as const
 type DetailMode = (typeof DETAIL_MODES)[number]
+
+/** Top-level view switch for the dedicated main page (`variant="page"`). */
+type PageView = 'usage' | 'context'
 
 /** One detail mode's label key. */
 function detailLabelOf(mode: DetailMode): 'byProject.title' | 'byModel.title' | 'bySession.title' | 'byProvider.title' | 'aux.tab' {
@@ -67,10 +70,23 @@ export { StatCard } from './StatCard.tsx'
 export { totalTokens } from './day.ts'
 export { formatTokens, formatHitRate } from './format.ts'
 
+/** Sentinel query value for sessions without a working directory. */
+const UNTITLED_PROJECT_KEY = '__untitled__'
+
+const CONTEXT_REASON_OPTIONS: readonly Exclude<ContextReasonFilter, ''>[] = [
+  'axis-rot',
+  'axis-pressure',
+  'axis-locality',
+  'multiplier-pressure-x-locality',
+  'compaction-page-fault',
+  'model-switch',
+]
+
 /** The active filter selection; '' means unconstrained. */
 interface Filters {
   from: string
   to: string
+  project: string
   model: string
 }
 
@@ -98,12 +114,13 @@ function fetchSummary(query: string, signal: AbortSignal): Promise<UsageSummary>
  * one at a time passes through inverted ranges, and fetching those would
  * only flash an HTTP 400 — the request waits until the range settles.
  */
-function filterQuery(filters: Filters): string | null {
+function filterQuery(filters: Filters, includeModel: boolean): string | null {
   if (filters.from !== '' && filters.to !== '' && filters.from > filters.to) return null
   const params = new URLSearchParams()
   if (filters.from !== '') params.set('from', filters.from)
   if (filters.to !== '') params.set('to', filters.to)
-  if (filters.model !== '') params.set('model', filters.model)
+  if (filters.project !== '') params.set('project', filters.project)
+  if (includeModel && filters.model !== '') params.set('model', filters.model)
   return Array.from(params).length > 0 ? `?${params.toString()}` : ''
 }
 
@@ -128,9 +145,23 @@ const QUICK_OPTIONS = [
 /** The filter bar: quick range menu, day-range picker popover, model
  * menu — one row, one popover language. The row's tail link is an action,
  * not a selector: it opens the filter-free pricing overview. */
-function FilterBar({ filters, models, onChange, onPricingTable, t }: {
+function FilterBar({
+  filters,
+  projects,
+  models,
+  contextMode,
+  reasonFilter,
+  onReasonFilterChange,
+  onChange,
+  onPricingTable,
+  t,
+}: {
   filters: Filters
+  projects: readonly { value: string; label: string }[]
   models: readonly string[]
+  contextMode: boolean
+  reasonFilter: ContextReasonFilter
+  onReasonFilterChange: (next: ContextReasonFilter) => void
   onChange: (next: Filters) => void
   onPricingTable: () => void
   t: TranslateNS<'token-usage'>
@@ -165,16 +196,41 @@ function FilterBar({ filters, models, onChange, onPricingTable, t }: {
         t={t}
       />
       <MenuSelect
-        ariaLabel={t('filter.model')}
+        ariaLabel={t('filter.project')}
         grow
-        value={filters.model}
-        options={[{ value: '', label: t('filter.allModels') }, ...models.map(model => ({ value: model, label: model }))]}
-        onChange={model => onChange({ ...filters, model })}
+        value={filters.project}
+        options={[{ value: '', label: t('filter.allProjects') }, ...projects]}
+        onChange={project => onChange({ ...filters, project })}
       />
+      {contextMode
+        ? (
+          <MenuSelect
+            ariaLabel={t('filter.reason')}
+            grow
+            value={reasonFilter}
+            options={[
+              { value: '', label: t('filter.allReasons') },
+              ...CONTEXT_REASON_OPTIONS.map(reason => ({
+                value: reason,
+                label: t(`globalContext.reasonFilter.${reason}`),
+              })),
+            ]}
+            onChange={value => onReasonFilterChange(value as ContextReasonFilter)}
+          />
+        )
+        : (
+          <MenuSelect
+            ariaLabel={t('filter.model')}
+            grow
+            value={filters.model}
+            options={[{ value: '', label: t('filter.allModels') }, ...models.map(model => ({ value: model, label: model }))]}
+            onChange={model => onChange({ ...filters, model })}
+          />
+        )}
       {/* The tail action of the tool row: opens the pricing overview, a
-       * view independent of the three selectors (it never takes filters).
+       * view independent of the selectors (it never takes filters).
        * A link-styled label, not a bordered button — bordered reads as a
-       * fourth selector of the same family. */}
+       * selector of the same family. */}
       <button type="button" data-pricing-overview-trigger className={styles['pricingLink']} onClick={onPricingTable}>
         {t('pricing.table')}
       </button>
@@ -194,12 +250,14 @@ function FilterBar({ filters, models, onChange, onPricingTable, t }: {
  * to the conversation). Absent `close` just skips the dismiss step.
  * @returns the section, one of loading / error / ready.
  */
-export function TokenUsageSection({ t, close, sessionListed, openSession, variant }: {
+export function TokenUsageSection({ t, close, sessionListed, openSession, openPluginSettings, variant }: {
   t: TranslateNS<'token-usage'>
   /** Dismiss the hosting surface after a successful session jump. */
   close?: (() => void) | undefined
   sessionListed?: ((id: string) => boolean) | undefined
   openSession?: ((id: string) => boolean | { ok: boolean; reason?: string }) | undefined
+  /** Navigate to the plugin's settings card so the user can start a historical scan. */
+  openPluginSettings?: (() => void) | undefined
   /** Hosting surface: the settings panel (default) or the main-column page,
    * which only restyles the title step and lifts the table's height cap. */
   variant?: ('panel' | 'page') | undefined
@@ -234,7 +292,8 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
   }, [openSession, close, showToast, t])
 
   // Entering the page starts on today's window (the 1d quick range).
-  const [filters, setFilters] = useState<Filters>(() => ({ model: '', ...quickRange(1) }))
+  const [filters, setFilters] = useState<Filters>(() => ({ project: '', model: '', ...quickRange(1) }))
+  const [contextReason, setContextReason] = useState<ContextReasonFilter>('')
   // The detail-table block's mode: by project (default — the dashboards'
   // first tab), by model, by session, by provider, or the runtime-overhead
   // breakdown of the auxiliary (bypass) model requests. Pure presentation
@@ -242,6 +301,7 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
   // switching never refetches (session-local, not persisted, the usage
   // tab's scope-switch tradeoff).
   const [detailMode, setDetailMode] = useState<DetailMode>('project')
+  const [pageView, setPageView] = useState<PageView>('usage')
   // The lists' sorts, each its own state (the page's cards and the panel's
   // tabs render the same lists, so one state drives both): projects,
   // models and providers pick token size vs billed cost, sessions add last
@@ -253,6 +313,7 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
   const [modelPerfView, setModelPerfView] = useState(false)
   const [providerSort, setProviderSort] = useState<RowSort>('tokens')
   const [sessionSort, setSessionSort] = useState<RowSort>('cost')
+  const [sessionOnlyAbnormal, setSessionOnlyAbnormal] = useState(false)
   // Ctrl+click on a model row toggles the model filter to just that model
   // (a single pick — clicking the filtered model again clears it).
   const handleToggleModel = useCallback((model: string) => {
@@ -263,7 +324,9 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
   const overheadCardRef = useRef<HTMLDivElement | null>(null)
   const [overheadFlash, setOverheadFlash] = useState(false)
   const flashTimer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(flashTimer.current), [])
+  useEffect(() => () => {
+    window.clearTimeout(flashTimer.current)
+  }, [])
   const activateOverhead = useCallback(() => {
     if (variant === 'page') {
       overheadCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -274,7 +337,15 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
       setDetailMode('aux')
     }
   }, [variant])
+  const handleOpenPluginSettings = useCallback(() => {
+    if (openPluginSettings !== undefined) {
+      openPluginSettings()
+      return
+    }
+    showToast(t('globalContext.goScanHint'))
+  }, [openPluginSettings, showToast, t])
   const [models, setModels] = useState<string[]>([])
+  const [projects, setProjects] = useState<{ value: string; label: string }[]>([])
   // The model whose pricing dialog is open (null = none). Refetched
   // summaries keep the dialog's rules in sync with the latest pricing.
   const [detailModel, setDetailModel] = useState<string | null>(null)
@@ -290,7 +361,10 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
   const retry = useCallback(() => { setRetryToken(previous => previous + 1) }, [])
   usePricingAssociationRefresh(retry)
 
-  const query = filterQuery(filters)
+  const showContextPage = variant === 'page' && pageView === 'context'
+  // Context Analysis evaluates whole sessions (including mid-session model
+  // switches), so it intentionally omits any model filter from the stats query.
+  const query = filterQuery(filters, !showContextPage)
   // A mid-edit inverted range (`query === null`) is fed to the hook as the
   // last valid query — the ref remembers the most recent non-null string
   // and stays stable while the user types a bad range, so the hook does
@@ -315,6 +389,20 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
     if (next.length === models.length && next.every((m, i) => m === models[i])) return
     setModels(next)
   }, [state, filters.model, models])
+
+  // Keep project selector options stable while one project is selected.
+  useEffect(() => {
+    if (state.status !== 'ready') return
+    if (filters.project !== '') return
+    const rows = state.value.projectRows ?? projectRowsOf(state.value.sessionRows ?? [])
+    const next = rows.map(row => ({
+      value: row.name === '' ? UNTITLED_PROJECT_KEY : row.name,
+      label: row.name === '' ? t('session.untitledDir') : row.name,
+    }))
+    if (next.length === projects.length
+      && next.every((item, i) => item.value === projects[i]?.value && item.label === projects[i]?.label)) return
+    setProjects(next)
+  }, [state, filters.project, projects, t])
 
   if (state.status === 'ready') lastSummary.current = state.value
   const retainedView = lastSummary.current !== null ? currencyViewOf(lastSummary.current) : { symbol: '￥' as const, rate: 1 }
@@ -362,11 +450,38 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
     <div ref={rootRef} className={rootClass}>
     <PricingAssociationProvider resolutions={state.value.modelResolutions} feedVersion={state.value.feedVersion} view={view} t={t}>
       {pricingOverview}
-      <h2 className={styles['title']}>{t('nav.label')}</h2>
+      {variant === 'page'
+        ? (
+          <div className={styles['pageViewTabs']} role="tablist" aria-label={t('page.viewSwitch.label')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={pageView === 'usage'}
+              className={pageView === 'usage' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+              onClick={() => setPageView('usage')}
+            >
+              {t('nav.label')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={pageView === 'context'}
+              className={pageView === 'context' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+              onClick={() => setPageView('context')}
+            >
+              {t('page.view.context')}
+            </button>
+          </div>
+        )
+        : <h2 className={styles['title']}>{t('nav.label')}</h2>}
       <p className={styles['muted']}>{t('dataDir', { path: state.value.dataDir })}</p>
       <FilterBar
         filters={filters}
+        projects={projects}
         models={models}
+        contextMode={showContextPage}
+        reasonFilter={contextReason}
+        onReasonFilterChange={setContextReason}
         onChange={setFilters}
         onPricingTable={() => {
           setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
@@ -374,7 +489,23 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
         }}
         t={t}
       />
-      {total.requests === 0 && (total.failures ?? 0) === 0
+      {showContextPage
+        ? (
+          <section className={`${surface['surface']} ${styles['contextPagePanel']}`} data-page-view="context">
+            <GlobalContextHealthPanel
+              fullPage
+              reasonFilter={contextReason}
+              onReasonFilterChange={setContextReason}
+              overview={state.value.contextHealthOverview}
+              t={t}
+              {...sessionListed !== undefined && openSession !== undefined
+                ? { sessionListed, onSessionOpen: handleOpenSession }
+                : {}}
+              onOpenPluginSettings={handleOpenPluginSettings}
+            />
+          </section>
+        )
+        : total.requests === 0 && (total.failures ?? 0) === 0
         ? (
           // One hint covers both an empty log and an empty filtered window:
           // the page opens on today (1d), so the two are indistinguishable
@@ -404,8 +535,8 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
             />
             {variant === 'page'
               ? (
-                // The main page's dashboard: the four equal-height cards,
-                // no dimension switch — everything is on show at once.
+                // The main page's dashboard: the five cards, no dimension
+                // switch — everything is on show at once.
                 <DashboardCards
                   projectRows={projectRows}
                   modelRows={state.value.byModel}
@@ -422,6 +553,8 @@ export function TokenUsageSection({ t, close, sessionListed, openSession, varian
                   onProviderSortChange={setProviderSort}
                   sessionSort={sessionSort}
                   onSessionSortChange={setSessionSort}
+                  sessionOnlyAbnormal={sessionOnlyAbnormal}
+                  onSessionOnlyAbnormalChange={setSessionOnlyAbnormal}
                   aux={state.value.aux}
                   web={state.value.web}
                   pricing={state.value.pricing}

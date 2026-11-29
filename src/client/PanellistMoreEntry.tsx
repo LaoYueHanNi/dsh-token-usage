@@ -36,7 +36,7 @@ export function PanellistMoreEntry({ onDismiss, openPanel, t }: PanellistMoreEnt
   return (
     <MenuItemButton icon={<IconGaugeOutlineRegular size={16} />}
       onSelect={() => { onDismiss(); openPanel() }}>
-      {t('nav.label')}
+      {t('sidebar.label')}
     </MenuItemButton>
   )
 }

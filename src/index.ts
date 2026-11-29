@@ -45,7 +45,7 @@ import { SessionMetaStore } from './session-meta.ts'
 import { ProviderNameStore } from './provider-names.ts'
 import { FIELD_COMPLETERS } from './field-completion.ts'
 import { cleanSource, copyData, isSameDirectory, type MigrationProgress } from './migrate.ts'
-import { resolvePricingUrl, syncCloudPricing, type CloudSyncResult, type PricingSourceInput } from './pricing.ts'
+import { readPricingContext, resolvePricingUrl, syncCloudPricing, type CloudSyncResult, type PricingSourceInput } from './pricing.ts'
 import { PricingAssociationService } from './pricing-association-service.ts'
 import { createPricingAssociationsRoute } from './pricing-associations-route.ts'
 import { withPricingDirectoryMigration } from './pricing-associations.ts'
@@ -54,16 +54,16 @@ import { RequestObserver } from './request-observe.ts'
 import { CompactionAttributionWindow } from './compaction-attribution.ts'
 import { WebCallTracker } from './web-call.ts'
 import { classifyAuxRequest, recordFromAuxRequest } from './aux-request.ts'
-import { markFieldCompletionOutcome, markTimingSynced, pendingCompleterIds, readSyncState } from './sync-state.ts'
+import { markContextHealthSynced, markFieldCompletionOutcome, markTimingSynced, pendingCompleterIds, readSyncState } from './sync-state.ts'
 import { autoSyncIfNeeded, isOwnSessionEvent, subagentCatalogOfEvent, subagentDescriptorOfEvent, syncHistory, teamModeOfEvent, titleOfEvent } from './sync.ts'
 import { clearRecordCache, readCachedRecords, warmRecordCache } from './record-cache.ts'
 import { invalidateSummary } from './stats.ts'
 import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, createPricingRoute, createPricingSyncRoute, createStatsRoute, type FullSyncTrigger } from './stats-route.ts'
-import { ContextHealthService } from './context-health-service.ts'
+import { ContextHealthService, type SessionEventLike } from './context-health-service.ts'
 import { WORKING_SET_GRACE_MAX, WORKING_SET_GRACE_MIN } from './context-health.ts'
 import {
   REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN, currencyOfRegion, resolveRequestPoolLimit,
-  type ContextHealthConfig, type DirectoryGuardView, type FullSyncView, type QuotaPayload,
+  type ContextHealthConfig, type CostState, type DirectoryGuardView, type FullSyncView, type QuotaPayload,
 } from './wire.ts'
 import { createQuotaRoute } from './quota/quota-route.ts'
 import { QuotaService } from './quota/quota-service.ts'
@@ -699,22 +699,56 @@ export function apply(ctx: Context, config: Config = {}) {
    * `{ started: false, reason: 'already-running' }` and the route answers
    * 409 so the card can keep its button disabled.
    */
+  const buildHistoricalHealthEvaluator = async (dir: string) => {
+    const pricing = await readPricingContext(dir, logger)
+    const currency = currencyOfRegion(effectiveInput().pricingRegion)
+    const costState: CostState = pricing.available ? 'ready' : 'pricing-unavailable'
+    return ({ sessionId, events, records }: {
+      sessionId: string
+      events: readonly SessionEvent[]
+      records: readonly import('./usage-record.ts').UsageRecord[]
+    }) => contextHealthService.evaluateHistoricalSession({
+      sessionId,
+      events: events as unknown as readonly SessionEventLike[],
+      records,
+      pricing,
+      currency,
+      costState,
+    })
+  }
+
   const triggerFullSync = (): FullSyncTrigger => {
     if (fullSyncRunning) return { started: false, reason: 'already-running' }
     const target = current
     if (target === undefined) return { started: false, reason: 'already-running' }
     fullSyncRunning = true
     fullSyncStatus = { status: 'running', processed: 0, total: 0, added: 0, skipped: 0, removed: 0, failedSessions: 0 }
-    void syncHistory({ persistence: ctx.sessionPersistence, log: target.log, meta: target.meta, recordCompaction,
-        onSessionFailure: (id, error) => {
-          logger.warn(`[token-usage] session ${id} unreadable, skipped:`, error instanceof Error ? error.message : String(error))
-        } },
-      (tick) => {
-        // The route's status thunk reads `fullSyncStatus` by reference, so each
-        // tick is visible to the next poll without any other wiring.
-        fullSyncStatus = { status: 'running', ...tick }
-      },
-    )
+    void buildHistoricalHealthEvaluator(target.dir)
+      .catch(() => undefined)
+      .then(async (evaluateContextHealth) => {
+        const result = await syncHistory({
+          persistence: ctx.sessionPersistence,
+          log: target.log,
+          meta: target.meta,
+          recordCompaction,
+          ...(evaluateContextHealth !== undefined ? { evaluateContextHealth } : {}),
+          onSessionFailure: (id, error) => {
+            logger.warn(`[token-usage] session ${id} unreadable, skipped:`, error instanceof Error ? error.message : String(error))
+          },
+          onContextHealthFailure: (id, error) => {
+            logger.warn(`[token-usage] session ${id} context health evaluation skipped:`, error instanceof Error ? error.message : String(error))
+          },
+        },
+        (tick) => {
+          // The route's status thunk reads `fullSyncStatus` by reference, so each
+          // tick is visible to the next poll without any other wiring.
+          fullSyncStatus = { status: 'running', ...tick }
+        })
+        if (evaluateContextHealth !== undefined && current?.dir === target.dir) {
+          await markContextHealthSynced(target.dir).catch(() => undefined)
+        }
+        return result
+      })
       .then(async (result) => {
         // `syncHistory` always emits a final tick at `processed: total`, but
         // we re-stamp the done state from the resolved result so the
@@ -732,6 +766,7 @@ export function apply(ctx: Context, config: Config = {}) {
           removed: result.removed,
           failedSessions: result.failedSessions,
           ...(result.ignoredImported !== undefined ? { ignoredImported: result.ignoredImported } : {}),
+          ...(result.contextHealthScanned !== undefined ? { contextHealthScanned: result.contextHealthScanned } : {}),
         }
         // A manual scan usually backfills compactions this version just
         // learned to record (or rows a crash dropped): drop the derived
@@ -744,7 +779,8 @@ export function apply(ctx: Context, config: Config = {}) {
         }
         const reassignedNote = reassigned > 0 ? `, ${String(reassigned)} reassigned` : ''
         const importedNote = result.ignoredImported !== undefined ? `, ${String(result.ignoredImported)} DeepSeek chat imported events ignored` : ''
-        logger.info(`[token-usage] full sync done: ${String(result.added)} added, ${String(result.skipped)} skipped, ${String(result.removed)} removed${reassignedNote}${importedNote}, ${String(result.failedSessions)} failed sessions`)
+        const contextHealthNote = result.contextHealthScanned !== undefined ? `, ${String(result.contextHealthScanned)} sessions context-health scanned` : ''
+        logger.info(`[token-usage] full sync done: ${String(result.added)} added, ${String(result.skipped)} skipped, ${String(result.removed)} removed${reassignedNote}${importedNote}${contextHealthNote}, ${String(result.failedSessions)} failed sessions`)
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error)
@@ -1345,10 +1381,29 @@ export function apply(ctx: Context, config: Config = {}) {
           logger.info(`[token-usage] refiled ${String(moved)} rows onto event-day files`)
           invalidateDerivedState(dir)
         }
-        return autoSyncIfNeeded({ persistence: ctx.sessionPersistence, log, meta, recordCompaction,
-          onSessionFailure: (id, error) => {
-            logger.warn(`[token-usage] session ${id} unreadable, skipped:`, error instanceof Error ? error.message : String(error))
-          } }, dir)
+        return (async () => {
+          // Only prepare the historical context-health evaluator when a fresh
+          // install (or pre-meta install) actually needs the one-shot sync.
+          // Existing upgraded installs already carry `metaSyncedAt` and skip
+          // startup full-scans completely.
+          const syncState = await readSyncState(dir, logger)
+          const evaluateContextHealth = syncState === null || syncState.metaSyncedAt === undefined
+            ? await buildHistoricalHealthEvaluator(dir).catch(() => undefined)
+            : undefined
+          return autoSyncIfNeeded({
+            persistence: ctx.sessionPersistence,
+            log,
+            meta,
+            recordCompaction,
+            ...(evaluateContextHealth !== undefined ? { evaluateContextHealth } : {}),
+            onSessionFailure: (id, error) => {
+              logger.warn(`[token-usage] session ${id} unreadable, skipped:`, error instanceof Error ? error.message : String(error))
+            },
+            onContextHealthFailure: (id, error) => {
+              logger.warn(`[token-usage] session ${id} context health evaluation skipped:`, error instanceof Error ? error.message : String(error))
+            },
+          }, dir)
+        })()
       })
       .then(async (result) => {
         // The directory may have moved while the first-run sync ran: the

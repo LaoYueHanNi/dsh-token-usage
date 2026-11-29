@@ -779,19 +779,31 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
     expect(snap!.axes.rot.topStaleItems[0]?.seq).toBe(1)
     expect(snap!.axes.rot.topStaleItems[0]?.targetSummary).toBe('src/secret.ts')
 
-    // Verify sessions.json persists strictly the 6 scalars and zero tool body.
+    // Verify sessions.json persists strictly the whitelisted lightweight scalars and zero tool body.
     const sessionsRaw = await readFile(join(dir, 'sessions.json'), 'utf8')
     expect(sessionsRaw).not.toContain(secretToolBody)
     const metaIndex = await meta.read()
     const savedMetaHealth = metaIndex['sess-t7']?.contextHealth
     expect(savedMetaHealth).toBeDefined()
     expect(Object.keys(savedMetaHealth!).sort()).toEqual([
+      'activeContextTokens',
       'avoidableWaste',
+      'cacheWasteCost',
+      'contextWindow',
+      'currency',
       'effectivePressure',
+      'failedRetryCost',
       'healthLevel',
+      'latestCompactionPageFaults',
+      'modelTrail',
+      'oldToolRatio',
       'peakContextTokens',
       'prefixRetention',
+      'pricingReliable',
+      'scannedAt',
       'staleDragCost',
+      'triggerReason',
+      'version',
     ])
     expect(savedMetaHealth!.peakContextTokens).toBe(48_000)
 

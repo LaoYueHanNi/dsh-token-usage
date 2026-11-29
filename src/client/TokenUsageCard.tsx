@@ -350,6 +350,9 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                         skipped: String(fullSync.skipped),
                         removed: String(fullSync.removed),
                       })}
+                      {fullSync.contextHealthScanned !== undefined && fullSync.contextHealthScanned > 0
+                        ? t('card.fullSync.contextHealthNote', { count: String(fullSync.contextHealthScanned) })
+                        : ''}
                       {fullSync.failedSessions > 0
                         ? t('card.fullSync.failuresNote', { count: String(fullSync.failedSessions) })
                         : ''}
@@ -374,6 +377,9 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                       skipped: String(fullSync.skipped),
                       removed: String(fullSync.removed),
                     })}
+                    {fullSync.contextHealthScanned !== undefined && fullSync.contextHealthScanned > 0
+                      ? t('card.fullSync.contextHealthNote', { count: String(fullSync.contextHealthScanned) })
+                      : ''}
                     {fullSync.failedSessions > 0
                       ? t('card.fullSync.failuresNote', { count: String(fullSync.failedSessions) })
                       : ''}

@@ -242,8 +242,8 @@ export interface DirectoryGuardView {
  */
 export type FullSyncView =
   | { status: 'idle' }
-  | { status: 'running'; processed: number; total: number; added: number; skipped: number; removed: number; failedSessions: number; ignoredImported?: number }
-  | { status: 'done'; processed: number; total: number; added: number; skipped: number; removed: number; failedSessions: number; ignoredImported?: number }
+  | { status: 'running'; processed: number; total: number; added: number; skipped: number; removed: number; failedSessions: number; ignoredImported?: number; contextHealthScanned?: number }
+  | { status: 'done'; processed: number; total: number; added: number; skipped: number; removed: number; failedSessions: number; ignoredImported?: number; contextHealthScanned?: number }
   | { status: 'failed'; error: string }
 
 /** Aggregated token counts over one group of records. */
@@ -768,6 +768,15 @@ export interface SessionUsageRow {
   firstTime: number
   /** Newest record time in the row (max over every folded cell). */
   lastTime: number
+  /** Compact pricing-matched model label derived from the session's dominant
+   * model(s) in the active filter window; omitted when no model cells exist. */
+  modelSummary?: string
+  /** Raw request model label when it differs from `modelSummary` (used for
+   * hover provenance fallback when no persisted `modelTrail` exists yet). */
+  rawModelSummary?: string
+  /** Persisted lightweight context health rollup summary for this root session;
+   * absent when the session has not been scanned yet. Never carries tool text. */
+  contextHealth?: ContextHealthRollupSummary
 }
 
 /**
@@ -926,6 +935,9 @@ export type StatsPayload = (CostedSummaryWire & {
   /** Route key → latest display name for the provider dimension; absent
    * when the host has no registry seam (the client falls back to keys). */
   providerNames?: Readonly<Record<string, string>>
+  /** Global context health aggregation computed over every root session in
+   * the active filter window before `sessionRows` top-N truncation. */
+  contextHealthOverview?: GlobalContextHealthOverview
 }) | (CostedSummaryWire & {
   scope: 'session'
   /** The session ids aggregated to produce this payload, in URL order. */
@@ -1109,14 +1121,204 @@ export interface SessionContextHealthSnapshot {
   compactionRois: CompactionRoiRecord[]
 }
 
-/** Six lightweight scalars persisted to the session rollup (Step 2 zero-refactor contract). */
+/** Upper bound on contiguous `(model, provider)` segments persisted per session. */
+export const MAX_PERSISTED_MODEL_TRAIL_SEGMENTS = 16
+
+/** One contiguous run of main-session requests on the same `(model, provider)`. */
+export interface ModelSwitchSegment {
+  /** Raw effective request model name recorded for this segment. */
+  model: string
+  /** Optional route/provider key recorded alongside `model`. */
+  provider?: string
+  /** Number of consecutive main-session turns in this segment. */
+  turns: number
+}
+
+/** Server-resolved model switch segment carrying both the pricing-matched ID
+ * for display and the original request model for hover provenance. */
+export interface GlobalModelTrailSegment {
+  /** Pricing-matched canonical model ID (falls back to `rawModel` when unpriced). */
+  model: string
+  /** Original effective request model name shown on hover. */
+  rawModel: string
+  /** Optional route/provider key for cross-provider provenance on hover. */
+  provider?: string
+  /** Number of consecutive main-session turns in this segment. */
+  turns: number
+}
+
+/** Lightweight scalars persisted per session for global context health
+ * aggregation (Step 1 6-scalar baseline + Step 2A optional fields).
+ * Strictly scalar metadata — never carries tool bodies or file path arrays. */
 export interface ContextHealthRollupSummary {
+  /** Schema tag for Step 2A extended scalars; absent on legacy Step 1 6-scalar rows. */
+  version?: 1
+  /** Unix timestamp (ms) when this summary was computed. */
+  scannedAt?: number
   peakContextTokens: number
   avoidableWaste: number | null
   prefixRetention: number | null
   staleDragCost: number | null
   effectivePressure: number
   healthLevel: HealthLevel
+  /** Primary trigger attribution from the Step 1 four-step aggregator. */
+  triggerReason?: ContextHealthTriggerReason
+  /** Currency unit of all monetary fields in this summary; null when unpriced. */
+  currency?: DisplayCurrency | null
+  /** False when the session had missing/unreliable pricing during evaluation. */
+  pricingReliable?: boolean
+  /** Cache miss spread portion of avoidableWaste (same currency); null when unpriced. */
+  cacheWasteCost?: number | null
+  /** Failed/retried attempt cost portion of avoidableWaste (same currency); null when unpriced. */
+  failedRetryCost?: number | null
+  /** Active model context window (tokens) at evaluation time. */
+  contextWindow?: number
+  /** Active prompt surface tokens at evaluation time. */
+  activeContextTokens?: number
+  /** Share of active context occupied by over-age tool outputs, in [0, 1]. */
+  oldToolRatio?: number
+  /** Working-set page-fault file count on the latest compaction (0 when none). */
+  latestCompactionPageFaults?: number
+  /** Number of mid-session model or provider route switches observed across
+   * consecutive main requests (a primary cause of full prefix-cache invalidation). */
+  modelSwitchCount?: number
+  /** Chronological contiguous `(model, provider)` segments of main-session turns
+   * (capped at {@link MAX_PERSISTED_MODEL_TRAIL_SEGMENTS}). */
+  modelTrail?: ModelSwitchSegment[]
+}
+
+/** One currency bucket of accumulated avoidable waste across scanned priced sessions. */
+export interface GlobalExtraLossBucket {
+  currency: DisplayCurrency
+  total: number
+  oldToolReread: number
+  cacheMissDiff: number
+  retry: number
+  pricedSessionCount: number
+  /** Total billed cost (in `currency`) across scanned priced sessions in this bucket. */
+  scannedSessionCost: number
+}
+
+/** One abnormal (`warn` or `critical`) root session in the global health triage list. */
+export interface GlobalAbnormalSessionRow {
+  sessionId: string
+  title?: string
+  cwd?: string
+  modelSummary: string
+  /** Raw request model label when it differs from `modelSummary` (hover fallback). */
+  rawModelSummary?: string
+  /** Server-resolved chronological main-session model sequence with source provenance. */
+  modelTrail?: GlobalModelTrailSegment[]
+  /** Whether `modelTrail` came from exact persisted turn logs or timestamp-ordered ledger fallback. */
+  modelTrailSource?: 'persisted' | 'fallback'
+  healthLevel: 'warn' | 'critical'
+  triggerReason: ContextHealthTriggerReason
+  currency: DisplayCurrency | null
+  pricingReliable: boolean
+  extraLossTotal: number | null
+  oldToolReread: number | null
+  cacheMissDiff: number | null
+  retryCost: number | null
+  activeContextTokens: number
+  contextWindow: number
+  effectivePressure: number
+  oldToolRatio: number | null
+  prefixRetention: number | null
+  latestCompactionPageFaults: number
+  /** Mid-session model or provider route switches observed in this session. */
+  modelSwitchCount: number
+  lastTime: number
+}
+
+/** Whole-scope global context health aggregation derived from persisted session
+ * summaries before the session list top-N truncation. */
+export interface GlobalContextHealthOverview {
+  totalSessions: number
+  scannedSessions: number
+  unscannedSessions: number
+  /** Distinguishes sessions awaiting a first Step 2A scan (`needs-scan`) from
+   * historical rows whose source logs were deleted/corrupted (`unavailable-logs`). */
+  unscannedReason?: 'needs-scan' | 'unavailable-logs'
+  distribution: {
+    ok: number
+    warn: number
+    critical: number
+  }
+  /** Separate currency buckets (CNY / USD) — never mixed across currencies. */
+  extraLossByCurrency: readonly GlobalExtraLossBucket[]
+  /** Abnormal (`warn` / `critical`) sessions whose monetary waste is unpriced. */
+  unpricedAbnormalCount: number
+  aggregates: {
+    avgOldToolRatio: number | null
+    avgCacheReuseRate: number | null
+    highPressureSessionCount: number
+    modelSwitchSessionCount?: number
+  }
+  /** Top abnormal sessions ordered by severity/loss priority (bounded to top 20). */
+  abnormalSessions: readonly GlobalAbnormalSessionRow[]
+  /** Total number of abnormal (`warn` + `critical`) sessions in the window. */
+  abnormalTotalCount: number
+}
+
+/** Whether a persisted session context health summary carries a reliable
+ * monetary avoidable-waste figure in a known currency (or legacy Step 1 scalar). */
+export function hasReliableContextLoss(ch: ContextHealthRollupSummary | undefined): boolean {
+  return ch !== undefined
+    && ch.pricingReliable !== false
+    && ch.currency !== null
+    && ch.avoidableWaste !== null
+}
+
+/**
+ * Deterministic 4-tier sort for session rows under `sort === 'loss'`:
+ * 1. Scanned priced sessions with positive extra overhead (`avoidableWaste > 0`),
+ *    grouped with `displayCurrency` first when multiple currencies coexist,
+ *    descending by `avoidableWaste`.
+ * 2. Scanned unpriced (or zero-amount) abnormal (`warn` / `critical`) sessions,
+ *    descending by severity (`critical > warn`), then `oldToolRatio`, then
+ *    `effectivePressure`.
+ * 3. Remaining scanned healthy sessions (descending by `lastTime`).
+ * 4. Unscanned sessions pinned at the bottom (descending by `lastTime`).
+ */
+export function sortSessionRowsByLoss(
+  rows: readonly SessionUsageRow[],
+  displayCurrency: DisplayCurrency,
+): SessionUsageRow[] {
+  const tierOf = (row: SessionUsageRow): number => {
+    const ch = row.contextHealth
+    if (ch === undefined) return 3
+    if (hasReliableContextLoss(ch) && (ch.avoidableWaste ?? 0) > 0) return 0
+    if (ch.healthLevel !== 'ok') return 1
+    return 2
+  }
+  const severityOf = (ch: ContextHealthRollupSummary | undefined): number =>
+    ch?.healthLevel === 'critical' ? 2 : ch?.healthLevel === 'warn' ? 1 : 0
+  return [...rows].sort((left, right) => {
+    const tierDiff = tierOf(left) - tierOf(right)
+    if (tierDiff !== 0) return tierDiff
+    const tier = tierOf(left)
+    const lch = left.contextHealth
+    const rch = right.contextHealth
+    if (tier === 0 && lch !== undefined && rch !== undefined) {
+      const lCur = lch.currency ?? displayCurrency
+      const rCur = rch.currency ?? displayCurrency
+      if (lCur !== rCur) {
+        if (lCur === displayCurrency) return -1
+        if (rCur === displayCurrency) return 1
+      }
+      const lossDiff = (rch.avoidableWaste ?? 0) - (lch.avoidableWaste ?? 0)
+      if (lossDiff !== 0) return lossDiff
+    }
+    if (tier === 1 && lch !== undefined && rch !== undefined) {
+      const sevDiff = severityOf(rch) - severityOf(lch)
+      if (sevDiff !== 0) return sevDiff
+      const rotDiff = (rch.oldToolRatio ?? -1) - (lch.oldToolRatio ?? -1)
+      if (rotDiff !== 0) return rotDiff
+      const pressureDiff = rch.effectivePressure - lch.effectivePressure
+      if (pressureDiff !== 0) return pressureDiff
+    }
+    return right.lastTime - left.lastTime || (left.sessionId < right.sessionId ? -1 : 1)
+  })
 }
 
 /**
@@ -1326,6 +1528,9 @@ export interface UsageSummary extends Omit<CostedSummary, 'bySession'> {
   /** Session-scoped `fields=session` reads only: the main session's runtime
    * context health diagnostic snapshot (see {@link SessionContextHealthSnapshot}). */
   contextHealth?: SessionContextHealthSnapshot
+  /** Whole-scope payloads only: global context health summary across all root
+   * sessions in the active filter window. */
+  contextHealthOverview?: GlobalContextHealthOverview
 }
 
 /** One normalized quota window tier, mirroring the tier vocabulary the

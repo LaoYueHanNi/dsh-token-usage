@@ -28,8 +28,10 @@ import surface from './surface.module.css'
 /** Anchor id of the bottom context health section for smooth jump scrolling. */
 export const CONTEXT_HEALTH_SECTION_ID = 'context-health-section'
 
-/** Above this break-even turn count, show "no need yet" instead of suggesting compaction. */
+/** Above this break-even turn count, show low-payback state instead of a turn estimate. */
 const BREAK_EVEN_DISPLAY_MAX_TURNS = 20
+/** Below this effective pressure, `axis-rot`-only sessions get soft timing advice. */
+const LOW_PRESSURE_ROT_ADVICE_THRESHOLD = 0.4
 /** Below this collapsible history size on a healthy session, never advise manual compaction. */
 const MIN_COLLAPSIBLE_TOKENS_FOR_COMPACT_ADVICE = 50_000
 /** Below this effective trigger pressure on a healthy session, never advise manual compaction. */
@@ -107,18 +109,18 @@ function adviceTextOf(
     case 'axis-rot': {
       const isManySmall = snapshot.axes.rot.staleCount >= 6
         && (snapshot.axes.rot.topStaleItems[0]?.estimatedTokens ?? 0) < 8_000
+      const isLowPressure = snapshot.axes.pressure.effectivePressure < LOW_PRESSURE_ROT_ADVICE_THRESHOLD
       if (isManySmall) {
-        return snapshot.economics.breakEvenTurns !== null
-          ? t('contextHealth.advice.rotSnowballWithBe', {
+        return isLowPressure
+          ? t('contextHealth.advice.rotSnowballLowPressure', {
               count: String(snapshot.axes.rot.staleCount),
-              turns: String(snapshot.economics.breakEvenTurns),
             })
           : t('contextHealth.advice.rotSnowball', {
               count: String(snapshot.axes.rot.staleCount),
             })
       }
-      return snapshot.economics.breakEvenTurns !== null
-        ? t('contextHealth.advice.rotWithBe', { turns: String(snapshot.economics.breakEvenTurns) })
+      return isLowPressure
+        ? t('contextHealth.advice.rotLowPressure')
         : t('contextHealth.advice.rot')
     }
     case 'axis-locality':
@@ -417,7 +419,7 @@ export function ContextHealthCard(props: {
     : actionableBreakEvenTurns === null
       ? t('contextHealth.kpi.breakEvenSlow')
       : actionableBreakEvenTurns <= 5
-        ? t('contextHealth.kpi.breakEvenFast')
+        ? t('contextHealth.kpi.breakEvenFast', { turns: String(actionableBreakEvenTurns) })
         : t('contextHealth.kpi.breakEvenMedium', { turns: String(actionableBreakEvenTurns) })
 
   const sourceLabel = economics.breakEvenBreakdown?.retainRatioSource === 'session-history'
@@ -466,9 +468,11 @@ export function ContextHealthCard(props: {
 
   const pressureSecondary = axes.pressure.latestCompactionPageFaults >= 2
     ? t('contextHealth.axis.pressure.secondaryFaults', { count: String(axes.pressure.latestCompactionPageFaults) })
-    : actionableBreakEvenTurns !== null
-      ? t('contextHealth.axis.pressure.secondaryBe', { turns: String(actionableBreakEvenTurns) })
-      : t('contextHealth.axis.pressure.secondarySpare', { tokens: formatTokens(economics.tokensToTrigger) })
+    : t('contextHealth.axis.pressure.secondarySpare', { tokens: formatTokens(economics.tokensToTrigger) })
+
+  const isLowPressureRotOnly = snapshot.triggerReason === 'axis-rot'
+    && axes.pressure.effectivePressure < LOW_PRESSURE_ROT_ADVICE_THRESHOLD
+  const adviceToneClass = toneClassOf(isLowPressureRotOnly && level === 'critical' ? 'warn' : level)
 
   return (
     <section
@@ -825,7 +829,7 @@ export function ContextHealthCard(props: {
 
       {/* Footer action advice */}
       <div className={styles['footer']}>
-        <span className={`${styles['advice']} ${toneClassOf(level)}`}>{adviceTextOf(snapshot, t)}</span>
+        <span className={`${styles['advice']} ${adviceToneClass}`}>{adviceTextOf(snapshot, t)}</span>
         <Tooltip
           label={t('contextHealth.footer.basisTooltip', { tau: String(axes.rot.graceTurnsTau) })}
           side="top"

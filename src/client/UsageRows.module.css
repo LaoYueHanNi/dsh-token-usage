@@ -207,6 +207,86 @@
   width: auto;
 }
 
+.rowLossWarn {
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.rowLossCritical {
+  color: var(--dsw-alias-state-error-primary, #dc2626);
+}
+
+.rowLossMuted {
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.healthBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.healthBadgeWarn {
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 12%, transparent);
+  border: 1px solid color-mix(in srgb, light-dark(#d97706, #f59e0b) 36%, transparent);
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.healthBadgeCritical {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 36%, transparent);
+  color: var(--dsw-alias-state-error-primary, #dc2626);
+}
+
+.abnormalToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.18s ease, color 0.18s ease, background-color 0.18s ease;
+}
+
+.abnormalToggle:hover {
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.abnormalToggle:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l1);
+  outline-offset: 1px;
+}
+
+.abnormalOn,
+.abnormalOn:hover {
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 14%, transparent);
+  border-color: color-mix(in srgb, light-dark(#d97706, #f59e0b) 42%, transparent);
+  color: light-dark(#b45309, #fbbf24);
+  font-weight: 600;
+}
+
+.abnormalCompact {
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
 /* The performance view toggle (model card head): a standalone view switch
  * next to the sort control — not a third sort pick. Pressed, it fills
  * like an active segment and the sort control yields (the performance

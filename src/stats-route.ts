@@ -13,13 +13,14 @@ import type { MigrationProgress } from './migrate.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { readPricingContext, resolveRate } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
-import { aggregateRequestTiming, attachCosts, buildSessionRows, buildSubagentRoster, buildSummary, filterRecordsBySessions, filterSummary, requestSeriesOf, resolveSessionScope, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
+import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildLineageIndex, buildSessionRows, buildSubagentRoster, buildSummary, filterRecordsBySessions, filterSummary, lineageRootOf, requestSeriesOf, resolveSessionScope, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
 import type { RateResolver, SessionMetaEntry } from './stats.ts'
 import { buildSessionRequestDetails } from './session-request-details.ts'
 import type { LiveSnapshot } from './request-observe.ts'
 import { readCachedRecords } from './record-cache.ts'
 import { SessionMetaStore } from './session-meta.ts'
-import { projectRowsOf } from './project-rows.ts'
+import { readSyncState } from './sync-state.ts'
+import { belongedCwdOf, dirTailOf, projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets } from './trend-bucket.ts'
 import { decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH, UNPRICED_KEY } from './wire.ts'
 import type { ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
@@ -57,6 +58,9 @@ interface RawFilter {
   from: string | undefined
   to: string | undefined
   model: string | undefined
+  /** Selected project bucket key (directory tail after worktree folding, or
+   * `UNTITLED_PROJECT_KEY` for sessions without a recorded `cwd`). */
+  project: string | undefined
   /** Set when the caller used the scope-rule form (`root` + `scope`). The
    * host expands it into `sessionIds` / `childGroups` from its metadata
    * lineage index; the explicit-id form above is the legacy path. */
@@ -66,6 +70,9 @@ interface RawFilter {
   childGroups: readonly ChildGroup[]
   fields: StatsFields
 }
+
+/** Sentinel query value representing sessions without a working directory. */
+export const UNTITLED_PROJECT_KEY = '__untitled__'
 
 /** Read the filter query parameters off the request URL. */
 function readFilters(req: IncomingMessage): RawFilter {
@@ -80,6 +87,7 @@ function readFilters(req: IncomingMessage): RawFilter {
     from: pick('from'),
     to: pick('to'),
     model: pick('model'),
+    project: pick('project'),
     root: scopeRule?.root,
     scope: scopeRule?.scope ?? 'self',
     sessionIds: decodeSessionScope(params),
@@ -562,7 +570,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // Frozen day files come from the
         // process cache so chip polls and the usage tab do not re-parse
         // history; today's file re-reads when its stamp changes.
-        const allRecords = filter.sessionIds.length > 0 || filter.childGroups.length > 0
+        const allRecords = filter.sessionIds.length > 0 || filter.childGroups.length > 0 || filter.project !== undefined
           ? await readCachedRecords(dataDir, undefined, logger)
           : undefined
         const scoped = filter.sessionIds.length > 0 && allRecords !== undefined
@@ -572,8 +580,50 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           fingerprint: context.fingerprint,
           isCurrent: async () => dir() === dataDir && (await readPricingContext(dataDir, logger)).fingerprint === context.fingerprint,
         })
-        const base = scoped !== undefined ? { dataDir, ...(whole.costState === 'history-incomplete'
-          ? summaryForSessions(whole, filter.sessionIds) : summarizeRecords(scoped, resolve)) } : whole
+        let base: TokenSummary & { dataDir: string; costState?: CostedSummary['costState'] }
+        if (scoped !== undefined) {
+          base = {
+            dataDir,
+            ...(whole.costState === 'history-incomplete'
+              ? summaryForSessions(whole, filter.sessionIds)
+              : summarizeRecords(scoped, resolve)),
+          }
+        } else if (filter.project !== undefined) {
+          // Resolve every session (root + subagent descendants) belonging to the
+          // selected project bucket so totals, trends, models, providers, overhead,
+          // sessions, and context health all reconcile on the same session set.
+          const wantedProject = filter.project === UNTITLED_PROJECT_KEY ? '' : filter.project
+          const parentOf = buildLineageIndex(meta)
+          const projectNameOf = (sessionId: string): string => {
+            const root = lineageRootOf(parentOf, sessionId)
+            const cwd = meta.get(root)?.cwd ?? meta.get(sessionId)?.cwd
+            if (cwd === undefined || cwd === '') return ''
+            return dirTailOf(belongedCwdOf(cwd))
+          }
+          const matchedSessions = new Set<string>()
+          for (const id of meta.keys()) {
+            if (projectNameOf(id) === wantedProject) matchedSessions.add(id)
+          }
+          for (const cell of whole.bySession) {
+            if (projectNameOf(cell.sessionId) === wantedProject) matchedSessions.add(cell.sessionId)
+          }
+          if (allRecords !== undefined) {
+            for (const rec of allRecords) {
+              if (rec.sessionId !== '' && projectNameOf(rec.sessionId) === wantedProject) {
+                matchedSessions.add(rec.sessionId)
+              }
+            }
+          }
+          const projectIds = [...matchedSessions]
+          base = {
+            dataDir,
+            ...(whole.costState === 'history-incomplete' || allRecords === undefined
+              ? summaryForSessions(whole, projectIds)
+              : summarizeRecords(filterRecordsBySessions(allRecords, projectIds), resolve)),
+          }
+        } else {
+          base = whole
+        }
         const summary = attachCosts(
           { ...filterSummary(base, filter.from, filter.to, filter.model, canonical),
             ...(whole.costState !== undefined ? { costState: whole.costState } : {}) },
@@ -599,8 +649,19 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // subagents badge through childCount, never their own rows.
         // Project totals must see every root, not just the most expensive
         // sessions retained in the bounded session-list payload.
-        const allSessionRows = buildSessionRows(summary, meta, Infinity)
+        const allSessionRows = buildSessionRows(summary, meta, Infinity, whole.contextHealthBySession, canonical)
         const sessionRows: readonly SessionUsageRow[] = allSessionRows.slice(0, SESSION_ROW_LIMIT)
+        const contextHealthSynced = scoped === undefined
+          ? (await readSyncState(dataDir, logger))?.contextHealthSyncedAt !== undefined
+          : false
+        const contextHealthOverview = scoped === undefined
+          ? buildGlobalContextHealthOverview(allSessionRows, {
+            displayCurrency: currency,
+            usdExchangeRate,
+            canonical,
+            contextHealthSynced,
+          })
+          : undefined
         // Strip the granular cells from the whole-scope payload: the client
         // renders the folded rows, and sending the cells would duplicate
         // every aggregate once more on the wire.
@@ -682,6 +743,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             currency,
             usdExchangeRate,
             ...(providerNames !== undefined ? { providerNames } : {}),
+            ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
           } satisfies StatsPayload
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',

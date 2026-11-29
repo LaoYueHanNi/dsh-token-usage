@@ -2,7 +2,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { completedFieldIds, isInitialized, markFieldCompletionOutcome, markInitialized, markMetaSynced, markTimingSynced, pendingCompleterIds } from '../src/sync-state.ts'
+import { completedFieldIds, isInitialized, markContextHealthSynced, markFieldCompletionOutcome, markInitialized, markMetaSynced, markTimingSynced, pendingCompleterIds, readSyncState } from '../src/sync-state.ts'
 
 async function tempDir(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'token-usage-state-'))
@@ -174,5 +174,19 @@ describe('completedFields', () => {
     expect(settled).toEqual([])
     const state = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')) as { fieldCompletionAttempts?: Record<string, number> }
     expect(state.fieldCompletionAttempts).toEqual({ provider: 1 })
+  })
+})
+
+describe('contextHealthSyncedAt marker', () => {
+  it('stamps contextHealthSyncedAt and preserves it across subsequent marker writes', async () => {
+    const dir = await tempDir()
+    await markInitialized(dir, () => new Date(1), true, true)
+    await markContextHealthSynced(dir, () => new Date(42))
+    await markTimingSynced(dir, () => new Date(9))
+    await markMetaSynced(dir, () => new Date(8))
+    const saved = await readSyncState(dir)
+    expect(saved?.contextHealthSyncedAt).toBe(42)
+    expect(saved?.metaSyncedAt).toBe(8)
+    expect(saved?.timingSyncedAt).toBe(9)
   })
 })

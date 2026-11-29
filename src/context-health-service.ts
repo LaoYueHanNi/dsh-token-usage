@@ -39,8 +39,10 @@ import type {
   ContextHealthRollupSummary,
   CostState,
   DisplayCurrency,
+  ModelSwitchSegment,
   SessionContextHealthSnapshot,
 } from './wire.ts'
+import { MAX_PERSISTED_MODEL_TRAIL_SEGMENTS } from './wire.ts'
 
 /** Maximum number of sessions held in the in-memory LRU snapshot cache. */
 export const CONTEXT_HEALTH_LRU_CAPACITY = 50
@@ -135,6 +137,8 @@ export interface ExtractedSessionContextFacts {
   latestModel?: string
   latestProvider?: string
   latestMaxTokens?: number
+  /** Last positive `contextWindow` reported on a durable `request/context` event. */
+  latestContextWindow?: number
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -368,6 +372,7 @@ export function extractSessionContextFacts(
   let latestModel: string | undefined
   let latestProvider: string | undefined
   let latestMaxTokens: number | undefined
+  let latestContextWindow: number | undefined
   let toolsDefTokens = 0
   let latestCompactionEndSeq = -1
   let pendingPostRewrite = false
@@ -419,6 +424,9 @@ export function extractSessionContextFacts(
     } else if (event.type === 'request/context') {
       if (typeof data?.model === 'string' && data.model !== '') latestModel = data.model
       if (typeof data?.provider === 'string' && data.provider !== '') latestProvider = data.provider
+      if (typeof data?.contextWindow === 'number' && Number.isFinite(data.contextWindow) && data.contextWindow > 0) {
+        latestContextWindow = Math.round(data.contextWindow)
+      }
     } else if (event.type === 'tool/call') {
       const toolName = typeof data?.name === 'string'
         ? data.name
@@ -669,6 +677,7 @@ export function extractSessionContextFacts(
     ...(latestModel !== undefined ? { latestModel } : {}),
     ...(latestProvider !== undefined ? { latestProvider } : {}),
     ...(latestMaxTokens !== undefined ? { latestMaxTokens } : {}),
+    ...(latestContextWindow !== undefined ? { latestContextWindow } : {}),
   }
 }
 
@@ -682,6 +691,40 @@ function fingerprintConfig(cfg: ContextHealthConfig): string {
   ].join('|')
 }
 
+function extractModelTrailFromTurns(
+  turns: readonly ContextHealthTurnSample[],
+): { modelSwitchCount: number; modelTrail: ModelSwitchSegment[] } {
+  const segments: ModelSwitchSegment[] = []
+  let prevModel = ''
+  let prevProvider = ''
+  let modelSwitchCount = 0
+  for (let i = 0; i < turns.length; i += 1) {
+    const turn = turns[i]!
+    const model = turn.model
+    const provider = turn.provider ?? ''
+    if (i > 0 && (model !== prevModel || provider !== prevProvider)) {
+      modelSwitchCount += 1
+    }
+    prevModel = model
+    prevProvider = provider
+    if (model === '') continue
+    const last = segments[segments.length - 1]
+    if (last !== undefined && last.model === model && (last.provider ?? '') === provider) {
+      last.turns += 1
+    } else {
+      segments.push({
+        model,
+        ...(provider !== '' ? { provider } : {}),
+        turns: 1,
+      })
+    }
+  }
+  const modelTrail = segments.length <= MAX_PERSISTED_MODEL_TRAIL_SEGMENTS
+    ? segments
+    : [segments[0]!, ...segments.slice(-(MAX_PERSISTED_MODEL_TRAIL_SEGMENTS - 1))]
+  return { modelSwitchCount, modelTrail }
+}
+
 interface CacheEntry {
   lastSeq: number
   pricingFingerprint: string
@@ -691,6 +734,8 @@ interface CacheEntry {
   recordCount: number
   isStreamingStale: boolean
   snapshot: SessionContextHealthSnapshot
+  modelSwitchCount?: number
+  modelTrail?: ModelSwitchSegment[]
 }
 
 /** Options wiring {@link ContextHealthService} into the host runtime. */
@@ -754,7 +799,9 @@ export class ContextHealthService {
 
   /**
    * Read (or lazily compute and cache) one session's context health snapshot
-   * for `fields=session` stats responses.
+   * for `fields=session` stats responses. Also backfills lightweight summary
+   * scalars into `sessions.json` when this root session has not yet persisted
+   * a Step 2A summary, without blocking the HTTP response.
    */
   async getSnapshot(input: {
     sessionId: string
@@ -764,7 +811,50 @@ export class ContextHealthService {
     costState: CostState
   }): Promise<SessionContextHealthSnapshot | undefined> {
     const liveSession = this.findLiveSession(input.sessionId)
-    return this.computeForSession({ ...input, liveSession })
+    const snapshot = await this.computeForSession({ ...input, liveSession })
+    if (snapshot !== undefined) {
+      void this.persistIfMissingOrStale(input.sessionId, snapshot)
+    }
+    return snapshot
+  }
+
+  /**
+   * Pure in-memory evaluation used by the history sync single-pass walk.
+   * Reuses the exact Step 1 algorithm without touching disk, live sessions,
+   * or the 50-slot real-time LRU cache.
+   */
+  evaluateHistoricalSession(input: {
+    sessionId: string
+    events: readonly SessionEventLike[]
+    records: readonly UsageRecord[]
+    pricing: PricingContext
+    currency: DisplayCurrency
+    costState: CostState
+  }): ContextHealthRollupSummary | null {
+    const sessionRecords = input.records.filter(r => r.sessionId === input.sessionId)
+    if (sessionRecords.length === 0 && input.events.length === 0) return null
+    const resolvedCfg = resolveContextHealthConfig(this.options.config())
+    const ordered = [...sessionRecords].sort((a, b) => a.time - b.time)
+    const lastMain = [...ordered].reverse().find(r => r.kind === undefined || r.kind === 'request')
+    const route = {
+      ...(lastMain?.provider !== undefined ? { provider: lastMain.provider } : {}),
+      ...(lastMain !== undefined ? { model: effectiveModelOf(lastMain) } : {}),
+    }
+    // Read host compaction policy (thresholdRatio / headroomTokens / modelPolicies)
+    // without touching any live session or disk state.
+    const hostProj = this.readCompactionPolicyOnly(route)
+    const { snapshot, modelSwitchCount, modelTrail } = this.computeSnapshotFromEvents({
+      sessionId: input.sessionId,
+      events: input.events,
+      sessionRecords,
+      hostProj,
+      isStreamingStale: false,
+      pricing: input.pricing,
+      currency: input.currency,
+      costState: input.costState,
+      resolvedCfg,
+    })
+    return sanitizeContextHealthRollup(snapshot, 0, { modelSwitchCount, modelTrail })
   }
 
   private findLiveSession(sessionId: string): Session | undefined {
@@ -779,8 +869,47 @@ export class ContextHealthService {
     return undefined
   }
 
+  /** Read host compaction policy without requiring an active in-memory session. */
+  private readCompactionPolicyOnly(route: { provider?: string; model?: string }): HostProjectionData {
+    let compactionThresholdRatio: number | undefined
+    let compactionHeadroomTokens: number | undefined
+    let compactionRetainRatio: number | undefined
+    try {
+      const compaction = this.options.ctx.get?.('compaction' as never) as {
+        config?: {
+          thresholdRatio?: number
+          headroomTokens?: number
+          retainRatio?: number
+          modelPolicies?: readonly {
+            provider?: string
+            model?: string
+            thresholdRatio?: number
+            headroomTokens?: number
+            retainRatio?: number
+          }[]
+        }
+      } | undefined
+      const cfg = compaction?.config
+      if (cfg !== undefined) {
+        const override = cfg.modelPolicies?.find(p =>
+          p.provider === route.provider && p.model === route.model)
+        compactionThresholdRatio = override?.thresholdRatio ?? cfg.thresholdRatio
+        compactionHeadroomTokens = override?.headroomTokens ?? cfg.headroomTokens
+        compactionRetainRatio = override?.retainRatio ?? cfg.retainRatio
+      }
+    } catch {
+      // Optional compaction seam unavailable.
+    }
+    return {
+      source: 'heuristic-fallback',
+      ...(compactionThresholdRatio !== undefined ? { compactionThresholdRatio } : {}),
+      ...(compactionHeadroomTokens !== undefined ? { compactionHeadroomTokens } : {}),
+      ...(compactionRetainRatio !== undefined ? { compactionRetainRatio } : {}),
+    }
+  }
+
   private readHostProjection(session: Session | undefined, route: { provider?: string; model?: string }): HostProjectionData {
-    if (session === undefined) return { source: 'heuristic-fallback' }
+    if (session === undefined) return this.readCompactionPolicyOnly(route)
     const ctx = this.options.ctx
     let source: 'official-projection' | 'heuristic-fallback' = 'heuristic-fallback'
     let contextWindow: number | undefined
@@ -1026,17 +1155,62 @@ export class ContextHealthService {
         : { ...cached.snapshot, isStreamingStale }
     }
 
+    const initialRoute = (() => {
+      const ordered = [...sessionRecords].sort((a, b) => a.time - b.time)
+      const lastMain = [...ordered].reverse().find(r => r.kind === undefined || r.kind === 'request')
+      return {
+        ...(lastMain?.provider !== undefined ? { provider: lastMain.provider } : {}),
+        ...(lastMain !== undefined ? { model: effectiveModelOf(lastMain) } : {}),
+      }
+    })()
+    const hostProj = this.readHostProjection(input.liveSession, initialRoute)
+    const { snapshot, modelSwitchCount, modelTrail } = this.computeSnapshotFromEvents({
+      sessionId: input.sessionId,
+      events,
+      sessionRecords,
+      hostProj,
+      isStreamingStale,
+      pricing: input.pricing,
+      currency: input.currency,
+      costState: input.costState,
+      resolvedCfg,
+    })
+
+    this.putLru(input.sessionId, {
+      lastSeq: lastEventSeq,
+      pricingFingerprint: input.pricing.fingerprint,
+      configFingerprint,
+      currency: input.currency,
+      costState: input.costState,
+      recordCount: sessionRecords.length,
+      isStreamingStale,
+      snapshot,
+      modelSwitchCount,
+      modelTrail,
+    })
+
+    return snapshot
+  }
+
+  private computeSnapshotFromEvents(input: {
+    sessionId: string
+    events: readonly SessionEventLike[]
+    sessionRecords: readonly UsageRecord[]
+    hostProj: HostProjectionData
+    isStreamingStale: boolean
+    pricing: PricingContext
+    currency: DisplayCurrency
+    costState: CostState
+    resolvedCfg: ReturnType<typeof resolveContextHealthConfig>
+  }): { snapshot: SessionContextHealthSnapshot; modelSwitchCount: number; modelTrail: ModelSwitchSegment[] } {
+    const { events, sessionRecords, hostProj, isStreamingStale, resolvedCfg } = input
+    const lastEventSeq = events.length > 0 ? (events[events.length - 1]?.seq ?? -1) : -1
     // Chronological records for this session.
     const orderedRecords = [...sessionRecords].sort((a, b) => a.time - b.time)
     const lastMainRecord = [...orderedRecords]
       .reverse()
       .find(r => r.kind === undefined || r.kind === 'request')
 
-    const initialRoute = {
-      ...(lastMainRecord?.provider !== undefined ? { provider: lastMainRecord.provider } : {}),
-      ...(lastMainRecord !== undefined ? { model: effectiveModelOf(lastMainRecord) } : {}),
-    }
-    const hostProj = this.readHostProjection(input.liveSession, initialRoute)
     const facts = extractSessionContextFacts(
       input.sessionId,
       events,
@@ -1202,10 +1376,15 @@ export class ContextHealthService {
       : activeTokens > 128_000
         ? 200_000
         : DEFAULT_FALLBACK_CONTEXT_WINDOW
-    const contextWindow = hostProj.contextWindow ?? fallbackWindow
+    const knownContextWindow = hostProj.contextWindow ?? facts.latestContextWindow
+    const contextWindow = knownContextWindow ?? fallbackWindow
     const outputReserveTokens = hostProj.outputReserveTokens ?? facts.latestMaxTokens ?? DEFAULT_FALLBACK_OUTPUT_RESERVE
     const thresholdRatio = hostProj.compactionThresholdRatio ?? DEFAULT_COMPACTION_THRESHOLD_RATIO
-    const defaultHeadroom = contextWindow > DEFAULT_COMPACTION_HEADROOM_TOKENS + outputReserveTokens
+    // When the real context window is unknown and fell back to 128K, avoid
+    // deducting a 65K default headroom (which would collapse T_trigger to ~54K
+    // and trigger widespread false-positive pressure alerts on normal sessions).
+    const defaultHeadroom = knownContextWindow !== undefined
+      && contextWindow > DEFAULT_COMPACTION_HEADROOM_TOKENS + outputReserveTokens
       ? DEFAULT_COMPACTION_HEADROOM_TOKENS
       : Math.min(DEFAULT_COMPACTION_HEADROOM_TOKENS, Math.floor(contextWindow * 0.2))
     const compactionHeadroomTokens = hostProj.compactionHeadroomTokens ?? defaultHeadroom
@@ -1232,6 +1411,8 @@ export class ContextHealthService {
       }
     })
 
+    const { modelSwitchCount, modelTrail } = extractModelTrailFromTurns(mainTurns)
+
     const snapshot = computeSessionContextHealth({
       sessionId: input.sessionId,
       computedAt: Date.now(),
@@ -1257,25 +1438,55 @@ export class ContextHealthService {
       compactions,
       config: resolvedCfg,
     })
+    return { snapshot, modelSwitchCount, modelTrail }
+  }
 
-    this.putLru(input.sessionId, {
-      lastSeq: lastEventSeq,
-      pricingFingerprint: input.pricing.fingerprint,
-      configFingerprint,
-      currency: input.currency,
-      costState: input.costState,
-      recordCount: sessionRecords.length,
-      isStreamingStale,
-      snapshot,
-    })
-
-    return snapshot
+  private async persistIfMissingOrStale(
+    sessionId: string,
+    snapshot: SessionContextHealthSnapshot,
+  ): Promise<void> {
+    try {
+      const metaStore = this.options.currentMeta()
+      if (metaStore === undefined) return
+      const index = await metaStore.read().catch(() => ({}))
+      const entry = (index as Record<string, { origin?: string; contextHealth?: ContextHealthRollupSummary }>)[sessionId]
+      if (entry?.origin === 'subagent') return
+      const existing = entry?.contextHealth
+      const cached = this.cache.get(sessionId)
+      const candidate = sanitizeContextHealthRollup(
+        snapshot,
+        existing?.peakContextTokens ?? 0,
+        { modelSwitchCount: cached?.modelSwitchCount, modelTrail: cached?.modelTrail },
+      )
+      const trailMissingOrChanged = (candidate.modelTrail !== undefined && existing?.modelTrail === undefined)
+        || JSON.stringify(existing?.modelTrail) !== JSON.stringify(candidate.modelTrail)
+      const needsWrite = existing === undefined
+        || existing.version !== 1
+        || existing.healthLevel !== candidate.healthLevel
+        || existing.avoidableWaste !== candidate.avoidableWaste
+        || existing.currency !== candidate.currency
+        || existing.pricingReliable !== candidate.pricingReliable
+        || existing.triggerReason !== candidate.triggerReason
+        || existing.effectivePressure !== candidate.effectivePressure
+        || existing.oldToolRatio !== candidate.oldToolRatio
+        || existing.peakContextTokens !== candidate.peakContextTokens
+        || existing.contextWindow !== candidate.contextWindow
+        || existing.modelSwitchCount !== candidate.modelSwitchCount
+        || trailMissingOrChanged
+      if (!needsWrite) return
+      const dir = this.options.currentDir()
+      await this.persistRollupScalars(dir, sessionId, snapshot, cached?.modelSwitchCount, cached?.modelTrail)
+    } catch {
+      // Best-effort backfill when viewing a session; never disturb the stats response.
+    }
   }
 
   private async persistRollupScalars(
     dir: string,
     sessionId: string,
     snapshot: SessionContextHealthSnapshot,
+    modelSwitchCount?: number,
+    modelTrail?: readonly ModelSwitchSegment[],
   ): Promise<ContextHealthRollupSummary> {
     const metaStore = this.options.currentMeta()
     let prevPeak = 0
@@ -1283,7 +1494,13 @@ export class ContextHealthService {
       const index = await metaStore.read().catch(() => ({}))
       prevPeak = (index as Record<string, { contextHealth?: ContextHealthRollupSummary }>)[sessionId]?.contextHealth?.peakContextTokens ?? 0
     }
-    const summary = sanitizeContextHealthRollup(snapshot, prevPeak)
+    const cached = this.cache.get(sessionId)
+    const resolvedSwitches = modelSwitchCount ?? cached?.modelSwitchCount
+    const resolvedTrail = modelTrail ?? cached?.modelTrail
+    const summary = sanitizeContextHealthRollup(snapshot, prevPeak, {
+      modelSwitchCount: resolvedSwitches,
+      modelTrail: resolvedTrail,
+    })
     if (metaStore !== undefined) {
       await metaStore.upsert(sessionId, { contextHealth: summary }).catch((error: unknown) => {
         this.logger.warn('[token-usage] context health session-meta upsert failed:', error)

@@ -15,11 +15,56 @@
 /* Main-column page variant (UsagePanelPage): the settings-panel layout is
  * untouched; the variant restyles only what a full first-level page needs —
  * the official pageTitle step (20px/28px/500, the literal the first-level
- * pages state) on the heading. */
+ * pages state) on the heading, plus the peer view switch (Token Usage | Context Analysis). */
 .pageVariant .title {
   font-size: 20px;
   line-height: 28px;
   font-weight: 500;
+}
+
+.pageViewTabs {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+  min-width: 0;
+}
+
+.pageViewTab {
+  margin: 0;
+  padding: 0 0 4px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font-family: inherit;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+.pageViewTab:hover {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.pageViewTab:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l2);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.pageViewTabActive,
+.pageViewTabActive:hover {
+  color: var(--dsw-alias-label-primary);
+  border-bottom-color: var(--dsw-alias-label-primary);
+}
+
+.contextPagePanel {
+  border-radius: 9px;
+  padding: 16px 18px;
+  min-width: 0;
 }
 
 .head {

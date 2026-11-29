@@ -24,13 +24,13 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-compaction/types'
 // Type-only: pulls the merged `llm/retry` payload into this program.
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
-import { markInitialized, markMetaSynced, readSyncState } from './sync-state.ts'
+import { markContextHealthSynced, markInitialized, markMetaSynced, readSyncState } from './sync-state.ts'
 import { CompactionAttributionWindow } from './compaction-attribution.ts'
 import type { SessionMeta, SessionMetaPatch } from './session-meta.ts'
 import { WebCallTracker } from './web-call.ts'
-import { extractFirstTokenTimeFromStream, extractUsageFromStream, isImportedHistoryEvent, modelOfEvent, providerOfEvent, recordOfEvent, type RequestTiming, type UsageFields } from './usage-record.ts'
+import { extractFirstTokenTimeFromStream, extractUsageFromStream, isImportedHistoryEvent, modelOfEvent, providerOfEvent, recordOfEvent, type RequestTiming, type UsageFields, type UsageRecord } from './usage-record.ts'
 import type { UsageLog } from './usage-log.ts'
-import { isSubagentMode } from './wire.ts'
+import { isSubagentMode, type ContextHealthRollupSummary } from './wire.ts'
 
 /** Outcome of one sync run. */
 export interface SyncResult {
@@ -54,6 +54,9 @@ export interface SyncResult {
    * them (imported replies and their excluded-reply turn errors, see
    * `isImportedHistoryEvent`). Omitted when zero. */
   ignoredImported?: number
+  /** Non-subagent sessions whose context health summary was evaluated and
+   * persisted during this sync run. Omitted when zero. */
+  contextHealthScanned?: number
 }
 
 /**
@@ -81,6 +84,9 @@ export interface SyncProgressTick {
   failedSessions: number
   /** Importer-synthesized events skipped so far; omitted while zero. */
   ignoredImported?: number
+  /** Non-subagent sessions whose context health summary has been evaluated so
+   * far; omitted while zero. */
+  contextHealthScanned?: number
 }
 
 /**
@@ -183,6 +189,17 @@ export interface SyncDeps {
    * pass would delay the marker write that a concurrent data-directory
    * migration waits behind. */
   reconcile?: boolean
+  /** Optional single-pass context health evaluator: invoked in-memory for each
+   * non-subagent session already loaded during history sync, returning scalar
+   * health metadata persisted alongside `SessionMeta`. Failures on individual
+   * sessions are caught and skipped so history sync never aborts. */
+  evaluateContextHealth?: (input: {
+    sessionId: string
+    events: readonly SessionEvent[]
+    records: readonly UsageRecord[]
+  }) => ContextHealthRollupSummary | null | undefined
+  /** Called when `evaluateContextHealth` throws for a single session. */
+  onContextHealthFailure?: (id: SessionId, error: unknown) => void
 }
 
 /** One generation-normalized read surface: {@link syncHistory} walks sessions
@@ -385,7 +402,12 @@ function needsPrefixRouteForOwnEvents(ownEvents: readonly SessionEvent[]): boole
 async function readSessionForSync(
   persistence: SyncPersistence,
   id: SessionId,
-  options: { needMeta: boolean; needPrefixForReconcile?: boolean; signal?: AbortSignal },
+  options: {
+    needMeta: boolean
+    needPrefixForReconcile?: boolean
+    needPrefixForContextHealth?: boolean
+    signal?: AbortSignal
+  },
 ): Promise<{
   prefixEvents: readonly SessionEvent[]
   ownEvents: readonly SessionEvent[]
@@ -418,8 +440,9 @@ async function readSessionForSync(
       const ownEvents = slice.events
       const needsTitle = options.needMeta && !ownEvents.some(event => titleOfEvent(event) !== undefined)
       const needsRoute = needsPrefixRouteForOwnEvents(ownEvents)
+      const needsHealthPrefix = options.needPrefixForContextHealth === true && handle.header?.origin !== 'subagent'
       let prefixEvents: readonly SessionEvent[] = []
-      if (needsTitle || needsRoute || options.needPrefixForReconcile === true) {
+      if (needsTitle || needsRoute || needsHealthPrefix || options.needPrefixForReconcile === true) {
         const prefixSlice = readOpts === undefined
           ? await handle.read(0, inheritedCount)
           : await handle.read(0, inheritedCount, readOpts)
@@ -475,11 +498,13 @@ export async function syncHistory(
   let reassigned = 0
   let failedSessions = 0
   let ignoredImported = 0
+  let contextHealthScanned = 0
   const total = sessions.length
   let processed = 0
   const progress = (): SyncProgressTick => ({
     processed, total, added, skipped, removed, failedSessions,
     ...(ignoredImported > 0 ? { ignoredImported } : {}),
+    ...(contextHealthScanned > 0 ? { contextHealthScanned } : {}),
   })
   /** Every id this walk reproduces; the reconcile pass keeps exactly these. */
   const reproduced = new Set<string>()
@@ -505,6 +530,7 @@ export async function syncHistory(
       inspection = await readSessionForSync(deps.persistence, id, {
         needMeta: deps.meta !== undefined,
         needPrefixForReconcile: deps.reconcile !== false && eligible.size > 0,
+        needPrefixForContextHealth: deps.meta !== undefined && deps.evaluateContextHealth !== undefined,
         ...(signal !== undefined ? { signal } : {}),
       })
     } catch (error) {
@@ -555,6 +581,10 @@ export async function syncHistory(
     // reclaims misattributed rows, while a deleted/unreadable parent's rows
     // are never dropped by reconcile. Session-scoped ids (`compaction:`,
     // `failure:`, `web:`) stay excluded so fork duplicates are still pruned.
+    const collectHealthRecords = deps.meta !== undefined
+      && deps.evaluateContextHealth !== undefined
+      && inspection.meta?.origin !== 'subagent'
+    const sessionRecords: UsageRecord[] = []
     for (const event of inspection.prefixEvents) {
       signal?.throwIfAborted()
       const revealed = modelOfEvent(event)
@@ -565,7 +595,10 @@ export async function syncHistory(
       if (revealedTitle !== undefined) title = revealedTitle
       if (event.type === 'assistant/message' && !isImportedHistoryEvent(event)) {
         const prefixRecord = recordOfEvent(event, id, model, false, undefined, provider)
-        if (prefixRecord !== null) reproduced.add(prefixRecord.requestId)
+        if (prefixRecord !== null) {
+          reproduced.add(prefixRecord.requestId)
+          if (collectHealthRecords) sessionRecords.push(prefixRecord)
+        }
       }
     }
     let openStep: { turn: number; step: number; startTime: number } | null = null
@@ -694,6 +727,7 @@ export async function syncHistory(
         const attribution = attributionWindow.consumeForRequest()
         if (attribution !== undefined) record.compactionAttribution = attribution
       }
+      if (collectHealthRecords) sessionRecords.push(record)
       // Keep the id whether the row was already saved or lands now: the
       // reconcile pass keeps exactly the ids this walk produced.
       reproduced.add(record.requestId)
@@ -718,12 +752,32 @@ export async function syncHistory(
     // nothing changed, so repeat syncs never rewrite the index.
     if (deps.meta !== undefined) {
       const header = inspection.meta
+      let contextHealth: ContextHealthRollupSummary | undefined
+      if (collectHealthRecords && deps.evaluateContextHealth !== undefined) {
+        try {
+          const allEvents = inspection.prefixEvents.length > 0
+            ? [...inspection.prefixEvents, ...inspection.ownEvents]
+            : inspection.ownEvents
+          const evaluated = deps.evaluateContextHealth({
+            sessionId: id,
+            events: allEvents,
+            records: sessionRecords,
+          })
+          if (evaluated !== null && evaluated !== undefined) {
+            contextHealth = evaluated
+            contextHealthScanned += 1
+          }
+        } catch (error: unknown) {
+          deps.onContextHealthFailure?.(id, error)
+        }
+      }
       const patch: SessionMeta = {
         ...(title !== undefined ? { title } : {}),
         ...(header?.cwd !== undefined && header.cwd !== '' ? { cwd: header.cwd } : {}),
         ...(header?.origin === 'subagent' ? { origin: header.origin } : {}),
         ...(header?.parentSession !== undefined && header.parentSession !== '' ? { parentSession: header.parentSession } : {}),
         ...(teamMode !== undefined ? { teamMode } : {}),
+        ...(contextHealth !== undefined ? { contextHealth } : {}),
       }
       const entries: SessionMetaPatch[] = []
       if (Object.keys(patch).length > 0) entries.push({ id, patch })
@@ -766,6 +820,7 @@ export async function syncHistory(
     failedSessions,
     ...(reassigned > 0 ? { reassigned } : {}),
     ...(ignoredImported > 0 ? { ignoredImported } : {}),
+    ...(contextHealthScanned > 0 ? { contextHealthScanned } : {}),
   }
 }
 
@@ -791,5 +846,8 @@ export async function autoSyncIfNeeded(deps: SyncDeps, dir: string): Promise<Syn
   const result = await syncHistory({ ...deps, reconcile: false })
   if (state === null) await markInitialized(dir, undefined, true, true)
   else await markMetaSynced(dir)
+  if (deps.evaluateContextHealth !== undefined) {
+    await markContextHealthSynced(dir)
+  }
   return result
 }

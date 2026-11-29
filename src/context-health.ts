@@ -18,9 +18,11 @@ import type {
   ContextHealthRollupSummary,
   ContextHealthTriggerReason,
   HealthLevel,
+  ModelSwitchSegment,
   SessionContextHealthSnapshot,
   StaleToolDragItem,
 } from './wire.ts'
+import { MAX_PERSISTED_MODEL_TRAIL_SEGMENTS } from './wire.ts'
 
 /** Allowed bounds for the working-set grace window `tau` (user conversation turns). */
 export const WORKING_SET_GRACE_MIN = 1
@@ -204,10 +206,17 @@ export function computeCompactionTriggerTokens(params: {
   const thresholdRatio = params.thresholdRatio ?? DEFAULT_COMPACTION_THRESHOLD_RATIO
   const headroomTokens = Math.max(0, Math.floor(params.headroomTokens ?? DEFAULT_COMPACTION_HEADROOM_TOKENS))
   const outputReserveTokens = Math.max(0, Math.floor(params.outputReserveTokens ?? 0))
-  return Math.max(
-    1,
-    Math.floor(Math.min(windowTokens * thresholdRatio, windowTokens - outputReserveTokens - headroomTokens)),
-  )
+  const ratioLimit = Math.floor(windowTokens * thresholdRatio)
+  const remainingBudget = windowTokens - outputReserveTokens - headroomTokens
+  // When outputReserve + headroom exhausts or leaves less than 15% of the window
+  // (e.g. a 128K window with maxTokens=65536 + default headroom=65536 = -3072),
+  // compaction-basic treats the fixed headroom as inapplicable rather than
+  // collapsing the trigger line to 1 token. Fall back to the window ratio limit.
+  const minSaneBudget = Math.floor(windowTokens * 0.15)
+  const effectiveTrigger = remainingBudget >= minSaneBudget
+    ? Math.min(ratioLimit, remainingBudget)
+    : ratioLimit
+  return Math.max(1, effectiveTrigger)
 }
 
 /**
@@ -235,34 +244,106 @@ export function truncateTargetSummary(raw: string, maxLen = 180): string {
   return `${compact.slice(0, maxLen - 1)}…`
 }
 
-/** Extract the 6 lightweight rollup scalars, physically excluding tool text. */
+function sanitizeModelTrail(
+  segments: readonly ModelSwitchSegment[] | undefined,
+): ModelSwitchSegment[] | undefined {
+  if (segments === undefined || segments.length === 0) return undefined
+  const clean: ModelSwitchSegment[] = []
+  for (const seg of segments) {
+    if (typeof seg.model !== 'string' || seg.model === '') continue
+    const turns = isFiniteNonNegative(seg.turns) ? Math.max(1, Math.floor(seg.turns)) : 1
+    clean.push({
+      model: seg.model,
+      ...(typeof seg.provider === 'string' && seg.provider !== '' ? { provider: seg.provider } : {}),
+      turns,
+    })
+  }
+  if (clean.length === 0) return undefined
+  if (clean.length <= MAX_PERSISTED_MODEL_TRAIL_SEGMENTS) return clean
+  // Keep initial segment + most recent N-1 segments so origin and recent hops survive.
+  return [clean[0]!, ...clean.slice(-(MAX_PERSISTED_MODEL_TRAIL_SEGMENTS - 1))]
+}
+
+/** Extract lightweight rollup scalars, physically excluding tool text and file lists. */
 export function sanitizeContextHealthRollup(
-  snapshot: Pick<SessionContextHealthSnapshot, 'composition' | 'avoidableWaste' | 'axes' | 'level'>,
+  snapshot: Pick<
+    SessionContextHealthSnapshot,
+    'composition' | 'avoidableWaste' | 'axes' | 'level'
+  > & Partial<Pick<
+    SessionContextHealthSnapshot,
+    'computedAt' | 'triggerReason' | 'currency' | 'pricingReliable'
+  >>,
   previousPeakTokens = 0,
+  extra?: {
+    modelSwitchCount?: number | undefined
+    modelTrail?: readonly ModelSwitchSegment[] | undefined
+  },
 ): ContextHealthRollupSummary {
   const activeTokens = isFiniteNonNegative(snapshot.composition.activeTokens)
     ? Math.round(snapshot.composition.activeTokens)
+    : 0
+  const contextWindow = isFiniteNonNegative(snapshot.composition.contextWindow)
+    ? Math.round(snapshot.composition.contextWindow)
     : 0
   const peakContextTokens = Math.max(
     isFiniteNonNegative(previousPeakTokens) ? Math.round(previousPeakTokens) : 0,
     activeTokens,
   )
   const avoidableWaste = isFiniteNonNegative(snapshot.avoidableWaste.total) ? snapshot.avoidableWaste.total : null
+  const cacheWasteCost = isFiniteNonNegative(snapshot.avoidableWaste.cacheWasteCost)
+    ? snapshot.avoidableWaste.cacheWasteCost
+    : null
+  const failedRetryCost = isFiniteNonNegative(snapshot.avoidableWaste.failedRetryCost)
+    ? snapshot.avoidableWaste.failedRetryCost
+    : null
   const prefixRetention = typeof snapshot.axes.locality.recentAvgPrefixRetention === 'number'
     && Number.isFinite(snapshot.axes.locality.recentAvgPrefixRetention)
     ? clamp(snapshot.axes.locality.recentAvgPrefixRetention, 0, 1)
     : null
   const staleDragCost = isFiniteNonNegative(snapshot.axes.rot.staleDragCost) ? snapshot.axes.rot.staleDragCost : null
+  const oldToolRatio = typeof snapshot.axes.rot.rotRatio === 'number'
+    && Number.isFinite(snapshot.axes.rot.rotRatio)
+    ? clamp(snapshot.axes.rot.rotRatio, 0, 1)
+    : 0
   const effectivePressure = isFiniteNonNegative(snapshot.axes.pressure.effectivePressure)
     ? snapshot.axes.pressure.effectivePressure
     : 0
+  const latestCompactionPageFaults = isFiniteNonNegative(snapshot.axes.pressure.latestCompactionPageFaults)
+    ? Math.floor(snapshot.axes.pressure.latestCompactionPageFaults)
+    : 0
+  const pricingReliable = typeof snapshot.pricingReliable === 'boolean'
+    ? snapshot.pricingReliable
+    : avoidableWaste !== null
+  const currency = pricingReliable && (snapshot.currency === 'CNY' || snapshot.currency === 'USD')
+    ? snapshot.currency
+    : null
+  const scannedAt = typeof snapshot.computedAt === 'number' && Number.isFinite(snapshot.computedAt) && snapshot.computedAt > 0
+    ? Math.round(snapshot.computedAt)
+    : undefined
+  const modelSwitchCount = extra?.modelSwitchCount !== undefined && isFiniteNonNegative(extra.modelSwitchCount)
+    ? Math.floor(extra.modelSwitchCount)
+    : undefined
+  const modelTrail = sanitizeModelTrail(extra?.modelTrail)
   return {
+    version: 1,
+    ...(scannedAt !== undefined ? { scannedAt } : {}),
     peakContextTokens,
     avoidableWaste,
     prefixRetention,
     staleDragCost,
     effectivePressure,
     healthLevel: snapshot.level,
+    ...(snapshot.triggerReason !== undefined ? { triggerReason: snapshot.triggerReason } : {}),
+    currency,
+    pricingReliable,
+    cacheWasteCost,
+    failedRetryCost,
+    contextWindow,
+    activeContextTokens: activeTokens,
+    oldToolRatio,
+    latestCompactionPageFaults,
+    ...(modelSwitchCount !== undefined && modelSwitchCount > 0 ? { modelSwitchCount } : {}),
+    ...(modelTrail !== undefined ? { modelTrail } : {}),
   }
 }
 

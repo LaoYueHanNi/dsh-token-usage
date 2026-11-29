@@ -27,11 +27,19 @@ import type {
   AuxSummary,
   ChildGroup,
   ChildTiming,
+  ContextHealthRollupSummary,
+  ContextHealthTriggerReason,
   CostedModelRow,
   CostedProviderRow,
   CostedSessionCell,
   CostedSummary,
   CostState,
+  DisplayCurrency,
+  GlobalAbnormalSessionRow,
+  GlobalContextHealthOverview,
+  GlobalExtraLossBucket,
+  GlobalModelTrailSegment,
+  ModelSwitchSegment,
   StatsScope,
   ModelPerf,
   ModelRates,
@@ -1235,16 +1243,90 @@ export function resolveSessionScope(
  * @param limit - maximum rows returned.
  * @returns the truncated, cost-descending session rows.
  */
+interface SessionModelAccumulator {
+  rawModel: string
+  weight: number
+  providers: Set<string>
+}
+
+function addSessionModelUsage(
+  target: Map<string, SessionModelAccumulator>,
+  rawModel: string,
+  provider: string | undefined,
+  weight: number,
+  extraProviders?: ReadonlySet<string>,
+): void {
+  if (rawModel === '') return
+  let entry = target.get(rawModel)
+  if (entry === undefined) {
+    entry = { rawModel, weight: 0, providers: new Set<string>() }
+    target.set(rawModel, entry)
+  }
+  entry.weight += weight
+  if (provider !== undefined && provider !== '') {
+    entry.providers.add(provider)
+  }
+  if (extraProviders !== undefined) {
+    for (const p of extraProviders) entry.providers.add(p)
+  }
+}
+
+function formatWeightSummary(weights: ReadonlyMap<string, number>): string | undefined {
+  if (weights.size === 0) return undefined
+  const ordered = [...weights.entries()]
+    .filter(([model]) => model !== '')
+    .sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1))
+  if (ordered.length === 0) return undefined
+  if (ordered.length === 1) return ordered[0]![0]
+  return `${ordered[0]![0]} +${String(ordered.length - 1)}`
+}
+
+function formatSessionModelSummaries(
+  modelUsage: ReadonlyMap<string, SessionModelAccumulator>,
+  canonical?: ReadonlyMap<string, string>,
+): { modelSummary?: string; rawModelSummary?: string } {
+  if (modelUsage.size === 0) return {}
+  const canonicalWeights = new Map<string, number>()
+  const rawWeights = new Map<string, number>()
+  for (const entry of modelUsage.values()) {
+    const matchedId = canonicalName(entry.rawModel, canonical)
+    canonicalWeights.set(matchedId, (canonicalWeights.get(matchedId) ?? 0) + entry.weight)
+    rawWeights.set(entry.rawModel, (rawWeights.get(entry.rawModel) ?? 0) + entry.weight)
+  }
+  const modelSummary = formatWeightSummary(canonicalWeights)
+  const rawSummary = formatWeightSummary(rawWeights)
+  return {
+    ...(modelSummary !== undefined ? { modelSummary } : {}),
+    ...(rawSummary !== undefined && rawSummary !== modelSummary ? { rawModelSummary: rawSummary } : {}),
+  }
+}
+
+interface SelfSupplierSpan {
+  model: string
+  provider?: string
+  turns: number
+  firstTime: number
+  lastTime: number
+}
+
+/** In-process side-channel carrying chronological root-session supplier order
+ * derived from `bySession` cells when legacy metadata lacks a persisted `modelTrail`. */
+const fallbackTrailByRow = new WeakMap<SessionUsageRow, readonly ModelSwitchSegment[]>()
+
 export function buildSessionRows(
   summary: CostedSummary,
   meta: ReadonlyMap<string, SessionMetaEntry>,
   limit: number,
+  rollupContextHealth?: Readonly<Record<string, ContextHealthRollupSummary>>,
+  canonical?: ReadonlyMap<string, string>,
 ): SessionUsageRow[] {
   interface Accum {
     totals: UsageTotals
     cost: number
     firstTime: number
     lastTime: number
+    modelUsage: Map<string, SessionModelAccumulator>
+    selfSuppliers: Map<string, SelfSupplierSpan>
   }
   const cells = new Map<string, Accum>()
   for (const cell of summary.bySession) {
@@ -1253,9 +1335,35 @@ export function buildSessionRows(
       cost: 0,
       firstTime: dayStart(cell.day),
       lastTime: cell.lastTime,
+      modelUsage: new Map<string, SessionModelAccumulator>(),
+      selfSuppliers: new Map<string, SelfSupplierSpan>(),
     }
     addTotals(bucket.totals, cell.totals)
     bucket.cost += cell.cost
+    if (cell.model !== '') {
+      const weight = cell.totals.inputTokens
+        + cell.totals.outputTokens
+        + cell.totals.cacheReadTokens
+        + cell.totals.cacheWriteTokens
+        + cell.totals.requests
+      addSessionModelUsage(bucket.modelUsage, cell.model, cell.provider, weight)
+      const supplierKey = `${cell.model}\0${cell.provider ?? ''}`
+      const existingSpan = bucket.selfSuppliers.get(supplierKey)
+      const cellTurns = Math.max(1, cell.totals.requests)
+      if (existingSpan === undefined) {
+        bucket.selfSuppliers.set(supplierKey, {
+          model: cell.model,
+          ...(cell.provider !== undefined && cell.provider !== '' ? { provider: cell.provider } : {}),
+          turns: cellTurns,
+          firstTime: cell.lastTime,
+          lastTime: cell.lastTime,
+        })
+      } else {
+        existingSpan.turns += cellTurns
+        if (cell.lastTime < existingSpan.firstTime) existingSpan.firstTime = cell.lastTime
+        if (cell.lastTime > existingSpan.lastTime) existingSpan.lastTime = cell.lastTime
+      }
+    }
     const dayStartMs = dayStart(cell.day)
     if (dayStartMs < bucket.firstTime) bucket.firstTime = dayStartMs
     if (cell.lastTime > bucket.lastTime) bucket.lastTime = cell.lastTime
@@ -1288,18 +1396,32 @@ export function buildSessionRows(
     bucket.push(accum)
     grouped.set(root, bucket)
   }
-  const rows = new Map<string, { accum: Accum; childCount: number }>()
+  const rows = new Map<string, { accum: Accum; childCount: number; selfSuppliers: Map<string, SelfSupplierSpan> | undefined }>()
   for (const [root, accums] of grouped) {
-    const merged: Accum = { totals: emptyTotals(), cost: 0, firstTime: accums[0]!.firstTime, lastTime: accums[0]!.lastTime }
+    const merged: Accum = {
+      totals: emptyTotals(),
+      cost: 0,
+      firstTime: accums[0]!.firstTime,
+      lastTime: accums[0]!.lastTime,
+      modelUsage: new Map<string, SessionModelAccumulator>(),
+      selfSuppliers: new Map<string, SelfSupplierSpan>(),
+    }
     for (const accum of accums) {
       addTotals(merged.totals, accum.totals)
       merged.cost += accum.cost
+      for (const entry of accum.modelUsage.values()) {
+        addSessionModelUsage(merged.modelUsage, entry.rawModel, undefined, entry.weight, entry.providers)
+      }
       if (accum.firstTime < merged.firstTime) merged.firstTime = accum.firstTime
       if (accum.lastTime > merged.lastTime) merged.lastTime = accum.lastTime
     }
     // The root itself is one of the group's sessions (rootOf always lands
     // on a session that holds cells); the rest are its folded descendants.
-    rows.set(root, { accum: merged, childCount: accums.length - 1 })
+    rows.set(root, {
+      accum: merged,
+      childCount: accums.length - 1,
+      selfSuppliers: cells.get(root)?.selfSuppliers,
+    })
   }
   const entryOf = (id: string): SessionMetaEntry | undefined => {
     const entry = meta.get(id)
@@ -1307,9 +1429,11 @@ export function buildSessionRows(
       ? { ...(entry.title !== undefined ? { title: entry.title } : {}), ...(entry.cwd !== undefined ? { cwd: entry.cwd } : {}) }
       : undefined
   }
-  const out: SessionUsageRow[] = [...rows.entries()].map(([sessionId, { accum, childCount }]) => {
+  const out: SessionUsageRow[] = [...rows.entries()].map(([sessionId, { accum, childCount, selfSuppliers }]) => {
     const entry = entryOf(sessionId)
-    return {
+    const contextHealth = meta.get(sessionId)?.contextHealth ?? rollupContextHealth?.[sessionId]
+    const { modelSummary, rawModelSummary } = formatSessionModelSummaries(accum.modelUsage, canonical)
+    const row: SessionUsageRow = {
       sessionId,
       ...(entry !== undefined ? entry : {}),
       // The folded-descendants badge: a subagent subtree's only visibility
@@ -1319,12 +1443,245 @@ export function buildSessionRows(
       cost: accum.cost,
       firstTime: accum.firstTime,
       lastTime: accum.lastTime,
+      ...(modelSummary !== undefined ? { modelSummary } : {}),
+      ...(rawModelSummary !== undefined ? { rawModelSummary } : {}),
+      ...(contextHealth !== undefined ? { contextHealth } : {}),
     }
+    if (selfSuppliers !== undefined && selfSuppliers.size > 0) {
+      const orderedTrail = [...selfSuppliers.values()]
+        .sort((left, right) => left.lastTime - right.lastTime || left.firstTime - right.firstTime || left.model.localeCompare(right.model))
+        .map<ModelSwitchSegment>(seg => ({
+          model: seg.model,
+          ...(seg.provider !== undefined ? { provider: seg.provider } : {}),
+          turns: seg.turns,
+        }))
+      fallbackTrailByRow.set(row, orderedTrail)
+    }
+    return row
   })
   out.sort((left, right) =>
     right.cost - left.cost || right.lastTime - left.lastTime
       || (left.sessionId < right.sessionId ? -1 : 1))
   return out.length > limit ? out.slice(0, limit) : out
+}
+
+/** Default maximum number of abnormal sessions returned in the global overview triage list. */
+export const GLOBAL_ABNORMAL_SESSION_LIMIT = 500
+
+function inferFallbackTriggerReason(summary: ContextHealthRollupSummary): ContextHealthTriggerReason {
+  if (summary.triggerReason !== undefined) return summary.triggerReason
+  if (summary.healthLevel === 'ok') return 'healthy'
+  if (summary.effectivePressure >= 0.75 && summary.prefixRetention !== null && summary.prefixRetention < 0.75) {
+    return 'multiplier-pressure-x-locality'
+  }
+  if (summary.effectivePressure >= 0.75) return 'axis-pressure'
+  if (summary.prefixRetention !== null && summary.prefixRetention < 0.75) return 'axis-locality'
+  if ((summary.latestCompactionPageFaults ?? 0) >= 2) return 'compaction-page-fault'
+  return 'axis-rot'
+}
+
+/**
+ * Aggregate persisted per-session context health summaries across all root
+ * sessions in the active filter window (prior to top-N session list truncation).
+ *
+ * Strictly separates monetary waste by currency (`CNY` / `USD`), preserves
+ * unpriced abnormal sessions in `unpricedAbnormalCount` and `abnormalSessions`,
+ * and treats sessions without a persisted summary as `unscanned`.
+ */
+export function buildGlobalContextHealthOverview(
+  allSessionRows: readonly SessionUsageRow[],
+  options: {
+    displayCurrency: DisplayCurrency
+    usdExchangeRate: number
+    abnormalLimit?: number
+    canonical?: ReadonlyMap<string, string>
+    contextHealthSynced?: boolean
+  },
+): GlobalContextHealthOverview {
+  const totalSessions = allSessionRows.length
+  let scannedSessions = 0
+  let unscannedSessions = 0
+  const distribution = { ok: 0, warn: 0, critical: 0 }
+  let unpricedAbnormalCount = 0
+
+  const buckets = new Map<DisplayCurrency, {
+    currency: DisplayCurrency
+    total: number
+    oldToolReread: number
+    cacheMissDiff: number
+    retry: number
+    pricedSessionCount: number
+    scannedSessionCost: number
+  }>()
+
+  let oldToolRatioSum = 0
+  let oldToolRatioCount = 0
+  let cacheReuseSum = 0
+  let cacheReuseCount = 0
+  let highPressureSessionCount = 0
+  let modelSwitchSessionCount = 0
+
+  const abnormalList: GlobalAbnormalSessionRow[] = []
+
+  for (const row of allSessionRows) {
+    const ch = row.contextHealth
+    if (ch === undefined) {
+      unscannedSessions += 1
+      continue
+    }
+    scannedSessions += 1
+    distribution[ch.healthLevel] += 1
+
+    if (typeof ch.oldToolRatio === 'number' && Number.isFinite(ch.oldToolRatio)) {
+      oldToolRatioSum += ch.oldToolRatio
+      oldToolRatioCount += 1
+    }
+    if (typeof ch.prefixRetention === 'number' && Number.isFinite(ch.prefixRetention)) {
+      cacheReuseSum += ch.prefixRetention
+      cacheReuseCount += 1
+    }
+    if (ch.effectivePressure >= 0.75) {
+      highPressureSessionCount += 1
+    }
+    if ((ch.modelSwitchCount ?? 0) > 0) {
+      modelSwitchSessionCount += 1
+    }
+
+    // Monetary waste bucketing: legacy 6-scalar records lack `currency` and
+    // `pricingReliable`; when they carry a non-null `avoidableWaste`, fall back
+    // to the active display currency so upgrades remain readable without ever
+    // mixing explicit CNY and USD summaries.
+    const explicitCurrency = ch.currency
+    const hasReliableWaste = ch.pricingReliable !== false
+      && ch.avoidableWaste !== null
+      && explicitCurrency !== null
+    const resolvedCurrency: DisplayCurrency | null = hasReliableWaste
+      ? (explicitCurrency ?? options.displayCurrency)
+      : null
+
+    if (resolvedCurrency !== null && ch.avoidableWaste !== null) {
+      let bucket = buckets.get(resolvedCurrency)
+      if (bucket === undefined) {
+        bucket = {
+          currency: resolvedCurrency,
+          total: 0,
+          oldToolReread: 0,
+          cacheMissDiff: 0,
+          retry: 0,
+          pricedSessionCount: 0,
+          scannedSessionCost: 0,
+        }
+        buckets.set(resolvedCurrency, bucket)
+      }
+      bucket.total += ch.avoidableWaste
+      bucket.oldToolReread += ch.staleDragCost ?? 0
+      bucket.cacheMissDiff += ch.cacheWasteCost ?? 0
+      bucket.retry += ch.failedRetryCost ?? 0
+      bucket.pricedSessionCount += 1
+      const rowCostInCurrency = resolvedCurrency === 'USD'
+        ? (options.usdExchangeRate > 0 ? row.cost / options.usdExchangeRate : 0)
+        : row.cost
+      bucket.scannedSessionCost += rowCostInCurrency
+    } else if (ch.healthLevel !== 'ok') {
+      unpricedAbnormalCount += 1
+    }
+
+    if (ch.healthLevel === 'warn' || ch.healthLevel === 'critical') {
+      const hasPersistedTrail = ch.modelTrail !== undefined && ch.modelTrail.length > 0
+      const rawTrail = hasPersistedTrail ? ch.modelTrail : fallbackTrailByRow.get(row)
+      const modelTrailSource: 'persisted' | 'fallback' | undefined = hasPersistedTrail
+        ? 'persisted'
+        : rawTrail !== undefined && rawTrail.length > 0
+          ? 'fallback'
+          : undefined
+      const modelTrail: GlobalModelTrailSegment[] | undefined = rawTrail !== undefined && rawTrail.length > 0
+        ? rawTrail.map(seg => ({
+          model: canonicalName(seg.model, options.canonical),
+          rawModel: seg.model,
+          ...(seg.provider !== undefined ? { provider: seg.provider } : {}),
+          turns: seg.turns,
+        }))
+        : undefined
+      abnormalList.push({
+        sessionId: row.sessionId,
+        ...(row.title !== undefined ? { title: row.title } : {}),
+        ...(row.cwd !== undefined ? { cwd: row.cwd } : {}),
+        modelSummary: row.modelSummary ?? '',
+        ...(row.rawModelSummary !== undefined ? { rawModelSummary: row.rawModelSummary } : {}),
+        ...(modelTrail !== undefined ? { modelTrail } : {}),
+        ...(modelTrailSource !== undefined ? { modelTrailSource } : {}),
+        healthLevel: ch.healthLevel,
+        triggerReason: inferFallbackTriggerReason(ch),
+        currency: resolvedCurrency,
+        pricingReliable: resolvedCurrency !== null,
+        extraLossTotal: resolvedCurrency !== null ? ch.avoidableWaste : null,
+        oldToolReread: resolvedCurrency !== null ? ch.staleDragCost : null,
+        cacheMissDiff: resolvedCurrency !== null ? (ch.cacheWasteCost ?? null) : null,
+        retryCost: resolvedCurrency !== null ? (ch.failedRetryCost ?? null) : null,
+        activeContextTokens: ch.activeContextTokens ?? ch.peakContextTokens,
+        contextWindow: ch.contextWindow ?? 0,
+        effectivePressure: ch.effectivePressure,
+        oldToolRatio: ch.oldToolRatio ?? null,
+        prefixRetention: ch.prefixRetention,
+        latestCompactionPageFaults: ch.latestCompactionPageFaults ?? 0,
+        modelSwitchCount: ch.modelSwitchCount ?? 0,
+        lastTime: row.lastTime,
+      })
+    }
+  }
+
+  const currencyOrder: DisplayCurrency[] = options.displayCurrency === 'USD'
+    ? ['USD', 'CNY']
+    : ['CNY', 'USD']
+  const extraLossByCurrency: GlobalExtraLossBucket[] = []
+  for (const cur of currencyOrder) {
+    const bucket = buckets.get(cur)
+    if (bucket !== undefined) extraLossByCurrency.push(bucket)
+  }
+
+  const severityRank = (level: 'warn' | 'critical'): number => (level === 'critical' ? 2 : 1)
+  abnormalList.sort((left, right) => {
+    const leftHasLoss = left.pricingReliable && left.extraLossTotal !== null && left.extraLossTotal > 0
+    const rightHasLoss = right.pricingReliable && right.extraLossTotal !== null && right.extraLossTotal > 0
+    if (leftHasLoss !== rightHasLoss) return leftHasLoss ? -1 : 1
+    if (leftHasLoss && rightHasLoss) {
+      if (left.currency !== right.currency) {
+        if (left.currency === options.displayCurrency) return -1
+        if (right.currency === options.displayCurrency) return 1
+      }
+      const diff = (right.extraLossTotal ?? 0) - (left.extraLossTotal ?? 0)
+      if (diff !== 0) return diff
+    }
+    const sevDiff = severityRank(right.healthLevel) - severityRank(left.healthLevel)
+    if (sevDiff !== 0) return sevDiff
+    const rotDiff = (right.oldToolRatio ?? -1) - (left.oldToolRatio ?? -1)
+    if (rotDiff !== 0) return rotDiff
+    const pressureDiff = right.effectivePressure - left.effectivePressure
+    if (pressureDiff !== 0) return pressureDiff
+    return right.lastTime - left.lastTime || (left.sessionId < right.sessionId ? -1 : 1)
+  })
+
+  const limit = options.abnormalLimit ?? GLOBAL_ABNORMAL_SESSION_LIMIT
+  const unscannedReason = unscannedSessions > 0 && options.contextHealthSynced !== undefined
+    ? (options.contextHealthSynced ? 'unavailable-logs' as const : 'needs-scan' as const)
+    : undefined
+  return {
+    totalSessions,
+    scannedSessions,
+    unscannedSessions,
+    ...(unscannedReason !== undefined ? { unscannedReason } : {}),
+    distribution,
+    extraLossByCurrency,
+    unpricedAbnormalCount,
+    aggregates: {
+      avgOldToolRatio: oldToolRatioCount > 0 ? oldToolRatioSum / oldToolRatioCount : null,
+      avgCacheReuseRate: cacheReuseCount > 0 ? cacheReuseSum / cacheReuseCount : null,
+      highPressureSessionCount,
+      ...(modelSwitchSessionCount > 0 ? { modelSwitchSessionCount } : {}),
+    },
+    abnormalSessions: abnormalList.slice(0, limit),
+    abnormalTotalCount: abnormalList.length,
+  }
 }
 
 /**
@@ -1380,14 +1737,22 @@ export async function buildSummary(
   resolve: RateResolver = () => UNPRICED_KEY,
   logger: LoggerLike = consoleLogger,
   pricing?: PricingBuildOptions,
-): Promise<TokenSummary & { dataDir: string; costState?: CostState }> {
+): Promise<TokenSummary & {
+  dataDir: string
+  costState?: CostState
+  contextHealthBySession?: Record<string, ContextHealthRollupSummary>
+}> {
   return withRollupLock(dir, () => buildSummaryLocked(dir, now, resolve, logger, pricing))
 }
 
 async function buildSummaryLocked(
   dir: string, now: () => Date, resolve: RateResolver, logger: LoggerLike,
   pricing: PricingBuildOptions | undefined,
-): Promise<TokenSummary & { dataDir: string; costState?: CostState }> {
+): Promise<TokenSummary & {
+  dataDir: string
+  costState?: CostState
+  contextHealthBySession?: Record<string, ContextHealthRollupSummary>
+}> {
   const today = dayKey(now().getTime())
   const stored = (await readRollup(dir, logger)) ?? emptyRollup()
   // A stale aggregate shape rebuilds exactly like a pricing-fingerprint
@@ -1456,6 +1821,11 @@ async function buildSummaryLocked(
     fresh.push(...parsed.records)
     complete &&= parsed.complete
   }
-  return { dataDir: dir, ...mergeSummaries(absorbed, summarizeRecords(fresh, resolve)),
-    ...(pricing !== undefined && !complete ? { costState: 'history-incomplete' as const } : {}) }
+  const contextHealthBySession = absorbed.contextHealthBySession ?? stored.contextHealthBySession
+  return {
+    dataDir: dir,
+    ...mergeSummaries(absorbed, summarizeRecords(fresh, resolve)),
+    ...(pricing !== undefined && !complete ? { costState: 'history-incomplete' as const } : {}),
+    ...(contextHealthBySession !== undefined ? { contextHealthBySession } : {}),
+  }
 }

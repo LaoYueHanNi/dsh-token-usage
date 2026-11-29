@@ -279,7 +279,7 @@ describe('sidebar pin row (sidebarPinned setting)', () => {
     const row = slots.registered.find(row => row.name === 'sidebar.panellist')
     expect(row?.id).toBe('token-usage')
     expect(row?.order).toBe(50)
-    expect(row?.label?.()).toBe('nav.label')
+    expect(row?.label?.()).toBe('sidebar.label')
     // Mutually exclusive: the More-menu row never registers.
     expect(slots.registered.some(row => row.name === 'sidebar.panellist.actions')).toBe(false)
   })
