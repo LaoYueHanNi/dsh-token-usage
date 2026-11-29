@@ -4,9 +4,25 @@
 
 ## [Unreleased]
 
+## [0.4.20] - 2026-11-29
+
+### 新增功能
+
+- **上下文体检设置项（Beta，默认关闭）**：插件配置卡新增「上下文体检（Beta）」复选框（`contextHealthEnabled`，默认关闭）；开启保存后免重载即时生效，关闭时不执行上下文结算/历史扫描计算，界面回归纯粹账单视图。
+- **单会话运行时上下文健康监控（Beta）**：开启后在会话「用量」页签展示顶栏轻状态胶囊、压缩请求行「真实净省费用 + 工作集缺页审计」可展开徽章，以及独立「上下文负担与健康」卡片（覆盖前缀缓存稳定性、超龄工具残留计费、压缩进度与盈亏回本测算）；未定价模型安全隐藏金额并保留结构诊断，严禁保存或展示工具输出正文。
+- **全局上下文体检视图（Beta）**：侧栏大屏入口更名为「用量分析」，主全宽页顶部新增「Token 用量 | 上下文体检」平级切换，支持按项目/问题原因筛选、按 CNY/USD 独立汇总额外损耗、10 条分页异常会话复盘与切模型轮次明细弹窗，并在「会话」卡片补充「仅看异常」开关与「额外损耗」排序；「设置 → Token 用量」保持纯粹五页签账单视图。
+
+### 问题修复
+
+- 修复 128K 窗口叠加 `maxTokens` 与默认保留空间时压缩触发阈值塌缩为 1 token 的误判。
+- 修复插件设置页全量扫描轮询解析丢弃 `contextHealthScanned` 字段的问题，确保扫描完成后正常展示已体检会话数量。
+- 基于 `contextHealthSyncedAt` 时间戳对比区分「历史日志缺失/损坏无法读取」与「关闭 Beta 期间新产生的未体检会话」，消除扫完后反复催扫的同时不漏判新建会话。
+- 修复子代理实时结算触发多余写盘锁竞争、存在辅助请求/流式生成时 `compaction/end` 命中旧 LRU 缓存的问题，并延后历史表面淘汰节点的 token 估算与加固异常配置校验。
+
 ### 变更与维护
 
-- 刷新中英文 README 与插件市场截图，与美化后的仪表盘界面保持一致。
+- 刷新中英文 README 与插件市场截图，与美化后的仪表盘界面保持一致，并补充 `contextHealthEnabled`（Beta）配置说明。
+- 账本数据格式与默认行为保持完全向后兼容，历史记录零强制开机重扫。
 
 ## [0.4.19] - 2026-11-25
 
@@ -455,7 +471,8 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.19...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.20...HEAD
+[0.4.20]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.19...v0.4.20
 [0.4.19]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.18...v0.4.19
 [0.4.18]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.17...v0.4.18
 [0.4.17]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.16...v0.4.17
