@@ -687,6 +687,17 @@
 
 .metricUnit { margin-left: 4px; font-size: 11px; color: var(--dsw-alias-label-tertiary); letter-spacing: 0; }
 
+/* Live streaming estimates carry an explicit tilde prefix and link tint so
+ * readers can distinguish rolling estimates from settled provider figures. */
+.metricEstimated {
+  color: var(--dsw-alias-link-primary, var(--dsw-alias-label-primary));
+}
+
+.metricApprox {
+  opacity: 0.72;
+  margin-right: 1px;
+}
+
 .metricLabel {
   font-size: 11px;
   color: var(--dsw-alias-label-tertiary);

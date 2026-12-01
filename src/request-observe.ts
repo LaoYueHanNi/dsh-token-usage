@@ -22,9 +22,10 @@
  *   turn/step, so the Nth waterfall call of one (session, turn, step) is
  *   the Nth attempt.
  * - The streaming protocol carries `usage` exactly once, just before the
- *   terminal `finish` — there is NO in-generation token progress route, so
- *   live rows show lifecycle only (capability `lifecycle`), never a
- *   fabricated tok/s.
+ *   terminal `finish` — there is NO provider-authoritative in-generation
+ *   token count, so `liveCapability` stays `lifecycle`, while streaming
+ *   attempts maintain a passive 3s rolling-window estimate (`LiveStreamMeter`)
+ *   and switch seamlessly to the settled usage/speed on completion.
  * - A mid-stream abort settles as `assistant/message` (interrupted, partial
  *   usage) or `assistant/attempt` (nothing delivered, which this plugin does
  *   not record); a retried failure settles as `assistant/attempt` then
@@ -56,6 +57,7 @@ import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import type {} from '@deepseek-ai/dsh-compaction/types'
 import type { AuxKind } from './usage-record.ts'
 import { isTokenDelta, type UsageFields, type UsageRecord } from './usage-record.ts'
+import { LiveStreamMeter, ModelTokenCalibrator } from './live-stream-meter.ts'
 import { classifyAuxRequest } from './aux-request.ts'
 import { isOwnSessionEvent } from './sync.ts'
 import type { ConversationStatus, RequestDetailState } from './wire.ts'
@@ -87,6 +89,10 @@ export interface LiveAttempt {
   /** The attempt's provider usage (the single pre-finish chunk); a reported
    * 0 cache-read bucket survives the copy as 0 — presence IS the evidence. */
   usage?: UsageFields
+  /** 仅 `streaming` 快照携带：经校准的流式实时估算输出 token 数。 */
+  estimatedOutputTokens?: number
+  /** 仅 `streaming` 快照携带：近 3 秒滑动窗口实时瞬时输出速度（tok/s）。 */
+  liveSpeed?: number
   failureCode?: string
   /** The durable request id once a settlement named it — `assistant/message`
    * for the turn/step's completing attempt, `failure:<session>:<seq>` for a
@@ -151,6 +157,10 @@ export class RequestObserver {
   /** 每个会话当前的重试窗口（`llm/retry` 已记录、退避等待中）。退避结束
    * （`llm/retry-started`）或回合结束时清掉。 */
   private readonly retryWindows = new Map<string, NonNullable<ConversationStatus['retry']>>()
+  /** 流式生成中的实时计量器（按 attemptId 索引，流结束即删）。 */
+  private readonly meters = new Map<string, LiveStreamMeter>()
+  /** 按 `(provider, model)` 维护的在线输出 token 校准倍率（EMA）。 */
+  private readonly calibrator = new ModelTokenCalibrator()
   private disposed = false
   private disposers: Array<() => void> = []
 
@@ -191,12 +201,14 @@ export class RequestObserver {
     this.pendingToolCalls.clear()
     this.endedTurns.clear()
     this.retryWindows.clear()
+    this.meters.clear()
+    this.calibrator.clear()
     for (const off of this.disposers) off()
     this.disposers = []
   }
 
   /** The scope's live attempts plus its in-flight count. */
-  snapshot(sessionIds: readonly string[]): LiveSnapshot {
+  snapshot(sessionIds: readonly string[], now: number = Date.now()): LiveSnapshot {
     const wanted = new Set(sessionIds)
     const attempts: LiveAttempt[] = []
     const conversations = new Map<string, ConversationStatus>()
@@ -204,6 +216,19 @@ export class RequestObserver {
     for (const attempt of this.attempts.values()) {
       if (!wanted.has(attempt.sessionId)) continue
       if (attempt.state === 'waiting' || attempt.state === 'streaming') activeCount += 1
+      if (attempt.state === 'streaming') {
+        const meter = this.meters.get(attempt.id)
+        if (meter !== undefined) {
+          const factor = this.calibrator.factorOf(attempt.provider, attempt.requestedModel)
+          const liveMetrics = meter.snapshot(now, factor)
+          attempts.push({
+            ...attempt,
+            ...(liveMetrics.estimatedOutputTokens !== undefined ? { estimatedOutputTokens: liveMetrics.estimatedOutputTokens } : {}),
+            ...(liveMetrics.liveSpeed !== undefined ? { liveSpeed: liveMetrics.liveSpeed } : {}),
+          })
+          continue
+        }
+      }
       attempts.push(attempt)
     }
     for (const sessionId of wanted) {
@@ -276,7 +301,10 @@ export class RequestObserver {
     for (const attempt of this.attempts.values()) {
       if (attempt.state === 'waiting' || attempt.state === 'streaming') continue
       const settledAt = attempt.settledAt ?? 0
-      if (now - settledAt > SETTLED_TTL_MS) this.attempts.delete(attempt.id)
+      if (now - settledAt > SETTLED_TTL_MS) {
+        this.attempts.delete(attempt.id)
+        this.meters.delete(attempt.id)
+      }
     }
     for (const attempt of this.attempts.values()) {
       if (attempt.state === 'waiting' || attempt.state === 'streaming') continue
@@ -289,6 +317,7 @@ export class RequestObserver {
       bucket.sort((left, right) => left.startedAt - right.startedAt)
       for (const attempt of bucket.slice(0, bucket.length - SETTLED_KEEP_PER_SESSION)) {
         this.attempts.delete(attempt.id)
+        this.meters.delete(attempt.id)
       }
     }
   }
@@ -429,6 +458,7 @@ export class RequestObserver {
           attempt.state = state
           attempt.settledAt = event.time
           if (code !== undefined && attempt.failureCode === undefined) attempt.failureCode = code
+          this.meters.delete(attempt.id)
         }
         if (durable !== undefined && attempt === terminal) {
           attempt.state = 'failed'
@@ -534,12 +564,16 @@ export class RequestObserver {
       throw error
     }
     return (async function* () {
+      const meter = new LiveStreamMeter()
+      if (!observer.disposed) observer.meters.set(id, meter)
       try {
         for await (const chunk of upstream) {
+          const now = Date.now()
           if (live.state === 'waiting' && isTokenDelta(chunk)) {
             live.state = 'streaming'
-            live.firstTokenAt = Date.now()
+            live.firstTokenAt = now
           }
+          meter.recordChunk(chunk, now)
           if (chunk.type === 'usage') {
             // The copy keeps a reported 0 as 0 (presence IS the evidence)
             // and lands only when every required bucket is trustworthy — a
@@ -562,6 +596,14 @@ export class RequestObserver {
               // `assistant/message` names the request id moments later.
               live.state = 'completed'
             }
+            if (live.state === 'completed' && live.usage !== undefined) {
+              observer.calibrator.observeSettlement(
+                live.provider,
+                live.requestedModel,
+                live.usage.outputTokens,
+                meter.rawOutputTokens(),
+              )
+            }
           }
           yield chunk
         }
@@ -579,6 +621,7 @@ export class RequestObserver {
           live.settledAt = Date.now()
           live.state = options.signal?.aborted === true ? 'cancelled' : 'interrupted'
         }
+        observer.meters.delete(id)
         observer.cleanup()
       }
     })()

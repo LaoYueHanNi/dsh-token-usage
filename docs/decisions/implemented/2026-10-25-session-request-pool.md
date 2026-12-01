@@ -23,6 +23,9 @@ Status: implemented
 > [!NOTE]
 > 本决策中「`provider` 旧日志不回填不重写」已于 2026-10-28 由 [DR: 保存供应商路由键并回填旧用量行](2026-10-28-provider-field-and-backfill.md) 部分取代。路由键现在会在启动时从会话日志补进仍为空的用量行；`interrupted` 与 `startedAt` 仍不回填，缺元数据仍按 unknown 处理。
 
+> [!NOTE]
+> 本决策中「生成中行不估算输出与速度、仅展示 `—`」的条款已于 2026-12-01 由 [DR: 生成中请求的实时输出与滑窗速度估算](2026-12-01-live-streaming-speed-estimation.md) 部分取代。当前 `streaming` 态行会在服务端按 3 秒滑动窗口与在线模型校准实时估算输出与瞬时速度，并以 `~` 前缀及独立样式区分；结算后仍无缝切回官方实际用量与 `settledSpeedOf`。
+
 - 完成请求只在头部显示「已完成」，不再在页脚重复「请求已结算」；页脚保留费用与缓存读写、请求生命周期提示（等待首 token、生成中、取消、中断、失败与结算后的诊断说明），以及刷新失败时的数据截止时间。页脚提示固定在右槽（与左侧费用/缓存读镜像），**不单独占一行**：面板高度因此与请求状态无关，状态切换不会把下方的历史表顶起又拉回。- 请求观察器（`src/request-observe.ts`）在 `llm/stream` waterfall 上注册独立于 `recordAux` 开关的被动透传监听：每次 provider 尝试（每次 waterfall 调用）即池的一行，身份为 `<epoch>:<sessionId>:t<turn>:s<step>:a<序号>`。重试由 dsh-llm-retry 在 agent loop 的 `agent/request-error` 层驱动、loop 在同一 turn/step 内重新派发，故同格第 N 次 waterfall 调用即第 N 次尝试；取消与观察丢失在生成器 `finally` 中按 `signal.aborted` 区分为已取消 / 连接中断；`turn/end` 兜底解析流未观察到的终态。辅助旁路调用（无 sessionId、`session-title`）不进池；压缩调用带 `purpose: 'compaction'` 且归属其会话。
 - 每一个会落库的结算来源都被观察器按持久 id 关联回自己的尝试行，合并因此永不产生第二行：`assistant/message` 命名该 turn/step 的完成尝试；`llm/retry`（在 backoff 等待**前**追加，此时格内最新派发即刚失败的尝试）与 `turn/end` error（含策略用尽后的终败）映射到 `failure:<session>:<seq>` 行；`compaction/summary` 经压缩锁窗口（`compaction/start` 持有 per-session 锁至 `end`，窗口内的 summarize 调用即被摘要的那次）映射到 `compaction:<session>:<seq>` 行。
 - 合并是**字段级**的：持久行提供持久事实（状态、模型、token 桶、kind），运行侧提供精确的尝试开始顺序与单次时钟。结算事件关联后，写日志前以 `decorateRecord` 附加可选 `attemptTiming`（startedAt、settledAt、firstTokenAt），在 TTL 清理或进程重启后仍按同一尝试的开始顺序和耗时展示。既有 `latencyMs` / `firstTokenLatencyMs` 保持步骤级口径，不改变汇总性能语义；`startedAt` 步骤锚与旧记录结算时间仅作为缺少精确尝试信息时的兼容回退。实时侧缺首字时不拼入步骤级首字，避免跨重试混合时钟。已关联行使用持久 id，日志落盘前后不再次换名。

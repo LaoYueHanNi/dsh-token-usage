@@ -67,6 +67,8 @@ interface MergedAttempt extends OrderAnchor {
   recordTime?: number
   inputTokens?: number
   outputTokens?: number
+  estimatedOutputTokens?: number
+  liveSpeed?: number
   cacheReadTokens?: number
   cacheWriteTokens?: number
   latencyMs?: number
@@ -141,6 +143,19 @@ function attemptOfLive(live: LiveAttempt): MergedAttempt & { startedAt: number }
   const firstTokenLatencyMs = live.firstTokenAt !== undefined
     ? Math.max(0, live.firstTokenAt - live.startedAt)
     : undefined
+  const isStreaming = live.state === 'streaming'
+  const estimatedOutputTokens = isStreaming
+    && typeof live.estimatedOutputTokens === 'number'
+    && Number.isFinite(live.estimatedOutputTokens)
+    && live.estimatedOutputTokens > 0
+    ? Math.round(live.estimatedOutputTokens)
+    : undefined
+  const liveSpeed = isStreaming
+    && typeof live.liveSpeed === 'number'
+    && Number.isFinite(live.liveSpeed)
+    && live.liveSpeed >= 0
+    ? live.liveSpeed
+    : undefined
   return {
     id: live.durableRequestId ?? live.id,
     ...(live.durableRequestId !== undefined ? { durableRequestId: live.durableRequestId } : {}),
@@ -161,6 +176,8 @@ function attemptOfLive(live: LiveAttempt): MergedAttempt & { startedAt: number }
       ...(live.usage.cacheReadTokens !== undefined ? { cacheReadTokens: live.usage.cacheReadTokens } : {}),
       ...(live.usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: live.usage.cacheWriteTokens } : {}),
     } : {}),
+    ...(estimatedOutputTokens !== undefined ? { estimatedOutputTokens } : {}),
+    ...(liveSpeed !== undefined ? { liveSpeed } : {}),
     ...(latencyMs !== undefined ? { latencyMs } : {}),
     ...(firstTokenLatencyMs !== undefined ? { firstTokenLatencyMs } : {}),
     ...(live.failureCode !== undefined ? { failureCode: live.failureCode } : {}),
@@ -323,10 +340,21 @@ export function buildSessionRequestDetails(input: {
     const modelId = pricing.modelIdOf?.(effectiveModel) ?? effectiveModel
     // The settled single-request speed: one gate (the shared 500ms streaming
     // sample rule), computed server-side so the model table and the pool
-    // rows can never disagree about what a trustworthy tok/s is.
+    // rows can never disagree about what a trustworthy tok/s is. During
+    // streaming, surface the rolling 3s live estimate with explicit markers.
+    const isStreaming = attempt.state === 'streaming'
+    const outputEstimated = isStreaming && attempt.outputTokens === undefined && attempt.estimatedOutputTokens !== undefined
+      ? true as const
+      : undefined
+    const outputTokens = outputEstimated ? attempt.estimatedOutputTokens : attempt.outputTokens
+    const speedEstimated = isStreaming && attempt.liveSpeed !== undefined
+      ? true as const
+      : undefined
     const speed = attempt.state === 'completed'
       ? settledSpeedOf(attempt.outputTokens, attempt.latencyMs, attempt.firstTokenLatencyMs)
-      : undefined
+      : speedEstimated
+        ? attempt.liveSpeed
+        : undefined
     // In-flight rows carry an asOf-anchored elapsed figure so the client
     // renders 已耗时 without running its own clock across a skew.
     const elapsedMs = attempt.state === 'waiting' || attempt.state === 'streaming'
@@ -349,13 +377,15 @@ export function buildSessionRequestDetails(input: {
       orderAt: attempt.orderAt,
       orderBasis: attempt.orderBasis,
       ...(attempt.inputTokens !== undefined ? { inputTokens: attempt.inputTokens } : {}),
-      ...(attempt.outputTokens !== undefined ? { outputTokens: attempt.outputTokens } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
+      ...(outputEstimated ? { outputEstimated } : {}),
       ...(attempt.cacheReadTokens !== undefined ? { cacheReadTokens: attempt.cacheReadTokens } : {}),
       ...(attempt.cacheWriteTokens !== undefined ? { cacheWriteTokens: attempt.cacheWriteTokens } : {}),
       ...(attempt.latencyMs !== undefined ? { latencyMs: attempt.latencyMs } : {}),
       ...(attempt.firstTokenLatencyMs !== undefined ? { firstTokenLatencyMs: attempt.firstTokenLatencyMs } : {}),
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       ...(speed !== undefined ? { speed } : {}),
+      ...(speedEstimated ? { speedEstimated } : {}),
       ...(attempt.failureCode !== undefined ? { failureCode: attempt.failureCode } : {}),
       ...(cost !== undefined ? { cost } : {}),
       pricingStatus,

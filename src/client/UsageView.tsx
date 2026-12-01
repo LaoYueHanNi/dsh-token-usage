@@ -273,13 +273,13 @@ export function UsageView({
   const debouncedFreshnessKey = useDebouncedValue(freshnessKey, REFRESH_DEBOUNCE_MS, scopeKey)
 
   // Visibility fallback polling for the request pool: the event-driven
-  // freshness key already refreshes on settled requests, but a WAITING row
-  // produces no events between dispatch and first token. The poll is
+  // freshness key already refreshes on settled requests, but a WAITING or
+  // STREAMING row produces no session events mid-stream. The poll is
   // SERIALIZED — the next tick is scheduled only after the previous fetch
   // settles — so a slow response is never cancelled mid-flight by the next
-  // interval: with an active request the next poll runs 1s after the last
-  // one finished, 5s idle, and a hidden tab schedules nothing (returning to
-  // visibility refreshes once immediately).
+  // interval: with a streaming request the next poll runs 500ms after the
+  // last one finished, 1s while waiting, 5s idle, and a hidden tab
+  // schedules nothing (returning to visibility refreshes once immediately).
   const [pollTick, setPollTick] = useState(0)
   const [pollSettle, setPollSettle] = useState(0)
   const [staleAt, setStaleAt] = useState<number | undefined>(undefined)
@@ -371,6 +371,8 @@ export function UsageView({
 
   const activeCount = summaryState.status === 'ready' ? summaryState.value.requestDetails?.activeCount ?? 0 : 0
   const hasActive = activeCount > 0
+  const hasStreaming = summaryState.status === 'ready'
+    && (summaryState.value.requestDetails?.items.some(item => item.state === 'streaming') ?? false)
   // The subagent table's rows: the mirror's local children (drillable) with
   // the host roster's names / labels merged in, then the roster's external
   // children. The roster rides the same read as the figures, so a settled
@@ -379,12 +381,13 @@ export function UsageView({
   const subagentRows = useMemo(() => buildSubagentRows(children, byId, roster), [children, byId, roster])
   useEffect(() => {
     if (document.visibilityState !== 'visible' || fetchingRef.current) return
+    const intervalMs = hasStreaming ? 500 : hasActive ? 1_000 : 5_000
     const timer = setTimeout(() => {
       if (document.visibilityState === 'visible') setPollTick(value => value + 1)
-    }, hasActive ? 1_000 : 5_000)
+    }, intervalMs)
     pollTimerRef.current = timer
     return () => { clearTimeout(timer) }
-  }, [pollSettle, hasActive])
+  }, [pollSettle, hasActive, hasStreaming])
   useEffect(() => {
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible' && !fetchingRef.current) setPollTick(value => value + 1)

@@ -1425,7 +1425,10 @@ export interface RequestDetailView {
   orderBasis: 'start' | 'record'
   /** 未缓存输入 token；绝不改写成总 prompt。 */
   inputTokens?: number
+  /** 输出 token：`streaming` 态且 `outputEstimated: true` 时为流式增量实时估算；结算后为服务端实际用量。 */
   outputTokens?: number
+  /** 仅 `streaming` 态为 `true`：表示 `outputTokens` 来自流式增量实时估算，完成后切回服务端实际用量。 */
+  outputEstimated?: true
   /** 缓存读；显式 0 保留为 0，未报告时缺失（与 0 严格区分）。 */
   cacheReadTokens?: number
   cacheWriteTokens?: number
@@ -1436,10 +1439,10 @@ export interface RequestDetailView {
   firstTokenLatencyMs?: number
   /** 运行中请求的已耗时，锚定服务端快照（asOf - startedAt），客户端不跑秒表。 */
   elapsedMs?: number
-  /** 结算后的单次解码速度（tokens/s，服务端按生成时长 ≥500ms 的可信流式
-   * 样本门计算）；整包返回、output 为 0、计时无效或缺失时缺失——客户端
-   * 绝不用会话均值、字符数或 chunk 数补位。 */
+  /** 输出解码速度（tokens/s）：`streaming` 态且 `speedEstimated: true` 时为近 3 秒滑动窗口实时估算；完成后切回服务端按生成时长 ≥500ms 门槛结算的全段速度，客户端绝不用会话均值补位。 */
   speed?: number
+  /** 仅 `streaming` 态为 `true`：表示 `speed` 来自近 3 秒滑动窗口实时估算，完成后切回全段结算速度。 */
+  speedEstimated?: true
   /** 失败行 provider 中立的失败码（LlmFailure.code）。 */
   failureCode?: string
   /** 本请求计费（¥，wire 币种不变）；未定价时缺失。 */

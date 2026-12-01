@@ -135,7 +135,7 @@ export interface StatsRouteOptions {
    * without an observer (headless, or attached before this seam existed)
    * omits it and `fields=session` reads degrade to settled-only details. */
   live?: () => {
-    snapshot: (sessionIds: readonly string[]) => LiveSnapshot
+    snapshot: (sessionIds: readonly string[], asOf?: number) => LiveSnapshot
     capability: SessionRequestDetails['liveCapability']
   }
   /** Optional Beta gate for single-session and global context health features.
@@ -691,17 +691,18 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // host without the observer seam still gets the pool, honestly
         // capped at `settled-only` (persisted records alone).
         const liveObserver = scoped !== undefined && filter.fields === 'session' ? options.live?.() : undefined
+        const asOf = Date.now()
         const requestDetails = scoped !== undefined && filter.fields === 'session'
           ? buildSessionRequestDetails({
             records: scoped,
-            live: liveObserver?.snapshot(filter.sessionIds) ?? { attempts: [], activeCount: 0 },
+            live: liveObserver?.snapshot(filter.sessionIds, asOf) ?? { attempts: [], activeCount: 0 },
             pricing: {
               resolve,
               rulesOf: name => context.ratesForModel(name),
               modelIdOf: name => context.resolveModel(name).modelId ?? name,
               ready: summary.costState === 'ready',
             },
-            asOf: Date.now(),
+            asOf,
             liveCapability: liveObserver?.capability ?? 'settled-only',
             ...(options.requestPoolLimit !== undefined ? { limit: options.requestPoolLimit() } : {}),
           })

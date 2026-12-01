@@ -11,7 +11,10 @@
  * Every figure comes from the server snapshot (`requestDetails`) — the
  * component never re-derives rates or speeds, never runs its own clock
  * (in-flight elapsed is server-anchored), and never fills an unknown with a
- * zero or a session mean. The 「缓存过低」 label is a low-hit heuristic the
+ * zero or a session mean. Live streaming estimates carry explicit
+ * `outputEstimated` / `speedEstimated` flags and render with a `~` prefix and
+ * distinct accent until completion replaces them with settled provider counts.
+ * The 「缓存过低」 label is a low-hit heuristic the
  * server already gated through every exclusion; its tooltip says so.
  *
  * @module token-usage/client/RequestPool
@@ -176,14 +179,33 @@ function latencyTextOf(detail: RequestDetailView): string {
   return detail.latencyMs !== undefined ? formatTtft(detail.latencyMs) : '—'
 }
 
-/** Speed column: the server's settled gate only — in-flight rows read —
- * (the lifecycle contract: no live token counts exist to average over; the
- * component double-checks the state so a stale field can never read as a
- * live speed). */
+/** Whether the output token count is a live streaming estimate. */
+function isOutputEstimated(detail: RequestDetailView): boolean {
+  return detail.state === 'streaming' && detail.outputEstimated === true && detail.outputTokens !== undefined
+}
+
+/** Whether the speed figure is a live streaming rolling-window estimate. */
+function isSpeedEstimated(detail: RequestDetailView): boolean {
+  return detail.state === 'streaming' && detail.speedEstimated === true && detail.speed !== undefined
+}
+
+/** Output column text: live streaming rows prefix `~`; settled rows format exact counts. */
+function outputTextOf(detail: RequestDetailView): string {
+  if (detail.outputTokens === undefined) return '—'
+  const formatted = formatTokens(detail.outputTokens)
+  return isOutputEstimated(detail) ? `~${formatted}` : formatted
+}
+
+/** Speed column: settled rows render exact tok/s; streaming rows with a rolling
+ * estimate render `~N tok/s`; waiting or sub-threshold rows render —. */
 function speedTextOf(detail: RequestDetailView): string {
-  return detail.state === 'completed' && detail.speed !== undefined
-    ? `${String(Math.round(detail.speed))} tok/s`
-    : '—'
+  if (detail.state === 'completed' && detail.speed !== undefined) {
+    return `${String(Math.round(detail.speed))} tok/s`
+  }
+  if (isSpeedEstimated(detail)) {
+    return `~${String(Math.round(detail.speed!))} tok/s`
+  }
+  return '—'
 }
 
 /** Cost column: priced figures render through the view; unpriced and
@@ -198,12 +220,20 @@ function tokenTextOf(value: number | undefined): string {
   return value !== undefined ? formatTokens(value) : '—'
 }
 
-function MetricValue({ text, unit = '' }: { text: string; unit?: string }): ReactNode {
-  // Units stay visually quiet; the full text remains one accessible value.
+function MetricValue({ text, unit = '', estimated = false }: { text: string; unit?: string; estimated?: boolean }): ReactNode {
+  // Units and approximate prefixes stay visually quiet; the full text remains one accessible value.
   const match = text.match(/^(.*?)(tok\/s|s)$/)
-  const value = match?.[1] ?? text
+  const rawValue = match?.[1] ?? text
   const suffix = text === '—' ? '' : match?.[2] ?? unit
-  return <span>{value}{suffix !== '' && <span className={styles['metricUnit']}>{suffix}</span>}</span>
+  const hasApprox = estimated && rawValue.startsWith('~')
+  const value = hasApprox ? rawValue.slice(1) : rawValue
+  return (
+    <span className={estimated ? styles['metricEstimated'] : undefined}>
+      {hasApprox && <span className={styles['metricApprox']}>~</span>}
+      {value}
+      {suffix !== '' && <span className={styles['metricUnit']}>{suffix}</span>}
+    </span>
+  )
 }
 
 /** The panel's one-line notice: what it shows, how it reads, and the full
@@ -296,7 +326,7 @@ function noticeOf(
  * whatever surplus remains equally across all columns, and once the pane
  * can no longer fit the floors the table scrolls. The optional cache-write
  * column carries its own floor. */
-const POOL_COL_FLOORS: readonly number[] = [52, 52, 64, 120, 56, 52, 52, 56, 44, 52, 72, 60]
+const POOL_COL_FLOORS: readonly number[] = [52, 52, 64, 120, 56, 52, 58, 56, 44, 52, 78, 60]
 const POOL_COL_FLOOR_CACHE_WRITE = 56
 
 /** One history row: the metrics stay in the visible order cache hit, input,
@@ -319,6 +349,9 @@ function PoolRow({
   const time = detail.orderBasis === 'record'
     ? detail.recordTime ?? detail.orderAt
     : detail.startedAt ?? detail.orderAt
+  const outputEstimated = isOutputEstimated(detail)
+  const speedEstimated = isSpeedEstimated(detail)
+  const speedText = speedTextOf(detail)
   return (
     <Fragment>
       <tr className={fresh ? styles['poolRowFresh'] : undefined}>
@@ -328,12 +361,28 @@ function PoolRow({
         <td data-label={t('pool.col.model')} className={styles['poolModel']}><ModelCell detail={detail} cache={detail.cache} t={t} /></td>
         <td data-label={t('pool.col.hit')}><HitCell cache={detail.cache} attribution={detail.compactionAttribution} t={t} /></td>
         <td data-label={t('pool.col.input')} title={t('pool.metric.hitInput')}>{tokenTextOf(detail.inputTokens)}</td>
-        <td data-label={t('pool.col.output')}>{tokenTextOf(detail.outputTokens)}</td>
+        <td
+          data-label={t('pool.col.output')}
+          className={outputEstimated ? styles['metricEstimated'] : undefined}
+          title={outputEstimated ? t('pool.metric.outputLive') : undefined}
+        >
+          {outputEstimated
+            ? <><span className={styles['metricApprox']}>~</span>{formatTokens(detail.outputTokens!)}</>
+            : tokenTextOf(detail.outputTokens)}
+        </td>
         <td data-label={t('pool.col.cacheRead')}>{tokenTextOf(detail.cacheReadTokens)}</td>
         {showCacheWrite && <td data-label={t('pool.col.cacheWrite')}>{tokenTextOf(detail.cacheWriteTokens)}</td>}
         <td data-label={t('pool.col.ttft')}>{detail.firstTokenLatencyMs !== undefined ? formatTtft(detail.firstTokenLatencyMs) : '—'}</td>
         <td data-label={t('pool.col.latency')}>{latencyTextOf(detail)}</td>
-        <td data-label={t('pool.col.speed')} title={detail.state === 'waiting' || detail.state === 'streaming' ? t('pool.metric.speedSettled') : undefined}>{speedTextOf(detail)}</td>
+        <td
+          data-label={t('pool.col.speed')}
+          className={speedEstimated ? styles['metricEstimated'] : undefined}
+          title={speedEstimated ? t('pool.metric.speedLive') : detail.state === 'waiting' || detail.state === 'streaming' ? t('pool.metric.speedSettled') : undefined}
+        >
+          {speedEstimated && speedText.startsWith('~')
+            ? <><span className={styles['metricApprox']}>~</span>{speedText.slice(1)}</>
+            : speedText}
+        </td>
         <td data-label={t('pool.col.cost')} className={styles['costCol']}>{costTextOf(detail, view)}</td>
       </tr>
       {detail.kind === 'compaction' && roi !== undefined && (
@@ -470,6 +519,10 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
               const dotClass = inFlight
                 ? `${styles['statusDot']} ${styles['statusDotLive']}`
                 : styles['statusDot']
+              const outputEstimated = isOutputEstimated(latest)
+              const speedEstimated = isSpeedEstimated(latest)
+              const outputMetric = <MetricValue text={outputTextOf(latest)} unit="tok" estimated={outputEstimated} />
+              const speedMetric = <MetricValue text={speedTextOf(latest)} estimated={speedEstimated} />
               return (
                 <div className={latestClass}>
                   <div className={styles['requestIdentity']}>
@@ -488,7 +541,11 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
                       <div className={styles['metricLabel']}>{t('pool.col.input')}</div>
                     </div>
                     <div>
-                      <div className={styles['metricValue']}><MetricValue text={tokenTextOf(latest.outputTokens)} unit="tok" /></div>
+                      <div className={styles['metricValue']}>
+                        {outputEstimated
+                          ? <Tooltip label={t('pool.metric.outputLive')} side="top" delayMs={100}><span tabIndex={0}>{outputMetric}</span></Tooltip>
+                          : outputMetric}
+                      </div>
                       <div className={styles['metricLabel']}>{t('pool.col.output')}</div>
                     </div>
                     <div>
@@ -500,7 +557,13 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
                       <div className={styles['metricLabel']} title={inFlight ? t('pool.metric.elapsed') : undefined}>{inFlight ? t('pool.metric.elapsedShort') : t('pool.col.latency')}</div>
                     </div>
                     <div>
-                      <div className={styles['metricValue']}><MetricValue text={speedTextOf(latest)} /></div>
+                      <div className={styles['metricValue']}>
+                        {speedEstimated
+                          ? <Tooltip label={t('pool.metric.speedLive')} side="top" delayMs={100}><span tabIndex={0}>{speedMetric}</span></Tooltip>
+                          : inFlight
+                            ? <Tooltip label={t('pool.metric.speedSettled')} side="top" delayMs={100}><span tabIndex={0}>{speedMetric}</span></Tooltip>
+                            : speedMetric}
+                      </div>
                       <div className={styles['metricLabel']}>{t('pool.col.speed')}</div>
                     </div>
                   </div>

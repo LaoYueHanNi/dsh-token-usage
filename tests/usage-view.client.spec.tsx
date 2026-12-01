@@ -1333,4 +1333,128 @@ describe('UsageView request pool', () => {
     rerender()
     await waitFor(() => expect(mock.mock.calls.length).toBeGreaterThan(callsBefore), { timeout: 2_000 })
   })
+
+  it('renders ~ live output and rolling speed for streaming latest panel and concurrent table rows, distinct from settled rows', async () => {
+    const streamingLatest = {
+      id: 'live-parent',
+      sessionId: 'root',
+      state: 'streaming' as const,
+      kind: 'request' as const,
+      requestedModel: 'glm-5.3',
+      startedAt: 1_760_000_003_000,
+      orderAt: 1_760_000_003_000,
+      orderBasis: 'start' as const,
+      firstTokenLatencyMs: 400,
+      elapsedMs: 1_400,
+      outputTokens: 854,
+      outputEstimated: true as const,
+      speed: 80.4,
+      speedEstimated: true as const,
+      pricingStatus: 'unknown' as const,
+      cache: { eligibility: 'unknown' as const, band: 'excluded' as const, reason: 'in-flight' as const },
+    }
+    const streamingChildRow = {
+      ...streamingLatest,
+      id: 'live-child',
+      sessionId: 'child',
+      requestedModel: 'deepseek-chat',
+      startedAt: 1_760_000_002_500,
+      orderAt: 1_760_000_002_500,
+      elapsedMs: 1_900,
+      outputTokens: 432,
+      outputEstimated: true as const,
+      speed: 65.6,
+      speedEstimated: true as const,
+    }
+    const completedRow = {
+      ...LOSS_ROW,
+      id: 'msg-settled',
+      durableRequestId: 'msg-settled',
+      outputTokens: 116,
+      speed: 165,
+    }
+    stubFetch({ root: summaryWithRequestDetails([streamingLatest, streamingChildRow, completedRow], 2) })
+    renderView()
+    await waitFor(() => expectText('最新请求'))
+
+    // Latest panel: shows ~854tok and ~80 tok/s with metricEstimated accent + live tooltips
+    const latest = screen.getByRole('region', { name: '最新请求' })
+    const latestOutput = within(latest).getByText((_content, el) => el?.tagName === 'SPAN' && el.textContent === '~854tok' && el.className.includes('metricEstimated'))
+    const latestSpeed = within(latest).getByText((_content, el) => el?.tagName === 'SPAN' && el.textContent === '~80 tok/s' && el.className.includes('metricEstimated'))
+    expect(latestOutput).toBeTruthy()
+    expect(latestSpeed).toBeTruthy()
+    fireEvent.mouseEnter(latestSpeed.closest('span[tabindex]')!)
+    expect(screen.getByRole('tooltip').textContent).toContain('3 秒滑动窗口')
+    expect(latest.querySelector('[class*="requestFooter"]')!.textContent).toContain('流式实时估算')
+
+    // History table: concurrent streaming child row shows ~432 and ~66 tok/s; settled row shows 116 and 165 tok/s without ~
+    const table = screen.getByRole('table', { name: '实时请求' })
+    const rows = table.querySelectorAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    const liveTableRow = rows[0]!
+    const liveOutputCell = within(liveTableRow as HTMLElement).getByText((_c, el) => el?.tagName === 'TD' && el.textContent === '~432')
+    const liveSpeedCell = within(liveTableRow as HTMLElement).getByText((_c, el) => el?.tagName === 'TD' && el.textContent === '~66 tok/s')
+    expect(liveOutputCell.className).toContain('metricEstimated')
+    expect(liveSpeedCell.className).toContain('metricEstimated')
+    expect(liveOutputCell.getAttribute('title')).toContain('流式增量实时估算')
+    expect(liveSpeedCell.getAttribute('title')).toContain('3 秒滑动窗口')
+
+    const settledTableRow = rows[1]!
+    const settledOutputCell = within(settledTableRow as HTMLElement).getByText((_c, el) => el?.tagName === 'TD' && el.textContent === '116')
+    const settledSpeedCell = within(settledTableRow as HTMLElement).getByText((_c, el) => el?.tagName === 'TD' && el.textContent === '165 tok/s')
+    expect(settledOutputCell.className).not.toContain('metricEstimated')
+    expect(settledSpeedCell.className).not.toContain('metricEstimated')
+  })
+
+  it('polls every 500ms while a request is streaming vs 1000ms while only waiting', async () => {
+    const streamingRow = {
+      id: 'live-stream-poll',
+      sessionId: 'root',
+      state: 'streaming' as const,
+      kind: 'request' as const,
+      requestedModel: 'glm-5.3',
+      startedAt: 1_760_000_003_000,
+      orderAt: 1_760_000_003_000,
+      orderBasis: 'start' as const,
+      firstTokenLatencyMs: 200,
+      elapsedMs: 1_000,
+      outputTokens: 120,
+      outputEstimated: true as const,
+      speed: 60,
+      speedEstimated: true as const,
+      pricingStatus: 'unknown' as const,
+      cache: { eligibility: 'unknown' as const, band: 'excluded' as const, reason: 'in-flight' as const },
+    }
+    const waitingRow = {
+      ...streamingRow,
+      id: 'live-wait-poll',
+      state: 'waiting' as const,
+      firstTokenLatencyMs: undefined,
+      outputTokens: undefined,
+      outputEstimated: undefined,
+      speed: undefined,
+      speedEstimated: undefined,
+    }
+    const delays: number[] = []
+    const origSetTimeout = globalThis.setTimeout
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+      if (typeof delay === 'number') delays.push(delay)
+      return origSetTimeout(fn, delay, ...args)
+    }) as typeof setTimeout)
+    try {
+      stubFetch({ root: summaryWithRequestDetails([streamingRow], 1) })
+      const first = renderView()
+      await waitFor(() => expect(delays).toContain(500))
+      first.unmount()
+
+      delays.length = 0
+      stubFetch({ root: summaryWithRequestDetails([waitingRow], 1) })
+      const second = renderView()
+      await waitFor(() => expect(delays).toContain(1_000))
+      expect(delays).not.toContain(500)
+      second.unmount()
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })

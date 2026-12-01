@@ -1530,9 +1530,9 @@ export function apply(ctx: Context, config: Config = {}) {
           providerNames: () => current?.names.read() ?? Promise.resolve({}),
           logger,
           live: () => ({
-            snapshot: (sessionIds) => {
+            snapshot: (sessionIds, asOf) => {
               requestObserver.cleanup()
-              return requestObserver.snapshot(sessionIds)
+              return requestObserver.snapshot(sessionIds, asOf)
             },
             capability: 'lifecycle',
           }),

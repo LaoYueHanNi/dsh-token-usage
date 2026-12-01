@@ -43,6 +43,8 @@ function live(overrides: Partial<LiveAttempt> = {}): LiveAttempt {
     startedAt: overrides.startedAt ?? 2_000,
     ...(overrides.settledAt !== undefined ? { settledAt: overrides.settledAt } : overrides.state === 'waiting' || overrides.state === 'streaming' ? {} : { settledAt: 2_100 }),
     ...(overrides.firstTokenAt !== undefined ? { firstTokenAt: overrides.firstTokenAt } : {}),
+    ...(overrides.estimatedOutputTokens !== undefined ? { estimatedOutputTokens: overrides.estimatedOutputTokens } : {}),
+    ...(overrides.liveSpeed !== undefined ? { liveSpeed: overrides.liveSpeed } : {}),
     ...(overrides.wasActive !== undefined ? { wasActive: overrides.wasActive } : {}),
     ...(overrideOrOmit(overrides)),
     turn: overrides.turn ?? 1,
@@ -579,5 +581,55 @@ describe('buildSessionRequestDetails — derived figures', () => {
       inputTokens: 80,
       outputTokens: 12,
     })
+  })
+
+  it('surfaces live estimated output and rolling speed only for streaming rows without polluting billing or cache', () => {
+    const priced = {
+      ready: true,
+      rulesOf: () => ({ base: { inputPerMillion: 1, outputPerMillion: 1 }, contextTiers: [], dailySlots: [], timeRules: [] }),
+      resolve: () => ({ ruleStart: 0, ruleEnd: 0, tier: 0, slot: -1 }),
+    }
+    const details = buildSessionRequestDetails({
+      records: [],
+      live: {
+        attempts: [
+          live({ id: 'wait', sessionId: 's1', state: 'waiting', startedAt: 4_000, usage: undefined, estimatedOutputTokens: 99, liveSpeed: 50 }),
+          live({ id: 'stream', sessionId: 's1', state: 'streaming', startedAt: 3_000, firstTokenAt: 3_200, usage: undefined, estimatedOutputTokens: 321, liveSpeed: 64.4 }),
+          live({ id: 'done', sessionId: 's1', state: 'completed', startedAt: 1_000, firstTokenAt: 1_200, settledAt: 2_200, usage: { inputTokens: 100, outputTokens: 200 }, estimatedOutputTokens: 999, liveSpeed: 999 }),
+          live({ id: 'fail', sessionId: 's1', state: 'failed', startedAt: 500, settledAt: 900, usage: undefined, estimatedOutputTokens: 88, liveSpeed: 44 }),
+        ],
+        activeCount: 2,
+      },
+      pricing: priced,
+      asOf: 5_000,
+      liveCapability: 'lifecycle',
+    })
+
+    const waiting = details.items.find(item => item.id === 'wait')!
+    expect(waiting.outputTokens).toBeUndefined()
+    expect(waiting.outputEstimated).toBeUndefined()
+    expect(waiting.speed).toBeUndefined()
+    expect(waiting.speedEstimated).toBeUndefined()
+
+    const streaming = details.items.find(item => item.id === 'stream')!
+    expect(streaming.outputTokens).toBe(321)
+    expect(streaming.outputEstimated).toBe(true)
+    expect(streaming.speed).toBeCloseTo(64.4, 6)
+    expect(streaming.speedEstimated).toBe(true)
+    expect(streaming.pricingStatus).toBe('unknown')
+    expect(streaming.cost).toBeUndefined()
+    expect(streaming.cache).toEqual({ eligibility: 'unknown', band: 'excluded', reason: 'in-flight' })
+
+    const completed = details.items.find(item => item.id === 'done')!
+    expect(completed.outputTokens).toBe(200)
+    expect(completed.outputEstimated).toBeUndefined()
+    expect(completed.speed).toBe(200)
+    expect(completed.speedEstimated).toBeUndefined()
+
+    const failed = details.items.find(item => item.id === 'fail')!
+    expect(failed.outputTokens).toBeUndefined()
+    expect(failed.outputEstimated).toBeUndefined()
+    expect(failed.speed).toBeUndefined()
+    expect(failed.speedEstimated).toBeUndefined()
   })
 })

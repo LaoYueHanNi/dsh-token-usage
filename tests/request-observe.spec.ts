@@ -5,7 +5,7 @@
  * invents a live token count. The event bus is the real Cordis context —
  * only the streams are synthetic.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
@@ -535,6 +535,230 @@ describe('live request observer', () => {
       ctx.emit('session/event', forkedSession, turnEndEvent({ seq: 4, turn: 1, reason: { kind: 'completed' } }))
       expect(observer.snapshot(['fork-child']).conversations?.get('fork-child')).toBeUndefined()
       observer.dispose()
+    })
+  })
+
+  describe('live streaming output & rolling speed estimation', () => {
+    const flushMicrotasks = async (): Promise<void> => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve()
+    }
+
+    it('tracks live output and rolling speed mid-stream, decays on stall, clears on finish, and calibrates next request', async () => {
+      vi.useFakeTimers()
+      try {
+        vi.setSystemTime(10_000)
+        const { ctx, observer } = await mounted()
+        emit(ctx, STEP_START)
+        const llm = ctx.get('llm')
+        const waterfall = ctx.waterfall.bind(ctx) as (
+          thisArg: unknown, name: string, options: unknown, provider: () => AsyncIterable<unknown>,
+        ) => AsyncIterable<unknown>
+
+        let pushChunk!: (chunk: unknown) => void
+        const flow = waterfall(llm, 'llm/stream', { sessionId: 's1', provider: 'deepseek-official', model: 'm-cal' }, () => (async function* () {
+          while (true) {
+            const next = await new Promise<unknown>(resolve => { pushChunk = resolve })
+            if (next === null) break
+            yield next
+          }
+        })())
+        const consumer = (async () => {
+          for await (const _chunk of flow) { /* consume */ }
+        })()
+
+        await flushMicrotasks()
+        // First chunk at t=10_000 (400 ASCII chars -> 100 raw tokens)
+        pushChunk({ type: 'text-delta', index: 0, text: 'a'.repeat(400) })
+        await flushMicrotasks()
+
+        // Below 500ms gate: estimatedOutputTokens present, liveSpeed still undefined
+        const early = observer.snapshot(['s1'], 10_300)
+        expect(early.attempts[0]).toMatchObject({ state: 'streaming', estimatedOutputTokens: 100 })
+        expect(early.attempts[0]!.liveSpeed).toBeUndefined()
+
+        // At t=11_000 (1s span): 100 tok/s
+        const mid = observer.snapshot(['s1'], 11_000)
+        expect(mid.attempts[0]).toMatchObject({ state: 'streaming', estimatedOutputTokens: 100 })
+        expect(mid.attempts[0]!.liveSpeed).toBeCloseTo(100, 4)
+
+        // Stall past 3s rolling window (bucket [10_000, 10_250) exits by 13_250) -> decays to 0
+        const stalled = observer.snapshot(['s1'], 13_300)
+        expect(stalled.attempts[0]!.estimatedOutputTokens).toBe(100)
+        expect(stalled.attempts[0]!.liveSpeed).toBe(0)
+
+        // Settle with actual outputTokens = 150 (ratio = 1.5)
+        vi.setSystemTime(13_500)
+        pushChunk({ type: 'usage', usage: { inputTokens: 20, outputTokens: 150 } })
+        await flushMicrotasks()
+        pushChunk({ type: 'finish', reason: { kind: 'stop' } })
+        await flushMicrotasks()
+        pushChunk(null)
+        await consumer
+
+        const done = observer.snapshot(['s1'], 13_600)
+        expect(done.attempts[0]!.state).toBe('completed')
+        expect(done.attempts[0]!.estimatedOutputTokens).toBeUndefined()
+        expect(done.attempts[0]!.liveSpeed).toBeUndefined()
+
+        // Second request on the same (provider, model) inherits the 1.5x calibration factor
+        let pushSecond!: (chunk: unknown) => void
+        const flow2 = waterfall(llm, 'llm/stream', { sessionId: 's1', provider: 'deepseek-official', model: 'm-cal' }, () => (async function* () {
+          while (true) {
+            const next = await new Promise<unknown>(resolve => { pushSecond = resolve })
+            if (next === null) break
+            yield next
+          }
+        })())
+        const consumer2 = (async () => {
+          for await (const _chunk of flow2) { /* consume */ }
+        })()
+        await flushMicrotasks()
+        vi.setSystemTime(20_000)
+        pushSecond({ type: 'text-delta', index: 0, text: 'a'.repeat(160) }) // 40 raw * 1.5 = 60
+        await flushMicrotasks()
+
+        const calibrated = observer.snapshot(['s1'], 21_000)
+        const secondAttempt = calibrated.attempts.find(a => a.state === 'streaming')!
+        expect(secondAttempt.estimatedOutputTokens).toBe(60)
+        expect(secondAttempt.liveSpeed).toBeCloseTo(60, 4)
+
+        pushSecond({ type: 'finish', reason: { kind: 'stop' } })
+        await flushMicrotasks()
+        pushSecond(null)
+        await consumer2
+        observer.dispose()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps live meters isolated across concurrent streaming parent and child sessions', async () => {
+      vi.useFakeTimers()
+      try {
+        vi.setSystemTime(50_000)
+        const { ctx, observer } = await mounted()
+        const llm = ctx.get('llm')
+        const waterfall = ctx.waterfall.bind(ctx) as (
+          thisArg: unknown, name: string, options: unknown, provider: () => AsyncIterable<unknown>,
+        ) => AsyncIterable<unknown>
+
+        let pushA!: (c: unknown) => void
+        let pushB!: (c: unknown) => void
+        const runA = (async () => {
+          for await (const _c of waterfall(llm, 'llm/stream', { sessionId: 'parent', provider: 'p', model: 'm1' }, () => (async function* () {
+            while (true) {
+              const next = await new Promise<unknown>(r => { pushA = r })
+              if (next === null) break
+              yield next
+            }
+          })())) { /* consume */ }
+        })()
+        const runB = (async () => {
+          for await (const _c of waterfall(llm, 'llm/stream', { sessionId: 'child', provider: 'p', model: 'm2' }, () => (async function* () {
+            while (true) {
+              const next = await new Promise<unknown>(r => { pushB = r })
+              if (next === null) break
+              yield next
+            }
+          })())) { /* consume */ }
+        })()
+        await flushMicrotasks()
+
+        pushA({ type: 'text-delta', index: 0, text: 'a'.repeat(80) }) // 20 tok
+        pushB({ type: 'text-delta', index: 0, text: 'a'.repeat(400) }) // 100 tok
+        await flushMicrotasks()
+
+        const snap = observer.snapshot(['parent', 'child'], 51_000)
+        expect(snap.activeCount).toBe(2)
+        const parentRow = snap.attempts.find(a => a.sessionId === 'parent')!
+        const childRow = snap.attempts.find(a => a.sessionId === 'child')!
+        expect(parentRow.estimatedOutputTokens).toBe(20)
+        expect(parentRow.liveSpeed).toBeCloseTo(20, 4)
+        expect(childRow.estimatedOutputTokens).toBe(100)
+        expect(childRow.liveSpeed).toBeCloseTo(100, 4)
+
+        pushA({ type: 'finish', reason: { kind: 'stop' } })
+        pushB({ type: 'finish', reason: { kind: 'stop' } })
+        await flushMicrotasks()
+        pushA(null)
+        pushB(null)
+        await Promise.all([runA, runB])
+        observer.dispose()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('ignores aborted/failed streams for calibration and drops meter when turn/end settles an abandoned stream', async () => {
+      vi.useFakeTimers()
+      try {
+        vi.setSystemTime(60_000)
+        const { ctx, observer } = await mounted()
+        emit(ctx, STEP_START)
+        const llm = ctx.get('llm')
+        const waterfall = ctx.waterfall.bind(ctx) as (
+          thisArg: unknown, name: string, options: unknown, provider: () => AsyncIterable<unknown>,
+        ) => AsyncIterable<unknown>
+
+        // Stream 1 emits usage with extreme ratio (2.0) but finishes with aborted -> must NOT calibrate
+        let pushAbort!: (c: unknown) => void
+        const runAbort = (async () => {
+          for await (const _c of waterfall(llm, 'llm/stream', { sessionId: 's1', provider: 'p-abort', model: 'm-abort' }, () => (async function* () {
+            while (true) {
+              const next = await new Promise<unknown>(r => { pushAbort = r })
+              if (next === null) break
+              yield next
+            }
+          })())) { /* consume */ }
+        })()
+        await flushMicrotasks()
+        pushAbort({ type: 'text-delta', index: 0, text: 'a'.repeat(400) }) // 100 raw
+        await flushMicrotasks()
+        pushAbort({ type: 'usage', usage: { inputTokens: 10, outputTokens: 200 } })
+        await flushMicrotasks()
+        pushAbort({ type: 'finish', reason: { kind: 'aborted' } })
+        await flushMicrotasks()
+        pushAbort(null)
+        await runAbort
+
+        // Stream 2 on the same (provider, model) must still use uncalibrated factor = 1
+        let pushHung!: (c: unknown) => void
+        const flowHung = waterfall(llm, 'llm/stream', { sessionId: 's1', provider: 'p-abort', model: 'm-abort' }, () => (async function* () {
+          while (true) {
+            const next = await new Promise<unknown>(r => { pushHung = r })
+            if (next === null) break
+            yield next
+          }
+        })())
+        const iter = flowHung[Symbol.asyncIterator]()
+        const pendingNext = iter.next()
+        await flushMicrotasks()
+        vi.setSystemTime(70_000)
+        pushHung({ type: 'text-delta', index: 0, text: 'a'.repeat(160) }) // 40 raw * 1 = 40
+        await pendingNext
+
+        const beforeTurnEnd = observer.snapshot(['s1'], 71_000)
+        const liveRow = beforeTurnEnd.attempts.find(a => a.state === 'streaming')!
+        expect(liveRow.estimatedOutputTokens).toBe(40)
+        expect(liveRow.liveSpeed).toBeCloseTo(40, 4)
+
+        // Abandoned stream settled via turn/end must drop live meter and stop surfacing estimates
+        emit(ctx, {
+          type: 'turn/end',
+          seq: SessionSeq(9),
+          time: 71_500,
+          data: { turn: 3, reason: { kind: 'aborted' } },
+        } as SessionEvent)
+        const afterTurnEnd = observer.snapshot(['s1'], 72_000)
+        const settledRow = afterTurnEnd.attempts.find(a => a.id === liveRow.id)!
+        expect(settledRow.state).toBe('cancelled')
+        expect(settledRow.estimatedOutputTokens).toBeUndefined()
+        expect(settledRow.liveSpeed).toBeUndefined()
+
+        observer.dispose()
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 })
