@@ -137,6 +137,8 @@ export interface ComputeSessionContextHealthInput {
   composition: ContextCompositionSnapshot
   /** Effective `retainRatio` from dsh-compaction-basic (default 0.16). */
   compactionRetainRatio?: number
+  /** Explicit absolute `retainTokens` from dsh-compaction-basic (overrides `compactionRetainRatio` when present). */
+  compactionRetainTokens?: number
   mainTurns: readonly ContextHealthTurnSample[]
   activeToolItems: readonly ActiveToolResultItem[]
   compactions: readonly CompactionEventSample[]
@@ -632,9 +634,12 @@ export function computeSessionContextHealth(
   const minPostTokens = Math.round(
     buckets.systemAndToolsDefTokens + Math.min(collapsibleTokens, estimatedSummaryOut),
   )
+  const retainTokens = isFiniteNonNegative(input.compactionRetainTokens) ? input.compactionRetainTokens : undefined
   const rawEstimatedPost = retainRatioSource === 'session-history'
     ? Math.round(activeTokens * (historicalRatios.reduce((s, r) => s + r, 0) / historicalRatios.length))
-    : Math.round(buckets.systemAndToolsDefTokens + retainRatio * collapsibleTokens)
+    : retainTokens !== undefined
+      ? Math.round(buckets.systemAndToolsDefTokens + Math.min(collapsibleTokens, retainTokens))
+      : Math.round(buckets.systemAndToolsDefTokens + retainRatio * collapsibleTokens)
   const estimatedPostTokens = Math.max(rawEstimatedPost, minPostTokens)
 
   let breakEvenTurns: number | null = null

@@ -749,10 +749,11 @@ export function apply(ctx: Context, config: Config = {}) {
     const pricing = await readPricingContext(dir, logger)
     const currency = currencyOfRegion(effectiveInput().pricingRegion)
     const costState: CostState = pricing.available ? 'ready' : 'pricing-unavailable'
-    return ({ sessionId, events, records }: {
+    return ({ sessionId, events, records, agentPreset }: {
       sessionId: string
       events: readonly SessionEvent[]
       records: readonly import('./usage-record.ts').UsageRecord[]
+      agentPreset?: string
     }) => contextHealthService.evaluateHistoricalSession({
       sessionId,
       events: events as unknown as readonly SessionEventLike[],
@@ -760,6 +761,7 @@ export function apply(ctx: Context, config: Config = {}) {
       pricing,
       currency,
       costState,
+      ...(agentPreset !== undefined ? { agentPreset } : {}),
     })
   }
 
@@ -1305,6 +1307,8 @@ export function apply(ctx: Context, config: Config = {}) {
           void meta.upsert(session.id, { teamMode: enabled })
             .catch(error => logger.warn('[token-usage] team mode upsert failed:', error))
         }
+      } else if (eventType === 'agent-preset/selected') {
+        contextHealthService.clear()
       }
       // Web searches settle outside the model-call fold: the tracker pairs
       // `tool/call` + the recorded search rounds + `tool/result` and emits at
@@ -1600,8 +1604,12 @@ export function apply(ctx: Context, config: Config = {}) {
   // re-syncs the pricing mirror.
   startFromSource()
   ctx.on('loader/volatile-update', () => {
-    if (!isContextHealthEnabled()) contextHealthService.clear()
+    contextHealthService.clear()
     start()
     requestSync()
+  })
+  // Drop cached context-health snapshots whenever HMR reloads modules/patches.
+  ;(ctx.on as (event: string, listener: () => void) => void)('hmr/reload', () => {
+    contextHealthService.clear()
   })
 }

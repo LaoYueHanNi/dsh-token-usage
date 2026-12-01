@@ -25,8 +25,8 @@ Status: implemented
    - **四步严格保序合成**：独立判定三轴 → 木桶短板聚合（`max`）→ 仅当真实高水位（$U_{\text{eff}} \ge 0.75$）叠加缓存失稳时乘数升级为 `critical`（低水位缺页不误升）→ 显著性门控（无缺页且稳态轮数 $< 6$、水位 $< 40\%$、已定价且可挽回浪费低于币种门槛时静默压制告警为 `ok`；未定价结构告警不被吞掉，原本健康的短会话保留 `triggerReason = 'healthy'`）。
    - **未定价优雅降级**：定价不可靠或未定价时所有金额字段严格为 `null`（不产生 `NaN`），容量、水位、稳态留存率、滞留轮数与缺页审计继续正常产出。
 2. **Host 侧按需投影、LRU 缓存与 6 标量持久化（`src/context-health-service.ts`、`src/rollup.ts`、`src/stats.ts`、`src/session-meta.ts`、`src/stats-route.ts`、`src/index.ts`）**：
-   - 优先特征探测宿主 `tokenMeter` / `sessionProjections.snapshot(session, ['contextPressure', 'contextBreakdown'])` / `compaction` 配置；缺失时降级读取会话持久化日志或 `sessionQuery.readSurface` 并标记 `composition.source = 'heuristic-fallback'`。
-   - 使用 50 会话上限的 `(sessionId, lastSeq, configFingerprint)` 内存 LRU 缓存，流式 `delta` 期间零重算；仅在 `assistant/message` 结算、`compaction/end` 或前端 `fields=session` 拉取且序列号变化时计算。
+   - 优先特征探测宿主 `tokenMeter` / `sessionProjections.snapshot(session, ['contextPressure', 'contextBreakdown'])` / 生效 `compaction` 配置（按活 Agent 隔离 Preset 域 → 冷会话 Preset 声明 → Host 全局 `compaction` 逐级解析，详见 [DR: 跨 Preset 隔离域与多级优先级的压缩策略解析](../implemented/2026-12-01-preset-scoped-compaction-policy-resolution.md)）；缺失时降级读取会话持久化日志或 `sessionQuery.readSurface` 并标记 `composition.source = 'heuristic-fallback'`。
+   - 使用 50 会话上限的 `(sessionId, lastSeq, configFingerprint, policyFingerprint)` 内存 LRU 缓存，流式 `delta` 期间零重算；仅在 `assistant/message` 结算、`compaction/end` 或前端 `fields=session` 拉取且序列号或生效策略指纹变化时计算。
    - 结算时将 6 个轻标量（`peakContextTokens`、`avoidableWaste`、`prefixRetention`、`staleDragCost`、`effectivePressure`、`healthLevel`）经严格白名单清洗后落盘至 `sessions.json` 与 `rollup.json`（与 `stats.ts` 共享按目录串行锁 `withRollupLock` 且采用唯一临时文件原子替换），物理隔离工具正文。
    - `contextHealth` 快照仅随 `fields=session` 返回，不膨胀 `chip` 与全局 `whole` 响应。
 3. **Client 单会话 `Usage` 页三处零侵入增强（`src/client/ContextHealthCard.tsx`、`src/client/RequestPool.tsx`、`src/client/UsageView.tsx`、`src/client/locales.ts`）**：

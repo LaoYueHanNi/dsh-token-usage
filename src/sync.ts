@@ -99,6 +99,7 @@ export interface SessionHeaderFacts {
   cwd?: string
   origin?: 'subagent'
   parentSession?: string
+  agentPreset?: string
 }
 
 /** The metadata sink the sync folds identity facts into (duck-typed for
@@ -197,6 +198,7 @@ export interface SyncDeps {
     sessionId: string
     events: readonly SessionEvent[]
     records: readonly UsageRecord[]
+    agentPreset?: string
   }) => ContextHealthRollupSummary | null | undefined
   /** Called when `evaluateContextHealth` throws for a single session. */
   onContextHealthFailure?: (id: SessionId, error: unknown) => void
@@ -762,6 +764,7 @@ export async function syncHistory(
             sessionId: id,
             events: allEvents,
             records: sessionRecords,
+            ...(typeof header?.agentPreset === 'string' && header.agentPreset !== '' ? { agentPreset: header.agentPreset } : {}),
           })
           if (evaluated !== null && evaluated !== undefined) {
             contextHealth = evaluated

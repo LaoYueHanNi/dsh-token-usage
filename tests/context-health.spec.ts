@@ -1161,4 +1161,271 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
     const postCompaction = await service.onSessionSettled(rootSession, records)
     expect(postCompaction?.compactionRois).toHaveLength(1)
   })
+
+  it('resolves compaction policies across live Agent scope, Preset Loader entries, and Host fallback with cache invalidation', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-context-health-presets-'))
+    const meta = new SessionMetaStore(dir)
+    const events: SessionEventLike[] = [
+      { seq: 0, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: 'hi' } },
+      {
+        seq: 1,
+        type: 'request/context',
+        data: { provider: 'magpie-responses', model: 'grok/grok-4.7', contextWindow: 256_000 },
+      },
+      {
+        seq: 2,
+        type: 'request/header',
+        data: { header: { config: { provider: 'magpie-responses', model: 'grok/grok-4.7', maxTokens: 32_000 } } },
+      },
+      {
+        seq: 3,
+        type: 'assistant/message',
+        surfaceOp: 'append',
+        data: {
+          message: { id: 'm1', source: { kind: 'model', provider: 'magpie-responses', model: 'grok/grok-4.7' } },
+          usage: { inputTokens: 19_000, outputTokens: 200 },
+        },
+      },
+    ]
+    const records: UsageRecord[] = [
+      { requestId: 'm1', time: 1_700_000_001_000, sessionId: 'sess-preset', model: 'grok/grok-4.7', provider: 'magpie-responses', usage: { inputTokens: 19_000, outputTokens: 200 } },
+    ]
+    const pricing = {
+      available: true,
+      fingerprint: 'p1',
+      usdExchangeRate: 7,
+      ratesForModel: () => undefined,
+    } as const
+
+    // 1. Live Agent's preset-isolated serviceFor overrides Host global compaction, and mutations invalidate LRU cache.
+    let presetCompactionConfig: Record<string, unknown> = {
+      thresholdRatio: 0.8,
+      headroomTokens: 65_536,
+    }
+    const liveSession = {
+      id: 'sess-preset',
+      seq: events.length,
+      header: { agentPreset: 'baiyun-developer' },
+      eventAt: (i: number) => events[i],
+      requestHeader: () => ({ config: { provider: 'magpie-responses', model: 'grok/grok-4.7', maxTokens: 32_000 } }),
+    } as unknown as Session
+    const liveAgent = { id: 'sess-preset', ctx: { get: () => undefined } }
+    const ctxLive = {
+      sessions: { list: () => [liveSession] },
+      get: (name: string) => {
+        if (name === 'agents') return { get: (id: string) => (id === 'sess-preset' ? liveAgent : undefined) }
+        if (name === 'agentPresets') {
+          return {
+            serviceFor: (_agent: unknown, svc: string) => (svc === 'compaction' ? { config: presetCompactionConfig } : undefined),
+          }
+        }
+        // Host global policy has a lower priority than preset-isolated serviceFor.
+        if (name === 'compaction') return { config: { thresholdRatio: 0.7, headroomTokens: 65_536 } }
+        return undefined
+      },
+    } as unknown as Context
+
+    const serviceLive = new ContextHealthService({
+      ctx: ctxLive,
+      currentDir: () => dir,
+      currentMeta: () => meta,
+      currency: () => 'CNY',
+      config: () => undefined,
+      isSessionStreaming: () => false,
+    })
+
+    const snapDefault = await serviceLive.getSnapshot({
+      sessionId: 'sess-preset',
+      records,
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+    })
+    // 256,000 - 32,000 - 65,536 = 158,464
+    expect(snapDefault?.composition.compactionTriggerTokens).toBe(158_464)
+
+    // Update preset modelPolicies in-place without advancing lastSeq -> LRU must detect policyFingerprint change.
+    presetCompactionConfig = {
+      thresholdRatio: 0.8,
+      headroomTokens: 65_536,
+      retainRatio: 0.16,
+      modelPolicies: [
+        {
+          provider: 'magpie-responses',
+          model: 'grok/grok-4.7',
+          thresholdRatio: 0.95,
+          headroomTokens: 0,
+          retainTokens: 2_048,
+        },
+      ],
+    }
+    const snapUpdated = await serviceLive.getSnapshot({
+      sessionId: 'sess-preset',
+      records,
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+    })
+    // min(256,000 * 0.95, 256,000 - 32,000 - 0) = 224,000
+    expect(snapUpdated?.composition.compactionTriggerTokens).toBe(224_000)
+    expect(snapUpdated?.composition.compactionHeadroomTokens).toBe(0)
+    // retainTokens: 2048 overrides retainRatio: 0.16 -> estimatedPostTokens uses min(collapsible, 2048).
+    expect(snapUpdated?.economics.breakEvenBreakdown?.estimatedPostTokens).toBeLessThan(20_000)
+
+    // 2. Cold session (no live session/agent): persistence.open provides header.agentPreset and Loader provides nested preset config.
+    const loaderEntries = [
+      // Disabled Host row (as in web-app) must be ignored.
+      {
+        disabled: true,
+        options: { id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic', config: { thresholdRatio: 0.5, headroomTokens: 1_000 } },
+      },
+      {
+        disabled: false,
+        options: {
+          id: 'preset-standard',
+          name: '@deepseek-ai/dsh-agent-preset',
+          config: {
+            id: 'standard',
+            plugins: [
+              {
+                id: 'compaction',
+                name: 'cordis:group',
+                group: true,
+                config: [
+                  { id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic' },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      {
+        disabled: false,
+        options: {
+          id: 'preset-baiyun-developer',
+          name: '@deepseek-ai/dsh-agent-preset',
+          config: {
+            id: 'baiyun-developer',
+            plugins: [
+              {
+                id: 'compaction',
+                name: 'cordis:group',
+                group: true,
+                config: [
+                  {
+                    id: 'compaction-basic',
+                    name: '@deepseek-ai/dsh-compaction-basic',
+                    config: {
+                      modelPolicies: [
+                        { provider: 'magpie-responses', model: 'grok/grok-4.7', thresholdRatio: 0.95, headroomTokens: 0 },
+                      ],
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    ]
+
+    let coldHeaderPreset = 'baiyun-developer'
+    let coldEvents: SessionEventLike[] = [...events]
+    const ctxCold = {
+      sessions: { list: () => [] },
+      sessionPersistence: {
+        open: async () => ({
+          header: { agentPreset: coldHeaderPreset },
+          read: async () => ({ events: coldEvents }),
+          close: async () => {},
+        }),
+      },
+      get: (name: string) => {
+        if (name === 'loader') return { entries: () => loaderEntries }
+        if (name === 'agentPresets') return { defaultId: 'standard' }
+        return undefined
+      },
+    } as unknown as Context
+
+    const serviceCold = new ContextHealthService({
+      ctx: ctxCold,
+      currentDir: () => dir,
+      currentMeta: () => meta,
+      currency: () => 'CNY',
+      config: () => undefined,
+      isSessionStreaming: () => false,
+    })
+
+    const coldBaiyun = await serviceCold.getSnapshot({
+      sessionId: 'sess-preset',
+      records,
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+    })
+    expect(coldBaiyun?.composition.compactionTriggerTokens).toBe(224_000)
+
+    // `agent-preset/selected` event overrides initial header.agentPreset.
+    serviceCold.clear()
+    coldEvents = [
+      { seq: 0, type: 'agent-preset/selected', data: { agentPreset: 'standard' } },
+      ...events.map(ev => ({ ...ev, seq: ev.seq + 1 })),
+    ]
+    const coldSwitched = await serviceCold.getSnapshot({
+      sessionId: 'sess-preset',
+      records,
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+    })
+    expect(coldSwitched?.composition.compactionTriggerTokens).toBe(158_464)
+
+    // 3. Historical evaluator honors `agentPreset` and latest event route even when record omits provider.
+    const bareRecords: UsageRecord[] = [
+      { requestId: 'm1', time: 1_700_000_001_000, sessionId: 'sess-hist', model: 'grok/grok-4.7', usage: { inputTokens: 19_000, outputTokens: 200 } },
+    ]
+    const histRollup = serviceCold.evaluateHistoricalSession({
+      sessionId: 'sess-hist',
+      events,
+      records: bareRecords,
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+      agentPreset: 'baiyun-developer',
+    })
+    expect(histRollup).not.toBeNull()
+    expect(histRollup!.effectivePressure).toBeCloseTo(19_000 / 224_000, 3)
+
+    // 4. When sessionRecords still hold an old model while requestHeader already switched to grok/grok-4.7, route follows requestHeader.
+    coldHeaderPreset = 'baiyun-developer'
+    const switchedHeaderSession = {
+      id: 'sess-switch',
+      seq: events.length,
+      header: { agentPreset: 'baiyun-developer' },
+      eventAt: (i: number) => events[i],
+      requestHeader: () => ({ config: { provider: 'magpie-responses', model: 'grok/grok-4.7', maxTokens: 32_000 } }),
+    } as unknown as Session
+    const oldRecords: UsageRecord[] = [
+      { requestId: 'm0', time: 1_700_000_000_000, sessionId: 'sess-switch', model: 'other-model', provider: 'other-provider', usage: { inputTokens: 19_000, outputTokens: 200 } },
+    ]
+    const serviceSwitched = new ContextHealthService({
+      ctx: {
+        sessions: { list: () => [switchedHeaderSession] },
+        get: (name: string) => (name === 'loader' ? { entries: () => loaderEntries } : undefined),
+      } as unknown as Context,
+      currentDir: () => dir,
+      currentMeta: () => meta,
+      currency: () => 'CNY',
+      config: () => undefined,
+      isSessionStreaming: () => false,
+    })
+    const switchedSnap = await serviceSwitched.getSnapshot({
+      sessionId: 'sess-switch',
+      records: oldRecords,
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+    })
+    expect(switchedSnap?.composition.compactionTriggerTokens).toBe(224_000)
+  })
 })

@@ -11,7 +11,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import {
   computeCompactionTriggerTokens,
   computeSessionContextHealth,
@@ -107,6 +107,7 @@ export interface HostProjectionData {
   compactionThresholdRatio?: number
   compactionHeadroomTokens?: number
   compactionRetainRatio?: number
+  compactionRetainTokens?: number
   /** Per-seq node tokens from `tokenMeter.measure(session).nodes` when available. */
   nodeTokensBySeq?: ReadonlyMap<number, number>
 }
@@ -728,10 +729,382 @@ function extractModelTrailFromTurns(
   return { modelSwitchCount, modelTrail }
 }
 
+interface CompactionPolicyFieldsLike {
+  thresholdRatio?: unknown
+  headroomTokens?: unknown
+  retainRatio?: unknown
+  retainTokens?: unknown
+}
+
+interface CompactionModelPolicyLike extends CompactionPolicyFieldsLike {
+  provider?: unknown
+  model?: unknown
+}
+
+interface CompactionConfigLike extends CompactionPolicyFieldsLike {
+  modelPolicies?: readonly CompactionModelPolicyLike[]
+}
+
+interface CompactionServiceLike {
+  config?: CompactionConfigLike
+}
+
+interface AgentLike {
+  id?: string
+  ctx?: Context
+}
+
+interface AgentsRegistryLike {
+  get?: (id: string) => AgentLike | undefined
+  list?: () => readonly AgentLike[]
+}
+
+interface AgentPresetsRegistryLike {
+  defaultId?: string
+  config?: { default?: string; selectedDefault?: string | { get?: () => string | undefined } }
+  presetForSession?: (session: Session) => string | null | undefined
+  composedPreset?: (ctx: Context) => string | undefined
+  serviceFor?: (agent: { ctx: Context }, name: string) => unknown
+}
+
+interface LoaderEntryLike {
+  disabled?: boolean
+  parent?: LoaderEntryLike
+  options?: {
+    id?: string
+    name?: string
+    config?: unknown
+  }
+}
+
+interface LoaderLike {
+  entries?: () => Iterable<LoaderEntryLike>
+}
+
+function asFiniteRatio(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1 ? value : undefined
+}
+
+function asFiniteNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined
+}
+
+function asCompactionConfigLike(raw: unknown): CompactionConfigLike | undefined {
+  return asRecord(raw) as CompactionConfigLike | undefined
+}
+
+/**
+ * Resolve effective compaction policy fields for one `(provider, model)` route,
+ * matching `@deepseek-ai/dsh-compaction-basic`'s `resolveTargetPolicy` precedence:
+ * exact `modelPolicies` override wins over top-level defaults, and explicit
+ * `retainTokens` / `retainRatio` overrides any inherited retention form.
+ */
+function resolveCompactionPolicyFields(
+  cfg: CompactionConfigLike | undefined,
+  route: { provider?: string; model?: string },
+): {
+  compactionThresholdRatio?: number
+  compactionHeadroomTokens?: number
+  compactionRetainRatio?: number
+  compactionRetainTokens?: number
+} {
+  if (cfg === undefined) return {}
+  const policies = Array.isArray(cfg.modelPolicies) ? cfg.modelPolicies : undefined
+  const override = route.provider !== undefined && route.provider !== ''
+    && route.model !== undefined && route.model !== ''
+    ? policies?.find(p => p.provider === route.provider && p.model === route.model)
+    : undefined
+
+  const compactionThresholdRatio = asFiniteRatio(override?.thresholdRatio) ?? asFiniteRatio(cfg.thresholdRatio)
+  const compactionHeadroomTokens = asFiniteNonNegativeInt(override?.headroomTokens)
+    ?? asFiniteNonNegativeInt(cfg.headroomTokens)
+
+  let compactionRetainRatio: number | undefined
+  let compactionRetainTokens: number | undefined
+  const overrideRetainTokens = asFiniteNonNegativeInt(override?.retainTokens)
+  const overrideRetainRatio = asFiniteRatio(override?.retainRatio)
+  const baseRetainTokens = asFiniteNonNegativeInt(cfg.retainTokens)
+  const baseRetainRatio = asFiniteRatio(cfg.retainRatio)
+
+  if (overrideRetainTokens !== undefined) compactionRetainTokens = overrideRetainTokens
+  else if (overrideRetainRatio !== undefined) compactionRetainRatio = overrideRetainRatio
+  else if (baseRetainTokens !== undefined) compactionRetainTokens = baseRetainTokens
+  else if (baseRetainRatio !== undefined) compactionRetainRatio = baseRetainRatio
+
+  return {
+    ...(compactionThresholdRatio !== undefined ? { compactionThresholdRatio } : {}),
+    ...(compactionHeadroomTokens !== undefined ? { compactionHeadroomTokens } : {}),
+    ...(compactionRetainRatio !== undefined ? { compactionRetainRatio } : {}),
+    ...(compactionRetainTokens !== undefined ? { compactionRetainTokens } : {}),
+  }
+}
+
+/** Walk a declared Cordis plugin row tree (supporting `cordis:group`) for the last enabled `compaction-basic` config. */
+function extractCompactionConfigFromPluginRows(rows: unknown): CompactionConfigLike | undefined {
+  if (!Array.isArray(rows)) return undefined
+  let found: CompactionConfigLike | undefined
+  for (const rawRow of rows) {
+    const row = asRecord(rawRow)
+    if (row === undefined) continue
+    if (row.disabled === true) continue
+    const isGroup = row.group === true || row.name === 'cordis:group'
+    if (isGroup) {
+      const nested = extractCompactionConfigFromPluginRows(row.config)
+      if (nested !== undefined) found = nested
+      continue
+    }
+    if (row.name === '@deepseek-ai/dsh-compaction-basic' || row.id === 'compaction-basic') {
+      found = asCompactionConfigLike(row.config) ?? {}
+    }
+  }
+  return found
+}
+
+function isLoaderEntryEnabled(entry: LoaderEntryLike): boolean {
+  let cursor: LoaderEntryLike | undefined = entry
+  while (cursor !== undefined) {
+    if (cursor.disabled === true) return false
+    cursor = cursor.parent
+  }
+  return true
+}
+
+function readPresetCompactionConfigFromLoader(ctx: Context, presetId: string): CompactionConfigLike | undefined {
+  try {
+    const loader = ctx.get?.('loader' as never) as LoaderLike | undefined
+    if (typeof loader?.entries !== 'function') return undefined
+    let matched: CompactionConfigLike | undefined
+    for (const entry of loader.entries()) {
+      if (!isLoaderEntryEnabled(entry)) continue
+      if (entry.options?.name !== '@deepseek-ai/dsh-agent-preset') continue
+      const cfg = asRecord(entry.options.config)
+      if (cfg === undefined || cfg.id !== presetId) continue
+      const found = extractCompactionConfigFromPluginRows(cfg.plugins)
+      if (found !== undefined) matched = found
+    }
+    return matched
+  } catch {
+    return undefined
+  }
+}
+
+function readStandaloneCompactionConfigFromLoader(ctx: Context): CompactionConfigLike | undefined {
+  try {
+    const loader = ctx.get?.('loader' as never) as LoaderLike | undefined
+    if (typeof loader?.entries !== 'function') return undefined
+    let matched: CompactionConfigLike | undefined
+    for (const entry of loader.entries()) {
+      if (!isLoaderEntryEnabled(entry)) continue
+      if (entry.options?.name === '@deepseek-ai/dsh-compaction-basic' || entry.options?.id === 'compaction-basic') {
+        matched = asCompactionConfigLike(entry.options?.config) ?? {}
+      }
+    }
+    return matched
+  } catch {
+    return undefined
+  }
+}
+
+function extractLatestRouteAndPresetFromEvents(events: readonly SessionEventLike[] | undefined): {
+  provider?: string
+  model?: string
+  agentPreset?: string
+} {
+  if (events === undefined || events.length === 0) return {}
+  let provider: string | undefined
+  let model: string | undefined
+  let agentPreset: string | undefined
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]
+    if (ev === undefined) continue
+    const data = asRecord(ev.data)
+    if (data === undefined) continue
+    if (agentPreset === undefined && ev.type === 'agent-preset/selected') {
+      if (typeof data.agentPreset === 'string' && data.agentPreset !== '') {
+        agentPreset = data.agentPreset
+      }
+    } else if (ev.type === 'request/header') {
+      const cfg = asRecord(asRecord(data.header)?.config)
+      if (model === undefined && typeof cfg?.model === 'string' && cfg.model !== '') model = cfg.model
+      if (provider === undefined && typeof cfg?.provider === 'string' && cfg.provider !== '') provider = cfg.provider
+    } else if (ev.type === 'request/context') {
+      if (model === undefined && typeof data.model === 'string' && data.model !== '') model = data.model
+      if (provider === undefined && typeof data.provider === 'string' && data.provider !== '') provider = data.provider
+    } else if (ev.type === 'assistant/message') {
+      const source = asRecord(asRecord(data.message)?.source)
+      if (model === undefined && typeof source?.model === 'string' && source.model !== '') model = source.model
+      if (provider === undefined && typeof source?.provider === 'string' && source.provider !== '') provider = source.provider
+    }
+    if (provider !== undefined && model !== undefined && agentPreset !== undefined) break
+  }
+  return {
+    ...(provider !== undefined ? { provider } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(agentPreset !== undefined ? { agentPreset } : {}),
+  }
+}
+
+function resolveEffectiveRoute(
+  liveSession: Session | undefined,
+  eventRoute: { provider?: string; model?: string },
+  sessionRecords: readonly UsageRecord[],
+): { provider?: string; model?: string } {
+  let liveProvider: string | undefined
+  let liveModel: string | undefined
+  try {
+    const cfg = (liveSession as { requestHeader?: () => { config?: { provider?: unknown; model?: unknown } } | undefined } | undefined)
+      ?.requestHeader?.()?.config
+    if (typeof cfg?.provider === 'string' && cfg.provider !== '') liveProvider = cfg.provider
+    if (typeof cfg?.model === 'string' && cfg.model !== '') liveModel = cfg.model
+  } catch {
+    // Ignore optional requestHeader failure.
+  }
+  if (liveProvider !== undefined && liveModel !== undefined) {
+    return { provider: liveProvider, model: liveModel }
+  }
+  if (eventRoute.provider !== undefined && eventRoute.model !== undefined) {
+    return { provider: eventRoute.provider, model: eventRoute.model }
+  }
+  const ordered = [...sessionRecords].sort((a, b) => a.time - b.time)
+  const lastMain = [...ordered].reverse().find(r => r.kind === undefined || r.kind === 'request')
+  const recordProvider = typeof lastMain?.provider === 'string' && lastMain.provider !== '' ? lastMain.provider : undefined
+  const recordModel = lastMain !== undefined ? effectiveModelOf(lastMain) : ''
+  const resolvedModel = liveModel ?? eventRoute.model ?? (recordModel !== '' ? recordModel : undefined)
+  const resolvedProvider = liveProvider ?? eventRoute.provider ?? recordProvider
+  return {
+    ...(resolvedProvider !== undefined ? { provider: resolvedProvider } : {}),
+    ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
+  }
+}
+
+function defaultAgentPresetId(presets: AgentPresetsRegistryLike | undefined): string | undefined {
+  if (presets === undefined) return undefined
+  if (typeof presets.defaultId === 'string' && presets.defaultId !== '') return presets.defaultId
+  const selected = presets.config?.selectedDefault
+  if (typeof selected === 'string' && selected !== '') return selected
+  if (typeof selected === 'object' && selected !== null && typeof selected.get === 'function') {
+    const val = selected.get()
+    if (typeof val === 'string' && val !== '') return val
+  }
+  const fallback = presets.config?.default
+  return typeof fallback === 'string' && fallback !== '' ? fallback : undefined
+}
+
+function resolveSessionPresetId(
+  ctx: Context,
+  input: {
+    liveSession?: Session
+    events?: readonly SessionEventLike[]
+    headerAgentPreset?: string
+    eventAgentPreset?: string
+    hasHostCompaction: boolean
+  },
+): string | undefined {
+  const presets = ctx.get?.('agentPresets' as never) as AgentPresetsRegistryLike | undefined
+  if (input.liveSession !== undefined && typeof presets?.presetForSession === 'function') {
+    try {
+      const fromProj = presets.presetForSession(input.liveSession)
+      if (typeof fromProj === 'string' && fromProj !== '') return fromProj
+    } catch {
+      // Fall through to event/header sources.
+    }
+  }
+  const fromEvents = input.eventAgentPreset ?? extractLatestRouteAndPresetFromEvents(input.events).agentPreset
+  if (typeof fromEvents === 'string' && fromEvents !== '') return fromEvents
+  const liveHeaderPreset = (input.liveSession as { header?: { agentPreset?: unknown } } | undefined)?.header?.agentPreset
+  if (typeof liveHeaderPreset === 'string' && liveHeaderPreset !== '') return liveHeaderPreset
+  if (typeof input.headerAgentPreset === 'string' && input.headerAgentPreset !== '') return input.headerAgentPreset
+  // Only fall back to the registry default when the Host has no global compaction
+  // service (preset-isolated deployment such as Web/Desktop).
+  if (!input.hasHostCompaction) return defaultAgentPresetId(presets)
+  return undefined
+}
+
+/**
+ * Resolve the effective `compaction` configuration for one session in strict
+ * precedence order:
+ * 1. Live Agent's preset-isolated `compaction` (`agentPresets.serviceFor(agent, 'compaction')`)
+ * 2. Live Agent's own scoped `compaction` (`agent.ctx.get('compaction')`)
+ * 3. Any live peer Agent running the session's `presetId` (`serviceFor(peer, 'compaction')`)
+ * 4. Merged `ctx.loader` entry for the session's `presetId` (`@deepseek-ai/dsh-agent-preset`)
+ * 5. Host global `ctx.get('compaction')`
+ * 6. Merged `ctx.loader` standalone `compaction-basic` entry (when Host lookup is unavailable)
+ */
+function resolveEffectiveCompactionConfig(
+  ctx: Context,
+  input: {
+    sessionId: string
+    liveSession?: Session
+    events?: readonly SessionEventLike[]
+    headerAgentPreset?: string
+    eventAgentPreset?: string
+  },
+): CompactionConfigLike | undefined {
+  let presets: AgentPresetsRegistryLike | undefined
+  try { presets = ctx.get?.('agentPresets' as never) as AgentPresetsRegistryLike | undefined } catch { presets = undefined }
+  let agents: AgentsRegistryLike | undefined
+  try { agents = ctx.get?.('agents' as never) as AgentsRegistryLike | undefined } catch { agents = undefined }
+  let hostCompaction: CompactionServiceLike | undefined
+  try { hostCompaction = ctx.get?.('compaction' as never) as CompactionServiceLike | undefined } catch { hostCompaction = undefined }
+
+  // 1 & 2. Live Agent scoped compaction (preset-isolated first, then direct ctx).
+  try {
+    const liveAgent = agents?.get?.(input.sessionId)
+    if (liveAgent !== undefined) {
+      const fromPreset = presets?.serviceFor?.(liveAgent as { ctx: Context }, 'compaction') as CompactionServiceLike | undefined
+      if (fromPreset?.config !== undefined) return fromPreset.config
+      const fromAgentCtx = liveAgent.ctx?.get?.('compaction' as never) as CompactionServiceLike | undefined
+      if (fromAgentCtx?.config !== undefined) return fromAgentCtx.config
+    }
+  } catch {
+    // Fall through to cold preset / Host lookup.
+  }
+
+  // 3 & 4. Cold/historical session resolved via its Agent preset id.
+  const presetId = resolveSessionPresetId(ctx, {
+    ...(input.liveSession !== undefined ? { liveSession: input.liveSession } : {}),
+    ...(input.events !== undefined ? { events: input.events } : {}),
+    ...(input.headerAgentPreset !== undefined ? { headerAgentPreset: input.headerAgentPreset } : {}),
+    ...(input.eventAgentPreset !== undefined ? { eventAgentPreset: input.eventAgentPreset } : {}),
+    hasHostCompaction: hostCompaction !== undefined,
+  })
+  if (presetId !== undefined) {
+    try {
+      const peerAgents = typeof agents?.list === 'function' ? agents.list() : []
+      for (const peer of peerAgents) {
+        if (peer.ctx === undefined) continue
+        if (presets?.composedPreset?.(peer.ctx) !== presetId) continue
+        const peerCompaction = presets?.serviceFor?.({ ctx: peer.ctx }, 'compaction') as CompactionServiceLike | undefined
+        if (peerCompaction?.config !== undefined) return peerCompaction.config
+      }
+    } catch {
+      // Fall through to loader entry lookup.
+    }
+    const fromLoaderPreset = readPresetCompactionConfigFromLoader(ctx, presetId)
+    if (fromLoaderPreset !== undefined) return fromLoaderPreset
+  }
+
+  // 5 & 6. Host global compaction service, or standalone Loader entry fallback.
+  if (hostCompaction?.config !== undefined) return hostCompaction.config
+  return readStandaloneCompactionConfigFromLoader(ctx)
+}
+
+function fingerprintHostPolicy(hostProj: HostProjectionData): string {
+  return [
+    hostProj.contextWindow ?? '',
+    hostProj.outputReserveTokens ?? '',
+    hostProj.compactionThresholdRatio ?? '',
+    hostProj.compactionHeadroomTokens ?? '',
+    hostProj.compactionRetainRatio ?? '',
+    hostProj.compactionRetainTokens ?? '',
+  ].join('|')
+}
+
 interface CacheEntry {
   lastSeq: number
   pricingFingerprint: string
   configFingerprint: string
+  policyFingerprint: string
   currency: DisplayCurrency
   costState: CostState
   recordCount: number
@@ -835,19 +1208,21 @@ export class ContextHealthService {
     pricing: PricingContext
     currency: DisplayCurrency
     costState: CostState
+    agentPreset?: string
   }): ContextHealthRollupSummary | null {
     const sessionRecords = input.records.filter(r => r.sessionId === input.sessionId)
     if (sessionRecords.length === 0 && input.events.length === 0) return null
     const resolvedCfg = resolveContextHealthConfig(this.options.config())
-    const ordered = [...sessionRecords].sort((a, b) => a.time - b.time)
-    const lastMain = [...ordered].reverse().find(r => r.kind === undefined || r.kind === 'request')
-    const route = {
-      ...(lastMain?.provider !== undefined ? { provider: lastMain.provider } : {}),
-      ...(lastMain !== undefined ? { model: effectiveModelOf(lastMain) } : {}),
-    }
-    // Read host compaction policy (thresholdRatio / headroomTokens / modelPolicies)
-    // without touching any live session or disk state.
-    const hostProj = this.readCompactionPolicyOnly(route)
+    const eventMeta = extractLatestRouteAndPresetFromEvents(input.events)
+    const route = resolveEffectiveRoute(undefined, eventMeta, sessionRecords)
+    // Read scoped/preset/host compaction policy without touching any live session or disk state.
+    const hostProj = this.readCompactionPolicyOnly({
+      sessionId: input.sessionId,
+      route,
+      events: input.events,
+      ...(input.agentPreset !== undefined ? { headerAgentPreset: input.agentPreset } : {}),
+      ...(eventMeta.agentPreset !== undefined ? { eventAgentPreset: eventMeta.agentPreset } : {}),
+    })
     const { snapshot, modelSwitchCount, modelTrail } = this.computeSnapshotFromEvents({
       sessionId: input.sessionId,
       events: input.events,
@@ -874,47 +1249,47 @@ export class ContextHealthService {
     return undefined
   }
 
-  /** Read host compaction policy without requiring an active in-memory session. */
-  private readCompactionPolicyOnly(route: { provider?: string; model?: string }): HostProjectionData {
-    let compactionThresholdRatio: number | undefined
-    let compactionHeadroomTokens: number | undefined
-    let compactionRetainRatio: number | undefined
-    try {
-      const compaction = this.options.ctx.get?.('compaction' as never) as {
-        config?: {
-          thresholdRatio?: number
-          headroomTokens?: number
-          retainRatio?: number
-          modelPolicies?: readonly {
-            provider?: string
-            model?: string
-            thresholdRatio?: number
-            headroomTokens?: number
-            retainRatio?: number
-          }[]
-        }
-      } | undefined
-      const cfg = compaction?.config
-      if (cfg !== undefined) {
-        const override = cfg.modelPolicies?.find(p =>
-          p.provider === route.provider && p.model === route.model)
-        compactionThresholdRatio = override?.thresholdRatio ?? cfg.thresholdRatio
-        compactionHeadroomTokens = override?.headroomTokens ?? cfg.headroomTokens
-        compactionRetainRatio = override?.retainRatio ?? cfg.retainRatio
-      }
-    } catch {
-      // Optional compaction seam unavailable.
-    }
+  /** Read compaction policy across live Agent scope, Preset scope/Loader, and Host without requiring a live Session. */
+  private readCompactionPolicyOnly(input: {
+    sessionId: string
+    route: { provider?: string; model?: string }
+    liveSession?: Session
+    events?: readonly SessionEventLike[]
+    headerAgentPreset?: string
+    eventAgentPreset?: string
+  }): HostProjectionData {
+    const compactionCfg = resolveEffectiveCompactionConfig(this.options.ctx, {
+      sessionId: input.sessionId,
+      ...(input.liveSession !== undefined ? { liveSession: input.liveSession } : {}),
+      ...(input.events !== undefined ? { events: input.events } : {}),
+      ...(input.headerAgentPreset !== undefined ? { headerAgentPreset: input.headerAgentPreset } : {}),
+      ...(input.eventAgentPreset !== undefined ? { eventAgentPreset: input.eventAgentPreset } : {}),
+    })
     return {
       source: 'heuristic-fallback',
-      ...(compactionThresholdRatio !== undefined ? { compactionThresholdRatio } : {}),
-      ...(compactionHeadroomTokens !== undefined ? { compactionHeadroomTokens } : {}),
-      ...(compactionRetainRatio !== undefined ? { compactionRetainRatio } : {}),
+      ...resolveCompactionPolicyFields(compactionCfg, input.route),
     }
   }
 
-  private readHostProjection(session: Session | undefined, route: { provider?: string; model?: string }): HostProjectionData {
-    if (session === undefined) return this.readCompactionPolicyOnly(route)
+  private readHostProjection(
+    session: Session | undefined,
+    route: { provider?: string; model?: string },
+    context: {
+      sessionId: string
+      events?: readonly SessionEventLike[]
+      headerAgentPreset?: string
+      eventAgentPreset?: string
+    },
+  ): HostProjectionData {
+    if (session === undefined) {
+      return this.readCompactionPolicyOnly({
+        sessionId: context.sessionId,
+        route,
+        ...(context.events !== undefined ? { events: context.events } : {}),
+        ...(context.headerAgentPreset !== undefined ? { headerAgentPreset: context.headerAgentPreset } : {}),
+        ...(context.eventAgentPreset !== undefined ? { eventAgentPreset: context.eventAgentPreset } : {}),
+      })
+    }
     const ctx = this.options.ctx
     let source: 'official-projection' | 'heuristic-fallback' = 'heuristic-fallback'
     let contextWindow: number | undefined
@@ -923,9 +1298,6 @@ export class ContextHealthService {
     let toolsTokens: number | undefined
     let messageTokens: number | undefined
     let outputReserveTokens: number | undefined
-    let compactionThresholdRatio: number | undefined
-    let compactionHeadroomTokens: number | undefined
-    let compactionRetainRatio: number | undefined
     let nodeTokensBySeq: Map<number, number> | undefined
 
     try {
@@ -1010,33 +1382,15 @@ export class ContextHealthService {
       // Optional projection seam unavailable.
     }
 
-    // Read effective compaction-basic policy if mounted.
-    try {
-      const compaction = ctx.get?.('compaction' as never) as {
-        config?: {
-          thresholdRatio?: number
-          headroomTokens?: number
-          retainRatio?: number
-          modelPolicies?: readonly {
-            provider?: string
-            model?: string
-            thresholdRatio?: number
-            headroomTokens?: number
-            retainRatio?: number
-          }[]
-        }
-      } | undefined
-      const cfg = compaction?.config
-      if (cfg !== undefined) {
-        const override = cfg.modelPolicies?.find(p =>
-          p.provider === route.provider && p.model === route.model)
-        compactionThresholdRatio = override?.thresholdRatio ?? cfg.thresholdRatio
-        compactionHeadroomTokens = override?.headroomTokens ?? cfg.headroomTokens
-        compactionRetainRatio = override?.retainRatio ?? cfg.retainRatio
-      }
-    } catch {
-      // Optional compaction seam unavailable.
-    }
+    // Read effective compaction-basic policy across Agent/Preset isolation and Host fallback.
+    const compactionCfg = resolveEffectiveCompactionConfig(ctx, {
+      sessionId: context.sessionId,
+      liveSession: session,
+      ...(context.events !== undefined ? { events: context.events } : {}),
+      ...(context.headerAgentPreset !== undefined ? { headerAgentPreset: context.headerAgentPreset } : {}),
+      ...(context.eventAgentPreset !== undefined ? { eventAgentPreset: context.eventAgentPreset } : {}),
+    })
+    const compactionPolicy = resolveCompactionPolicyFields(compactionCfg, route)
 
     // Read request header maxTokens as output reserve if available.
     try {
@@ -1056,16 +1410,35 @@ export class ContextHealthService {
       ...(toolsTokens !== undefined ? { toolsTokens } : {}),
       ...(messageTokens !== undefined ? { messageTokens } : {}),
       ...(outputReserveTokens !== undefined ? { outputReserveTokens } : {}),
-      ...(compactionThresholdRatio !== undefined ? { compactionThresholdRatio } : {}),
-      ...(compactionHeadroomTokens !== undefined ? { compactionHeadroomTokens } : {}),
-      ...(compactionRetainRatio !== undefined ? { compactionRetainRatio } : {}),
+      ...compactionPolicy,
       ...(nodeTokensBySeq !== undefined ? { nodeTokensBySeq } : {}),
     }
   }
 
-  private async loadSessionEvents(sessionId: string, liveSession: Session | undefined): Promise<readonly SessionEventLike[]> {
+  private async loadSessionEvents(
+    sessionId: string,
+    liveSession: Session | undefined,
+  ): Promise<{ events: readonly SessionEventLike[]; headerAgentPreset?: string }> {
+    const readPresetField = (headerLike: unknown): string | undefined => {
+      const val = asRecord(headerLike)?.agentPreset
+      return typeof val === 'string' && val !== '' ? val : undefined
+    }
+    const statHeaderPreset = async (): Promise<string | undefined> => {
+      try {
+        const persistence = this.options.ctx.sessionPersistence
+        if (typeof persistence?.stat === 'function') {
+          const snap = await persistence.stat(sessionId as SessionId)
+          return readPresetField(snap?.header)
+        }
+      } catch {
+        // Optional stat failure.
+      }
+      return undefined
+    }
+
     // 1. Live session in memory (zero disk I/O).
     if (liveSession !== undefined) {
+      const headerAgentPreset = readPresetField((liveSession as { header?: unknown }).header)
       const candidate = liveSession as unknown as {
         seq?: number
         eventAt?: (seq: number) => SessionEvent | undefined
@@ -1077,20 +1450,42 @@ export class ContextHealthService {
           const ev = candidate.eventAt(i)
           if (ev !== undefined) out.push(ev as unknown as SessionEventLike)
         }
-        return out
+        return { events: out, ...(headerAgentPreset !== undefined ? { headerAgentPreset } : {}) }
       }
       if (typeof candidate.snapshotEvents === 'function') {
-        return candidate.snapshotEvents() as unknown as readonly SessionEventLike[]
+        return {
+          events: candidate.snapshotEvents() as unknown as readonly SessionEventLike[],
+          ...(headerAgentPreset !== undefined ? { headerAgentPreset } : {}),
+        }
       }
     }
-    // 2. Persisted session log via `ctx.sessionPersistence.load`.
+    // 2. Persisted session log via `ctx.sessionPersistence.load` (test twin) or `open` (standard DSH).
     try {
-      const persistence = this.options.ctx.sessionPersistence as {
-        load?: (id: string) => Promise<{ events?: readonly SessionEventLike[] } | null | undefined>
+      const persistence = this.options.ctx.sessionPersistence
+      const legacyLoader = persistence as {
+        load?: (id: string) => Promise<{ events?: readonly SessionEventLike[]; meta?: unknown; header?: unknown } | null | undefined>
       } | undefined
-      if (typeof persistence?.load === 'function') {
-        const loaded = await persistence.load(sessionId)
-        if (Array.isArray(loaded?.events)) return loaded.events
+      if (typeof legacyLoader?.load === 'function') {
+        const loaded = await legacyLoader.load(sessionId)
+        if (Array.isArray(loaded?.events)) {
+          const preset = readPresetField(loaded.meta) ?? readPresetField(loaded.header) ?? await statHeaderPreset()
+          return { events: loaded.events, ...(preset !== undefined ? { headerAgentPreset: preset } : {}) }
+        }
+      }
+      if (typeof persistence?.open === 'function') {
+        const handle = await persistence.open(sessionId as SessionId, 'read')
+        try {
+          const { events } = await handle.read()
+          if (Array.isArray(events)) {
+            const preset = readPresetField(handle.header) ?? await statHeaderPreset()
+            return {
+              events: events as unknown as readonly SessionEventLike[],
+              ...(preset !== undefined ? { headerAgentPreset: preset } : {}),
+            }
+          }
+        } finally {
+          await handle.close().catch(() => {})
+        }
       }
     } catch {
       // Fall through to sessionQuery.readSurface.
@@ -1098,16 +1493,20 @@ export class ContextHealthService {
     // 3. Fallback via `ctx.sessionQuery.readSurface` when available.
     try {
       const query = this.options.ctx.get?.('sessionQuery' as never) as {
-        readSurface?: (id: string) => Promise<{ events?: readonly SessionEventLike[] }>
+        readSurface?: (id: string) => Promise<{ session?: unknown; events?: readonly SessionEventLike[] }>
       } | undefined
       if (typeof query?.readSurface === 'function') {
         const surface = await query.readSurface(sessionId)
-        if (Array.isArray(surface?.events)) return surface.events
+        if (Array.isArray(surface?.events)) {
+          const preset = readPresetField(surface.session) ?? await statHeaderPreset()
+          return { events: surface.events, ...(preset !== undefined ? { headerAgentPreset: preset } : {}) }
+        }
       }
     } catch {
       // No session events readable; caller still computes from UsageRecords.
     }
-    return []
+    const preset = await statHeaderPreset()
+    return { events: [], ...(preset !== undefined ? { headerAgentPreset: preset } : {}) }
   }
 
   private async computeForSession(input: {
@@ -1135,23 +1534,44 @@ export class ContextHealthService {
         && cached.currency === input.currency
         && cached.costState === input.costState
         && cached.recordCount === sessionRecords.length
-      // During streaming deltas, reuse the last settled snapshot without rescanning the log.
-      if (sameKey && (isStreamingStale || (liveSeq !== undefined && cached.lastSeq === liveSeq))) {
+      if (sameKey && isStreamingStale) {
         this.touchLru(input.sessionId, cached)
         return cached.isStreamingStale === isStreamingStale
           ? cached.snapshot
           : { ...cached.snapshot, isStreamingStale }
       }
+      if (sameKey && liveSeq !== undefined && cached.lastSeq === liveSeq) {
+        const quickRoute = resolveEffectiveRoute(input.liveSession, {}, sessionRecords)
+        const quickProj = this.readHostProjection(input.liveSession, quickRoute, { sessionId: input.sessionId })
+        if (cached.policyFingerprint === fingerprintHostPolicy(quickProj)) {
+          this.touchLru(input.sessionId, cached)
+          return cached.isStreamingStale === isStreamingStale
+            ? cached.snapshot
+            : { ...cached.snapshot, isStreamingStale }
+        }
+      }
     }
 
-    const events = await this.loadSessionEvents(input.sessionId, input.liveSession)
+    const { events, headerAgentPreset } = await this.loadSessionEvents(input.sessionId, input.liveSession)
     if (sessionRecords.length === 0 && events.length === 0) return undefined
 
     const lastEventSeq = events.length > 0 ? (events[events.length - 1]?.seq ?? -1) : -1
+    const eventMeta = extractLatestRouteAndPresetFromEvents(events)
+    const route = resolveEffectiveRoute(input.liveSession, eventMeta, sessionRecords)
+    const hostProj = this.readHostProjection(input.liveSession, route, {
+      sessionId: input.sessionId,
+      events,
+      ...(headerAgentPreset !== undefined ? { headerAgentPreset } : {}),
+      ...(eventMeta.agentPreset !== undefined ? { eventAgentPreset: eventMeta.agentPreset } : {}),
+    })
+    const policyFingerprint = fingerprintHostPolicy(hostProj)
+
     if (cached !== undefined
+      && input.bypassStreamingLru !== true
       && cached.lastSeq === lastEventSeq
       && cached.pricingFingerprint === input.pricing.fingerprint
       && cached.configFingerprint === configFingerprint
+      && cached.policyFingerprint === policyFingerprint
       && cached.currency === input.currency
       && cached.costState === input.costState
       && cached.recordCount === sessionRecords.length) {
@@ -1161,15 +1581,6 @@ export class ContextHealthService {
         : { ...cached.snapshot, isStreamingStale }
     }
 
-    const initialRoute = (() => {
-      const ordered = [...sessionRecords].sort((a, b) => a.time - b.time)
-      const lastMain = [...ordered].reverse().find(r => r.kind === undefined || r.kind === 'request')
-      return {
-        ...(lastMain?.provider !== undefined ? { provider: lastMain.provider } : {}),
-        ...(lastMain !== undefined ? { model: effectiveModelOf(lastMain) } : {}),
-      }
-    })()
-    const hostProj = this.readHostProjection(input.liveSession, initialRoute)
     const { snapshot, modelSwitchCount, modelTrail } = this.computeSnapshotFromEvents({
       sessionId: input.sessionId,
       events,
@@ -1186,6 +1597,7 @@ export class ContextHealthService {
       lastSeq: lastEventSeq,
       pricingFingerprint: input.pricing.fingerprint,
       configFingerprint,
+      policyFingerprint,
       currency: input.currency,
       costState: input.costState,
       recordCount: sessionRecords.length,
@@ -1439,6 +1851,7 @@ export class ContextHealthService {
         buckets,
       },
       compactionRetainRatio: hostProj.compactionRetainRatio ?? DEFAULT_COMPACTION_RETAIN_RATIO,
+      ...(hostProj.compactionRetainTokens !== undefined ? { compactionRetainTokens: hostProj.compactionRetainTokens } : {}),
       mainTurns,
       activeToolItems: facts.activeToolItems,
       compactions,
