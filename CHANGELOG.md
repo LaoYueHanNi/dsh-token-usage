@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+## [0.4.21] - 2026-12-01
+
+### 新增功能
+
+- **生成中请求的实时输出与滑窗速度估算**：会话用量页的顶部「最新请求」卡片及下方「实时请求」表格中所有处于「生成中（`streaming`）」的请求（含并发子会话），现会在服务端基于流式增量按 3 秒滑动窗口实时估算已输出 token 与瞬时吐字速度，并在前端以 `~` 前缀及强调色展示；同时支持按 `(provider, model)` 在线 EMA 自适应校准分词密度，存在生成中请求时串行轮询自动提频至 500ms。估算结果严格隔离于计费、缓存诊断与持久化账本之外，请求完成后无缝切换回服务商官方精确用量与全段结算速度。
+
+### 问题修复
+
+- **跨 Preset 隔离域与多级压缩策略解析**：修复 DSH 禁用 Host 层 `compaction-basic` 后上下文体检始终回退默认 65536 余量的问题。现按活 Agent 的 Preset 实例、同 Preset 同伴、`ctx.loader` 合并声明、Host 全局配置与内置默认值逐级解析压缩策略，同步补齐冷会话 `agentPreset` 溯源、`modelPolicies` 与 `retainTokens` 保留预算支持及策略变更缓存失效，使自动压缩红线与实际触发点保持一致。
+
+### 变更与维护
+
+- 补全 `publish` 工作流创建 GitHub Release 脚本语法。
+- 账本数据格式与默认行为保持完全向后兼容，升级无需迁移。
+
 ## [0.4.20] - 2026-11-29
 
 ### 新增功能
@@ -471,7 +486,8 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.20...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.21...HEAD
+[0.4.21]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.20...v0.4.21
 [0.4.20]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.19...v0.4.20
 [0.4.19]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.18...v0.4.19
 [0.4.18]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.17...v0.4.18
