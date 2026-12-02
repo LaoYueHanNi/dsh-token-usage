@@ -1038,7 +1038,7 @@ describe('TokenUsageSection filtering', () => {
     expect(within(chart).getByText('01-16')).toBeTruthy()
   })
 
-  it('floats a day label when a chart point is hovered or focused', async () => {
+  it('floats a rich detail tooltip when a chart point is hovered or focused', async () => {
     stubFetch(async () => ({ ok: true, json: async () => SUMMARY }))
     render(<TokenUsageSection close={() => {}} t={t} />)
     await screen.findAllByText('总 token')
@@ -1047,21 +1047,23 @@ describe('TokenUsageSection filtering', () => {
     await screen.findAllByText('总 token')
     const chart = await screen.findByRole('img', { name: '每日总 token 曲线' })
 
-    // No label before any interaction.
-    expect(within(chart).queryByText(/总量/)).toBeNull()
+    // No tooltip before any interaction.
+    expect(screen.queryByRole('tooltip')).toBeNull()
 
-    // Hovering a day's hit zone floats its date + total (day 2 totals 16).
+    // Hovering a day's hit zone opens the rich HTML detail card (day 2 totals 16).
     fireEvent.mouseEnter(within(chart).getByLabelText('2026-01-16 总量 16'))
-    expect(within(chart).getByText('2026-01-16 总量 16')).toBeTruthy()
-    // Hovering the other day swaps the label (day 1 totals 31).
+    expect(screen.getByRole('tooltip').textContent).toContain('2026-01-16')
+    expect(screen.getByRole('tooltip').textContent).toContain('16')
+    // Hovering the other day swaps the tooltip (day 1 totals 31).
     fireEvent.mouseEnter(within(chart).getByLabelText('2026-01-15 总量 31'))
-    expect(within(chart).getByText('2026-01-15 总量 31')).toBeTruthy()
+    expect(screen.getByRole('tooltip').textContent).toContain('2026-01-15')
+    expect(screen.getByRole('tooltip').textContent).toContain('31')
 
-    // Keyboard focus works the same way; leaving the chart clears the label.
+    // Keyboard focus works the same way; leaving the chart clears the tooltip.
     fireEvent.focus(within(chart).getByLabelText('2026-01-16 总量 16'))
-    expect(within(chart).getByText('2026-01-16 总量 16')).toBeTruthy()
+    expect(screen.getByRole('tooltip').textContent).toContain('2026-01-16')
     fireEvent.mouseLeave(chart)
-    expect(within(chart).queryByText(/总量/)).toBeNull()
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('renders the 1d window as the day\'s 24-hour trend, folding models per hour', async () => {
@@ -1089,11 +1091,37 @@ describe('TokenUsageSection filtering', () => {
     }
     // Clock labels (HH:00) close the x axis at first/middle/last.
     expect(within(chart).getByText('00:00')).toBeTruthy()
-    expect(within(chart).getByText('11:00')).toBeTruthy()
+    expect(within(chart).getByText(/^(11|12):00$/)).toBeTruthy()
     expect(within(chart).getByText('23:00')).toBeTruthy()
     // Hovering an hour floats its date + clock time; both models fold into 09:00.
     fireEvent.mouseEnter(within(chart).getByLabelText(`${today} 09:00 总量 1K`))
-    expect(within(chart).getByText(`${today} 09:00 总量 1K`)).toBeTruthy()
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toContain(`${today} 09:00`)
+    expect(tip.textContent).toContain('1K')
+    expect(tip.textContent).toContain('deepseek-chat')
+    expect(tip.textContent).toContain('deepseek-reasoner')
+  })
+
+  it('drills into a single day when a multi-day trend bar is clicked and restores the previous range on back', async () => {
+    const fetch = stubFetch(async () => ({ ok: true, json: async () => SUMMARY }))
+    render(<TokenUsageSection close={() => {}} t={t} />)
+    await screen.findAllByText('总 token')
+    // Clear to unconstrained multi-day view.
+    fireEvent.click(screen.getByRole('button', { name: '日期范围' }))
+    fireEvent.click(screen.getByText('清除范围'))
+    await waitForCall(fetch, 2)
+    const chart = await screen.findByRole('img', { name: '每日总 token 曲线' })
+
+    // Click day bar 2026-01-16 -> refetches single-day window from=2026-01-16&to=2026-01-16.
+    fireEvent.click(within(chart).getByLabelText('2026-01-16 总量 16'))
+    await waitForCall(fetch, 3)
+    expect(String(fetch.mock.calls.at(-1)?.[0])).toContain('from=2026-01-16&to=2026-01-16')
+
+    // Click "返回原区间" -> restores the unconstrained range.
+    const backBtn = await screen.findByRole('button', { name: '← 返回原区间' })
+    fireEvent.click(backBtn)
+    await waitForCall(fetch, 4)
+    expect(String(fetch.mock.calls.at(-1)?.[0])).toBe('/token-usage/stats')
   })
 
   it('switches back to the daily chart once the range spans more than one day', async () => {

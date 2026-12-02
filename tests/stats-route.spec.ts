@@ -653,8 +653,24 @@ describe('createStatsRoute', () => {
     expect(body.scope).toBe('session')
     expect(body.sessionIds).toEqual(['alpha'])
     expect(body.requestSeries).toEqual([
-      { time: new Date(2026, 0, 11, 12).getTime(), tokens: 18 },
-      { time: new Date(2026, 0, 12, 12).getTime(), tokens: 18 },
+      expect.objectContaining({
+        time: new Date(2026, 0, 11, 12).getTime(),
+        tokens: 18,
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 0,
+        models: ['deepseek-chat'],
+      }),
+      expect.objectContaining({
+        time: new Date(2026, 0, 12, 12).getTime(),
+        tokens: 18,
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 0,
+        models: ['deepseek-reasoner'],
+      }),
     ])
   })
 

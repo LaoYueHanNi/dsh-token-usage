@@ -1,11 +1,36 @@
-/* Daily token trend chart: tokens only (--dsw-* alias tokens from the web
- * theme), no literal colors. */
+/* Plan A token/cost trend chart: stacked rounded bars for interval mode,
+ * monotone spline with soft glow area for cumulative mode, baseline event
+ * markers, and rich HTML popover tooltip. Tokens only (--dsw-* / light-dark). */
+
+.stage {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
 
 .chart {
   display: block;
   width: 100%;
   height: auto;
   user-select: none;
+  --dtu-bar-alpha: 0.78;
+  --dtu-bar-dim: 0.28;
+  --dtu-col-hover: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+}
+
+.chartLight,
+:global([style*="color-scheme: light"]) .chart {
+  --dtu-bar-alpha: 0.84;
+  --dtu-bar-dim: 0.24;
+  --dtu-col-hover: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+}
+
+@media (prefers-color-scheme: light) {
+  .chart:not([data-theme="dark"]) {
+    --dtu-bar-alpha: 0.84;
+    --dtu-bar-dim: 0.24;
+    --dtu-col-hover: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+  }
 }
 
 .axis {
@@ -17,95 +42,464 @@
   stroke: var(--dsw-alias-border-l2);
   stroke-width: 1;
   stroke-dasharray: 4 4;
-  stroke-opacity: 0.6;
+  stroke-opacity: 0.55;
+}
+
+.chartLight .grid,
+:global([style*="color-scheme: light"]) .chart .grid {
+  stroke-opacity: 0.42;
+}
+
+@media (prefers-color-scheme: light) {
+  .chart:not([data-theme="dark"]) .grid {
+    stroke-opacity: 0.42;
+  }
+}
+
+.avgLine {
+  stroke: var(--dsw-alias-label-secondary);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  stroke-opacity: 0.5;
+}
+
+.avgLabel {
+  fill: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .area {
   pointer-events: none;
 }
 
+.cumulativeDim {
+  opacity: 0.32;
+  pointer-events: none;
+}
+
+.bandStroke {
+  fill: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.dotRing {
+  stroke: var(--dsw-alias-bg-layer-1);
+  pointer-events: none;
+}
+
 .line {
   fill: none;
   stroke: var(--dsw-alias-label-primary);
-  stroke-width: 1.8;
+  stroke-width: 1.9;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 
-/* Light mode adaptations (Daytime / White theme):
- * Softer grid opacity and lighter hover halo for white background. */
-.chartLight .dotHalo,
-:global([style*="color-scheme: light"]) .chart .dotHalo {
-  fill: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+.lineCost {
+  stroke: light-dark(#b45309, #f59e0b);
 }
 
-.chartLight .grid,
-:global([style*="color-scheme: light"]) .chart .grid {
-  stroke-opacity: 0.45;
+.hoverCol {
+  fill: var(--dtu-col-hover);
+  pointer-events: none;
 }
 
-@media (prefers-color-scheme: light) {
-  .chart:not([data-theme="dark"]) .dotHalo {
-    fill: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
-  }
-  .chart:not([data-theme="dark"]) .grid {
-    stroke-opacity: 0.45;
-  }
+.barGroup {
+  transition: opacity 0.14s ease;
+}
+
+.barGroupDim {
+  opacity: var(--dtu-bar-dim);
+}
+
+.barGroupModelDim {
+  opacity: 0.22;
+}
+
+.barGroupAux {
+  opacity: 0.48;
+}
+
+.barGroupAux.barGroupActive {
+  opacity: 1;
+}
+
+.barSeg {
+  fill-opacity: var(--dtu-bar-alpha);
+  transition: fill-opacity 0.14s ease;
+}
+
+.barGroupActive .barSeg {
+  fill-opacity: 0.96;
+}
+
+.segInput { fill: light-dark(#2563eb, #60a5fa); }
+.segOutput { fill: light-dark(#7c3aed, #a78bfa); }
+.segCacheRead { fill: var(--dsw-alias-state-success-primary, #16a34a); }
+.segCacheWrite { fill: light-dark(#b45309, #d9ac64); }
+.segCost { fill: light-dark(#b45309, #f59e0b); }
+.segTotal { fill: var(--dsw-alias-label-primary); }
+
+.markerFailure {
+  fill: var(--dsw-alias-state-error-primary, #f87171);
+}
+
+.markerCompaction {
+  fill: var(--dsw-alias-state-warning-primary, light-dark(#d97706, #fbbf24));
+}
+
+.markerAux {
+  fill: light-dark(#0891b2, #22d3ee);
 }
 
 .dot {
   fill: var(--dsw-alias-label-primary);
 }
 
-/* The hovered/focused point's outer luminescent halo */
+.dotCost {
+  fill: light-dark(#b45309, #f59e0b);
+}
+
 .dotHalo {
   fill: color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
 }
 
-/* The hovered/focused point inner core */
+.dotHaloCost {
+  fill: color-mix(in srgb, light-dark(#b45309, #f59e0b) 20%, transparent);
+}
+
+.chartLight .dotHalo,
+:global([style*="color-scheme: light"]) .chart .dotHalo {
+  fill: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+}
+
+@media (prefers-color-scheme: light) {
+  .chart:not([data-theme="dark"]) .dotHalo {
+    fill: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  }
+}
+
 .dotActive {
   fill: var(--dsw-alias-label-primary);
   stroke: var(--dsw-alias-bg-layer-1);
   stroke-width: 2;
 }
 
+.dotActiveCost {
+  fill: light-dark(#b45309, #f59e0b);
+  stroke: var(--dsw-alias-bg-layer-1);
+  stroke-width: 2;
+}
 
-/* The vertical guide from the active point down to the x axis. */
 .guide {
   stroke: var(--dsw-alias-label-secondary);
   stroke-width: 1;
-  stroke-dasharray: 3 3;
-  stroke-opacity: 0.45;
+  stroke-dasharray: 2 3;
+  stroke-opacity: 0.38;
 }
 
-/* Invisible per-day hit target: fills the column around its point.
- * The focus state is already conveyed by the halo / guide / floating label,
- * so suppress the browser's default focus ring (Chromium always paints it
- * on clicked focusable SVG elements, ignoring the :focus-visible heuristic). */
 .hit {
   cursor: crosshair;
   outline: none;
 }
 
-/* The floating per-day label: card-like box above the active point. */
-.pointLabel rect {
-  fill: var(--dsw-alias-bg-layer-3);
-  stroke: var(--dsw-alias-border-l2);
-  stroke-width: 1;
-  filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.28));
-}
-
-.pointLabel text {
-  fill: var(--dsw-alias-label-primary);
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
+.hitClickable {
+  cursor: pointer;
 }
 
 .tick {
   fill: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+
+/* Rich HTML tooltip floating inside .stage */
+.tooltip {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  min-width: 204px;
+  max-width: 260px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-1)) 96%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 12%, rgba(0, 0, 0, 0.28));
+  color: var(--dsw-alias-label-primary);
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.tipHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.tipTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.tipAuxBadge {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: light-dark(#0e7490, #22d3ee);
+  background: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 15%, transparent);
+}
+
+.tipReq {
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.tipFailCount {
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 500;
+}
+
+.tipModels {
+  margin-bottom: 5px;
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tipRows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tipRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tipRowHidden {
+  opacity: 0.36;
+  text-decoration: line-through;
+}
+
+.tipBucketLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.tipBucketVal {
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.tipPct {
+  margin-left: 4px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.tipFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.tipTotal {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.tipTotal strong {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.tipMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tipCost {
+  color: light-dark(#b45309, #f59e0b);
+  font-weight: 600;
+}
+
+.tipHit {
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  font-weight: 500;
+}
+
+.tipAlertCompaction {
+  margin-top: 5px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: var(--dsw-alias-state-warning-primary, light-dark(#b45309, #fbbf24));
+  background: color-mix(in srgb, light-dark(#d97706, #fbbf24) 13%, transparent);
+}
+
+.tipAlertFailure {
+  margin-top: 4px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 13%, transparent);
+}
+
+.tipAlertAux {
+  margin-top: 4px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: light-dark(#0e7490, #22d3ee);
+  background: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 12%, transparent);
+}
+
+.tipDrillHint {
+  margin-top: 5px;
+  font-size: 10px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+/* Shared interactive four-bucket legend chips */
+.legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.legendChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.legendChip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  border-color: var(--dsw-alias-border-l1);
+}
+
+.legendChip:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.legendChipHidden {
+  opacity: 0.34;
+}
+
+.legendChipHidden .legendVal {
+  text-decoration: line-through;
+}
+
+.legendVal {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.legendReset {
+  padding: 1px 6px;
+  margin-left: 2px;
+  border-radius: 5px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.legendReset:hover {
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+
+.dotBadge {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dotInput { background: light-dark(#2563eb, #60a5fa); }
+.dotOutput { background: light-dark(#7c3aed, #a78bfa); }
+.dotCacheRead { background: var(--dsw-alias-state-success-primary, #16a34a); }
+.dotCacheWrite { background: light-dark(#b45309, #d9ac64); }
+
+/* Compact baseline marker legend footer */
+.markerFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-top: 2px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.markerItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.markerDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-error-primary, #f87171);
+}
+
+.markerTri {
+  width: 7px;
+  height: 7px;
+  clip-path: polygon(50% 0%, 0% 100%, 100% 100%);
+  background: var(--dsw-alias-state-warning-primary, light-dark(#d97706, #fbbf24));
+}
+
+.markerDiamond {
+  width: 6.5px;
+  height: 6.5px;
+  clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
+  background: light-dark(#0891b2, #22d3ee);
 }
 
 .empty {
@@ -115,4 +509,3 @@
   text-align: center;
   color: var(--dsw-alias-label-secondary);
 }
-

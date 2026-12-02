@@ -1,215 +1,464 @@
 /**
- * Daily / hourly / request-bucketed token trend chart (browser half):
- * a dependency-free SVG line chart over the already-filtered summary.
- * The renderer is pure presentation; the bucketing, scaling, and
- * point-shape decisions live in `./trend-chart/*` so each piece can be
- * tested in isolation.
- *
- * Two granularities share one renderer — per-day rows (x axis spans
- * every calendar day of the active range, days without records plot as
- * zero) and per-hour rows (a single-day window plots every whole hour of
- * that day, 00:00–23:00, future hours of today reading zero). The
- * third mode — request buckets — folds the request series into uniformly
- * sized time buckets spanning the session's actual first-to-last window
- * and scales each bucket at its real temporal proportion of the span.
- *
- * Hovering (or keyboard-focusing) a point highlights it and floats a
- * label with that point's date/time and total tokens.
+ * Daily / hourly / request-bucketed / request-sequence token & cost trend
+ * chart (browser half): a dependency-free SVG chart implementing Plan A —
+ * interval mode renders soft four-bucket rounded stacked bars (or amber cost
+ * bars) with an effective non-zero average line; cumulative mode renders a
+ * Fritsch-Carlson monotone cubic spline with adaptive light/dark area wash.
+ * Baseline markers highlight failure/rate-limit attempts and compaction
+ * events, and hovering opens a rich HTML detail card.
  *
  * @module token-usage/client/TrendChart
  */
 
 import { useEffect, useId, useRef, useState } from 'react'
-import type { MouseEvent, ReactNode } from 'react'
+import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { RequestPoint, UsageDayRow, UsageHourRow } from '../wire.ts'
-import { formatTokens } from './format.ts'
+import type { AuxKind, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import type { CurrencyView } from './format.ts'
+import { formatCost, formatTokens } from './format.ts'
 import { tickValues } from './trend-chart/axis.ts'
-import { areaPath, gapAfter, smoothSeriesPath } from './trend-chart/path.ts'
-import { buildChartPoints, cumulateSeries } from './trend-chart/points.ts'
+import { barLayout, maxSequenceBars, stackedBarSegments } from './trend-chart/bars.ts'
+import { areaPath, gapAfter, smoothSeriesPath, smoothStackedBandPath } from './trend-chart/path.ts'
+import type { BucketKey, ChartPoint } from './trend-chart/points.ts'
+import {
+  STACK_BUCKET_ORDER, activeTokensOf, buildChartPoints, cumulateSeries, effectiveAverage, hasBucketBreakdown,
+} from './trend-chart/points.ts'
 import { dotRadius, labelIndices, scaleSeries } from './trend-chart/scale.ts'
 import { useIsLightMode } from './use-color-scheme.ts'
 import styles from './TrendChart.module.css'
 
 /** Re-export the chart's pure helpers for the test suite. */
 export {
-  MAX_BUCKETS, areaPath, bucketSeries, bucketWidth, buildChartPoints, cumulateSeries, dotRadius, gapAfter,
-  gapPatchedPoints, labelIndices, monotoneSplinePath, niceStep, scaleSeries, scaleToSpan, seriesPath,
-  smoothSeriesPath, tickValues,
+  MAX_BAR_WIDTH_PX, MAX_BUCKETS, MAX_SEQUENCE_POINTS, MIN_BAR_WIDTH_PX, MIN_SEGMENT_HEIGHT_PX,
+  MIN_SEQUENCE_BARS, MIN_SEQUENCE_SLOT_PX, STACK_BUCKET_ORDER, STACK_GAP_PX,
+  activeTokensOf, areaPath, barLayout, bucketSeries, bucketWidth, buildChartPoints,
+  cumulateSeries, dotRadius, effectiveAverage, gapAfter, gapPatchedPoints, hasBucketBreakdown,
+  labelIndices, maxSequenceBars, monotoneSplinePath, niceStep, roundedBarPath, scaleSeries,
+  scaleToSpan, sequenceSeries, seriesPath, smoothSeriesPath, smoothStackedBandPath,
+  stackedBarSegments, stackedSplineBandPath, tickValues,
 } from './trend-chart/index.ts'
-export type { TrendBucket } from './trend-chart/bucket.ts'
-export type { ChartSeries, ScaleResult } from './trend-chart/index.ts'
+export type { BarLayoutResult, BucketKey, ChartPoint, ChartSeries, ScaleResult, StackedSegment, TemporalChartPoint, TrendBucket } from './trend-chart/index.ts'
 
-
-/** SVG canvas metrics. The viewBox width tracks the element's measured
- * width (ResizeObserver; WIDTH is the fallback where measuring is
- * unavailable), so the chart fills wide columns at its real scale — a
- * fixed viewBox would stretch a 1200px column 1.5×, blowing up the
- * height and the 11px type with it. The height and the type stay fixed. */
+/** SVG canvas defaults; viewBox width tracks ResizeObserver 1:1. */
 const WIDTH = 800
 const HEIGHT = 190
-const TOP = 12
-const BOTTOM = 16
-const LEFT = 44
-const RIGHT = 16
+const TOP = 14
+const BOTTOM = 20
+const LEFT_TOKENS = 44
+const LEFT_COST = 52
+const RIGHT_DEFAULT = 16
+const RIGHT_AVG = 56
 const X_LABELS = 22
 const HIT_TARGET_FLOOR = 6
+const TOOLTIP_WIDTH = 228
+const DEFAULT_VIEW: CurrencyView = { symbol: '￥', rate: 1 }
 
-/**
- * One plotted point and the i18n strings the renderer needs. `time` is
- * required on temporal-series points (carried here so the renderer's
- * `tip` function doesn't need to thread back into the series).
- */
-interface PlottedPoint {
-  key: string
+/** All four buckets in display order (input, output, cacheRead, cacheWrite). */
+export const BUCKET_DISPLAY_ORDER: readonly BucketKey[] = [
+  'inputTokens',
+  'outputTokens',
+  'cacheReadTokens',
+  'cacheWriteTokens',
+]
+
+/** The chart's y-axis reading: per-interval bars or running cumulative curve. */
+export type TrendChartMode = 'interval' | 'cumulative'
+
+/** The plotted measure: four-bucket tokens or billed cost. */
+export type TrendChartMetric = 'tokens' | 'cost'
+
+/** Hover summary reported to parent headers for live scrub readouts. */
+export interface TrendActiveSummary {
   label: string
-  /** Pre-shape phase: request-mode `full` is the bucket window (`HH:mm–HH:mm`);
-   * hour/day mode is the point's date/hour label. The renderer localises. */
-  full: string
-  tokens: number
-  /** Wall time of the bucket start (request mode only). */
-  time?: number | undefined
-  /** Requests folded into this bucket (request mode only). */
-  count?: number | undefined
+  valueText: string
+  requests?: number | undefined
+  failures?: number | undefined
+}
+
+/** Toggle one bucket in a hidden-bucket set (never hiding all four at once). */
+export function toggleHiddenBucket(current: ReadonlySet<BucketKey>, bucket: BucketKey): Set<BucketKey> {
+  const next = new Set(current)
+  if (next.has(bucket)) {
+    next.delete(bucket)
+  } else if (next.size < BUCKET_DISPLAY_ORDER.length - 1) {
+    next.add(bucket)
+  }
+  return next
+}
+
+/** Isolate one bucket (hide the other three), or restore all if already isolated. */
+export function soloBucket(current: ReadonlySet<BucketKey>, bucket: BucketKey): Set<BucketKey> {
+  const alreadySolo = BUCKET_DISPLAY_ORDER.every(key => (key === bucket ? !current.has(key) : current.has(key)))
+  if (alreadySolo) return new Set()
+  return new Set(BUCKET_DISPLAY_ORDER.filter(key => key !== bucket))
+}
+
+function bucketLabelKey(key: BucketKey): 'stat.input' | 'stat.output' | 'stat.cacheRead' | 'stat.cacheWrite' {
+  if (key === 'inputTokens') return 'stat.input'
+  if (key === 'outputTokens') return 'stat.output'
+  if (key === 'cacheReadTokens') return 'stat.cacheRead'
+  return 'stat.cacheWrite'
+}
+
+function bucketDotClass(key: BucketKey): string {
+  if (key === 'inputTokens') return styles['dotInput'] ?? ''
+  if (key === 'outputTokens') return styles['dotOutput'] ?? ''
+  if (key === 'cacheReadTokens') return styles['dotCacheRead'] ?? ''
+  return styles['dotCacheWrite'] ?? ''
+}
+
+function segmentColorClass(key: BucketKey | 'total', metric: TrendChartMetric): string {
+  if (metric === 'cost') return styles['segCost'] ?? ''
+  if (key === 'inputTokens') return styles['segInput'] ?? ''
+  if (key === 'outputTokens') return styles['segOutput'] ?? ''
+  if (key === 'cacheReadTokens') return styles['segCacheRead'] ?? ''
+  if (key === 'cacheWriteTokens') return styles['segCacheWrite'] ?? ''
+  return styles['segTotal'] ?? ''
+}
+
+function bucketColorValue(key: BucketKey): string {
+  if (key === 'inputTokens') return 'light-dark(#2563eb, #60a5fa)'
+  if (key === 'outputTokens') return 'light-dark(#7c3aed, #a78bfa)'
+  if (key === 'cacheReadTokens') return 'var(--dsw-alias-state-success-primary, #16a34a)'
+  return 'light-dark(#b45309, #d9ac64)'
 }
 
 /**
- * The chart's y-axis reading: each point's own interval total (the
- * default), or the running cumulative total up to that point — a
- * monotonic rise over the same x axis.
+ * Shared interactive four-bucket legend: single-click toggles a bucket (re-scaling
+ * the trend y-axis), double-click isolates that bucket alone. Used both inline in
+ * `OverviewBoard` trend heads and as the upgraded `tokenStrip` in `UsageView`.
  */
-export type TrendChartMode = 'interval' | 'cumulative'
+export function BucketLegend({
+  hiddenBuckets,
+  onToggle,
+  onSolo,
+  onReset,
+  totals,
+  disabled = false,
+  t,
+}: {
+  hiddenBuckets: ReadonlySet<BucketKey>
+  onToggle: (bucket: BucketKey) => void
+  onSolo: (bucket: BucketKey) => void
+  onReset?: (() => void) | undefined
+  totals?: UsageTotals | undefined
+  disabled?: boolean | undefined
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const clickTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => {
+    window.clearTimeout(clickTimer.current)
+  }, [])
+  return (
+    <div className={styles['legend']} role="group" aria-label={t('chart.legend.label')}>
+      {BUCKET_DISPLAY_ORDER.map(key => {
+        const hidden = !disabled && hiddenBuckets.has(key)
+        const value = totals !== undefined ? totals[key] : undefined
+        return (
+          <button
+            key={key}
+            type="button"
+            disabled={disabled}
+            aria-pressed={!hidden}
+            title={disabled ? undefined : t('chart.legend.toggleHint')}
+            className={hidden ? `${styles['legendChip']} ${styles['legendChipHidden']}` : styles['legendChip']}
+            onClick={() => {
+              if (disabled) return
+              window.clearTimeout(clickTimer.current)
+              clickTimer.current = window.setTimeout(() => onToggle(key), 150)
+            }}
+            onDoubleClick={() => {
+              if (disabled) return
+              window.clearTimeout(clickTimer.current)
+              onSolo(key)
+            }}
+          >
+            <span className={`${styles['dotBadge']} ${bucketDotClass(key)}`} aria-hidden="true" />
+            <span>{t(bucketLabelKey(key))}</span>
+            {value !== undefined ? <b className={styles['legendVal']}>{formatTokens(value)}</b> : null}
+          </button>
+        )
+      })}
+      {!disabled && hiddenBuckets.size > 0 && onReset !== undefined
+        ? (
+          <button type="button" className={styles['legendReset']} onClick={onReset}>
+            {t('chart.legend.reset')}
+          </button>
+        )
+        : null}
+    </div>
+  )
+}
 
-/**
- * Apply the `t`-based localisation to a point's `full` tooltip. The pre-shape
- * labels live in points.ts; the chart's aria-label and the floating tooltip
- * both use this single source so the two stay consistent. Cumulative mode
- * swaps in its own phrasing so "total" never reads ambiguous next to a
- * running sum.
- * @param t - the locale seat.
- * @param point - the pre-shaped point.
- * @param mode - the active y-axis mode.
- * @returns the tooltip / aria-label text.
- */
-function tipOf(t: TranslateNS<'token-usage'>, point: PlottedPoint, mode: TrendChartMode): string {
-  if (point.time !== undefined) {
-    const params = { window: point.full, count: String(point.count ?? 0), tokens: formatTokens(point.tokens) }
+function pointValueOf(
+  point: ChartPoint,
+  metric: TrendChartMetric,
+  hiddenBuckets?: ReadonlySet<BucketKey>,
+): number {
+  if (metric === 'cost') return point.cost ?? 0
+  return activeTokensOf(point, hiddenBuckets)
+}
+
+function formatMetricValue(value: number, metric: TrendChartMetric, view: CurrencyView): string {
+  return metric === 'cost' ? formatCost(value, view) : formatTokens(value)
+}
+
+function auxKindLabel(kind: AuxKind, t: TranslateNS<'token-usage'>): string {
+  if (kind === 'auto-review') return t('aux.kind.auto-review')
+  if (kind === 'session-title') return t('aux.kind.session-title')
+  if (kind === 'timeline-report') return t('aux.kind.timeline-report')
+  if (kind === 'translation') return t('aux.kind.translation')
+  return t('aux.kind.other')
+}
+
+function formatAuxBreakdown(
+  details: readonly RequestAuxDetail[],
+  metric: TrendChartMetric,
+  costAvailable: boolean,
+  view: CurrencyView,
+  t: TranslateNS<'token-usage'>,
+): string {
+  return details.map(item => {
+    const label = auxKindLabel(item.kind, t)
+    const countSuffix = item.count > 1 ? `×${item.count}` : ''
+    const amount = metric === 'cost' && costAvailable && item.cost !== undefined
+      ? formatCost(item.cost, view)
+      : formatTokens(item.tokens)
+    return `${label}${countSuffix} ${amount}`
+  }).join(' · ')
+}
+
+function hitRatePct(point: ChartPoint): string | null {
+  if (!hasBucketBreakdown(point)) return null
+  const inputSide = (point.inputTokens ?? 0) + (point.cacheReadTokens ?? 0) + (point.cacheWriteTokens ?? 0)
+  if (inputSide <= 0) return null
+  return `${Math.round(((point.cacheReadTokens ?? 0) / inputSide) * 100)}%`
+}
+
+function tipOf(
+  t: TranslateNS<'token-usage'>,
+  point: ChartPoint,
+  mode: TrendChartMode,
+  metric: TrendChartMetric,
+  value: number,
+  view: CurrencyView,
+): string {
+  const formatted = formatMetricValue(value, metric, view)
+  if ('time' in point && typeof point.time === 'number') {
+    const count = 'count' in point && typeof point.count === 'number' ? point.count : (point.requests ?? 0)
+    const params = { window: point.full, count: String(count), tokens: formatted }
     return mode === 'cumulative' ? t('chart.cumulativeBucket', params) : t('chart.bucket', params)
   }
-  const params = { day: point.full, tokens: formatTokens(point.tokens) }
+  const params = { day: point.full, tokens: formatted }
   return mode === 'cumulative' ? t('chart.cumulativePoint', params) : t('chart.pointLabel', params)
 }
 
 /**
- * Render the daily / hourly / request-bucketed token line chart. Pure
- * presentation: every data-driven decision (bucketing, axis scaling,
- * point ordering) lives in `./trend-chart/*`; this component picks the
- * right `chartAria` string for screen readers and forwards hover /
- * focus state to the dot + label.
- *
- * Empty ranges (no data on any branch) render a placeholder instead of an
- * axis so the layout does not collapse to an empty SVG.
- *
- * @param props - the filtered per-day rows plus the optional per-hour rows
- * (when present the chart plots hours instead of days), the optional
- * per-request series (session-scoped reads), the active range bounds
- * (absent when unfiltered; the chart then spans first to last row), the
- * optional y-axis mode (interval totals, or their running cumulative sum),
- * and
- * the `t` seat for the empty hint and chart aria-label.
- * @returns the SVG chart, or a placeholder for an empty range.
+ * Render the token / cost trend chart. Interval mode draws Plan A rounded
+ * stacked bars (or amber cost bars) with an effective mean reference line;
+ * cumulative mode draws a Fritsch-Carlson monotone spline with adaptive
+ * light/dark gradient wash.
  */
-export function TrendChart({ rows, hours, requests, from, to, mode = 'interval', height = HEIGHT, t }: {
+export function TrendChart({
+  rows,
+  hours,
+  requests,
+  sequence,
+  from,
+  to,
+  mode = 'interval',
+  metric = 'tokens',
+  view = DEFAULT_VIEW,
+  costAvailable = true,
+  hiddenBuckets,
+  highlightModel,
+  showAverage = true,
+  height = HEIGHT,
+  onDayClick,
+  onActiveChange,
+  t,
+}: {
   rows: readonly UsageDayRow[]
   hours?: readonly UsageHourRow[]
   requests?: readonly RequestPoint[]
+  sequence?: readonly RequestPoint[]
   from?: string
   to?: string
   mode?: TrendChartMode
+  metric?: TrendChartMetric
+  view?: CurrencyView
+  costAvailable?: boolean
+  hiddenBuckets?: ReadonlySet<BucketKey>
+  highlightModel?: string | null
+  showAverage?: boolean
   height?: number
+  onDayClick?: (day: string) => void
+  onActiveChange?: (summary: TrendActiveSummary | null) => void
   t: TranslateNS<'token-usage'>
 }): ReactNode {
   const isLight = useIsLightMode()
   const gradientId = useId()
   const [active, setActive] = useState<number | null>(null)
-  // The measured canvas width: the viewBox matches it 1:1, so the fixed
-  // 11px type and 190px height render at their true size on any surface.
   const svgRef = useRef<SVGSVGElement | null>(null)
   const [width, setWidth] = useState(WIDTH)
+
   useEffect(() => {
     const el = svgRef.current
-    // jsdom has no ResizeObserver; the 800-wide fallback stands there.
     if (el === null || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(entries => {
       const next = Math.round(entries[0]?.contentRect.width ?? 0)
-      // Ignore sub-pixel churn; a 0 (display:none) measurement keeps the last width.
       setWidth(current => (next > 0 && Math.abs(next - current) > 1 ? next : current))
     })
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
 
-  const base = buildChartPoints({ rows, hours, requests, from, to })
-  if (base === null) {
-    return <p className={styles.empty}>{t('chart.empty')}</p>
+  const effectiveMetric: TrendChartMetric = metric === 'cost' && costAvailable ? 'cost' : 'tokens'
+  const leftMargin = effectiveMetric === 'cost' ? LEFT_COST : LEFT_TOKENS
+  // Viewport-adaptive folding for interval request-sequence bars: keep each bar
+  // within [MIN_BAR_WIDTH_PX, MAX_BAR_WIDTH_PX] while cumulative curves keep full resolution.
+  const maxSequencePoints = mode === 'interval'
+    ? maxSequenceBars(width - leftMargin - (showAverage ? RIGHT_AVG : RIGHT_DEFAULT))
+    : undefined
+  const base = buildChartPoints({ rows, hours, requests, sequence, maxSequencePoints, from, to })
+
+  const series = base === null ? null : (mode === 'cumulative' ? cumulateSeries(base) : base)
+  const points: readonly ChartPoint[] = series?.points ?? []
+  const values = points.map(point => pointValueOf(point, effectiveMetric, hiddenBuckets))
+
+  const activePointForEffect = active !== null && active < points.length ? points[active] ?? null : null
+  const activeLabel = activePointForEffect?.full ?? null
+  const activeValueText = activePointForEffect !== null
+    ? formatMetricValue(values[active!] ?? 0, effectiveMetric, view)
+    : null
+  const activeRequests = activePointForEffect?.requests
+  const activeFailures = activePointForEffect?.failures
+  const onActiveChangeRef = useRef(onActiveChange)
+  onActiveChangeRef.current = onActiveChange
+
+  useEffect(() => {
+    const notify = onActiveChangeRef.current
+    if (notify === undefined) return
+    if (activeLabel === null || activeValueText === null) {
+      notify(null)
+      return
+    }
+    notify({
+      label: activeLabel,
+      valueText: activeValueText,
+      requests: activeRequests,
+      failures: activeFailures,
+    })
+  }, [activeLabel, activeValueText, activeRequests, activeFailures])
+
+  // Clear stale hover index when series shrinks.
+  useEffect(() => {
+    setActive(current => (current !== null && current >= points.length ? null : current))
+  }, [points.length])
+
+  if (series === null || points.length === 0) {
+    return <p className={styles['empty']}>{t('chart.empty')}</p>
   }
-  // Cumulative mode is a pure y-axis transform on the built points (a
-  // prefix sum); the x axis, bucketing, and point count are untouched.
-  const series = mode === 'cumulative' ? cumulateSeries(base) : base
-  // Materialise the points (and apply t() through `tipOf` at render time).
-  const points: PlottedPoint[] = series.points.map(point => ({
-    key: point.key,
-    label: point.label,
-    full: point.full,
-    tokens: point.tokens,
-    time: 'time' in point ? point.time : undefined,
-    count: 'count' in point ? point.count : undefined,
-  }))
-  const { top, ticks } = tickValues(Math.max(...points.map(p => p.tokens)))
+
+  const maxValue = Math.max(...values, 0)
+  const { top, ticks } = tickValues(maxValue)
+  const avgValue = mode === 'interval' && showAverage ? effectiveAverage(values) : null
+  const rightMargin = avgValue !== null ? RIGHT_AVG : RIGHT_DEFAULT
   const innerHeight = height - TOP - BOTTOM - X_LABELS
-  // scaleSeries returns absolute canvas coordinates already offset by LEFT,
-  // so the dots / path / x-axis labels can plug xs[i] straight into the
-  // SVG `cx`/`x` attributes without re-adding the y-axis margin.
-  const { xs, xEnds, innerWidth } = scaleSeries(series, LEFT, width - RIGHT)
+  const y = (value: number): number => TOP + innerHeight - (value / top) * innerHeight
+  const yZero = y(0)
+
+  // Interval mode centers bars inside padded slots; cumulative mode uses the
+  // continuous curve scale across [leftMargin, width - rightMargin].
+  const curveScale = scaleSeries(series, leftMargin, width - rightMargin)
+  const bars = barLayout(series, leftMargin, width - rightMargin)
+  const xs = mode === 'interval' ? bars.xs : curveScale.xs
+  const ys = values.map(value => y(value))
   const radius = dotRadius(points.length)
   const activePoint = active === null ? null : points[active] ?? null
-  const y = (tokens: number): number => TOP + innerHeight - (tokens / top) * innerHeight
-  const ys = points.map(point => y(point.tokens))
-  const yZero = y(0)
-  // Generate a smooth monotonic cubic spline across either equidistant
-  // days/hours or gap-patched temporal buckets (so request idle stays idle).
-  const path = smoothSeriesPath({
-    xs,
-    ys,
-    yZero,
-    gaps: series.mode === 'temporal' ? gapAfter(series.points) : undefined,
-    xEnds: series.mode === 'temporal' ? (xEnds ?? xs) : undefined,
-    hold: mode === 'cumulative' ? 'previous' : 'zero',
-  })
-  const area = areaPath(path, xs, yZero)
+  const activeValue = active === null ? 0 : (values[active] ?? 0)
 
-  // Cumulative reads one aria regardless of granularity: the per-mode
-  // phrasing ("daily" / "hourly" / "request-bucketed") describes interval
-  // totals and would mislabel a running sum; the tooltip carries the detail.
+  const temporalGaps = series.mode === 'temporal' ? gapAfter(series.points) : undefined
+  const temporalXEnds = series.mode === 'temporal' ? (curveScale.xEnds ?? curveScale.xs) : undefined
+  const useStackedCumulative = mode === 'cumulative'
+    && effectiveMetric === 'tokens'
+    && points.some(hasBucketBreakdown)
+
+  const stackedBands: {
+    key: BucketKey
+    color: string
+    bandPath: string
+    strokePath: string
+    upperYs: number[]
+    isTop: boolean
+  }[] = []
+  if (useStackedCumulative) {
+    const activeKeys = STACK_BUCKET_ORDER.filter(
+      key => hiddenBuckets?.has(key) !== true && points.some(point => (point[key] ?? 0) > 0),
+    )
+    let prevAcc = points.map(() => 0)
+    for (let bi = 0; bi < activeKeys.length; bi += 1) {
+      const key = activeKeys[bi]!
+      const nextAcc = points.map((point, idx) => prevAcc[idx]! + (point[key] ?? 0))
+      const lowerYs = prevAcc.map(y)
+      const upperYs = nextAcc.map(y)
+      const { bandPath, strokePath } = smoothStackedBandPath({
+        xs: curveScale.xs,
+        upperYs,
+        lowerYs,
+        yZero,
+        gaps: temporalGaps,
+        xEnds: temporalXEnds,
+        hold: 'previous',
+      })
+      stackedBands.push({
+        key,
+        color: bucketColorValue(key),
+        bandPath,
+        strokePath,
+        upperYs,
+        isTop: bi === activeKeys.length - 1,
+      })
+      prevAcc = nextAcc
+    }
+  }
+
+  const linePath = mode === 'cumulative' && (!useStackedCumulative || stackedBands.length === 0)
+    ? smoothSeriesPath({
+      xs: curveScale.xs,
+      ys,
+      yZero,
+      gaps: temporalGaps,
+      xEnds: temporalXEnds,
+      hold: 'previous',
+    })
+    : ''
+  const area = mode === 'cumulative' && linePath !== '' ? areaPath(linePath, curveScale.xs, yZero) : ''
+
   const chartAria = mode === 'cumulative'
     ? t('chart.ariaCumulative')
-    : series.mode === 'temporal'
-      ? t('chart.ariaRequests')
-      : hours !== undefined ? t('chart.ariaHour') : t('chart.aria')
+    : series.kind === 'sequence'
+      ? t('chart.ariaSequence')
+      : series.mode === 'temporal'
+        ? t('chart.ariaRequests')
+        : hours !== undefined ? t('chart.ariaHour') : t('chart.aria')
 
-  // The hit target around each point spans to the midpoint of each
-  // neighbour (the full width for a single point), with a floor so
-  // bunched-up request-mode points stay individually reachable — no
-  // fixed grid width survives a temporal scale.
+  const hasAnyFailures = points.some(point => (point.failures ?? 0) > 0)
+  const hasAnyCompactions = points.some(point => (point.compactions ?? 0) > 0)
+  const hasAnyAuxMarkers = points.some(point => point.isAux !== true && (point.auxDetails?.length ?? 0) > 0)
+
   const hitExtent = (index: number): { start: number; width: number } => {
-    if (points.length === 1) return { start: LEFT, width: innerWidth }
+    if (points.length === 1) return { start: leftMargin, width: width - leftMargin - rightMargin }
     const center = xs[index]!
     const before = index === 0 ? undefined : xs[index - 1]!
     const after = index === points.length - 1 ? undefined : xs[index + 1]!
-    const toPrev = before === undefined ? innerWidth : (center - before) / 2
-    const toNext = after === undefined ? innerWidth : (after - center) / 2
-    const half = Math.max(Math.min(toPrev, toNext), HIT_TARGET_FLOOR)
-    return { start: center - half, width: half * 2 }
+    const toPrev = before === undefined ? bars.colWidth / 2 : (center - before) / 2
+    const toNext = after === undefined ? bars.colWidth / 2 : (after - center) / 2
+    const halfLeft = Math.max(toPrev, HIT_TARGET_FLOOR)
+    const halfRight = Math.max(toNext, HIT_TARGET_FLOOR)
+    const start = Math.max(leftMargin, center - halfLeft)
+    const end = Math.min(width - rightMargin, center + halfRight)
+    return { start, width: Math.max(HIT_TARGET_FLOOR * 2, end - start) }
   }
 
   const handleMouseMove = (event: MouseEvent<SVGSVGElement>): void => {
@@ -229,133 +478,585 @@ export function TrendChart({ rows, hours, requests, from, to, mode = 'interval',
     setActive(closest)
   }
 
+  const handlePointActivate = (point: ChartPoint): void => {
+    if (onDayClick !== undefined && point.drillDay !== undefined) {
+      onDayClick(point.drillDay)
+    }
+  }
+
+  const handleKeyDown = (event: KeyboardEvent<SVGRectElement>, point: ChartPoint): void => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      if (onDayClick !== undefined && point.drillDay !== undefined) {
+        event.preventDefault()
+        onDayClick(point.drillDay)
+      }
+    }
+  }
+
+  // Adaptive gradient stop opacities for cumulative mode (light vs dark, token vs cost).
+  const gradColor = effectiveMetric === 'cost'
+    ? 'light-dark(#b45309, #f59e0b)'
+    : 'var(--dsw-alias-label-primary)'
+  const gradStops = isLight
+    ? (effectiveMetric === 'cost' ? ['0.18', '0.05', '0.0'] : ['0.045', '0.012', '0.0'])
+    : (effectiveMetric === 'cost' ? ['0.28', '0.09', '0.0'] : ['0.16', '0.045', '0.0'])
+  const bandTopOpacity = isLight ? '0.25' : '0.34'
+  const bandBottomOpacity = isLight ? '0.06' : '0.09'
+  const clipSplitX = active !== null ? xs[active]! : width
+
+  const renderCumulativeGraphic = (): ReactNode => {
+    if (useStackedCumulative && stackedBands.length > 0) {
+      return (
+        <>
+          {stackedBands.map(band => (
+            band.bandPath !== ''
+              ? (
+                <path
+                  key={`band-${band.key}`}
+                  d={band.bandPath}
+                  fill={`url(#${gradientId}-${band.key})`}
+                  className={styles['area']}
+                  data-cumulative-band={band.key}
+                />
+              )
+              : null
+          ))}
+          {stackedBands.map(band => (
+            band.strokePath !== ''
+              ? (
+                <path
+                  key={`stroke-${band.key}`}
+                  d={band.strokePath}
+                  stroke={band.color}
+                  strokeWidth={band.isTop ? 1.85 : 1.25}
+                  strokeOpacity={band.isTop ? 0.96 : 0.78}
+                  className={styles['bandStroke']}
+                  data-cumulative-stroke={band.key}
+                />
+              )
+              : null
+          ))}
+        </>
+      )
+    }
+    return (
+      <>
+        {area !== '' ? <path d={area} fill={`url(#${gradientId})`} className={styles['area']} /> : null}
+        {linePath !== ''
+          ? (
+            <path
+              d={linePath}
+              className={effectiveMetric === 'cost' ? `${styles['line']} ${styles['lineCost']}` : styles['line']}
+            />
+          )
+          : null}
+      </>
+    )
+  }
+
+  // Tooltip horizontal/vertical placement inside `.stage`.
+  const tooltipStyle = activePoint !== null && active !== null
+    ? (() => {
+      const cx = xs[active]!
+      const cy = y(activeValue)
+      const preferRight = cx + TOOLTIP_WIDTH + 16 < width
+      const leftPx = preferRight ? cx + 12 : Math.max(6, cx - TOOLTIP_WIDTH - 12)
+      const topPx = Math.max(4, Math.min(cy - 20, Math.max(4, height - 128)))
+      return { left: `${leftPx.toFixed(1)}px`, top: `${topPx.toFixed(1)}px` }
+    })()
+    : undefined
+
   return (
-    <svg
-      role="img"
-      aria-label={chartAria}
-      viewBox={`0 0 ${width} ${height}`}
-      ref={svgRef}
-      className={`${styles.chart} ${isLight ? styles.chartLight : ''}`.trim()}
-      data-theme={isLight ? 'light' : 'dark'}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={() => setActive(null)}
-    >
-      {isLight ? (
-        <defs>
-          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop
-              offset="0%"
-              stopColor="var(--dsw-alias-label-primary)"
-              stopOpacity="0.045"
+    <div className={styles['stage']}>
+      <svg
+        role="img"
+        aria-label={chartAria}
+        viewBox={`0 0 ${width} ${height}`}
+        ref={svgRef}
+        className={`${styles['chart']} ${isLight ? styles['chartLight'] : ''}`.trim()}
+        data-theme={isLight ? 'light' : 'dark'}
+        data-chart-mode={mode}
+        data-chart-metric={effectiveMetric}
+        onMouseMove={handleMouseMove}
+        onMouseLeave={() => setActive(null)}
+      >
+        {mode === 'cumulative'
+          ? (
+            <defs>
+              <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={gradColor} stopOpacity={gradStops[0]} />
+                <stop offset="55%" stopColor={gradColor} stopOpacity={gradStops[1]} />
+                <stop offset="100%" stopColor={gradColor} stopOpacity={gradStops[2]} />
+              </linearGradient>
+              {STACK_BUCKET_ORDER.map(key => {
+                const color = bucketColorValue(key)
+                return (
+                  <linearGradient key={key} id={`${gradientId}-${key}`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={color} stopOpacity={bandTopOpacity} />
+                    <stop offset="100%" stopColor={color} stopOpacity={bandBottomOpacity} />
+                  </linearGradient>
+                )
+              })}
+              <clipPath id={`${gradientId}-clip-left`}>
+                <rect x={0} y={0} width={clipSplitX} height={height} />
+              </clipPath>
+              <clipPath id={`${gradientId}-clip-right`}>
+                <rect x={clipSplitX} y={0} width={Math.max(0, width - clipSplitX)} height={height} />
+              </clipPath>
+            </defs>
+          )
+          : null}
+
+        {ticks.map(tick => (
+          <g key={tick}>
+            <line x1={leftMargin} y1={y(tick)} x2={width - rightMargin} y2={y(tick)} className={styles['grid']} />
+            <text x={leftMargin - 6} y={y(tick) + 3} textAnchor="end" className={styles['tick']}>
+              {formatMetricValue(tick, effectiveMetric, view)}
+            </text>
+          </g>
+        ))}
+        <line x1={leftMargin} y1={yZero} x2={width - rightMargin} y2={yZero} className={styles['axis']} />
+
+        {/* Active column backdrop (interval bars only; cumulative uses left/right clip split) */}
+        {mode === 'interval' && active !== null
+          ? (
+            <rect
+              x={xs[active]! - bars.colWidth / 2}
+              y={TOP}
+              width={bars.colWidth}
+              height={innerHeight}
+              rx={4}
+              className={styles['hoverCol']}
             />
-            <stop
-              offset="55%"
-              stopColor="var(--dsw-alias-label-primary)"
-              stopOpacity="0.012"
-            />
-            <stop
-              offset="100%"
-              stopColor="var(--dsw-alias-label-primary)"
-              stopOpacity="0.0"
-            />
-          </linearGradient>
-        </defs>
-      ) : null}
-      {ticks.map(tick => (
-        <g key={tick}>
-          <line x1={LEFT} y1={y(tick)} x2={width - RIGHT} y2={y(tick)} className={styles.grid} />
-          <text x={LEFT - 6} y={y(tick) + 3} textAnchor="end" className={styles.tick}>
-            {formatTokens(tick)}
-          </text>
-        </g>
-      ))}
-      <line x1={LEFT} y1={y(0)} x2={width - RIGHT} y2={y(0)} className={styles.axis} />
-      {isLight && area !== '' ? <path d={area} fill={`url(#${gradientId})`} className={styles.area} /> : null}
-      <path d={path} className={styles.line} />
-      {/* Declutter: render dots only when focused/hovered, or for a lone point */}
-      {activePoint !== null && active !== null ? (
-        <g pointerEvents="none">
-          <circle
-            cx={xs[active]}
-            cy={y(activePoint.tokens)}
-            r={radius + 3.5}
-            className={styles.dotHalo}
-          />
-          <circle
-            cx={xs[active]}
-            cy={y(activePoint.tokens)}
-            r={radius}
-            className={styles.dotActive}
-          />
-        </g>
-      ) : points.length === 1 ? (
-        <circle
-          cx={xs[0]}
-          cy={y(points[0]!.tokens)}
-          r={radius}
-          className={styles.dot}
-        />
-      ) : null}
-      {activePoint !== null
-        ? (
-          // The guide line drops from the active point to the x axis.
-          <line
-            x1={xs[active!]} y1={y(activePoint.tokens)} x2={xs[active!]} y2={y(0)}
-            className={styles.guide}
-          />
-        )
-        : null}
-      {points.map((point, index) => {
-        const hit = hitExtent(index)
-        return (
-          <rect
-            key={point.key}
-            x={hit.start}
-            y={TOP}
-            width={hit.width}
-            height={innerHeight}
-            fill="transparent"
-            aria-label={tipOf(t, point, mode)}
-            role="button"
-            tabIndex={0}
-            className={styles.hit}
-            onMouseEnter={() => setActive(index)}
-            onFocus={() => setActive(index)}
-            onBlur={() => setActive(current => current === index ? null : current)}
-          />
-        )
-      })}
-      {activePoint !== null
-        ? (() => {
-          // Floating label: kept inside the canvas horizontally (near
-          // the edges it flips toward the center), above the point with
-          // a ceiling at the canvas top.
-          const label = tipOf(t, activePoint, mode)
-          const charWidth = 6.2
-          const labelWidth = label.length * charWidth + 14
-          const center = xs[active!]!
-          const left = Math.min(Math.max(center - labelWidth / 2, LEFT), width - RIGHT - labelWidth)
-          const labelY = Math.max(y(activePoint.tokens) - 12, TOP + 8)
-          return (
-            <g className={styles.pointLabel} pointerEvents="none">
-              <rect x={left} y={labelY - 14} width={labelWidth} height={22} rx={6} />
-              <text x={left + labelWidth / 2} y={labelY + 1} textAnchor="middle">{label}</text>
+          )
+          : null}
+
+        {/* Interval mode: Plan A rounded stacked bars */}
+        {mode === 'interval'
+          ? (
+            <g data-bars="true">
+              {points.map((point, index) => {
+                const segs = stackedBarSegments({
+                  point,
+                  metric: effectiveMetric,
+                  x: xs[index]! - bars.barWidth / 2,
+                  width: bars.barWidth,
+                  yZero,
+                  innerHeight,
+                  top,
+                  hiddenBuckets,
+                })
+                if (segs.length === 0) return null
+                const modelMuted = highlightModel !== undefined && highlightModel !== null && highlightModel !== ''
+                  && !(point.models?.includes(highlightModel) ?? false)
+                const isActive = active === index
+                const isOtherDimmed = active !== null && !isActive
+                const isAuxBar = point.isAux === true
+                const groupClass = [
+                  styles['barGroup'],
+                  isAuxBar ? styles['barGroupAux'] : '',
+                  isActive ? styles['barGroupActive'] : '',
+                  isOtherDimmed ? styles['barGroupDim'] : (modelMuted ? styles['barGroupModelDim'] : ''),
+                ].filter(Boolean).join(' ')
+                return (
+                  <g
+                    key={point.key}
+                    className={groupClass}
+                    data-bar-index={index}
+                    data-aux-bar={isAuxBar ? 'true' : undefined}
+                    data-model-muted={modelMuted ? 'true' : undefined}
+                  >
+                    {segs.map(seg => (
+                      <path
+                        key={seg.key}
+                        d={seg.path}
+                        className={`${styles['barSeg']} ${segmentColorClass(seg.key, effectiveMetric)}`}
+                        data-bucket-seg={seg.key}
+                      />
+                    ))}
+                  </g>
+                )
+              })}
             </g>
+          )
+          : null}
+
+        {/* Effective non-zero mean reference line */}
+        {avgValue !== null
+          ? (
+            <g pointerEvents="none" data-average-line="true">
+              <line
+                x1={leftMargin}
+                y1={y(avgValue)}
+                x2={width - rightMargin}
+                y2={y(avgValue)}
+                className={styles['avgLine']}
+              />
+              <text
+                x={width - rightMargin + 5}
+                y={y(avgValue) + 3}
+                className={styles['avgLabel']}
+              >
+                {t('chart.avg', { value: formatMetricValue(avgValue, effectiveMetric, view) })}
+              </text>
+            </g>
+          )
+          : null}
+
+        {/* Cumulative mode: four-bucket stacked monotone area (or amber cost / mono fallback)
+            with left/right hover clip split and subtle endpoint anchor */}
+        {mode === 'cumulative'
+          ? (
+            <>
+              <g clipPath={`url(#${gradientId}-clip-left)`} data-cumulative-left="true">
+                {renderCumulativeGraphic()}
+              </g>
+              {active !== null
+                ? (
+                  <g
+                    clipPath={`url(#${gradientId}-clip-right)`}
+                    className={styles['cumulativeDim']}
+                    data-cumulative-right="true"
+                  >
+                    {renderCumulativeGraphic()}
+                  </g>
+                )
+                : null}
+            </>
+          )
+          : null}
+
+        {/* Cumulative active crosshair dots (per-layer coloured dots on stacked area)
+            or resting endpoint glow anchor */}
+        {mode === 'cumulative' && activePoint !== null && active !== null
+          ? (
+            <g pointerEvents="none" data-cumulative-active-dots="true">
+              {useStackedCumulative && stackedBands.length > 0
+                ? (() => {
+                  const visibleDots = stackedBands.filter(band => (activePoint[band.key] ?? 0) > 0)
+                  if (visibleDots.length === 0) return null
+                  const topDot = visibleDots[visibleDots.length - 1]!
+                  return (
+                    <>
+                      <circle
+                        cx={xs[active]}
+                        cy={topDot.upperYs[active]}
+                        r={radius + 4}
+                        fill={topDot.color}
+                        fillOpacity={isLight ? 0.16 : 0.22}
+                      />
+                      {visibleDots.map((band, dotIndex) => {
+                        const isTopDot = dotIndex === visibleDots.length - 1
+                        return (
+                          <circle
+                            key={band.key}
+                            cx={xs[active]}
+                            cy={band.upperYs[active]}
+                            r={isTopDot ? radius + 0.3 : Math.max(2.4, radius - 0.3)}
+                            fill={band.color}
+                            strokeWidth={isTopDot ? 2 : 1.5}
+                            className={styles['dotRing']}
+                            data-cumulative-dot={band.key}
+                          />
+                        )
+                      })}
+                    </>
+                  )
+                })()
+                : (
+                  <>
+                    <circle
+                      cx={xs[active]}
+                      cy={y(activeValue)}
+                      r={radius + 4}
+                      className={effectiveMetric === 'cost' ? styles['dotHaloCost'] : styles['dotHalo']}
+                    />
+                    <circle
+                      cx={xs[active]}
+                      cy={y(activeValue)}
+                      r={radius + 0.2}
+                      className={effectiveMetric === 'cost' ? styles['dotActiveCost'] : styles['dotActive']}
+                    />
+                  </>
+                )}
+            </g>
+          )
+          : mode === 'cumulative' && points.length >= 1
+            ? (() => {
+              const lastIdx = points.length - 1
+              const topBand = stackedBands[stackedBands.length - 1]
+              const endY = topBand !== undefined ? topBand.upperYs[lastIdx]! : y(values[lastIdx] ?? 0)
+              const endColor = topBand !== undefined ? topBand.color : gradColor
+              return (
+                <g pointerEvents="none" data-end-anchor="true">
+                  <circle
+                    cx={xs[lastIdx]}
+                    cy={endY}
+                    r={radius + 3.8}
+                    fill={endColor}
+                    fillOpacity={isLight ? 0.16 : 0.22}
+                  />
+                  <circle
+                    cx={xs[lastIdx]}
+                    cy={endY}
+                    r={radius}
+                    fill={endColor}
+                    strokeWidth={1.8}
+                    className={styles['dotRing']}
+                  />
+                </g>
+              )
+            })()
+            : null}
+
+        {/* Active vertical guide */}
+        {active !== null
+          ? (
+            <line
+              x1={xs[active]}
+              y1={TOP}
+              x2={xs[active]}
+              y2={yZero}
+              className={styles['guide']}
+              pointerEvents="none"
+            />
+          )
+          : null}
+
+        {/* Baseline event markers: compaction amber triangle, failure red dot & aux cyan diamond */}
+        {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers
+          ? (
+            <g pointerEvents="none" data-event-markers="true">
+              {points.map((point, index) => {
+                const markers: ('compaction' | 'failure' | 'aux')[] = []
+                if ((point.compactions ?? 0) > 0) markers.push('compaction')
+                if ((point.failures ?? 0) > 0) markers.push('failure')
+                if (point.isAux !== true && (point.auxDetails?.length ?? 0) > 0) markers.push('aux')
+                if (markers.length === 0) return null
+                const cx = xs[index]!
+                const my = yZero + 6.5
+                return (
+                  <g key={point.key}>
+                    {markers.map((kind, mIdx) => {
+                      const mx = cx + (mIdx - (markers.length - 1) / 2) * 6.2
+                      if (kind === 'compaction') {
+                        return (
+                          <polygon
+                            key="compaction"
+                            points={`${mx.toFixed(1)},${(my - 2.8).toFixed(1)} ${(mx - 2.8).toFixed(1)},${(my + 2.2).toFixed(1)} ${(mx + 2.8).toFixed(1)},${(my + 2.2).toFixed(1)}`}
+                            className={styles['markerCompaction']}
+                            data-marker="compaction"
+                          />
+                        )
+                      }
+                      if (kind === 'failure') {
+                        return (
+                          <circle
+                            key="failure"
+                            cx={mx}
+                            cy={my}
+                            r={2.2}
+                            className={styles['markerFailure']}
+                            data-marker="failure"
+                          />
+                        )
+                      }
+                      return (
+                        <polygon
+                          key="aux"
+                          points={`${mx.toFixed(1)},${(my - 2.7).toFixed(1)} ${(mx + 2.7).toFixed(1)},${my.toFixed(1)} ${mx.toFixed(1)},${(my + 2.7).toFixed(1)} ${(mx - 2.7).toFixed(1)},${my.toFixed(1)}`}
+                          className={styles['markerAux']}
+                          data-marker="aux"
+                        />
+                      )
+                    })}
+                  </g>
+                )
+              })}
+            </g>
+          )
+          : null}
+
+        {/* Keyboard-accessible per-point hit columns */}
+        {points.map((point, index) => {
+          const hit = hitExtent(index)
+          const clickable = onDayClick !== undefined && point.drillDay !== undefined
+          return (
+            <rect
+              key={point.key}
+              x={hit.start}
+              y={TOP}
+              width={hit.width}
+              height={innerHeight + 12}
+              fill="transparent"
+              aria-label={tipOf(t, point, mode, effectiveMetric, values[index] ?? 0, view)}
+              role="button"
+              tabIndex={0}
+              className={clickable ? `${styles['hit']} ${styles['hitClickable']}` : styles['hit']}
+              onMouseEnter={() => setActive(index)}
+              onFocus={() => setActive(index)}
+              onBlur={() => setActive(current => current === index ? null : current)}
+              onClick={() => handlePointActivate(point)}
+              onKeyDown={event => handleKeyDown(event, point)}
+            />
+          )
+        })}
+
+        {/* Non-overlapping x-axis labels */}
+        {labelIndices(xs, points.map(point => point.label)).map(index => (
+          <text
+            key={index}
+            x={xs[index]}
+            y={height - 6}
+            textAnchor={index === 0 ? 'start' : index === points.length - 1 ? 'end' : 'middle'}
+            className={styles['tick']}
+          >
+            {points[index]!.label}
+          </text>
+        ))}
+      </svg>
+
+      {/* Rich HTML detail tooltip */}
+      {activePoint !== null && tooltipStyle !== undefined
+        ? (() => {
+          const showBuckets = hasBucketBreakdown(activePoint)
+          const rawTotal = activePoint.tokens
+          const hit = hitRatePct(activePoint)
+          const showCost = costAvailable && activePoint.cost !== undefined
+          const showModels = activePoint.models !== undefined && activePoint.models.length > 0
+          const canDrill = onDayClick !== undefined && activePoint.drillDay !== undefined
+          const auxDetails = activePoint.auxDetails
+          const auxTotalCount = auxDetails?.reduce((sum, item) => sum + item.count, 0) ?? 0
+          const showAttachedAux = activePoint.isAux !== true && auxDetails !== undefined && auxDetails.length > 0
+          const auxBadgeText = activePoint.isAux === true
+            ? (activePoint.auxKind !== undefined ? auxKindLabel(activePoint.auxKind, t) : t('chart.aux.badge'))
+            : null
+          return (
+            <div className={styles['tooltip']} style={tooltipStyle} role="tooltip" data-trend-tooltip="true">
+              <div className={styles['tipHead']}>
+                <span className={styles['tipTitle']}>
+                  {activePoint.full}
+                  {auxBadgeText !== null
+                    ? <span className={styles['tipAuxBadge']} data-aux-badge="true">{auxBadgeText}</span>
+                    : null}
+                </span>
+                {activePoint.requests !== undefined
+                  ? (
+                    <span className={styles['tipReq']}>
+                      {t('chart.tooltip.requests', { count: String(activePoint.requests) })}
+                      {(activePoint.failures ?? 0) > 0
+                        ? <span className={styles['tipFailCount']}>/{activePoint.failures}</span>
+                        : null}
+                    </span>
+                  )
+                  : null}
+              </div>
+              {showModels
+                ? (
+                  <div className={styles['tipModels']}>
+                    {t('chart.tooltip.models', { models: activePoint.models!.join(' · ') })}
+                  </div>
+                )
+                : null}
+              {showBuckets
+                ? (
+                  <div className={styles['tipRows']}>
+                    {BUCKET_DISPLAY_ORDER.map(key => {
+                      const val = activePoint[key] ?? 0
+                      const hidden = hiddenBuckets?.has(key) === true
+                      const pct = rawTotal > 0 ? Math.round((val / rawTotal) * 100) : null
+                      return (
+                        <div
+                          key={key}
+                          className={hidden ? `${styles['tipRow']} ${styles['tipRowHidden']}` : styles['tipRow']}
+                        >
+                          <span className={styles['tipBucketLabel']}>
+                            <span className={`${styles['dotBadge']} ${bucketDotClass(key)}`} aria-hidden="true" />
+                            {t(bucketLabelKey(key))}
+                          </span>
+                          <span className={styles['tipBucketVal']}>
+                            {formatTokens(val)}
+                            {pct !== null && val > 0 ? <span className={styles['tipPct']}>{pct}%</span> : null}
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+                : null}
+              <div className={styles['tipFoot']}>
+                <span className={styles['tipTotal']}>
+                  {mode === 'cumulative' ? t('chart.tooltip.cumulative') : t('chart.tooltip.total')}{' '}
+                  <strong>{formatMetricValue(activeValue, effectiveMetric, view)}</strong>
+                </span>
+                <span className={styles['tipMeta']}>
+                  {showCost ? <span className={styles['tipCost']}>{formatCost(activePoint.cost!, view)}</span> : null}
+                  {hit !== null ? <span className={styles['tipHit']}>{hit}</span> : null}
+                </span>
+              </div>
+              {(activePoint.compactions ?? 0) > 0
+                ? (
+                  <div className={styles['tipAlertCompaction']}>
+                    ▲ {t('chart.tooltip.compactions', { count: String(activePoint.compactions) })}
+                  </div>
+                )
+                : null}
+              {(activePoint.failures ?? 0) > 0
+                ? (
+                  <div className={styles['tipAlertFailure']}>
+                    ● {t('chart.tooltip.failures', { count: String(activePoint.failures) })}
+                  </div>
+                )
+                : null}
+              {showAttachedAux
+                ? (
+                  <div className={styles['tipAlertAux']} data-aux-tooltip="true">
+                    ◆ {t('chart.tooltip.aux', {
+                      count: String(auxTotalCount),
+                      detail: formatAuxBreakdown(auxDetails!, effectiveMetric, costAvailable, view, t),
+                    })}
+                  </div>
+                )
+                : null}
+              {canDrill
+                ? <div className={styles['tipDrillHint']}>{t('chart.tooltip.drillHint')}</div>
+                : null}
+            </div>
           )
         })()
         : null}
-      {labelIndices(xs, points.map(point => point.label)).map(index => (
-        <text
-          key={index}
-          x={xs[index]}
-          y={height - 6}
-          textAnchor={index === 0 ? 'start' : index === points.length - 1 ? 'end' : 'middle'}
-          className={styles.tick}
-        >
-          {points[index]!.label}
-        </text>
-      ))}
-    </svg>
+
+      {/* Compact marker legend when any event exists */}
+      {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers
+        ? (
+          <div className={styles['markerFoot']}>
+            {hasAnyFailures
+              ? (
+                <span className={styles['markerItem']}>
+                  <span className={styles['markerDot']} aria-hidden="true" />
+                  {t('chart.legend.failures')}
+                </span>
+              )
+              : null}
+            {hasAnyCompactions
+              ? (
+                <span className={styles['markerItem']}>
+                  <span className={styles['markerTri']} aria-hidden="true" />
+                  {t('chart.legend.compaction')}
+                </span>
+              )
+              : null}
+            {hasAnyAuxMarkers
+              ? (
+                <span className={styles['markerItem']}>
+                  <span className={styles['markerDiamond']} aria-hidden="true" />
+                  {t('chart.legend.aux')}
+                </span>
+              )
+              : null}
+          </div>
+        )
+        : null}
+    </div>
   )
 }
-

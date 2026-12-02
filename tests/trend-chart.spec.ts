@@ -5,8 +5,11 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  MAX_BUCKETS, areaPath, bucketSeries, bucketWidth, buildChartPoints, cumulateSeries, gapAfter,
-  gapPatchedPoints, labelIndices, monotoneSplinePath, scaleSeries, scaleToSpan, seriesPath, smoothSeriesPath,
+  MAX_BAR_WIDTH_PX, MAX_BUCKETS, MAX_SEQUENCE_POINTS, MIN_BAR_WIDTH_PX, MIN_SEQUENCE_BARS,
+  MIN_SEQUENCE_SLOT_PX, activeTokensOf, areaPath, barLayout, bucketSeries, bucketWidth,
+  buildChartPoints, cumulateSeries, effectiveAverage, gapAfter, gapPatchedPoints, labelIndices,
+  maxSequenceBars, monotoneSplinePath, roundedBarPath, scaleSeries, scaleToSpan, sequenceSeries,
+  seriesPath, smoothSeriesPath, smoothStackedBandPath, stackedBarSegments, stackedSplineBandPath,
 } from '../src/client/TrendChart.tsx'
 
 import type { ChartSeries } from '../src/client/TrendChart.tsx'
@@ -423,6 +426,125 @@ describe('labelIndices', () => {
 
   it('falls back to start only when even start and end would collide', () => {
     expect(labelIndices([44, 120], ['10-30 21:00', '10-31 11:04'])).toEqual([0])
+  })
+})
+
+describe('Plan A bar geometry & sequence helpers', () => {
+  it('centers equidistant bars cleanly inside [left, right] without clipping endpoints', () => {
+    const series = buildChartPoints({
+      rows: [
+        { day: '2026-03-01', totals: { requests: 1, inputTokens: 100, outputTokens: 50, cacheReadTokens: 200, cacheWriteTokens: 0 } },
+        { day: '2026-03-02', totals: { requests: 2, inputTokens: 120, outputTokens: 40, cacheReadTokens: 300, cacheWriteTokens: 10 } },
+      ],
+    })!
+    const layout = barLayout(series, 44, 784)
+    expect(layout.xs).toHaveLength(2)
+    expect(layout.xs[0]! - layout.barWidth / 2).toBeGreaterThan(44)
+    expect(layout.xs[1]! + layout.barWidth / 2).toBeLessThan(784)
+  })
+
+  it('stacks non-zero visible buckets bottom-to-top and respects hiddenBuckets', () => {
+    const point = {
+      key: 'd1',
+      label: '03-01',
+      full: '2026-03-01',
+      tokens: 360,
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 200,
+      cacheWriteTokens: 10,
+      cost: 0.42,
+    }
+    const allSegs = stackedBarSegments({ point, metric: 'tokens', x: 100, width: 20, yZero: 150, innerHeight: 120, top: 400 })
+    expect(allSegs.map(seg => seg.key)).toEqual(['cacheReadTokens', 'inputTokens', 'cacheWriteTokens', 'outputTokens'])
+
+    const filtered = stackedBarSegments({
+      point,
+      metric: 'tokens',
+      x: 100,
+      width: 20,
+      yZero: 150,
+      innerHeight: 120,
+      top: 400,
+      hiddenBuckets: new Set(['cacheReadTokens']),
+    })
+    expect(filtered.map(seg => seg.key)).toEqual(['inputTokens', 'cacheWriteTokens', 'outputTokens'])
+    expect(activeTokensOf(point, new Set(['cacheReadTokens']))).toBe(160)
+
+    const costSegs = stackedBarSegments({ point, metric: 'cost', x: 100, width: 20, yZero: 150, innerHeight: 120, top: 1 })
+    expect(costSegs.map(seg => seg.key)).toEqual(['total'])
+    expect(roundedBarPath(0, 0, 10, 20, 3, 1)).toMatch(/^M.*Z$/)
+  })
+
+  it('computes effectiveAverage over positive intervals only and folds long request sequences to MAX_SEQUENCE_POINTS', () => {
+    expect(effectiveAverage([0, 100, 0, 300])).toBe(200)
+    expect(effectiveAverage([0, 100, 0])).toBeNull()
+
+    const longRequests: RequestPoint[] = Array.from({ length: MAX_SEQUENCE_POINTS + 40 }, (_, i) => ({
+      time: 1_700_000_000_000 + i * 1_000,
+      tokens: 100,
+      inputTokens: 30,
+      outputTokens: 10,
+      cacheReadTokens: 60,
+      cacheWriteTokens: 0,
+      models: ['deepseek-chat'],
+    }))
+    const folded = sequenceSeries(longRequests)
+    expect(folded.length).toBeLessThanOrEqual(MAX_SEQUENCE_POINTS)
+    expect(folded.reduce((sum, p) => sum + p.tokens, 0)).toBe(longRequests.length * 100)
+    const seqChart = buildChartPoints({ rows: [], sequence: folded })
+    expect(seqChart?.mode).toBe('equidistant')
+    expect(seqChart?.points[0]?.label).toMatch(/^#1/)
+  })
+
+  it('adapts request-sequence bar count to viewport width while clamping bar widths within [MIN_BAR_WIDTH_PX, MAX_BAR_WIDTH_PX]', () => {
+    expect(maxSequenceBars(900)).toBe(Math.floor(900 / MIN_SEQUENCE_SLOT_PX))
+    expect(maxSequenceBars(280)).toBe(Math.floor(280 / MIN_SEQUENCE_SLOT_PX))
+    expect(maxSequenceBars(30)).toBe(MIN_SEQUENCE_BARS)
+
+    const requests: RequestPoint[] = Array.from({ length: 60 }, (_, i) => ({
+      time: 1_700_000_000_000 + i * 1_000,
+      tokens: 100,
+      inputTokens: 20,
+      outputTokens: 10,
+      cacheReadTokens: 70,
+      cacheWriteTokens: 0,
+    }))
+    const cap = maxSequenceBars(280) // 28
+    const narrow = buildChartPoints({ rows: [], sequence: requests, maxSequencePoints: cap })
+    expect(narrow?.mode).toBe('equidistant')
+    expect(narrow!.points.length).toBeLessThanOrEqual(cap)
+    expect(narrow!.points.reduce((sum, p) => sum + p.tokens, 0)).toBe(6000)
+    expect(narrow!.points[0]?.label).toBe('#1–3')
+
+    const narrowLayout = barLayout(narrow!, 44, 324)
+    expect(narrowLayout.barWidth).toBeGreaterThanOrEqual(MIN_BAR_WIDTH_PX)
+    expect(narrowLayout.barWidth).toBeLessThanOrEqual(MAX_BAR_WIDTH_PX)
+
+    const shortChart = buildChartPoints({ rows: [], sequence: requests.slice(0, 3), maxSequencePoints: maxSequenceBars(900) })
+    const shortLayout = barLayout(shortChart!, 44, 944)
+    expect(shortLayout.barWidth).toBe(MAX_BAR_WIDTH_PX)
+  })
+
+  it('builds seam-free closed stacked spline bands for both equidistant and gap-patched cumulative series', () => {
+    const xs = [44, 244, 444, 644]
+    const lowerYs = [150, 120, 90, 70]
+    const upperYs = [140, 100, 60, 30]
+    const band = stackedSplineBandPath(xs, upperYs, lowerYs)
+    expect(band).toMatch(/^M44\.0,140\.0 .*L644\.0,70\.0 .*Z$/)
+    expect(stackedSplineBandPath([44], [140], [150])).toBe('')
+
+    const patched = smoothStackedBandPath({
+      xs: [44, 200, 500],
+      upperYs: [130, 110, 40],
+      lowerYs: [150, 140, 90],
+      yZero: 160,
+      gaps: [false, true],
+      xEnds: [90, 240, 560],
+      hold: 'previous',
+    })
+    expect(patched.bandPath).toMatch(/^M.*Z$/)
+    expect(patched.strokePath).toMatch(/^M44\.0,130\.0 /)
   })
 })
 

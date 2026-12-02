@@ -20,13 +20,33 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
 
-// The chart itself is SVG work irrelevant here — record whether the board
-// handed it the hourly points.
-vi.mock('../src/client/TrendChart.tsx', () => ({
-  TrendChart: (props: { hours?: readonly unknown[] }) => (
-    <div data-testid="trend" data-mode={props.hours === undefined ? 'daily' : 'hourly'} />
-  ),
-}))
+// The chart itself is SVG work irrelevant here — record the granularity,
+// mode, metric, and drill-down wiring the board hands down.
+vi.mock('../src/client/TrendChart.tsx', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/client/TrendChart.tsx')>()
+  return {
+    ...actual,
+    TrendChart: (props: {
+      hours?: readonly unknown[]
+      mode?: string
+      metric?: string
+      hiddenBuckets?: ReadonlySet<string>
+      onDayClick?: (day: string) => void
+    }) => (
+      <div
+        data-testid="trend"
+        data-mode={props.hours === undefined ? 'daily' : 'hourly'}
+        data-chart-mode={props.mode ?? 'interval'}
+        data-chart-metric={props.metric ?? 'tokens'}
+        data-hidden-count={String(props.hiddenBuckets?.size ?? 0)}
+      >
+        {props.onDayClick !== undefined
+          ? <button type="button" data-testid="drill-trigger" onClick={() => props.onDayClick!('2026-10-20')}>drill</button>
+          : null}
+      </div>
+    ),
+  }
+})
 
 const VIEW: CurrencyView = { symbol: '￥', rate: 1 }
 
@@ -95,9 +115,9 @@ describe('OverviewBoard', () => {
     const pill = screen.getByRole('button', { name: zh['stat.overheadPill'].replace('{count}', '52') })
     fireEvent.click(pill)
     expect(onOverheadActivate).toHaveBeenCalledTimes(1)
-    // The remaining metric cards are all present.
+    // The remaining metric cards are all present (labels may also appear in the interactive legend / cost switch).
     for (const key of ['stat.cost', 'stat.totalTokens', 'stat.hitRate', 'stat.input', 'stat.output', 'stat.cacheRead', 'stat.cacheWrite'] as const) {
-      expect(screen.getByText(zh[key])).toBeTruthy()
+      expect(screen.getAllByText(zh[key]).length).toBeGreaterThanOrEqual(1)
     }
     expect(screen.getByText(formatCost(107.7, VIEW))).toBeTruthy()
   })
@@ -111,7 +131,7 @@ describe('OverviewBoard', () => {
     expect(container.querySelectorAll('[class*="cardSm"]')).toHaveLength(8)
     expect(container.querySelector('[class*="cardLg"]')).toBeNull()
     for (const key of ['stat.cost', 'stat.totalTokens', 'stat.hitRate', 'stat.input', 'stat.output', 'stat.cacheRead', 'stat.cacheWrite'] as const) {
-      expect(screen.getByText(zh[key])).toBeTruthy()
+      expect(screen.getAllByText(zh[key]).length).toBeGreaterThanOrEqual(1)
     }
   })
 
@@ -136,5 +156,31 @@ describe('OverviewBoard', () => {
     render(board({ from: '2026-10-18', to: '2026-10-24' }))
     expect(screen.queryByRole('button', { name: '按小时' })).toBeNull()
     expect(screen.getByTestId('trend').getAttribute('data-mode')).toBe('daily')
+  })
+
+  it('switches trend mode, metric, and bucket filters, and wires multi-day drill-down', () => {
+    const onDrillDay = vi.fn()
+    const onExitDrill = vi.fn()
+    render(board({ from: '2026-10-18', to: '2026-10-24', onDrillDay, canExitDrill: true, onExitDrill }))
+    const trend = screen.getByTestId('trend')
+    expect(trend.getAttribute('data-chart-mode')).toBe('interval')
+    expect(trend.getAttribute('data-chart-metric')).toBe('tokens')
+
+    fireEvent.click(screen.getByRole('button', { name: zh['chart.mode.cumulative'] }))
+    expect(trend.getAttribute('data-chart-mode')).toBe('cumulative')
+
+    fireEvent.click(screen.getByRole('button', { name: zh['chart.metric.cost'] }))
+    expect(trend.getAttribute('data-chart-metric')).toBe('cost')
+
+    fireEvent.click(screen.getByTestId('drill-trigger'))
+    expect(onDrillDay).toHaveBeenCalledWith('2026-10-20')
+
+    fireEvent.click(screen.getByRole('button', { name: `← ${zh['chart.drill.back']}` }))
+    expect(onExitDrill).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides the cost metric switch when pricing is unavailable', () => {
+    render(board({ costState: 'pricing-unavailable' }))
+    expect(screen.queryByRole('button', { name: zh['chart.metric.cost'] })).toBeNull()
   })
 })

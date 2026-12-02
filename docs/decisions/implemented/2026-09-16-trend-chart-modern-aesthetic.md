@@ -13,6 +13,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中的分时模式单白线与 SVG 估算胶囊 Tooltip 设计已于 2026-12-02 由 [DR: 趋势图升级为分时四色堆叠柱与累计样条自适应，并重构单会话为全宽趋势与底部模型构成带](./2026-12-02-trend-chart-stacked-bars-and-session-model-band.md) 部分取代；Fritsch-Carlson 单调三次样条、日夜双模柔光面积填充与零第三方图表库依赖约束继续在累计模式中沿用。
+
 **保持 wire 契约和分桶几何不变，升级渲染层与几何计算：采用 Fritsch-Carlson 单调三次样条平滑、DSH 原生极简柔白微光面积填充、消隐静态冗余点并引入双层发光锚点。**（`src/client/trend-chart/path.ts`、`src/client/trend-chart/index.ts`、`src/client/TrendChart.tsx`、`src/client/TrendChart.module.css`）
 
 - **单调三次样条（Fritsch-Carlson）**：新增纯函数 `monotoneSplinePath`、`gapPatchedPoints` 与 `smoothSeriesPath`。在相邻均为 0 的平坦区间斜率严格为 0，曲线死死贴紧基线，数学上彻底杜绝传统样条的负数下冲（undershoot）；在峰值处自然过渡为水平切线，曲线圆润流线。equidistant 模式（日/小时）与 temporal 模式（会话用量 tab 请求桶）均获得平滑曲线；temporal 模式在保留 [`2026-09-04-trend-chart-gap-geometry.md`](./2026-09-04-trend-chart-gap-geometry.md) 空档阶梯语义的同时，通过补齐 gap 顶点实现闲置平直贴地、起伏圆润丝滑。

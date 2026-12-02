@@ -282,8 +282,8 @@ describe('UsageView', () => {
     await waitFor(() => expect(sawCall(fetch, ['root', 'child'], [['child']])).toBe(true))
     const statsCalls = () => fetch.mock.calls.filter(call => String(call[0]).startsWith('/token-usage/stats'))
     const scopedUrl = String(statsCalls().at(-1)![0])
-    const table = screen.getByRole('table', { name: '按模型' })
-    fireEvent.click(within(table).getByRole('button', { name: t('pricing.unpriced') }))
+    const modelBand = screen.getByRole('region', { name: '按模型' })
+    fireEvent.click(within(modelBand).getByRole('button', { name: t('pricing.unpriced') }))
     fireEvent.click(screen.getByRole('button', { name: t('association.choose') }))
     const dialog = await screen.findByRole('dialog', { name: t('association.title') })
     const search = await within(dialog).findByRole('searchbox')
@@ -306,7 +306,7 @@ describe('UsageView', () => {
     renderView()
     await screen.findByRole('status')
     expect(screen.getByRole('status').textContent).toBe(t('pricing.associationStorageUnavailable'))
-    expect(screen.getByRole('table', { name: t('byModel.title') })).toBeTruthy()
+    expect(screen.getByRole('region', { name: t('byModel.title') })).toBeTruthy()
   })
   it.each(['pricing-unavailable', 'history-incomplete'] as const)('retains tokens but hides costs for %s', async costState => {
     stubFetch({ root: { ...ROOT_SUMMARY, costState, totalCost: 9876.54, byModel: ROOT_SUMMARY.byModel.map(row => ({ ...row, cost: 9876.54 })) } })
@@ -314,7 +314,7 @@ describe('UsageView', () => {
     await screen.findByRole('status')
     expect(screen.getByRole('status').textContent).toBe(t(costState === 'history-incomplete' ? 'pricing.historyIncomplete' : 'pricing.unavailable'))
     expect(document.body.textContent).not.toContain('9876.54')
-    expect(screen.getByRole('table', { name: t('byModel.title') })).toBeTruthy()
+    expect(screen.getByRole('region', { name: t('byModel.title') })).toBeTruthy()
   })
   it('opts into the host composer overlay so conversation width handles hide', () => {
     stubFetch()
@@ -334,10 +334,10 @@ describe('UsageView', () => {
     expectText('10') // successful requests
     expectText('失败 2')
     expect(screen.getAllByText('失败 2')).toHaveLength(1)
-    // The per-model column header reads 「请求」 (its values still split
-    // success/failure); the success/failure wording survives as its title.
-    const requestHead = screen.getByRole('columnheader', { name: '请求' })
-    expect(requestHead.getAttribute('title')).toBe('成功/失败')
+    // Single-model sessions collapse the former 8-column table into one compact
+    // embedded model band line while retaining the split success/failure cell.
+    const modelBand = screen.getByRole('region', { name: '按模型' })
+    expect(within(modelBand).getByLabelText('失败 2')).toBeTruthy()
     expectText('12.34￥') // cost
     // hit rate: 40K cache reads / (120K + 40K) served input = 25%.
     expectText('25%')
@@ -383,11 +383,11 @@ describe('UsageView', () => {
     // Per-model cells are `A/B` from that row's totals: the child's
     // reasoner has zero failures, so the cell is just `3` — no `/0`.
     expect(screen.getByText('deepseek-reasoner')).toBeTruthy()
-    const modelTable = screen.getByRole('table', { name: '按模型' })
-    expect(within(modelTable).getByLabelText('失败 2')).toBeTruthy()
-    expect(within(modelTable).queryByText('失败 2')).toBeNull()
-    expect(within(modelTable).queryByLabelText('失败 0')).toBeNull()
-    const reasonerRow = screen.getByText('deepseek-reasoner').closest('tr')
+    const modelBand = screen.getByRole('region', { name: '按模型' })
+    expect(within(modelBand).getByLabelText('失败 2')).toBeTruthy()
+    expect(within(modelBand).queryByText('失败 2')).toBeNull()
+    expect(within(modelBand).queryByLabelText('失败 0')).toBeNull()
+    const reasonerRow = modelBand.querySelector('[data-model-row="deepseek-reasoner"]')
     expect(reasonerRow?.textContent).not.toContain('/')
   })
 
@@ -458,10 +458,10 @@ describe('UsageView', () => {
     fireEvent.mouseLeave(cardPill)
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
     // The per-model cell is `A/B`; hover the red B (row's own totals).
-    const table = screen.getByRole('table', { name: '按模型' })
-    fireEvent.mouseEnter(within(table).getByLabelText('失败 2'))
+    const modelBand = screen.getByRole('region', { name: '按模型' })
+    fireEvent.mouseEnter(within(modelBand).getByLabelText('失败 2'))
     await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('限流 ×1\n网络异常 ×1'))
-    fireEvent.mouseLeave(within(table).getByLabelText('失败 2'))
+    fireEvent.mouseLeave(within(modelBand).getByLabelText('失败 2'))
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
   })
 
@@ -1456,5 +1456,97 @@ describe('UsageView request pool', () => {
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it('supports request-sequence axis, cost metric, and multi-model highlight linking in the full-width trend panel', async () => {
+    const t0 = new Date(2026, 2, 1, 21, 27).getTime()
+    const multiSummary: UsageSummary = {
+      ...TREE_SUMMARY,
+      requestSeries: [
+        { time: t0, end: t0 + 60_000, count: 1, tokens: 120_000, inputTokens: 20_000, outputTokens: 5_000, cacheReadTokens: 95_000, cacheWriteTokens: 0, cost: 0.25, models: ['deepseek-chat'] },
+        { time: t0 + 120_000, end: t0 + 180_000, count: 1, tokens: 50_000, inputTokens: 10_000, outputTokens: 3_000, cacheReadTokens: 37_000, cacheWriteTokens: 0, cost: 0.12, models: ['deepseek-reasoner'] },
+      ],
+      requestSequence: [
+        { time: t0, count: 1, tokens: 120_000, inputTokens: 20_000, outputTokens: 5_000, cacheReadTokens: 95_000, cacheWriteTokens: 0, cost: 0.25, models: ['deepseek-chat'] },
+        { time: t0 + 120_000, count: 1, tokens: 50_000, inputTokens: 10_000, outputTokens: 3_000, cacheReadTokens: 37_000, cacheWriteTokens: 0, cost: 0.12, models: ['deepseek-reasoner'] },
+      ],
+    }
+    stubFetch({ root: multiSummary })
+    renderView({ liveStats: LIVE_STATS })
+    const modelBand = await screen.findByRole('region', { name: '按模型' })
+
+    // Switch axis to request-sequence mode.
+    const seqBtn = screen.getByRole('button', { name: '请求序' })
+    fireEvent.click(seqBtn)
+    expect(seqBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelector('svg[aria-label="按请求顺序的 token 趋势"]')).not.toBeNull()
+
+    // Click a model row in the embedded band to highlight matching bars and dim others.
+    const reasonerRow = modelBand.querySelector('[data-model-row="deepseek-reasoner"]')!
+    fireEvent.click(reasonerRow)
+    const bars = document.querySelectorAll('[data-bar-index]')
+    expect(bars[0]?.getAttribute('data-model-muted')).toBe('true')
+    expect(bars[1]?.getAttribute('data-model-muted')).toBeNull()
+
+    // Clear highlight via the band button.
+    fireEvent.click(within(modelBand).getByRole('button', { name: '清除高亮' }))
+    expect(document.querySelectorAll('[data-model-muted="true"]')).toHaveLength(0)
+
+    // Switch metric to cost.
+    const costBtn = screen.getByRole('button', { name: '费用' })
+    fireEvent.click(costBtn)
+    expect(costBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelector('svg[data-chart-metric="cost"]')).not.toBeNull()
+  })
+
+  it('defaults to main-conversation bars when aux calls exist and toggles full series via the header aux pill', async () => {
+    const t0 = new Date(2026, 2, 1, 21, 27).getTime()
+    const splitSummary: UsageSummary = {
+      ...TREE_SUMMARY,
+      total: {
+        requests: 4,
+        inputTokens: 6_000,
+        outputTokens: 1_000,
+        cacheReadTokens: 30_000,
+        cacheWriteTokens: 0,
+        failures: 0,
+      },
+      requestSeries: [
+        { time: t0, end: t0 + 60_000, count: 2, tokens: 11_500, inputTokens: 2_500, outputTokens: 500, cacheReadTokens: 8_500, cacheWriteTokens: 0 },
+        { time: t0 + 120_000, end: t0 + 180_000, count: 2, tokens: 25_500, inputTokens: 3_500, outputTokens: 500, cacheReadTokens: 21_500, cacheWriteTokens: 0 },
+      ],
+      requestSequence: [
+        { time: t0, count: 1, tokens: 1_500, inputTokens: 1_400, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, isAux: true, auxKind: 'session-title', auxDetails: [{ kind: 'session-title', count: 1, tokens: 1_500 }] },
+        { time: t0 + 10_000, count: 1, tokens: 10_000, inputTokens: 1_100, outputTokens: 400, cacheReadTokens: 8_500, cacheWriteTokens: 0 },
+        { time: t0 + 120_000, count: 1, tokens: 5_500, inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 4_400, cacheWriteTokens: 0, isAux: true, auxKind: 'auto-review', auxDetails: [{ kind: 'auto-review', count: 1, tokens: 5_500 }] },
+        { time: t0 + 130_000, count: 1, tokens: 20_000, inputTokens: 2_500, outputTokens: 400, cacheReadTokens: 17_100, cacheWriteTokens: 0 },
+      ],
+      mainRequestSeries: [
+        { time: t0 + 10_000, end: t0 + 70_000, count: 1, tokens: 10_000, inputTokens: 1_100, outputTokens: 400, cacheReadTokens: 8_500, cacheWriteTokens: 0, auxDetails: [{ kind: 'session-title', count: 1, tokens: 1_500 }] },
+        { time: t0 + 130_000, end: t0 + 190_000, count: 1, tokens: 20_000, inputTokens: 2_500, outputTokens: 400, cacheReadTokens: 17_100, cacheWriteTokens: 0, auxDetails: [{ kind: 'auto-review', count: 1, tokens: 5_500 }] },
+      ],
+      mainRequestSequence: [
+        { time: t0 + 10_000, count: 1, tokens: 10_000, inputTokens: 1_100, outputTokens: 400, cacheReadTokens: 8_500, cacheWriteTokens: 0, auxDetails: [{ kind: 'session-title', count: 1, tokens: 1_500 }] },
+        { time: t0 + 130_000, count: 1, tokens: 20_000, inputTokens: 2_500, outputTokens: 400, cacheReadTokens: 17_100, cacheWriteTokens: 0, auxDetails: [{ kind: 'auto-review', count: 1, tokens: 5_500 }] },
+      ],
+      auxSummary: { count: 2, tokens: 7_000, cost: 0.01 },
+    }
+    stubFetch({ root: splitSummary })
+    renderView({ liveStats: LIVE_STATS })
+
+    const auxToggle = await screen.findByRole('button', { name: '含旁路 (2)' })
+    expect(auxToggle.getAttribute('aria-pressed')).toBe('false')
+    expect(document.body.textContent).toContain('2 主请求（另含 2 次旁路）')
+    expect(document.querySelectorAll('[data-marker="aux"]')).toHaveLength(2)
+
+    // Switch to request-sequence: still main-only (2 bars) until aux toggle is turned on.
+    fireEvent.click(screen.getByRole('button', { name: '请求序' }))
+    expect(document.querySelectorAll('[data-bar-index]')).toHaveLength(2)
+
+    // Enable include-aux: expands to all 4 bars with 2 visually de-emphasized aux bars.
+    fireEvent.click(auxToggle)
+    expect(auxToggle.getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelectorAll('[data-bar-index]')).toHaveLength(4)
+    expect(document.querySelectorAll('[data-aux-bar="true"]')).toHaveLength(2)
   })
 })

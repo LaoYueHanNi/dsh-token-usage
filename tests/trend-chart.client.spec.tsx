@@ -1,105 +1,194 @@
 // @vitest-environment jsdom
 /**
- * Client DOM and theme tests for TrendChart.
- * Verifies that the chart senses light/dark mode from the shell's
- * documentElement colorScheme and adjusts stopOpacity / CSS theme classes.
+ * Client DOM, interaction, and theme tests for Plan A TrendChart.
+ * Verifies interval stacked bars, cost metric amber bars, cumulative
+ * light/dark adaptive area gradients, rich HTML hover tooltip, average
+ * reference line, baseline failure/compaction markers, bucket filtering,
+ * model highlight dimming, and multi-day bar click drill-down.
  */
-import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { TrendChart } from '../src/client/TrendChart.tsx'
 import { zh } from '../src/client/locales.ts'
-import type { UsageDayRow } from '../src/wire.ts'
+import type { RequestPoint, UsageDayRow } from '../src/wire.ts'
 
-const t = ((key: string): string => (zh as Record<string, string>)[key] ?? key) as TranslateNS<'token-usage'>
+const t = ((key: string, vars?: Record<string, string>): string => {
+  let text = (zh as Record<string, string>)[key] ?? key
+  if (vars !== undefined) {
+    for (const [name, value] of Object.entries(vars)) text = text.replace(`{${name}}`, value)
+  }
+  return text
+}) as TranslateNS<'token-usage'>
 
 const SAMPLE_ROWS: UsageDayRow[] = [
   {
     day: '2026-03-01',
+    cost: 0.12,
     totals: {
-      inputTokens: 100,
-      outputTokens: 200,
-      cacheReadTokens: 50,
-      cacheWriteTokens: 0,
-    },
-    models: [{
-      model: 'deepseek-chat',
-      inputTokens: 100,
-      outputTokens: 200,
-      cacheReadTokens: 50,
-      cacheWriteTokens: 0,
-      cost: 0.01,
       requests: 2,
-    }],
+      inputTokens: 100,
+      outputTokens: 200,
+      cacheReadTokens: 50,
+      cacheWriteTokens: 0,
+      failures: 1,
+      compactions: 0,
+    },
   },
   {
     day: '2026-03-02',
+    cost: 0.34,
     totals: {
-      inputTokens: 300,
-      outputTokens: 400,
-      cacheReadTokens: 100,
-      cacheWriteTokens: 0,
-    },
-    models: [{
-      model: 'deepseek-chat',
-      inputTokens: 300,
-      outputTokens: 400,
-      cacheReadTokens: 100,
-      cacheWriteTokens: 0,
-      cost: 0.02,
       requests: 4,
-    }],
+      inputTokens: 300,
+      outputTokens: 400,
+      cacheReadTokens: 100,
+      cacheWriteTokens: 50,
+      failures: 0,
+      compactions: 1,
+    },
   },
 ]
 
-describe('TrendChart Theme Adaptations', () => {
+describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
   afterEach(() => {
     cleanup()
     document.documentElement.style.removeProperty('color-scheme')
   })
 
-  it('renders dark mode with a pure line and no area glow', () => {
-    document.documentElement.style.colorScheme = 'dark'
-    const { container } = render(<TrendChart rows={SAMPLE_ROWS} t={t} />)
-    const svg = container.querySelector('svg')
-    expect(svg).not.toBeNull()
-    expect(svg?.getAttribute('data-theme')).toBe('dark')
-
-    // Dark mode has completely removed the area glow
-    expect(container.querySelector('linearGradient')).toBeNull()
-    expect(container.querySelectorAll('path').length).toBe(1) // only line path
-  })
-
-  it('adapts to light mode with ultra-airy 0.045 wash', async () => {
-    document.documentElement.style.colorScheme = 'light'
-    const { container } = render(<TrendChart rows={SAMPLE_ROWS} t={t} />)
-    const svg = container.querySelector('svg')
-    expect(svg).not.toBeNull()
-    expect(svg?.getAttribute('data-theme')).toBe('light')
-
-    const stops = container.querySelectorAll('linearGradient stop')
-    expect(stops.length).toBe(3)
-    expect(stops[0]?.getAttribute('stop-opacity')).toBe('0.045')
-    expect(stops[1]?.getAttribute('stop-opacity')).toBe('0.012')
-    expect(stops[2]?.getAttribute('stop-opacity')).toBe('0.0')
-    expect(container.querySelectorAll('path').length).toBe(2) // area + line
-  })
-
-  it('dynamically adapts when the shell switches from dark to light', async () => {
+  it('renders interval mode as stacked four-bucket bars with average line and baseline markers', () => {
     document.documentElement.style.colorScheme = 'dark'
     const { container } = render(<TrendChart rows={SAMPLE_ROWS} t={t} />)
     const svg = container.querySelector('svg')
     expect(svg?.getAttribute('data-theme')).toBe('dark')
-    expect(container.querySelector('linearGradient')).toBeNull()
+    expect(svg?.getAttribute('data-chart-mode')).toBe('interval')
 
-    // Shell triggers theme switch to light
+    // Day 1 has 3 non-zero buckets (input, output, cacheRead); Day 2 has all 4.
+    const groups = container.querySelectorAll('[data-bar-index]')
+    expect(groups).toHaveLength(2)
+    expect(groups[0]?.querySelectorAll('[data-bucket-seg]')).toHaveLength(3)
+    expect(groups[1]?.querySelectorAll('[data-bucket-seg]')).toHaveLength(4)
+
+    // Non-zero average line and baseline event markers (1 failure, 1 compaction).
+    expect(container.querySelector('[data-average-line="true"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-marker="failure"]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-marker="compaction"]')).toHaveLength(1)
+  })
+
+  it('renders cumulative mode with adaptive dark/light monotone spline gradients', async () => {
+    document.documentElement.style.colorScheme = 'dark'
+    const { container } = render(<TrendChart rows={SAMPLE_ROWS} mode="cumulative" t={t} />)
+    const svg = container.querySelector('svg')
+    expect(svg?.getAttribute('data-theme')).toBe('dark')
+    expect(svg?.getAttribute('data-chart-mode')).toBe('cumulative')
+
+    // Four-bucket stacked monotone area: all 4 buckets have non-zero totals across the series + endpoint anchor.
+    expect(container.querySelectorAll('[data-cumulative-band]')).toHaveLength(4)
+    expect(container.querySelectorAll('[data-cumulative-stroke]')).toHaveLength(4)
+    expect(container.querySelector('[data-end-anchor="true"]')).not.toBeNull()
+    expect(container.querySelector('[data-cumulative-right="true"]')).toBeNull()
+
+    const firstBandStop = () => container.querySelector('linearGradient[id$="-cacheReadTokens"] stop')
+    expect(firstBandStop()?.getAttribute('stop-opacity')).toBe('0.34')
+
+    // Hovering splits the cumulative area into bright left / dimmed right and lights non-zero layer dots.
+    const hits = container.querySelectorAll('rect[role="button"]')
+    fireEvent.mouseEnter(hits[0]!)
+    expect(container.querySelector('[data-cumulative-right="true"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-cumulative-dot]')).toHaveLength(3)
+    expect(container.querySelector('[data-end-anchor="true"]')).toBeNull()
+
+    fireEvent.mouseEnter(hits[1]!)
+    expect(container.querySelectorAll('[data-cumulative-dot]')).toHaveLength(4)
+
+    // Shell triggers theme switch to light: stacked band wash softens from 0.34 to 0.25.
     document.documentElement.style.colorScheme = 'light'
     await new Promise(resolve => setTimeout(resolve, 0))
-
     expect(svg?.getAttribute('data-theme')).toBe('light')
-    const stops = container.querySelectorAll('linearGradient stop')
-    expect(stops[0]?.getAttribute('stop-opacity')).toBe('0.045')
-    expect(container.querySelectorAll('path').length).toBe(2)
+    expect(firstBandStop()?.getAttribute('stop-opacity')).toBe('0.25')
+  })
+
+  it('folds interval request-sequence bars on narrow containers while keeping cumulative mode un-folded', async () => {
+    let observerCallback: ResizeObserverCallback | null = null
+    const originalRO = globalThis.ResizeObserver
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) { observerCallback = cb }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+    try {
+      const seq: RequestPoint[] = Array.from({ length: 60 }, (_, i) => ({
+        time: 1_700_000_000_000 + i * 1_000,
+        tokens: 100,
+        inputTokens: 20,
+        outputTokens: 10,
+        cacheReadTokens: 70,
+        cacheWriteTokens: 0,
+      }))
+      const { container, rerender } = render(<TrendChart rows={[]} sequence={seq} t={t} />)
+      // Default 800px viewBox accommodates all 60 requests 1:1.
+      expect(container.querySelectorAll('[data-bar-index]')).toHaveLength(60)
+
+      // Shrink container to 340px -> interval mode re-folds into <= 24 comfortable bars.
+      observerCallback?.([{ contentRect: { width: 340 } } as ResizeObserverEntry], {} as ResizeObserver)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const narrowBars = container.querySelectorAll('[data-bar-index]')
+      expect(narrowBars.length).toBeGreaterThanOrEqual(8)
+      expect(narrowBars.length).toBeLessThanOrEqual(24)
+
+      // Cumulative mode at the same narrow width retains full 60-point resolution.
+      rerender(<TrendChart rows={[]} sequence={seq} mode="cumulative" t={t} />)
+      expect(container.querySelectorAll('rect[role="button"]')).toHaveLength(60)
+      expect(container.querySelectorAll('[data-cumulative-band]')).toHaveLength(3)
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
+  })
+
+  it('switches to single amber cost bars and shows rich HTML tooltip on hover', () => {
+    const onDayClick = vi.fn()
+    const { container } = render(
+      <TrendChart rows={SAMPLE_ROWS} metric="cost" onDayClick={onDayClick} t={t} />,
+    )
+    const groups = container.querySelectorAll('[data-bar-index]')
+    expect(groups[0]?.querySelectorAll('[data-bucket-seg="total"]')).toHaveLength(1)
+
+    const hits = container.querySelectorAll('rect[role="button"]')
+    expect(hits).toHaveLength(2)
+    fireEvent.mouseEnter(hits[1]!)
+
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toContain('2026-03-02')
+    expect(tip.textContent).toContain('包含 1 次上下文压缩')
+    expect(tip.textContent).toContain(zh['chart.tooltip.drillHint'])
+
+    fireEvent.click(hits[1]!)
+    expect(onDayClick).toHaveBeenCalledWith('2026-03-02')
+  })
+
+  it('filters hidden buckets and dims non-matching bars when highlightModel is active', () => {
+    const seq: RequestPoint[] = [
+      { time: 1_700_000_000_000, tokens: 150, inputTokens: 50, outputTokens: 20, cacheReadTokens: 80, cacheWriteTokens: 0, models: ['deepseek-reasoner'] },
+      { time: 1_700_000_005_000, tokens: 120, inputTokens: 40, outputTokens: 10, cacheReadTokens: 70, cacheWriteTokens: 0, models: ['deepseek-chat'] },
+    ]
+    const { container } = render(
+      <TrendChart
+        rows={[]}
+        sequence={seq}
+        hiddenBuckets={new Set(['cacheReadTokens'])}
+        highlightModel="deepseek-reasoner"
+        t={t}
+      />,
+    )
+    // cacheRead hidden -> only input + output segments remain per bar.
+    expect(container.querySelectorAll('[data-bucket-seg="cacheReadTokens"]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-bucket-seg="inputTokens"]')).toHaveLength(2)
+
+    const groups = container.querySelectorAll('[data-bar-index]')
+    expect(groups[0]?.getAttribute('data-model-muted')).toBeNull()
+    expect(groups[1]?.getAttribute('data-model-muted')).toBe('true')
   })
 
   it('omits overlapping middle x-axis ticks on skewed cross-day request series', () => {
@@ -118,10 +207,64 @@ describe('TrendChart Theme Adaptations', () => {
         t={t}
       />,
     )
-    // X-axis ticks live at y = height - 6 (= 184) whereas Y-axis ticks sit at x < 44.
+    // X-axis ticks live at y = height - 6 (= 184).
     const xTicks = Array.from(container.querySelectorAll('text')).filter(node => node.getAttribute('y') === '184')
     expect(xTicks).toHaveLength(2)
     expect(xTicks[0]?.textContent).toBe('10-30 21:00')
     expect(xTicks[1]?.textContent).toBe('10-31 11:00')
+  })
+
+  it('renders baseline aux diamond markers with tooltip breakdown and de-emphasizes inline aux bars', () => {
+    const mainSeq: RequestPoint[] = [
+      {
+        time: 1_700_000_000_000,
+        tokens: 20_000,
+        inputTokens: 3_000,
+        outputTokens: 500,
+        cacheReadTokens: 16_500,
+        cacheWriteTokens: 0,
+        auxDetails: [
+          { kind: 'session-title', count: 1, tokens: 1_200 },
+          { kind: 'auto-review', count: 2, tokens: 18_000 },
+        ],
+      },
+      {
+        time: 1_700_000_010_000,
+        tokens: 25_000,
+        inputTokens: 3_500,
+        outputTokens: 600,
+        cacheReadTokens: 20_900,
+        cacheWriteTokens: 0,
+      },
+    ]
+    const { container, rerender } = render(<TrendChart rows={[]} sequence={mainSeq} t={t} />)
+    expect(container.querySelectorAll('[data-marker="aux"]')).toHaveLength(1)
+    expect(container.textContent).toContain(zh['chart.legend.aux'])
+
+    fireEvent.mouseEnter(container.querySelectorAll('rect[role="button"]')[0]!)
+    const auxTip = container.querySelector('[data-aux-tooltip="true"]')
+    expect(auxTip?.textContent).toContain('旁路调用 ×3')
+    expect(auxTip?.textContent).toContain('标题生成')
+    expect(auxTip?.textContent).toContain('自动审查×2')
+
+    const withAuxSeq: RequestPoint[] = [
+      {
+        time: 1_700_000_000_000,
+        tokens: 1_200,
+        inputTokens: 1_100,
+        outputTokens: 100,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        isAux: true,
+        auxKind: 'session-title',
+        auxDetails: [{ kind: 'session-title', count: 1, tokens: 1_200 }],
+      },
+      mainSeq[1]!,
+    ]
+    rerender(<TrendChart rows={[]} sequence={withAuxSeq} t={t} />)
+    expect(container.querySelectorAll('[data-aux-bar="true"]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-marker="aux"]')).toHaveLength(0)
+    fireEvent.mouseEnter(container.querySelectorAll('rect[role="button"]')[0]!)
+    expect(container.querySelector('[data-aux-badge="true"]')?.textContent).toBe('标题生成')
   })
 })

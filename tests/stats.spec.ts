@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { readRollup, writeRollup, ROLLUP_AGGREGATE_FORMAT } from '../src/rollup.ts'
 import { clearRecordCache, readCachedRecords } from '../src/record-cache.ts'
-import { RECENT_LIMIT, attachCosts, buildSummary, filterRecordsBySessions, filterSummary, mergeSummaries, readAllRecords, requestSeriesOf, summarizeRecords, summaryForSessions } from '../src/stats.ts'
+import { RECENT_LIMIT, attachCosts, buildSummary, filterRecordsBySessions, filterSummary, mergeSummaries, readAllRecords, requestSeriesOf, requestSeriesSplitOf, summarizeRecords, summaryForSessions } from '../src/stats.ts'
 import type { RateResolver } from '../src/stats.ts'
 import type { PricingTable } from '../src/wire.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
@@ -650,16 +650,40 @@ describe('requestSeriesOf', () => {
   it('emits one point per request in time order with the summed buckets', () => {
     const series = requestSeriesOf(fixture())
     expect(series).toEqual([
-      { time: new Date(2026, 0, 14, 10).getTime(), tokens: 18 },
-      { time: new Date(2026, 0, 15, 11).getTime(), tokens: 5 },
+      {
+        time: new Date(2026, 0, 14, 10).getTime(),
+        tokens: 18,
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 0,
+        models: ['deepseek-chat'],
+      },
+      {
+        time: new Date(2026, 0, 15, 11).getTime(),
+        tokens: 5,
+        inputTokens: 2,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 1,
+        models: ['deepseek-reasoner'],
+      },
       // A request without usage counts a point with zero tokens.
-      { time: new Date(2026, 0, 15, 12).getTime(), tokens: 0 },
+      { time: new Date(2026, 0, 15, 12).getTime(), tokens: 0, models: ['deepseek-chat'] },
     ])
   })
 
   it('honours the day range and model filters', () => {
     const series = requestSeriesOf(fixture(), '2026-01-15', '2026-01-15', 'deepseek-reasoner')
-    expect(series).toEqual([{ time: new Date(2026, 0, 15, 11).getTime(), tokens: 5 }])
+    expect(series).toEqual([{
+      time: new Date(2026, 0, 15, 11).getTime(),
+      tokens: 5,
+      inputTokens: 2,
+      outputTokens: 2,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 1,
+      models: ['deepseek-reasoner'],
+    }])
     expect(requestSeriesOf(fixture(), '2026-01-16')).toEqual([])
   })
 
@@ -671,6 +695,51 @@ describe('requestSeriesOf', () => {
     const series = requestSeriesOf(withFailure)
     expect(series).toHaveLength(3)
     expect(series.some(point => point.time === new Date(2026, 0, 15, 13).getTime())).toBe(false)
+    // The failed attempt folds onto the temporally nearest plotted point for baseline markers.
+    expect(series[2]?.failures).toBe(1)
+  })
+
+  it('splits auxiliary bypass calls out of main series and folds them onto nearest main points', () => {
+    const t0 = new Date(2026, 0, 15, 10, 0).getTime()
+    const tAux1 = new Date(2026, 0, 15, 10, 1).getTime()
+    const tAux2 = new Date(2026, 0, 15, 10, 2).getTime()
+    const t1 = new Date(2026, 0, 15, 10, 10).getTime()
+    const records: UsageRecord[] = [
+      record(t0, 'deepseek-chat', { inputTokens: 2000, outputTokens: 200, cacheReadTokens: 10000 }),
+      {
+        requestId: 'aux-title-1',
+        time: tAux1,
+        sessionId: 's1',
+        model: 'deepseek-chat',
+        kind: 'aux',
+        auxKind: 'session-title',
+        usage: { inputTokens: 400, outputTokens: 20 },
+      },
+      {
+        requestId: 'aux-review-1',
+        time: tAux2,
+        sessionId: 's1',
+        model: 'deepseek-chat',
+        kind: 'aux',
+        auxKind: 'auto-review',
+        usage: { inputTokens: 1000, outputTokens: 80, cacheReadTokens: 8000 },
+      },
+      record(t1, 'deepseek-chat', { inputTokens: 3000, outputTokens: 300, cacheReadTokens: 20000 }),
+    ]
+    const split = requestSeriesSplitOf(records)
+    expect(split.all).toHaveLength(4)
+    expect(split.all[1]?.isAux).toBe(true)
+    expect(split.all[1]?.auxKind).toBe('session-title')
+    expect(split.all[2]?.isAux).toBe(true)
+    expect(split.all[2]?.auxKind).toBe('auto-review')
+
+    expect(split.main).toHaveLength(2)
+    expect(split.main[0]?.auxDetails).toEqual([
+      { kind: 'session-title', count: 1, tokens: 420 },
+      { kind: 'auto-review', count: 1, tokens: 9080 },
+    ])
+    expect(split.main[1]?.auxDetails).toBeUndefined()
+    expect(split.auxSummary).toEqual({ count: 2, tokens: 9500 })
   })
 })
 
@@ -1108,12 +1177,14 @@ describe('attachCosts', () => {
     expect(repriced.totalCost).toBe(0.5 + 2)
   })
 
-  it('leaves the token aggregation untouched', () => {
+  it('leaves the token aggregation untouched while deriving per-day and per-hour costs', () => {
     const before = tokenSummary()
     const summary = attachCosts(before, pricing)
     expect(summary.total).toEqual(before.total)
-    expect(summary.byDay).toEqual(before.byDay)
-    expect(summary.byHour).toEqual(before.byHour)
+    expect(summary.byDay.map(({ day, totals }) => ({ day, totals }))).toEqual(before.byDay)
+    expect(summary.byHour.map(({ hour, model, totals }) => ({ hour, model, totals }))).toEqual(before.byHour)
+    expect(summary.byDay.reduce((sum, row) => sum + (row.cost ?? 0), 0)).toBeCloseTo(summary.totalCost)
+    expect(before.byDay.every(row => row.cost === undefined)).toBe(true)
     expect(summary.rateRows).toEqual(before.rateRows)
     expect(summary.recent).toEqual(before.recent)
     expect(summary.dataDir).toBe(before.dataDir)

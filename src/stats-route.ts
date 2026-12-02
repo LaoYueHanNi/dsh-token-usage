@@ -13,7 +13,7 @@ import type { MigrationProgress } from './migrate.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { readPricingContext, resolveRate } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
-import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildLineageIndex, buildSessionRows, buildSubagentRoster, buildSummary, filterRecordsBySessions, filterSummary, lineageRootOf, requestSeriesOf, resolveSessionScope, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
+import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildLineageIndex, buildSessionRows, buildSubagentRoster, buildSummary, filterRecordsBySessions, filterSummary, lineageRootOf, requestSeriesSplitOf, resolveSessionScope, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
 import type { RateResolver, SessionMetaEntry } from './stats.ts'
 import { buildSessionRequestDetails } from './session-request-details.ts'
 import type { LiveSnapshot } from './request-observe.ts'
@@ -21,9 +21,9 @@ import { readCachedRecords } from './record-cache.ts'
 import { SessionMetaStore } from './session-meta.ts'
 import { readSyncState } from './sync-state.ts'
 import { belongedCwdOf, dirTailOf, projectRowsOf } from './project-rows.ts'
-import { bucketSeries, pointsOfBuckets } from './trend-bucket.ts'
+import { bucketSeries, pointsOfBuckets, sequenceSeries } from './trend-bucket.ts'
 import { decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH, UNPRICED_KEY } from './wire.ts'
-import type { ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
+import type { ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -431,6 +431,8 @@ function slimSessionPayload(input: {
   summary: CostedSummary
   sessionIds: readonly string[]
   series: readonly RequestPoint[]
+  mainSeries: readonly RequestPoint[]
+  auxSummary: SessionAuxSummary | undefined
   currency: DisplayCurrency
   usdExchangeRate: number
   fields: StatsFields
@@ -441,11 +443,17 @@ function slimSessionPayload(input: {
   subagents: SubagentRoster | undefined
   contextHealth: SessionContextHealthSnapshot | undefined
 }): unknown {
-  const { summary, sessionIds, series, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth } = input
+  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
   const requestSeries = fields === 'session' ? pointsOfBuckets(bucketSeries(series)) : [...series]
+  const requestSequence = fields === 'session' ? sequenceSeries(series) : undefined
+  // Emit the main-conversation-only series pair only when the session has both
+  // main turns and auxiliary bypass calls (zero extra wire weight otherwise).
+  const hasSplit = fields === 'session' && auxSummary !== undefined && auxSummary.count > 0 && mainSeries.length > 0
+  const mainRequestSeries = hasSplit ? pointsOfBuckets(bucketSeries(mainSeries)) : undefined
+  const mainRequestSequence = hasSplit ? sequenceSeries(mainSeries) : undefined
   const full = {
     ...summaryRest,
     scope: 'session' as const,
@@ -481,6 +489,10 @@ function slimSessionPayload(input: {
     byProvider: summary.byProvider,
     ...(providerNames !== undefined ? { providerNames } : {}),
     requestSeries,
+    ...(requestSequence !== undefined ? { requestSequence } : {}),
+    ...(mainRequestSeries !== undefined ? { mainRequestSeries } : {}),
+    ...(mainRequestSequence !== undefined ? { mainRequestSequence } : {}),
+    ...(hasSplit ? { auxSummary } : {}),
     ...(timing !== undefined ? { timing } : {}),
     // The request pool rides ONLY the `session` read: chip stays slim, and
     // the whole-log `full` read never grows runtime-state payloads.
@@ -738,11 +750,16 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return undefined
           })
           : undefined
-        const payload = scoped !== undefined
+        const splitSeries = scoped !== undefined
+          ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, context)
+          : undefined
+        const payload = scoped !== undefined && splitSeries !== undefined
           ? slimSessionPayload({
             summary,
             sessionIds: filter.sessionIds,
-            series: requestSeriesOf(scoped, filter.from, filter.to, filter.model, canonical),
+            series: splitSeries.all,
+            mainSeries: splitSeries.main,
+            auxSummary: splitSeries.auxSummary,
             currency,
             usdExchangeRate,
             fields: filter.fields,

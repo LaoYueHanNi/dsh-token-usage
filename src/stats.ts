@@ -11,7 +11,7 @@
  * @module token-usage/stats
  */
 
-import { canonicalName, costOf, ratesForKey } from './pricing.ts'
+import { canonicalName, costOf, ratesForKey, resolveRate } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
 import { modelKey } from './model-resolution.ts'
 import { unlink } from 'node:fs/promises'
@@ -45,7 +45,9 @@ import type {
   ModelRates,
   PricingTable,
   RateKey,
+  RequestAuxDetail,
   RequestPoint,
+  SessionAuxSummary,
   SessionUsageRow,
   SubagentIdentity,
   SubagentRoster,
@@ -62,6 +64,7 @@ import type {
   WebSearchSummary,
 } from './wire.ts'
 import { UNPRICED_KEY } from './wire.ts'
+import { mergeAuxDetails } from './trend-bucket.ts'
 
 /** Bounded recent window length: only the newest records cross the wire. */
 export const RECENT_LIMIT = 20
@@ -630,24 +633,174 @@ export function filterRecordsByRange(
  * @param canonical - alias → modelId map so a priced family matches as one.
  * @returns one point per kept request, in the original time order.
  */
+/** Session request series split between all non-web calls and main-conversation
+ * calls only (with nearby auxiliary bypass calls folded onto `auxDetails`). */
+export interface SplitRequestSeries {
+  all: RequestPoint[]
+  main: RequestPoint[]
+  auxSummary?: SessionAuxSummary
+}
+
+function foldNearestIndex(points: readonly RequestPoint[], targetTime: number): number {
+  let best = 0
+  let bestDiff = Math.abs(points[0]!.time - targetTime)
+  for (let i = 1; i < points.length; i += 1) {
+    const diff = Math.abs(points[i]!.time - targetTime)
+    if (diff < bestDiff) {
+      bestDiff = diff
+      best = i
+    }
+  }
+  return best
+}
+
+/**
+ * Compute both the complete non-web request series (`all`, carrying `isAux`
+ * markers on bypass calls) and the main-conversation-only series (`main`,
+ * excluding `kind === 'aux'` bars while folding each bypass call onto the
+ * temporally nearest main point's `auxDetails`).
+ */
+export function requestSeriesSplitOf(
+  records: readonly UsageRecord[],
+  from?: string,
+  to?: string,
+  model?: string,
+  canonical?: ReadonlyMap<string, string>,
+  pricing?: PricingContext,
+): SplitRequestSeries {
+  const kept = filterRecordsByRange(records, undefined, dayRangeFilter(from, to, model, canonical))
+    // Web searches are tool invocations, not conversation requests: their
+    // model rounds belong to the totals, never to the request series.
+    .filter(record => record.kind !== 'web')
+  const all: RequestPoint[] = []
+  const main: RequestPoint[] = []
+  const failureTimes: number[] = []
+  const auxEvents: { time: number; detail: RequestAuxDetail }[] = []
+  let auxCount = 0
+  let auxTokens = 0
+  let auxCost = 0
+  let hasAuxCost = false
+
+  for (const record of kept) {
+    const isFailure = record.kind === 'failure' || record.failureCode !== undefined
+    if (isFailure && record.usage === undefined) {
+      failureTimes.push(record.time)
+      continue
+    }
+    const usage = record.usage
+    const inputTokens = usage?.inputTokens ?? 0
+    const outputTokens = usage?.outputTokens ?? 0
+    const cacheReadTokens = usage?.cacheReadTokens ?? 0
+    const cacheWriteTokens = usage?.cacheWriteTokens ?? 0
+    const tokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+    const rawModel = effectiveModelOf(record)
+    const resolvedModel = rawModel !== '' ? canonicalName(rawModel, canonical ?? new Map()) : ''
+    let cost: number | undefined
+    if (pricing !== undefined && pricing.available) {
+      const rules = rawModel !== '' ? pricing.ratesForModel(rawModel) : undefined
+      if (rules !== undefined && usage !== undefined) {
+        const contextTokens = inputTokens + cacheReadTokens + cacheWriteTokens
+        const { prices } = resolveRate(rules, record.time, contextTokens)
+        cost = costOf({
+          requests: 1,
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+        }, prices)
+      } else {
+        cost = 0
+      }
+    }
+    const basePoint: RequestPoint = {
+      time: record.time,
+      tokens,
+      ...(usage !== undefined
+        ? { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }
+        : {}),
+      ...(cost !== undefined ? { cost } : {}),
+      ...(isFailure ? { failures: 1 } : {}),
+      ...(record.kind === 'compaction' ? { compactions: 1 } : {}),
+      ...(resolvedModel !== '' ? { models: [resolvedModel] } : {}),
+    }
+    if (record.kind === 'aux') {
+      const kind = auxKindOfRecord(record)
+      const detail: RequestAuxDetail = {
+        kind,
+        count: 1,
+        tokens,
+        ...(cost !== undefined ? { cost } : {}),
+      }
+      all.push({
+        ...basePoint,
+        isAux: true,
+        auxKind: kind,
+        auxDetails: [detail],
+      })
+      auxEvents.push({ time: record.time, detail })
+      auxCount += 1
+      auxTokens += tokens
+      if (cost !== undefined) {
+        auxCost += cost
+        hasAuxCost = true
+      }
+    } else {
+      all.push({ ...basePoint })
+      main.push({ ...basePoint })
+    }
+  }
+
+  // Fold zero-usage failed attempts onto the temporally nearest plotted point.
+  if (failureTimes.length > 0) {
+    if (all.length > 0) {
+      for (const failTime of failureTimes) {
+        const idx = foldNearestIndex(all, failTime)
+        all[idx]!.failures = (all[idx]!.failures ?? 0) + 1
+      }
+    }
+    if (main.length > 0) {
+      for (const failTime of failureTimes) {
+        const idx = foldNearestIndex(main, failTime)
+        main[idx]!.failures = (main[idx]!.failures ?? 0) + 1
+      }
+    }
+  }
+
+  // Fold auxiliary bypass calls onto the temporally nearest main-conversation
+  // point so baseline diamond markers and hover cards retain full visibility.
+  if (main.length > 0 && auxEvents.length > 0) {
+    for (const event of auxEvents) {
+      const idx = foldNearestIndex(main, event.time)
+      const current = main[idx]!.auxDetails !== undefined ? [...main[idx]!.auxDetails!] : undefined
+      const merged = mergeAuxDetails(current, [event.detail])
+      if (merged !== undefined) main[idx]!.auxDetails = merged
+    }
+  }
+
+  return {
+    all,
+    main,
+    ...(auxCount > 0
+      ? {
+          auxSummary: {
+            count: auxCount,
+            tokens: auxTokens,
+            ...(hasAuxCost ? { cost: auxCost } : {}),
+          },
+        }
+      : {}),
+  }
+}
+
 export function requestSeriesOf(
   records: readonly UsageRecord[],
   from?: string,
   to?: string,
   model?: string,
   canonical?: ReadonlyMap<string, string>,
+  pricing?: PricingContext,
 ): RequestPoint[] {
-  return filterRecordsByRange(records, undefined, dayRangeFilter(from, to, model, canonical))
-    // Web searches are tool invocations, not conversation requests: their
-    // model rounds belong to the totals, never to the request series.
-    .filter(record => record.kind !== 'web'
-      && ((record.kind !== 'failure' && record.failureCode === undefined) || record.usage !== undefined))
-    .map(record => ({
-      time: record.time,
-      tokens: record.usage === undefined ? 0
-        : record.usage.inputTokens + record.usage.outputTokens
-          + (record.usage.cacheReadTokens ?? 0) + (record.usage.cacheWriteTokens ?? 0),
-    }))
+  return requestSeriesSplitOf(records, from, to, model, canonical, pricing).all
 }
 
 /**
@@ -926,6 +1079,7 @@ export function attachCosts(
   const rulesOf = (name: string): ModelRates | undefined => costState !== 'ready' ? undefined
     : context !== undefined ? context.ratesForModel(name) : pricing[name]
   const costs = new Map<string, number>()
+  const dayCosts = new Map<string, number>()
   const providerCosts = new Map<string, number>()
   let totalCost = 0
   for (const row of summary.rateRows) {
@@ -933,6 +1087,7 @@ export function attachCosts(
     if (rules === undefined) continue
     const cost = costOf(row.totals, ratesForKey(rules, row.rate))
     costs.set(row.model, (costs.get(row.model) ?? 0) + cost)
+    dayCosts.set(row.day, (dayCosts.get(row.day) ?? 0) + cost)
     const provider = row.provider ?? ''
     providerCosts.set(provider, (providerCosts.get(provider) ?? 0) + cost)
     totalCost += cost
@@ -1049,6 +1204,21 @@ export function attachCosts(
   // group included, so the column sums to the summary card.
   const byProvider: CostedProviderRow[] = (summary.byProvider ?? [])
     .map(row => ({ ...row, cost: providerCosts.get(row.provider) ?? 0 }))
+  const byDay: UsageDayRow[] = costState === 'ready'
+    ? summary.byDay.map(row => ({ ...row, cost: dayCosts.get(row.day) ?? 0 }))
+    : summary.byDay
+  const byHour: UsageHourRow[] = costState === 'ready'
+    ? summary.byHour.map(row => {
+      const rules = rulesOf(row.model)
+      if (rules === undefined) return { ...row, cost: 0 }
+      const midpoint = new Date(`${row.hour.slice(0, 10)}T${row.hour.slice(11)}:30:00`).getTime()
+      const avgContext = row.totals.requests > 0
+        ? (row.totals.inputTokens + row.totals.cacheReadTokens + row.totals.cacheWriteTokens) / row.totals.requests
+        : 0
+      const { prices } = resolveRate(rules, Number.isFinite(midpoint) ? midpoint : 0, avgContext)
+      return { ...row, cost: costOf(row.totals, prices) }
+    })
+    : summary.byHour
   return {
     dataDir: summary.dataDir,
     total: summary.total,
@@ -1060,8 +1230,8 @@ export function attachCosts(
     modelResolutions: context === undefined ? [] : summary.byModel.map(row => context.resolveModel(row.model)),
     unpricedModels,
     pricing,
-    byDay: summary.byDay,
-    byHour: summary.byHour,
+    byDay,
+    byHour,
     byModel,
     byProvider,
     bySession,

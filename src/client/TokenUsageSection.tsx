@@ -321,6 +321,26 @@ export function TokenUsageSection({
 
   // Entering the page starts on today's window (the 1d quick range).
   const [filters, setFilters] = useState<Filters>(() => ({ project: '', model: '', ...quickRange(1) }))
+  const [drillOrigin, setDrillOrigin] = useState<{ from: string; to: string } | null>(null)
+  const handleFilterChange = useCallback((next: Filters) => {
+    setDrillOrigin(null)
+    setFilters(next)
+  }, [])
+  const handleDrillDay = useCallback((day: string) => {
+    setFilters(previous => {
+      if (previous.from === day && previous.to === day) return previous
+      setDrillOrigin({ from: previous.from, to: previous.to })
+      return { ...previous, from: day, to: day }
+    })
+  }, [])
+  const handleExitDrill = useCallback(() => {
+    setDrillOrigin(origin => {
+      if (origin !== null) {
+        setFilters(previous => ({ ...previous, from: origin.from, to: origin.to }))
+      }
+      return null
+    })
+  }, [])
   const [contextReason, setContextReason] = useState<ContextReasonFilter>('')
   // The detail-table block's mode: by project (default — the dashboards'
   // first tab), by model, by session, by provider, or the runtime-overhead
@@ -518,7 +538,7 @@ export function TokenUsageSection({
         contextMode={showContextPage}
         reasonFilter={contextReason}
         onReasonFilterChange={setContextReason}
-        onChange={setFilters}
+        onChange={handleFilterChange}
         onPricingTable={() => {
           setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
           setPricingTableOpen(true)
@@ -565,6 +585,9 @@ export function TokenUsageSection({
               from={filters.from}
               to={filters.to}
               onOverheadActivate={activateOverhead}
+              onDrillDay={handleDrillDay}
+              canExitDrill={drillOrigin !== null}
+              onExitDrill={handleExitDrill}
               {...variant === 'page' ? {} : { compact: true }}
               view={view}
               t={t}

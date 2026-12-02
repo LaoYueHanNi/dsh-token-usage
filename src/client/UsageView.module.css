@@ -148,52 +148,25 @@
   gap: 10px;
 }
 
-/* Band 1b: the four token buckets as one strip with quiet semantic dots. */
+/* Band 1b: interactive four-bucket strip driving trend y-axis filtering. */
 .tokenStrip {
   display: flex;
-  gap: 8px 18px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary);
-  padding: 2px 2px 0;
-}
-
-.bucketItem {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  padding: 2px 0 0;
 }
 
-.bucketDot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  flex: none;
-  opacity: 0.78;
+.tokenStripHint {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
 }
 
-.bucketDotInput { background: light-dark(#2563eb, #60a5fa); }
-.bucketDotOutput { background: light-dark(#7c3aed, #a78bfa); }
-.bucketDotCacheRead { background: var(--dsw-alias-state-success-primary, #16a34a); }
-.bucketDotCacheWrite { background: light-dark(#b45309, #d9ac64); }
-
-.tokenStrip b {
-  color: var(--dsw-alias-label-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Band 2: chart (left, wider) + per-model table (right) as paired Bento cards
- * sharing the same tile chrome and top-edge highlight as the KPI and latest cards. */
-.mid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: 12px;
-  align-items: stretch;
-}
-
-/* Paired with surface.module.css `.surface` (border, wash, hover lift). */
-.chartCol,
-.modelCol {
+/* Band 2: full-width trend panel with embedded bottom model composition band
+ * (Plan 1: eliminates the empty half-width model card on single-model sessions
+ * and gives the stacked-bar trend chart full horizontal breathing room). */
+.trendPanel {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -201,6 +174,278 @@
   padding: 12px 14px;
   border-radius: 9px;
 }
+
+.chartHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-height: 26px;
+}
+
+.chartHeadLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.chartHeadRight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chartScrub {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.segCompact .segBtn {
+  font-size: 11px;
+  padding: 2px 9px;
+}
+
+.auxToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, transparent);
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.auxToggle:hover {
+  color: var(--dsw-alias-label-secondary);
+  border-color: var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+}
+
+.auxToggleActive {
+  color: light-dark(#0e7490, #22d3ee);
+  border-color: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 36%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 11%, transparent);
+}
+
+.auxToggleActive:hover {
+  color: light-dark(#0e7490, #67e8f9);
+  border-color: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 50%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 16%, transparent);
+}
+
+.auxToggleDiamond {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
+  background: light-dark(#0891b2, #22d3ee);
+  opacity: 0.7;
+}
+
+.auxToggleActive .auxToggleDiamond {
+  opacity: 1;
+}
+
+/* Embedded bottom model band inside `.trendPanel` */
+.modelBand {
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.modelSingleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  font-size: 12px;
+}
+
+.modelSingleLeft {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.modelSingleLabel {
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.modelSingleRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.modelBandHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  font-size: 11.5px;
+}
+
+.modelBandTitle {
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.modelBandHint {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.modelBandClear {
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.modelBandClear:hover {
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+
+.modelBarTrack {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  gap: 2px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+
+.modelBarSeg {
+  height: 100%;
+  border: none;
+  padding: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: opacity 0.14s ease;
+}
+
+.modelBarSegDim {
+  opacity: 0.24;
+}
+
+.modelList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.modelRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 5px 8px;
+  margin: 0 -8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.modelRow:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+}
+
+.modelRowSelected {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+}
+
+.modelRowDim {
+  opacity: 0.4;
+}
+
+.modelRowLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.modelSwatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.modelRowMetrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.modelPct {
+  min-width: 30px;
+  text-align: right;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.modelTokens {
+  min-width: 44px;
+  text-align: right;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.modelCost {
+  min-width: 48px;
+  text-align: right;
+  font-weight: 600;
+  color: light-dark(#b45309, #f59e0b);
+}
+
+/* Restrained neutral-industrial model palette (kept distinct from the 4 token buckets). */
+.modelColor0 { background: color-mix(in srgb, var(--dsw-alias-label-primary) 72%, transparent); }
+.modelColor1 { background: light-dark(#0284c7, #38bdf8); }
+.modelColor2 { background: light-dark(#c2410c, #fb923c); }
+.modelColor3 { background: light-dark(#0f766e, #2dd4bf); }
+.modelColor4 { background: light-dark(#9333ea, #c084fc); }
 
 .subagents {
   display: flex;
@@ -213,14 +458,6 @@
  * the right of the heading (not spread to the row's far end) — they belong
  * together, and the rows below are the drill-in entries. */
 .subagentsHead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* Same pattern as .subagentsHead: the trend-mode segmented control sits
- * tight to the right of the chart title, not spread to the row's far end. */
-.chartHead {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -988,10 +1225,6 @@
 @container usage (max-width: 900px) {
   .cards {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .mid {
-    grid-template-columns: 1fr;
   }
 }
 

@@ -61,21 +61,20 @@ export function seriesPath(input: {
   return parts.join(' ')
 }
 
+type SplineSegment =
+  | { kind: 'L'; x0: number; y0: number; x1: number; y1: number }
+  | { kind: 'C'; x0: number; y0: number; x1: number; y1: number; cp1x: number; cp1y: number; cp2x: number; cp2y: number }
+
 /**
- * Generate a smooth cubic Bezier path using Fritsch-Carlson monotone cubic
- * Hermite interpolation. Preserves monotonicity so zero-filled plateaus stay
- * strictly flat at baseline without undershooting, and peaks round smoothly.
- *
- * @param xs - scaled x coordinates (monotonic ascending).
- * @param ys - scaled y coordinates.
- * @returns SVG `d` string containing M, L, and C commands.
+ * Compute Fritsch-Carlson monotone cubic Hermite spline segments between
+ * consecutive points so both forward strokes and exact reverse-closed stacked
+ * area bands share identical control points with zero seam gaps.
  */
-export function monotoneSplinePath(xs: readonly number[], ys: readonly number[]): string {
+function monotoneSplineSegments(xs: readonly number[], ys: readonly number[]): SplineSegment[] {
   const n = xs.length
-  if (n === 0) return ''
-  if (n === 1) return `M${xs[0]!.toFixed(1)},${ys[0]!.toFixed(1)}`
+  if (n <= 1) return []
   if (n === 2) {
-    return `M${xs[0]!.toFixed(1)},${ys[0]!.toFixed(1)} L${xs[1]!.toFixed(1)},${ys[1]!.toFixed(1)}`
+    return [{ kind: 'L', x0: xs[0]!, y0: ys[0]!, x1: xs[1]!, y1: ys[1]! }]
   }
 
   // 1. Calculate secant slopes between adjacent points.
@@ -95,11 +94,7 @@ export function monotoneSplinePath(xs: readonly number[], ys: readonly number[])
   for (let i = 1; i < n - 1; i += 1) {
     const s0 = slopes[i - 1]!
     const s1 = slopes[i]!
-    if (s0 * s1 <= 0) {
-      m[i] = 0
-    } else {
-      m[i] = (s0 + s1) / 2
-    }
+    m[i] = s0 * s1 <= 0 ? 0 : (s0 + s1) / 2
   }
 
   // 3. Fritsch-Carlson bounds: eliminate overshoot / undershoot.
@@ -120,22 +115,91 @@ export function monotoneSplinePath(xs: readonly number[], ys: readonly number[])
     }
   }
 
-  // 4. Construct cubic Bezier commands.
-  const parts: string[] = [`M${xs[0]!.toFixed(1)},${ys[0]!.toFixed(1)}`]
+  const segs: SplineSegment[] = []
   for (let i = 0; i < n - 1; i += 1) {
     const dX = dx[i]!
     const x0 = xs[i]!
     const y0 = ys[i]!
     const x1 = xs[i + 1]!
     const y1 = ys[i + 1]!
-    const cp1x = x0 + dX / 3
-    const cp1y = y0 + m[i]! * (dX / 3)
-    const cp2x = x1 - dX / 3
-    const cp2y = y1 - m[i + 1]! * (dX / 3)
-    parts.push(
-      `C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`,
-    )
+    segs.push({
+      kind: 'C',
+      x0,
+      y0,
+      x1,
+      y1,
+      cp1x: x0 + dX / 3,
+      cp1y: y0 + m[i]! * (dX / 3),
+      cp2x: x1 - dX / 3,
+      cp2y: y1 - m[i + 1]! * (dX / 3),
+    })
   }
+  return segs
+}
+
+/**
+ * Generate a smooth cubic Bezier path using Fritsch-Carlson monotone cubic
+ * Hermite interpolation. Preserves monotonicity so zero-filled plateaus stay
+ * strictly flat at baseline without undershooting, and peaks round smoothly.
+ *
+ * @param xs - scaled x coordinates (monotonic ascending).
+ * @param ys - scaled y coordinates.
+ * @returns SVG `d` string containing M, L, and C commands.
+ */
+export function monotoneSplinePath(xs: readonly number[], ys: readonly number[]): string {
+  const n = xs.length
+  if (n === 0) return ''
+  if (n === 1) return `M${xs[0]!.toFixed(1)},${ys[0]!.toFixed(1)}`
+  const segs = monotoneSplineSegments(xs, ys)
+  const parts: string[] = [`M${xs[0]!.toFixed(1)},${ys[0]!.toFixed(1)}`]
+  for (const seg of segs) {
+    if (seg.kind === 'L') {
+      parts.push(`L${seg.x1.toFixed(1)},${seg.y1.toFixed(1)}`)
+    } else {
+      parts.push(
+        `C${seg.cp1x.toFixed(1)},${seg.cp1y.toFixed(1)} ${seg.cp2x.toFixed(1)},${seg.cp2y.toFixed(1)} ${seg.x1.toFixed(1)},${seg.y1.toFixed(1)}`,
+      )
+    }
+  }
+  return parts.join(' ')
+}
+
+/**
+ * Build a closed SVG band between an upper and a lower monotone spline. The
+ * lower curve is traversed in reverse with mirrored cubic control points so
+ * adjacent stacked bands meet seamlessly without cracks or overlaps.
+ */
+export function stackedSplineBandPath(
+  xs: readonly number[],
+  upperYs: readonly number[],
+  lowerYs: readonly number[],
+): string {
+  const n = xs.length
+  if (n < 2) return ''
+  const upper = monotoneSplineSegments(xs, upperYs)
+  const lower = monotoneSplineSegments(xs, lowerYs)
+  const parts: string[] = [`M${xs[0]!.toFixed(1)},${upperYs[0]!.toFixed(1)}`]
+  for (const seg of upper) {
+    if (seg.kind === 'L') {
+      parts.push(`L${seg.x1.toFixed(1)},${seg.y1.toFixed(1)}`)
+    } else {
+      parts.push(
+        `C${seg.cp1x.toFixed(1)},${seg.cp1y.toFixed(1)} ${seg.cp2x.toFixed(1)},${seg.cp2y.toFixed(1)} ${seg.x1.toFixed(1)},${seg.y1.toFixed(1)}`,
+      )
+    }
+  }
+  parts.push(`L${xs[n - 1]!.toFixed(1)},${lowerYs[n - 1]!.toFixed(1)}`)
+  for (let i = lower.length - 1; i >= 0; i -= 1) {
+    const seg = lower[i]!
+    if (seg.kind === 'L') {
+      parts.push(`L${seg.x0.toFixed(1)},${seg.y0.toFixed(1)}`)
+    } else {
+      parts.push(
+        `C${seg.cp2x.toFixed(1)},${seg.cp2y.toFixed(1)} ${seg.cp1x.toFixed(1)},${seg.cp1y.toFixed(1)} ${seg.x0.toFixed(1)},${seg.y0.toFixed(1)}`,
+      )
+    }
+  }
+  parts.push('Z')
   return parts.join(' ')
 }
 
@@ -216,6 +280,34 @@ export function smoothSeriesPath(input: {
     return monotoneSplinePath(patched.xs, patched.ys)
   }
   return monotoneSplinePath(xs, ys)
+}
+
+/**
+ * Generate both the closed fill polygon and upper stroke path for one layer
+ * of a cumulative stacked area chart, honouring temporal gap holds.
+ */
+export function smoothStackedBandPath(input: {
+  xs: readonly number[]
+  upperYs: readonly number[]
+  lowerYs: readonly number[]
+  yZero: number
+  gaps?: readonly boolean[] | undefined
+  xEnds?: readonly number[] | undefined
+  hold?: 'zero' | 'previous' | undefined
+}): { bandPath: string; strokePath: string } {
+  const { xs, upperYs, lowerYs, yZero, gaps, xEnds, hold } = input
+  if (gaps !== undefined && gaps.some(g => g)) {
+    const up = gapPatchedPoints({ xs, ys: upperYs, yZero, hold, gaps, xEnds })
+    const low = gapPatchedPoints({ xs, ys: lowerYs, yZero, hold, gaps, xEnds })
+    return {
+      bandPath: stackedSplineBandPath(up.xs, up.ys, low.ys),
+      strokePath: monotoneSplinePath(up.xs, up.ys),
+    }
+  }
+  return {
+    bandPath: stackedSplineBandPath(xs, upperYs, lowerYs),
+    strokePath: monotoneSplinePath(xs, upperYs),
+  }
 }
 
 

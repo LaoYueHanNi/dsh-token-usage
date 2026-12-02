@@ -74,10 +74,19 @@ export function monthGrid(view: MonthView): MonthCell[] {
   return cells
 }
 
-/** One plotted day of the trend chart. */
+/** One plotted day of the trend chart, carrying the four token buckets and
+ * optional cost / event counts alongside the summed total. */
 export interface DayPoint {
   day: string
   tokens: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  requests: number
+  failures: number
+  compactions: number
+  cost?: number
 }
 
 /**
@@ -92,13 +101,27 @@ export function daySeries(rows: readonly UsageDayRow[], from?: string, to?: stri
   const first = from ?? rows[0]?.day
   const last = to ?? (rows.length > 0 ? rows[rows.length - 1]!.day : undefined)
   if (first === undefined || last === undefined || first > last) return []
-  const tokens = new Map(rows.map(row => [row.day, totalTokens(row.totals)]))
+  const byDay = new Map(rows.map(row => [row.day, row]))
+  const hasCost = rows.some(row => row.cost !== undefined)
   const points: DayPoint[] = []
   const cursor = new Date(`${first}T00:00:00`)
   const end = new Date(`${last}T00:00:00`)
   while (cursor <= end) {
     const day = dayKeyOf(cursor)
-    points.push({ day, tokens: tokens.get(day) ?? 0 })
+    const row = byDay.get(day)
+    const totals = row?.totals
+    points.push({
+      day,
+      tokens: totals !== undefined ? totalTokens(totals) : 0,
+      inputTokens: totals?.inputTokens ?? 0,
+      outputTokens: totals?.outputTokens ?? 0,
+      cacheReadTokens: totals?.cacheReadTokens ?? 0,
+      cacheWriteTokens: totals?.cacheWriteTokens ?? 0,
+      requests: totals?.requests ?? 0,
+      failures: totals?.failures ?? 0,
+      compactions: totals?.compactions ?? 0,
+      ...(hasCost ? { cost: row?.cost ?? 0 } : {}),
+    })
     cursor.setDate(cursor.getDate() + 1)
   }
   return points
@@ -108,6 +131,15 @@ export function daySeries(rows: readonly UsageDayRow[], from?: string, to?: stri
 export interface HourPoint {
   hour: string
   tokens: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  requests: number
+  failures: number
+  compactions: number
+  cost?: number
+  models: string[]
 }
 
 /** Local `YYYY-MM-DDTHH` key of a date, matching the host's hour convention. */
@@ -131,16 +163,57 @@ export function hourSeries(rows: readonly UsageHourRow[], from?: string, to?: st
   const first = from !== undefined ? `${from}T00` : rows[0]?.hour
   const last = to !== undefined ? `${to}T23` : rows.length > 0 ? rows[rows.length - 1]!.hour : undefined
   if (first === undefined || last === undefined || first > last) return []
-  const tokens = new Map<string, number>()
+  const hasCost = rows.some(row => row.cost !== undefined)
+  const folded = new Map<string, HourPoint>()
   for (const row of rows) {
-    tokens.set(row.hour, (tokens.get(row.hour) ?? 0) + totalTokens(row.totals))
+    const existing = folded.get(row.hour)
+    const tok = totalTokens(row.totals)
+    if (existing === undefined) {
+      folded.set(row.hour, {
+        hour: row.hour,
+        tokens: tok,
+        inputTokens: row.totals.inputTokens,
+        outputTokens: row.totals.outputTokens,
+        cacheReadTokens: row.totals.cacheReadTokens,
+        cacheWriteTokens: row.totals.cacheWriteTokens,
+        requests: row.totals.requests,
+        failures: row.totals.failures ?? 0,
+        compactions: row.totals.compactions ?? 0,
+        ...(hasCost ? { cost: row.cost ?? 0 } : {}),
+        models: row.model !== '' ? [row.model] : [],
+      })
+    } else {
+      existing.tokens += tok
+      existing.inputTokens += row.totals.inputTokens
+      existing.outputTokens += row.totals.outputTokens
+      existing.cacheReadTokens += row.totals.cacheReadTokens
+      existing.cacheWriteTokens += row.totals.cacheWriteTokens
+      existing.requests += row.totals.requests
+      existing.failures += row.totals.failures ?? 0
+      existing.compactions += row.totals.compactions ?? 0
+      if (hasCost) existing.cost = (existing.cost ?? 0) + (row.cost ?? 0)
+      if (row.model !== '' && !existing.models.includes(row.model)) existing.models.push(row.model)
+    }
   }
   const points: HourPoint[] = []
   const cursor = new Date(`${first.slice(0, 10)}T${first.slice(11)}:00:00`)
   const end = new Date(`${last.slice(0, 10)}T${last.slice(11)}:00:00`)
   while (cursor <= end) {
     const hour = hourKeyOf(cursor)
-    points.push({ hour, tokens: tokens.get(hour) ?? 0 })
+    const found = folded.get(hour)
+    points.push(found ?? {
+      hour,
+      tokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      requests: 0,
+      failures: 0,
+      compactions: 0,
+      ...(hasCost ? { cost: 0 } : {}),
+      models: [],
+    })
     cursor.setHours(cursor.getHours() + 1)
   }
   return points

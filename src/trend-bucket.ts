@@ -6,7 +6,7 @@
  * @module token-usage/trend-bucket
  */
 
-import type { RequestPoint } from './wire.ts'
+import type { AuxKind, RequestAuxDetail, RequestPoint } from './wire.ts'
 
 /** One time bucket of the request-mode trend: requests folded by time span. */
 export interface TrendBucket {
@@ -18,6 +18,17 @@ export interface TrendBucket {
   tokens: number
   /** Requests folded into the bucket. */
   count: number
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  cost?: number
+  failures?: number
+  compactions?: number
+  models?: string[]
+  isAux?: true
+  auxKind?: AuxKind
+  auxDetails?: RequestAuxDetail[]
 }
 
 /**
@@ -34,6 +45,9 @@ const BUCKET_STEPS_MS = [
 /** Render / wire cap: the request trend never draws more points than this. */
 export const MAX_BUCKETS = 60
 
+/** Render / wire cap for the request-sequence mode (equidistant invocation order). */
+export const MAX_SEQUENCE_POINTS = 160
+
 /** The bucket width for one span: the finest step whose count fits the cap. */
 export function bucketWidth(spanMs: number): number {
   for (const step of BUCKET_STEPS_MS) {
@@ -42,6 +56,87 @@ export function bucketWidth(spanMs: number): number {
   // Beyond the coarsest step (multi-month sessions): keep the cap by
   // aligning a custom width up to the next whole hour.
   return Math.ceil(spanMs / MAX_BUCKETS / 3_600_000) * 3_600_000
+}
+
+/** Merge auxiliary call summaries by {@link AuxKind} in first-seen order. */
+export function mergeAuxDetails(
+  target: RequestAuxDetail[] | undefined,
+  incoming: readonly RequestAuxDetail[] | undefined,
+): RequestAuxDetail[] | undefined {
+  if (incoming === undefined || incoming.length === 0) return target
+  const out = target ?? []
+  for (const item of incoming) {
+    const existing = out.find(entry => entry.kind === item.kind)
+    if (existing === undefined) {
+      out.push({
+        kind: item.kind,
+        count: item.count,
+        tokens: item.tokens,
+        ...(item.cost !== undefined ? { cost: item.cost } : {}),
+      })
+    } else {
+      existing.count += item.count
+      existing.tokens += item.tokens
+      if (item.cost !== undefined) {
+        existing.cost = (existing.cost ?? 0) + item.cost
+      }
+    }
+  }
+  return out
+}
+
+/** Merge optional detail fields from a RequestPoint into a mutable target. */
+function mergeDetails(target: {
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  cost?: number
+  failures?: number
+  compactions?: number
+  models?: string[]
+  isAux?: true
+  auxKind?: AuxKind
+  auxDetails?: RequestAuxDetail[]
+}, source: RequestPoint, isFirst: boolean): void {
+  if (
+    source.inputTokens !== undefined
+    || source.outputTokens !== undefined
+    || source.cacheReadTokens !== undefined
+    || source.cacheWriteTokens !== undefined
+  ) {
+    target.inputTokens = (target.inputTokens ?? 0) + (source.inputTokens ?? 0)
+    target.outputTokens = (target.outputTokens ?? 0) + (source.outputTokens ?? 0)
+    target.cacheReadTokens = (target.cacheReadTokens ?? 0) + (source.cacheReadTokens ?? 0)
+    target.cacheWriteTokens = (target.cacheWriteTokens ?? 0) + (source.cacheWriteTokens ?? 0)
+  }
+  if (source.cost !== undefined) {
+    target.cost = (target.cost ?? 0) + source.cost
+  }
+  if (source.failures !== undefined && source.failures > 0) {
+    target.failures = (target.failures ?? 0) + source.failures
+  }
+  if (source.compactions !== undefined && source.compactions > 0) {
+    target.compactions = (target.compactions ?? 0) + source.compactions
+  }
+  if (source.models !== undefined && source.models.length > 0) {
+    const list = target.models ?? []
+    for (const model of source.models) {
+      if (model !== '' && !list.includes(model)) list.push(model)
+    }
+    if (list.length > 0) target.models = list
+  }
+  if (isFirst) {
+    if (source.isAux === true) target.isAux = true
+    if (source.auxKind !== undefined) target.auxKind = source.auxKind
+  } else {
+    if (source.isAux !== true) delete target.isAux
+    if (target.auxKind !== source.auxKind) delete target.auxKind
+  }
+  const mergedAux = mergeAuxDetails(target.auxDetails, source.auxDetails)
+  if (mergedAux !== undefined && mergedAux.length > 0) {
+    target.auxDetails = mergedAux
+  }
 }
 
 /**
@@ -70,21 +165,91 @@ export function bucketSeries(requests: readonly RequestPoint[]): TrendBucket[] {
   for (const request of requests) {
     const index = Math.floor((request.time - first) / width)
     const existing = buckets.get(index)
+    const deltaCount = request.count ?? 1
     if (existing === undefined) {
-      buckets.set(index, {
+      const bucket: TrendBucket = {
         start: first + index * width,
         end: first + (index + 1) * width,
         tokens: request.tokens,
-        count: 1,
-      })
+        count: deltaCount,
+      }
+      mergeDetails(bucket, request, true)
+      buckets.set(index, bucket)
     } else {
       existing.tokens += request.tokens
-      existing.count += 1
+      existing.count += deltaCount
+      mergeDetails(existing, request, false)
     }
   }
   return [...buckets.entries()]
     .sort(([left], [right]) => left - right)
     .map(([, bucket]) => bucket)
+}
+
+/**
+ * Downsample a per-request series into at most `maxPoints` (defaults to
+ * {@link MAX_SEQUENCE_POINTS}) equidistant request-order points. Sessions
+ * within the cap pass through 1:1 so every bar represents one real LLM call;
+ * longer sessions (or narrower viewports re-folding on the client) fold
+ * fixed-size consecutive groups while preserving all four buckets, cost,
+ * failure/compaction markers, and participating models.
+ */
+export function sequenceSeries(
+  requests: readonly RequestPoint[],
+  maxPoints: number = MAX_SEQUENCE_POINTS,
+): RequestPoint[] {
+  if (requests.length === 0) return []
+  const cap = Math.max(1, Math.floor(maxPoints))
+  if (requests.length <= cap) {
+    return requests.map(point => ({ ...point, count: point.count ?? 1 }))
+  }
+  const stride = Math.ceil(requests.length / cap)
+  const out: RequestPoint[] = []
+  for (let start = 0; start < requests.length; start += stride) {
+    const slice = requests.slice(start, start + stride)
+    const first = slice[0]!
+    const last = slice[slice.length - 1]!
+    const merged: RequestPoint = {
+      time: first.time,
+      ...(last.time > first.time ? { end: last.time } : {}),
+      tokens: 0,
+      count: 0,
+    }
+    const details: {
+      inputTokens?: number
+      outputTokens?: number
+      cacheReadTokens?: number
+      cacheWriteTokens?: number
+      cost?: number
+      failures?: number
+      compactions?: number
+      models?: string[]
+      isAux?: true
+      auxKind?: AuxKind
+      auxDetails?: RequestAuxDetail[]
+    } = {}
+    for (let i = 0; i < slice.length; i += 1) {
+      const point = slice[i]!
+      merged.tokens += point.tokens
+      merged.count = (merged.count ?? 0) + (point.count ?? 1)
+      mergeDetails(details, point, i === 0)
+    }
+    out.push({
+      ...merged,
+      ...(details.inputTokens !== undefined ? { inputTokens: details.inputTokens } : {}),
+      ...(details.outputTokens !== undefined ? { outputTokens: details.outputTokens } : {}),
+      ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: details.cacheReadTokens } : {}),
+      ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: details.cacheWriteTokens } : {}),
+      ...(details.cost !== undefined ? { cost: details.cost } : {}),
+      ...(details.failures !== undefined && details.failures > 0 ? { failures: details.failures } : {}),
+      ...(details.compactions !== undefined && details.compactions > 0 ? { compactions: details.compactions } : {}),
+      ...(details.models !== undefined && details.models.length > 0 ? { models: details.models } : {}),
+      ...(details.isAux === true ? { isAux: true } : {}),
+      ...(details.auxKind !== undefined ? { auxKind: details.auxKind } : {}),
+      ...(details.auxDetails !== undefined && details.auxDetails.length > 0 ? { auxDetails: details.auxDetails } : {}),
+    })
+  }
+  return out
 }
 
 /**
@@ -98,5 +263,16 @@ export function pointsOfBuckets(buckets: readonly TrendBucket[]): RequestPoint[]
     end: bucket.end,
     tokens: bucket.tokens,
     count: bucket.count,
+    ...(bucket.inputTokens !== undefined ? { inputTokens: bucket.inputTokens } : {}),
+    ...(bucket.outputTokens !== undefined ? { outputTokens: bucket.outputTokens } : {}),
+    ...(bucket.cacheReadTokens !== undefined ? { cacheReadTokens: bucket.cacheReadTokens } : {}),
+    ...(bucket.cacheWriteTokens !== undefined ? { cacheWriteTokens: bucket.cacheWriteTokens } : {}),
+    ...(bucket.cost !== undefined ? { cost: bucket.cost } : {}),
+    ...(bucket.failures !== undefined && bucket.failures > 0 ? { failures: bucket.failures } : {}),
+    ...(bucket.compactions !== undefined && bucket.compactions > 0 ? { compactions: bucket.compactions } : {}),
+    ...(bucket.models !== undefined && bucket.models.length > 0 ? { models: bucket.models } : {}),
+    ...(bucket.isAux === true ? { isAux: true } : {}),
+    ...(bucket.auxKind !== undefined ? { auxKind: bucket.auxKind } : {}),
+    ...(bucket.auxDetails !== undefined && bucket.auxDetails.length > 0 ? { auxDetails: bucket.auxDetails } : {}),
   }))
 }

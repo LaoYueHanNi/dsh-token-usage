@@ -10,13 +10,15 @@
  * @module token-usage/client/OverviewBoard
  */
 
+import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AssociationStorageError, AuxSummary, CostState, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { PricingStatus } from './PricingStatus.tsx'
 import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill } from './StatCard.tsx'
-import { TrendChart } from './TrendChart.tsx'
+import { BucketLegend, TrendChart, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
+import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { HitRateText } from './HitRateText.tsx'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatTokens, auxCallCount } from './format.ts'
@@ -48,6 +50,12 @@ export interface OverviewBoardProps {
   to: string
   /** Overhead pill click: scroll to / switch to the overhead section. */
   onOverheadActivate: () => void
+  /** Multi-day trend bar click: drill into that calendar day's 24h view. */
+  onDrillDay?: ((day: string) => void) | undefined
+  /** Whether the active single-day view was entered via a trend bar drill-down. */
+  canExitDrill?: boolean | undefined
+  /** Return to the pre-drill multi-day range. */
+  onExitDrill?: (() => void) | undefined
   /** The settings panel's narrow body: the metric cards fall back to the
    * section's old two-rows-of-four layout (the composite card keeps its
    * pills but reads the short label), while the page's wide column keeps
@@ -74,16 +82,28 @@ export function OverviewBoard({
   from,
   to,
   onOverheadActivate,
+  onDrillDay,
+  canExitDrill = false,
+  onExitDrill,
   compact = false,
   view,
   t,
 }: OverviewBoardProps): ReactNode {
-  // A single-day window plots the day's 24 hours (the section's old
-  // semantics, fixed — no plot pick); any other window plots the daily rows.
+  const [chartMode, setChartMode] = useState<TrendChartMode>('interval')
+  const [chartMetric, setChartMetric] = useState<TrendChartMetric>('tokens')
+  const [hiddenBuckets, setHiddenBuckets] = useState<ReadonlySet<BucketKey>>(() => new Set())
+  const [scrub, setScrub] = useState<TrendActiveSummary | null>(null)
+  // A single-day window plots the day's 24 hours; any other window plots daily rows.
   const singleDay = from !== '' && from === to
-  // The page's wide column renders the demo's 20px figures; the panel's
-  // narrow grid keeps the compact ones.
+  const canPlotCost = costsAvailable(costState)
+  const effectiveMetric: TrendChartMetric = chartMetric === 'cost' && canPlotCost ? 'cost' : 'tokens'
   const cardSize = compact ? ('sm' as const) : ('lg' as const)
+  const defaultScrub = effectiveMetric === 'cost'
+    ? t('chart.scrub.summary', { value: formatCost(totalCost, view), count: String(total.requests) })
+    : t('chart.scrub.summary', { value: formatTokens(totalTokens(total)), count: String(total.requests) })
+  const scrubText = scrub !== null
+    ? `${scrub.label} · ${scrub.valueText}${scrub.requests !== undefined ? ` · ${t('chart.tooltip.requests', { count: String(scrub.requests) })}` : ''}`
+    : defaultScrub
   return (
     <div className={styles['board']}>
       <div className={compact ? styles['metricGridCompact'] : styles['metricGrid']}>
@@ -123,7 +143,7 @@ export function OverviewBoard({
             t={t}
           />
         </div>
-        <StatCard size={cardSize} icon={KPI_ICONS.cost} accent="cost" label={t('stat.cost')} value={costsAvailable(costState) ? formatCost(totalCost, view) : '—'} />
+        <StatCard size={cardSize} icon={KPI_ICONS.cost} accent="cost" label={t('stat.cost')} value={canPlotCost ? formatCost(totalCost, view) : '—'} />
         <StatCard size={cardSize} icon={KPI_ICONS.tokens} label={t('stat.totalTokens')} value={formatTokens(totalTokens(total))} />
         <StatCard size={cardSize} icon={KPI_ICONS.hit} accent="hit" label={t('stat.hitRate')} value={<HitRateText totals={total} />} />
         <StatCard size={cardSize} icon={BUCKET_DOTS.input} label={t('stat.input')} value={formatTokens(total.inputTokens)} />
@@ -133,13 +153,84 @@ export function OverviewBoard({
       </div>
       <PricingStatus costState={costState} pricingUnavailableReason={pricingUnavailableReason} associationStorageError={associationStorageError} t={t} />
       <div className={`${surface['surface']} ${styles['trendCard']}`}>
-        <span className={styles['trendTitle']}>{t('trend.title')}</span>
+        <div className={styles['trendHead']}>
+          <div className={styles['trendHeadLeft']}>
+            <span className={styles['trendTitle']}>{t('trend.title')}</span>
+            {canExitDrill && onExitDrill !== undefined
+              ? (
+                <button type="button" className={styles['drillBack']} onClick={onExitDrill}>
+                  ← {t('chart.drill.back')}
+                </button>
+              )
+              : null}
+            {!compact ? <span className={styles['trendScrub']}>{scrubText}</span> : null}
+          </div>
+          <div className={styles['trendHeadRight']}>
+            {effectiveMetric === 'tokens'
+              ? (
+                <BucketLegend
+                  hiddenBuckets={hiddenBuckets}
+                  onToggle={bucket => setHiddenBuckets(current => toggleHiddenBucket(current, bucket))}
+                  onSolo={bucket => setHiddenBuckets(current => soloBucket(current, bucket))}
+                  onReset={() => setHiddenBuckets(new Set())}
+                  t={t}
+                />
+              )
+              : null}
+            {canPlotCost
+              ? (
+                <div className={styles['segmented']} role="group" aria-label={t('chart.metric.label')}>
+                  <button
+                    type="button"
+                    className={effectiveMetric === 'tokens' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                    aria-pressed={effectiveMetric === 'tokens'}
+                    onClick={() => setChartMetric('tokens')}
+                  >
+                    {t('chart.metric.tokens')}
+                  </button>
+                  <button
+                    type="button"
+                    className={effectiveMetric === 'cost' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                    aria-pressed={effectiveMetric === 'cost'}
+                    onClick={() => setChartMetric('cost')}
+                  >
+                    {t('chart.metric.cost')}
+                  </button>
+                </div>
+              )
+              : null}
+            <div className={styles['segmented']} role="group" aria-label={t('chart.mode.label')}>
+              <button
+                type="button"
+                className={chartMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                aria-pressed={chartMode === 'interval'}
+                onClick={() => setChartMode('interval')}
+              >
+                {t('chart.mode.interval')}
+              </button>
+              <button
+                type="button"
+                className={chartMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                aria-pressed={chartMode === 'cumulative'}
+                onClick={() => setChartMode('cumulative')}
+              >
+                {t('chart.mode.cumulative')}
+              </button>
+            </div>
+          </div>
+        </div>
         <TrendChart
           rows={byDay}
+          mode={chartMode}
+          metric={effectiveMetric}
+          view={view}
+          costAvailable={canPlotCost}
+          hiddenBuckets={hiddenBuckets}
+          onActiveChange={setScrub}
           t={t}
           {...from !== '' ? { from } : {}}
           {...to !== '' ? { to } : {}}
-          {...(singleDay ? { hours: byHour } : {})}
+          {...(singleDay ? { hours: byHour } : (onDrillDay !== undefined ? { onDayClick: onDrillDay } : {}))}
         />
       </div>
     </div>

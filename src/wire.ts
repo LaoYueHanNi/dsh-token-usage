@@ -318,12 +318,36 @@ export const MIN_PERF_SAMPLES = 5
 export interface UsageDayRow {
   day: string
   totals: UsageTotals
+  /** Billed cost (¥) of this day under the active pricing table; attached
+   * at the cost layer (`attachCosts`) when pricing is ready, never persisted
+   * in the rollup file. */
+  cost?: number
+}
+
+/** Folded summary of auxiliary (bypass) model calls grouped by {@link AuxKind}.
+ * Attached to nearby main-conversation points when aux bars are hidden, or to
+ * folded buckets/bars when aux calls are displayed inline. */
+export interface RequestAuxDetail {
+  kind: AuxKind
+  count: number
+  tokens: number
+  cost?: number
+}
+
+/** Session-wide count and token/cost total of auxiliary (bypass) calls in the
+ * scoped window, so the single-session trend header can expose an opt-in
+ * "include aux" toggle without hiding billed totals. */
+export interface SessionAuxSummary {
+  count: number
+  tokens: number
+  cost?: number
 }
 
 /** One per-request token total in time order (session-scoped reads only).
  * The usage tab's `fields=session` response is already time-bucketed: `count`
  * and `end` are set, and the chart plots the points without folding again.
- * A raw (unbucketed) point has only `time` + `tokens`. */
+ * A raw (unbucketed) point has only `time` + `tokens` plus optional detail
+ * fields (four buckets, billed cost, failure/compaction markers, models). */
 export interface RequestPoint {
   /** Session-event wall time, or the bucket start when `count` is set. */
   time: number
@@ -333,6 +357,30 @@ export interface RequestPoint {
   count?: number
   /** Bucket end (exclusive), epoch ms; absent on a raw per-request point. */
   end?: number
+  /** Uncached input tokens in this point/bucket (optional for legacy shapes). */
+  inputTokens?: number
+  /** Output tokens in this point/bucket (optional for legacy shapes). */
+  outputTokens?: number
+  /** Cache-read tokens in this point/bucket (optional for legacy shapes). */
+  cacheReadTokens?: number
+  /** Cache-write tokens in this point/bucket (optional for legacy shapes). */
+  cacheWriteTokens?: number
+  /** Billed cost (¥) of this point/bucket when pricing is ready. */
+  cost?: number
+  /** Failed attempt count associated with this point/bucket (for baseline markers). */
+  failures?: number
+  /** Compaction summarize requests in this point/bucket (for baseline markers). */
+  compactions?: number
+  /** Canonical model names participating in this point/bucket (for highlight linking). */
+  models?: readonly string[]
+  /** True when every call represented by this point/bar is an auxiliary bypass
+   * call (renders visually de-emphasized when "include aux" is enabled). */
+  isAux?: true
+  /** Auxiliary call kind when this point represents a single auxiliary kind. */
+  auxKind?: AuxKind
+  /** Auxiliary call breakdown attached to this point (folded from nearby bypass
+   * calls in main-only mode, or merged across folded bars in include-aux mode). */
+  auxDetails?: readonly RequestAuxDetail[]
 }
 
 /** Per-child row the usage tab's subagent table reads (no chart / pricing). */
@@ -402,6 +450,9 @@ export interface UsageHourRow {
   hour: string
   model: string
   totals: UsageTotals
+  /** Estimated billed cost (¥) of this hour × model row under the active
+   * pricing table; attached at the cost layer when pricing is ready. */
+  cost?: number
 }
 
 /** One per-model aggregation row (token counts only; see the cost layer below). */
@@ -945,6 +996,19 @@ export type StatsPayload = (CostedSummaryWire & {
   /** Per-request token totals in time order; session-scoped reads always
    * include this, so the trend chart can plot request granularity. */
   requestSeries: readonly RequestPoint[]
+  /** Request-sequence series (bounded to ≤ 160 bars) for session-scoped
+   * `fields=session` reads: plots calls in invocation order without idle gaps. */
+  requestSequence?: readonly RequestPoint[]
+  /** Main-conversation-only time-bucketed series with nearby auxiliary bypass
+   * calls folded onto baseline markers (`auxDetails`). Omitted when the scope
+   * has no auxiliary calls or no main-conversation requests. */
+  mainRequestSeries?: readonly RequestPoint[]
+  /** Main-conversation-only request-sequence series with nearby auxiliary calls
+   * folded onto baseline markers (`auxDetails`). */
+  mainRequestSequence?: readonly RequestPoint[]
+  /** Auxiliary call count and token/cost totals in this session scope, driving
+   * the trend card's opt-in "include aux" toggle. */
+  auxSummary?: SessionAuxSummary
   /** The display currency the page converts cost figures into. */
   currency: DisplayCurrency
   /** Effective RMB-per-USD rate (the divisor when `currency` is USD). */
@@ -1517,6 +1581,14 @@ export interface UsageSummary extends Omit<CostedSummary, 'bySession'> {
   /** Whole-scope complete projects; absent on older host payloads. */
   projectRows?: readonly ProjectUsageRow[]
   requestSeries?: readonly RequestPoint[]
+  /** Bounded per-request sequence for single-session request-order chart mode. */
+  requestSequence?: readonly RequestPoint[]
+  /** Main-conversation-only time-bucketed series with aux calls folded as markers. */
+  mainRequestSeries?: readonly RequestPoint[]
+  /** Main-conversation-only request-sequence series with aux calls folded as markers. */
+  mainRequestSequence?: readonly RequestPoint[]
+  /** Auxiliary call totals for the session trend header toggle. */
+  auxSummary?: SessionAuxSummary
   children?: Readonly<Record<string, ChildUsageSummary>>
   /** Session-scoped `fields=session` reads only: scope-wide timing buckets
    * matching DSH's `SessionStatsProjection` (`ttftMs / ttftSteps`,

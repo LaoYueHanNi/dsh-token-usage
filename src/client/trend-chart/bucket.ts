@@ -7,7 +7,7 @@
  * @module token-usage/client/trend-chart/bucket
  */
 
-export { MAX_BUCKETS, bucketSeries, bucketWidth, pointsOfBuckets } from '../../trend-bucket.ts'
+export { MAX_BUCKETS, MAX_SEQUENCE_POINTS, bucketSeries, bucketWidth, pointsOfBuckets, sequenceSeries } from '../../trend-bucket.ts'
 export type { TrendBucket } from '../../trend-bucket.ts'
 
 /**

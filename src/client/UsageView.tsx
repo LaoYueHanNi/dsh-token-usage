@@ -54,8 +54,8 @@ import { RequestPoolSections } from './RequestPool.tsx'
 import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
 import type { SubagentRow } from './session-stats.ts'
 import { KPI_ICONS, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
-import { TrendChart } from './TrendChart.tsx'
-import type { TrendChartMode } from './TrendChart.tsx'
+import { BucketLegend, TrendChart, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
+import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import styles from './UsageView.module.css'
 import surface from './surface.module.css'
@@ -198,14 +198,27 @@ export function UsageView({
   }, [contextHealthFeature])
   const effectiveContextHealthEnabled = contextHealthEnabled === true || subscribedContextHealth
   const [scope, setScope] = useState<UsageScope>('session')
-  // The trend chart's y-axis reading: per-interval totals or their running
-  // cumulative sum. Session-local like the scope switch (no persistence).
+  // The trend chart's controls: interval vs cumulative, tokens vs billed cost,
+  // wall-time buckets vs invocation order, interactive four-bucket filter, and
+  // multi-model bar highlight. All session-local (not persisted).
   const [chartMode, setChartMode] = useState<TrendChartMode>('interval')
+  const [chartMetric, setChartMetric] = useState<TrendChartMetric>('tokens')
+  const [chartAxis, setChartAxis] = useState<'time' | 'sequence'>('time')
+  const [includeAux, setIncludeAux] = useState(false)
+  const [hiddenBuckets, setHiddenBuckets] = useState<ReadonlySet<BucketKey>>(() => new Set())
+  const [selectedModel, setSelectedModel] = useState<string | null>(null)
+  const [scrub, setScrub] = useState<TrendActiveSummary | null>(null)
   // The dashboard focus: the active conversation until a subagent row is
   // drilled into. Reset when the conversation itself changes — the pane
   // may reuse this instance across session switches.
   const [focusId, setFocusId] = useState<SessionId>(sessionId)
-  useEffect(() => { setFocusId(sessionId) }, [sessionId])
+  useEffect(() => {
+    setFocusId(sessionId)
+    setSelectedModel(null)
+  }, [sessionId])
+  useEffect(() => {
+    setSelectedModel(null)
+  }, [focusId, scope])
   const [retryToken, setRetryToken] = useState(0)
   const retry = (): void => { setRetryToken(token => token + 1) }
   usePricingAssociationRefresh(retry)
@@ -505,10 +518,16 @@ export function UsageView({
               <StatCard label={t('view.speed')} value={`${speedText} tok/s`} icon={KPI_ICONS.speed} />
             </div>
             <div className={styles['tokenStrip']}>
-              <span className={styles['bucketItem']}><span className={`${styles['bucketDot']} ${styles['bucketDotInput']}`} aria-hidden="true" />{t('stat.input')} <b>{formatTokens(total.inputTokens)}</b></span>
-              <span className={styles['bucketItem']}><span className={`${styles['bucketDot']} ${styles['bucketDotOutput']}`} aria-hidden="true" />{t('stat.output')} <b>{formatTokens(total.outputTokens)}</b></span>
-              <span className={styles['bucketItem']}><span className={`${styles['bucketDot']} ${styles['bucketDotCacheRead']}`} aria-hidden="true" />{t('stat.cacheRead')} <b>{formatTokens(total.cacheReadTokens)}</b></span>
-              <span className={styles['bucketItem']}><span className={`${styles['bucketDot']} ${styles['bucketDotCacheWrite']}`} aria-hidden="true" />{t('stat.cacheWrite')} <b>{formatTokens(total.cacheWriteTokens)}</b></span>
+              <BucketLegend
+                totals={total}
+                hiddenBuckets={hiddenBuckets}
+                disabled={chartMetric === 'cost' && costsAvailable(summary.costState)}
+                onToggle={bucket => setHiddenBuckets(current => toggleHiddenBucket(current, bucket))}
+                onSolo={bucket => setHiddenBuckets(current => soloBucket(current, bucket))}
+                onReset={() => setHiddenBuckets(new Set())}
+                t={t}
+              />
+              <span className={styles['tokenStripHint']}>{t('chart.legend.toggleHint')}</span>
             </div>
             <PricingStatus costState={summary.costState} pricingUnavailableReason={summary.pricingUnavailableReason} associationStorageError={summary.associationStorageError} t={t} />
             {costsAvailable(summary.costState) && summary.unpricedModels.length > 0
@@ -522,116 +541,281 @@ export function UsageView({
                 </p>
               )
               : null}
-            <div className={styles['mid']}>
-              <section className={`${surface['surface']} ${styles['chartCol']}`}>
-                <div className={styles['chartHead']}>
-                  <h3 className={styles['subtitle']}>{t('view.chart.title')}</h3>
-                  <div className={styles['segmented']} role="group" aria-label={t('chart.mode.label')}>
-                    <button
-                      type="button"
-                      className={chartMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                      aria-pressed={chartMode === 'interval'}
-                      onClick={() => setChartMode('interval')}
-                    >
-                      {t('chart.mode.interval')}
-                    </button>
-                    <button
-                      type="button"
-                      className={chartMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                      aria-pressed={chartMode === 'cumulative'}
-                      onClick={() => setChartMode('cumulative')}
-                    >
-                      {t('chart.mode.cumulative')}
-                    </button>
-                  </div>
-                </div>
-                {/* Session-scoped reads carry the per-request series: the
-                    trend plots one point per request. The whole-log settings
-                    read has no series and falls back to the day/hour rows. */}
-                <TrendChart
-                  height={150}
-                  rows={summary.byDay}
-                  mode={chartMode}
-                  t={t}
-                  {...summary.requestSeries !== undefined ? { requests: summary.requestSeries } : {}}
-                  {...summary.byDay.length === 1 ? { hours: summary.byHour } : {}}
-                />
-              </section>
-              <section className={`${surface['surface']} ${styles['modelCol']}`}>
-                <h3 className={styles['subtitle']}>{t('byModel.title')}</h3>
-                {summary.byModel.length > 0
-                  ? (
-                    <div className={styles['tableWrap']}>
-                      <table className={styles['table']} aria-label={t('byModel.title')}>
-                        <thead>
-                          <tr>
-                            <th className={styles['modelHead']}>{t('filter.model')}</th>
-                            <th title={t('stat.successFail')}>{t('stat.requestColumn')}</th>
-                            <th>{t('stat.input')}</th>
-                            <th>{t('stat.output')}</th>
-                            <th>{t('stat.cacheRead')}</th>
-                            <th>{t('stat.cacheWrite')}</th>
-                            <th>{t('stat.hitRate')}</th>
-                            <th>{t('stat.cost')}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(() => {
-                            const sortedModels = [...summary.byModel].sort((left, right) =>
-                              totalTokens(right.totals) - totalTokens(left.totals)
-                              || right.totals.requests - left.totals.requests
-                              || left.model.localeCompare(right.model),
-                            )
-                            const shareTotal = sortedModels.reduce((sum, row) => sum + totalTokens(row.totals), 0)
-                            const showShare = sortedModels.length > 1 && shareTotal > 0
-                            return sortedModels.map(row => {
-                              const sharePct = shareTotal > 0
-                                ? Math.max(0, Math.min(100, (totalTokens(row.totals) / shareTotal) * 100))
-                                : 0
-                              return (
-                                <tr key={row.model}>
-                                  <td className={styles['modelCell']}>
-                                    <div className={styles['modelCellStack']}>
-                                      <span className={styles.modelIdentity}><span className={styles.modelName}>{row.model}</span>
-                                        {summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
-                                        <ModelAssociationBadge model={row.model} t={t} />
-                                      </span>
-                                      {showShare && (
-                                        <span
-                                          className={styles['modelShareTrack']}
-                                          title={t('byModel.share', { pct: String(Math.round(sharePct)) })}
-                                          aria-hidden="true"
-                                        >
-                                          <span className={styles['modelShareFill']} style={{ width: `${sharePct.toFixed(1)}%` }} />
-                                        </span>
-                                      )}
-                                    </div>
-                                  </td>
-                                  <td>
-                                    <RequestsCell
-                                      requests={row.totals.requests}
-                                      failures={row.totals.failures ?? 0}
-                                      failuresByCode={row.totals.failuresByCode}
-                                      t={t}
-                                    />
-                                  </td>
-                                  <td className={row.totals.inputTokens === 0 ? styles['zeroDim'] : undefined}>{formatTokens(row.totals.inputTokens)}</td>
-                                  <td className={row.totals.outputTokens === 0 ? styles['zeroDim'] : undefined}>{formatTokens(row.totals.outputTokens)}</td>
-                                  <td className={row.totals.cacheReadTokens === 0 ? styles['zeroDim'] : undefined}>{formatTokens(row.totals.cacheReadTokens)}</td>
-                                  <td className={row.totals.cacheWriteTokens === 0 ? styles['zeroDim'] : undefined}>{formatTokens(row.totals.cacheWriteTokens)}</td>
-                                  <td><HitRateText totals={row.totals} /></td>
-                                  <td className={styles['costCol']}>{costsAvailable(summary.costState) && !summary.unpricedModels.includes(row.model) ? formatCost(row.cost, view) : '—'}</td>
-                                </tr>
-                              )
-                            })
-                          })()}
-                        </tbody>
-                      </table>
+            {(() => {
+              const canPlotCost = costsAvailable(summary.costState)
+              const effectiveMetric: TrendChartMetric = chartMetric === 'cost' && canPlotCost ? 'cost' : 'tokens'
+              const auxCount = summary.auxSummary?.count ?? 0
+              const canSplitAux = auxCount > 0
+                && summary.mainRequestSeries !== undefined
+                && summary.mainRequestSeries.length > 0
+              const showMainOnly = canSplitAux && !includeAux
+              const activeRequestSeries = showMainOnly ? summary.mainRequestSeries : summary.requestSeries
+              const activeRequestSequence = showMainOnly
+                ? (summary.mainRequestSequence ?? summary.requestSequence)
+                : summary.requestSequence
+              const hasSequence = activeRequestSequence !== undefined && activeRequestSequence.length > 0
+              const effectiveAxis = chartAxis === 'sequence' && hasSequence ? 'sequence' : 'time'
+              const mainRequests = Math.max(0, total.requests - auxCount)
+              const mainTokens = Math.max(0, totalTokens(total) - (summary.auxSummary?.tokens ?? 0))
+              const mainCost = Math.max(0, summary.totalCost - (summary.auxSummary?.cost ?? 0))
+              const defaultScrub = showMainOnly
+                ? t('chart.scrub.summaryMain', {
+                  value: effectiveMetric === 'cost' ? formatCost(mainCost, view) : formatTokens(mainTokens),
+                  count: String(mainRequests),
+                  aux: String(auxCount),
+                })
+                : effectiveMetric === 'cost'
+                  ? t('chart.scrub.summary', { value: formatCost(summary.totalCost, view), count: String(total.requests) })
+                  : t('chart.scrub.summary', { value: formatTokens(totalTokens(total)), count: String(total.requests) })
+              const scrubText = scrub !== null
+                ? `${scrub.label} · ${scrub.valueText}${scrub.requests !== undefined ? ` · ${t('chart.tooltip.requests', { count: String(scrub.requests) })}` : ''}`
+                : defaultScrub
+              const sortedModels = [...summary.byModel].sort((left, right) =>
+                totalTokens(right.totals) - totalTokens(left.totals)
+                || right.totals.requests - left.totals.requests
+                || left.model.localeCompare(right.model),
+              )
+              const shareTotal = sortedModels.reduce((sum, row) => sum + totalTokens(row.totals), 0)
+              const activeModelHighlight = sortedModels.length > 1 ? selectedModel : null
+              const modelColorClass = (idx: number): string =>
+                styles[`modelColor${idx % 5}`] ?? ''
+              const toggleModelHighlight = (model: string): void => {
+                setSelectedModel(current => (current === model ? null : model))
+              }
+              return (
+                <section className={`${surface['surface']} ${styles['trendPanel']}`}>
+                  <div className={styles['chartHead']}>
+                    <div className={styles['chartHeadLeft']}>
+                      <h3 className={styles['subtitle']}>{t('view.chart.title')}</h3>
+                      <span className={styles['chartScrub']}>{scrubText}</span>
                     </div>
-                  )
-                  : <p className={styles['muted']}>{t('chart.empty')}</p>}
-              </section>
-            </div>
+                    <div className={styles['chartHeadRight']}>
+                      {canSplitAux
+                        ? (
+                          <button
+                            type="button"
+                            className={includeAux ? `${styles['auxToggle']} ${styles['auxToggleActive']}` : styles['auxToggle']}
+                            aria-pressed={includeAux}
+                            title={t('chart.aux.toggleHint')}
+                            data-aux-toggle="true"
+                            onClick={() => setIncludeAux(current => !current)}
+                          >
+                            <span className={styles['auxToggleDiamond']} aria-hidden="true" />
+                            {t('chart.aux.toggle', { count: String(auxCount) })}
+                          </button>
+                        )
+                        : null}
+                      {hasSequence
+                        ? (
+                          <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.axis.label')}>
+                            <button
+                              type="button"
+                              className={effectiveAxis === 'time' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                              aria-pressed={effectiveAxis === 'time'}
+                              onClick={() => setChartAxis('time')}
+                            >
+                              {t('chart.axis.time')}
+                            </button>
+                            <button
+                              type="button"
+                              className={effectiveAxis === 'sequence' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                              aria-pressed={effectiveAxis === 'sequence'}
+                              onClick={() => setChartAxis('sequence')}
+                            >
+                              {t('chart.axis.sequence')}
+                            </button>
+                          </div>
+                        )
+                        : null}
+                      {canPlotCost
+                        ? (
+                          <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.metric.label')}>
+                            <button
+                              type="button"
+                              className={effectiveMetric === 'tokens' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                              aria-pressed={effectiveMetric === 'tokens'}
+                              onClick={() => setChartMetric('tokens')}
+                            >
+                              {t('chart.metric.tokens')}
+                            </button>
+                            <button
+                              type="button"
+                              className={effectiveMetric === 'cost' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                              aria-pressed={effectiveMetric === 'cost'}
+                              onClick={() => setChartMetric('cost')}
+                            >
+                              {t('chart.metric.cost')}
+                            </button>
+                          </div>
+                        )
+                        : null}
+                      <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.mode.label')}>
+                        <button
+                          type="button"
+                          className={chartMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                          aria-pressed={chartMode === 'interval'}
+                          onClick={() => setChartMode('interval')}
+                        >
+                          {t('chart.mode.interval')}
+                        </button>
+                        <button
+                          type="button"
+                          className={chartMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                          aria-pressed={chartMode === 'cumulative'}
+                          onClick={() => setChartMode('cumulative')}
+                        >
+                          {t('chart.mode.cumulative')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <TrendChart
+                    height={172}
+                    rows={summary.byDay}
+                    mode={chartMode}
+                    metric={effectiveMetric}
+                    view={view}
+                    costAvailable={canPlotCost}
+                    hiddenBuckets={hiddenBuckets}
+                    highlightModel={activeModelHighlight}
+                    onActiveChange={setScrub}
+                    t={t}
+                    {...(effectiveAxis === 'sequence' && activeRequestSequence !== undefined
+                      ? { sequence: activeRequestSequence }
+                      : activeRequestSeries !== undefined ? { requests: activeRequestSeries } : {})}
+                    {...summary.byDay.length === 1 ? { hours: summary.byHour } : {}}
+                  />
+                  {sortedModels.length > 0
+                    ? (
+                      <div className={styles['modelBand']} role="region" aria-label={t('byModel.title')} data-model-band="true">
+                        {sortedModels.length === 1
+                          ? (() => {
+                            const row = sortedModels[0]!
+                            return (
+                              <div className={styles['modelSingleRow']}>
+                                <span className={styles['modelSingleLeft']}>
+                                  <span className={styles['modelSingleLabel']}>{t('chart.modelBand.singleLabel')}</span>
+                                  <span className={styles['modelIdentity']}>
+                                    <span className={styles['modelName']}>{row.model}</span>
+                                    {summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
+                                    <ModelAssociationBadge model={row.model} t={t} />
+                                  </span>
+                                </span>
+                                <span className={styles['modelSingleRight']}>
+                                  <RequestsCell
+                                    requests={row.totals.requests}
+                                    failures={row.totals.failures ?? 0}
+                                    failuresByCode={row.totals.failuresByCode}
+                                    t={t}
+                                  />
+                                  <HitRateText totals={row.totals} />
+                                  <span className={styles['modelCost']}>
+                                    {canPlotCost && !summary.unpricedModels.includes(row.model) ? formatCost(row.cost, view) : '—'}
+                                  </span>
+                                </span>
+                              </div>
+                            )
+                          })()
+                          : (
+                            <>
+                              <div className={styles['modelBandHead']}>
+                                <span>
+                                  <span className={styles['modelBandTitle']}>{t('chart.modelBand.title')}</span>
+                                  <span className={styles['modelBandHint']}>
+                                    {t('chart.modelBand.countHint', { count: String(sortedModels.length) })}
+                                  </span>
+                                </span>
+                                {activeModelHighlight !== null
+                                  ? (
+                                    <button
+                                      type="button"
+                                      className={styles['modelBandClear']}
+                                      onClick={() => setSelectedModel(null)}
+                                    >
+                                      {t('chart.modelBand.clear')}
+                                    </button>
+                                  )
+                                  : null}
+                              </div>
+                              {shareTotal > 0
+                                ? (
+                                  <div className={styles['modelBarTrack']} aria-hidden="true">
+                                    {sortedModels.map((row, idx) => {
+                                      const pct = Math.max(0, Math.min(100, (totalTokens(row.totals) / shareTotal) * 100))
+                                      const dimmed = activeModelHighlight !== null && activeModelHighlight !== row.model
+                                      return (
+                                        <button
+                                          key={row.model}
+                                          type="button"
+                                          tabIndex={-1}
+                                          title={`${row.model} · ${t('byModel.share', { pct: String(Math.round(pct)) })}`}
+                                          className={dimmed
+                                            ? `${styles['modelBarSeg']} ${modelColorClass(idx)} ${styles['modelBarSegDim']}`
+                                            : `${styles['modelBarSeg']} ${modelColorClass(idx)}`}
+                                          style={{ width: `${pct.toFixed(1)}%` }}
+                                          onClick={() => toggleModelHighlight(row.model)}
+                                        />
+                                      )
+                                    })}
+                                  </div>
+                                )
+                                : null}
+                              <div className={styles['modelList']}>
+                                {sortedModels.map((row, idx) => {
+                                  const tok = totalTokens(row.totals)
+                                  const pct = shareTotal > 0 ? Math.round((tok / shareTotal) * 100) : 0
+                                  const isSelected = activeModelHighlight === row.model
+                                  const isDimmed = activeModelHighlight !== null && !isSelected
+                                  const rowClass = [
+                                    styles['modelRow'],
+                                    isSelected ? styles['modelRowSelected'] : '',
+                                    isDimmed ? styles['modelRowDim'] : '',
+                                  ].filter(Boolean).join(' ')
+                                  return (
+                                    <div
+                                      key={row.model}
+                                      className={rowClass}
+                                      data-model-row={row.model}
+                                      data-selected={isSelected ? 'true' : undefined}
+                                      onClick={event => {
+                                        if ((event.target as HTMLElement).closest('button') !== null) return
+                                        toggleModelHighlight(row.model)
+                                      }}
+                                    >
+                                      <span className={styles['modelRowLeft']}>
+                                        <span className={`${styles['modelSwatch']} ${modelColorClass(idx)}`} aria-hidden="true" />
+                                        <span className={styles['modelIdentity']}>
+                                          <span className={styles['modelName']}>{row.model}</span>
+                                          {summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
+                                          <ModelAssociationBadge model={row.model} t={t} />
+                                        </span>
+                                      </span>
+                                      <span className={styles['modelRowMetrics']}>
+                                        <span className={styles['modelPct']} title={t('byModel.share', { pct: String(pct) })}>{pct}%</span>
+                                        <RequestsCell
+                                          requests={row.totals.requests}
+                                          failures={row.totals.failures ?? 0}
+                                          failuresByCode={row.totals.failuresByCode}
+                                          t={t}
+                                        />
+                                        <span className={styles['modelTokens']}>{formatTokens(tok)}</span>
+                                        <HitRateText totals={row.totals} />
+                                        <span className={styles['modelCost']}>
+                                          {canPlotCost && !summary.unpricedModels.includes(row.model) ? formatCost(row.cost, view) : '—'}
+                                        </span>
+                                      </span>
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            </>
+                          )}
+                      </div>
+                    )
+                    : null}
+                </section>
+              )
+            })()}
           </>
         )}
       {summary.requestDetails !== undefined && (
