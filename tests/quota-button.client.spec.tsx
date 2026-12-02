@@ -446,26 +446,37 @@ describe('QuotaButton', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('centers the panel on the button and nudges it inside the viewport', async () => {
+  it('portals the panel to document.body, centers on the button, clamps to viewport, and mirrors color-scheme', async () => {
+    document.documentElement.style.colorScheme = 'dark'
     stubFetch(OK_PAYLOAD)
     const { container } = render(<QuotaButton {...propsOf()} />)
     const trigger = await screen.findByLabelText('供应商配额')
     // A realistic right-cluster seat: a 28px button, 700px from the left of
     // the 1024px viewport (jsdom's zero rect could not express centering).
     const wrapper = container.firstChild as HTMLElement
-    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({ left: 700, width: 28 } as DOMRect)
+    const rect = vi.spyOn(wrapper, 'getBoundingClientRect')
+    rect.mockReturnValue({ left: 700, width: 28, top: 600, bottom: 628 } as DOMRect)
     fireEvent.click(trigger)
     const panel = screen.getByRole('dialog') as HTMLElement
-    // Centered on the button: (28 - 320) / 2 relative to the wrapper.
-    expect(panel.style.left).toBe('-146px')
-    // A viewport narrower than panel + margins slides the panel to the
-    // 16px left margin (16 - 700 relative to the wrapper).
+    // Rendered under document.body (outside the composer seat container).
+    expect(panel.parentElement).toBe(document.body)
+    expect(container.contains(panel)).toBe(false)
+    // Color-scheme mirrors onto the portaled panel for dark-mode controls/scrollbars.
+    expect(panel.style.colorScheme).toBe('dark')
+    // Centered on the button in viewport coordinates: 700 + (28 - 320) / 2 = 554.
+    expect(panel.style.left).toBe('554px')
+    // Near the right edge of the viewport: clamped to 1024 - 16 - 320 = 688.
+    rect.mockReturnValue({ left: 960, width: 28, top: 600, bottom: 628 } as DOMRect)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(panel.style.left).toBe('688px')
+    // A viewport narrower than panel + margins clamps left to the 16px margin.
     act(() => {
       window.innerWidth = 300
       window.dispatchEvent(new Event('resize'))
     })
-    expect(panel.style.left).toBe('-684px')
+    expect(panel.style.left).toBe('16px')
     window.innerWidth = 1024
+    document.documentElement.style.removeProperty('color-scheme')
   })
 
   it('scopes each fetch to the session and follows the served cadence', async () => {
@@ -508,7 +519,7 @@ describe('QuotaButton', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('bounds the panel to the larger vertical space and updates on resize', async () => {
+  it('bounds the portaled panel to the larger vertical space and flips on resize', async () => {
     stubFetch(OK_PAYLOAD)
     const { container } = render(<div style={{ overflowY: 'auto' }}><QuotaButton {...propsOf()} /></div>)
     const trigger = await screen.findByLabelText('供应商配额')
@@ -521,13 +532,16 @@ describe('QuotaButton', () => {
     window.innerHeight = 720
     fireEvent.click(trigger)
     const panel = screen.getByRole('dialog') as HTMLElement
+    // Above the trigger: 720 - 430 + 8 = 298px from viewport bottom, 366px headroom.
     expect(panel.style.maxHeight).toBe('366px')
+    expect(panel.style.bottom).toBe('298px')
     expect(panel.style.top).toBe('')
+    // Trigger moves near the top: flips below (108 + 8 = 116px) with 568px headroom.
     rect.mockReturnValue({ left: 700, width: 28, top: 80, bottom: 108 } as DOMRect)
     act(() => { window.dispatchEvent(new Event('resize')) })
     expect(panel.style.maxHeight).toBe('568px')
-    expect(panel.style.top).toBe('calc(100% + 8px)')
-    expect(panel.style.bottom).toBe('auto')
+    expect(panel.style.top).toBe('116px')
+    expect(panel.style.bottom).toBe('')
     window.innerHeight = height
   })
 

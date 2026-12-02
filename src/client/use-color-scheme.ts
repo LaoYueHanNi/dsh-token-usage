@@ -16,9 +16,12 @@ import type { RefObject } from 'react'
 /**
  * Mirror the shell's `color-scheme` inline style onto the given root element.
  * @param rootRef - the surface's root element ref.
+ * @param active - whether the target element is currently mounted (defaults to true;
+ * pass `open` for conditionally portaled panels so the mirror binds once mounted).
  */
-export function useColorSchemeMirror(rootRef: RefObject<HTMLElement | null>): void {
+export function useColorSchemeMirror(rootRef: RefObject<HTMLElement | null>, active = true): void {
   useEffect(() => {
+    if (!active) return
     const root = document.documentElement
     const element = rootRef.current
     if (element === null) return
@@ -32,7 +35,7 @@ export function useColorSchemeMirror(rootRef: RefObject<HTMLElement | null>): vo
     const observer = new MutationObserver(sync)
     observer.observe(root, { attributes: true, attributeFilter: ['style'] })
     return () => observer.disconnect()
-  }, [rootRef])
+  }, [rootRef, active])
 }
 
 /**

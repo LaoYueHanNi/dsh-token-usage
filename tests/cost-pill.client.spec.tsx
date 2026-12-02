@@ -16,7 +16,7 @@
  * Real timers only — fake timers break jsdom's Response body parsing.
  * Debounce waits use `waitFor` with a timeout past the 250 ms window.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -27,14 +27,16 @@ import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
 import type { ModelResolution, UsageSummary } from '../src/wire.ts'
 import { makeSessionStateHook, makeUseProjection, useSessionsFromState } from './test-kit.ts'
 
+const tooltipProps = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
   const { cloneElement, useState } = await import('react')
-  return { Tooltip: ({ label, children }: { label: string; children: React.ReactElement }) => {
+  return { Tooltip: (props: { label: string; children: React.ReactElement } & Record<string, unknown>) => {
+    tooltipProps.push(props)
     const [visible, setVisible] = useState(false)
-    return <>{cloneElement(children, {
+    return <>{cloneElement(props.children, {
       onMouseEnter: () => setVisible(true), onMouseLeave: () => setVisible(false),
       onFocus: () => setVisible(true), onBlur: () => setVisible(false),
-    })}{visible && <span role="tooltip">{label}</span>}</>
+    })}{visible && <span role="tooltip">{props.label}</span>}</>
   } }
 })
 
@@ -385,18 +387,91 @@ describe('CostPill', () => {
     await waitFor(() => { expect(fetchMock.mock.calls.length).toBeGreaterThan(callsWhileOpen) })
   })
 
-  it('closes the panel on outside pointer and Escape', async () => {
+  it('closes the panel on outside pointer and Escape, and stays open on pointerdown inside the portaled panel', async () => {
     stubFetchRouted()
-    render(<CostPill {...propsOf('session-a', TREE_BY_ID)} />)
+    const { container } = render(<CostPill {...propsOf('session-a', TREE_BY_ID)} />)
     openPanel()
-    await screen.findByRole('dialog')
+    const dialog = await screen.findByRole('dialog')
+    // Portaled to document.body outside the composer dock container.
+    expect(dialog.parentElement).toBe(document.body)
+    expect(container.contains(dialog)).toBe(false)
+    // Pointerdown inside the portaled panel must not close it.
+    fireEvent.pointerDown(dialog)
+    expect(screen.queryByRole('dialog')).not.toBeNull()
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
     // Reopen, then an outside pointerdown closes it again.
     openPanel()
     await screen.findByRole('dialog')
-    fireEvent.pointerDown(document)
+    fireEvent.pointerDown(document.body)
     await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+  })
+
+  it('positions the portaled panel in viewport coordinates, flips vertically, mirrors color-scheme, and portals association tooltips', async () => {
+    tooltipProps.length = 0
+    document.documentElement.style.colorScheme = 'dark'
+    const associatedResolution: ModelResolution = {
+      rawName: 'custom/glm-5.3-flash',
+      status: 'matched',
+      strippedPrefix: false,
+      candidates: [],
+      modelId: 'glm-5.3-flash',
+      method: 'manual',
+      association: {
+        sourceModel: 'custom/glm-5.3-flash',
+        targetModelId: 'glm-5.3-flash',
+        resolvedTargetModelId: 'glm-5.3-flash',
+        state: 'active',
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const fields = url.searchParams.get('fields') ?? 'full'
+      const body = fields === 'session'
+        ? { ...TREE_DETAIL, modelResolutions: [associatedResolution] }
+        : url.searchParams.get('scope') === 'subtree'
+          ? TREE_SUMMARY
+          : SELF_SUMMARY
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+    const { container } = render(<div style={{ overflowY: 'auto' }}><CostPill {...propsOf('session-a', TREE_BY_ID)} /></div>)
+    await screen.findByRole('button')
+    const clip = container.firstChild as HTMLElement
+    vi.spyOn(clip, 'getBoundingClientRect').mockReturnValue({ top: 40, bottom: 700 } as DOMRect)
+    const wrapper = clip.firstChild as HTMLElement
+    const rect = vi.spyOn(wrapper, 'getBoundingClientRect')
+    rect.mockReturnValue({ left: 600, width: 80, top: 640, bottom: 664 } as DOMRect)
+    const origHeight = window.innerHeight
+    const origWidth = window.innerWidth
+    window.innerWidth = 1024
+    window.innerHeight = 720
+
+    openPanel()
+    const panel = await screen.findByRole('dialog') as HTMLElement
+    expect(panel.parentElement).toBe(document.body)
+    expect(panel.style.colorScheme).toBe('dark')
+    // Centered on the 80px pill: 600 + (80 - 300) / 2 = 490px; placed above: 720 - 640 + 8 = 88px.
+    expect(panel.style.left).toBe('490px')
+    expect(panel.style.bottom).toBe('88px')
+    expect(panel.style.maxHeight).toBe('576px')
+
+    // Association badge tooltip inside the backdrop-filter panel MUST portal to document.body.
+    await waitFor(() => {
+      expect(tooltipProps.some(tip => tip.portal === true && tip.maxWidth === 360)).toBe(true)
+    })
+
+    // Moving the trigger near the top flips the panel below with updated headroom.
+    rect.mockReturnValue({ left: 950, width: 80, top: 70, bottom: 94 } as DOMRect)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    // Clamped to viewport right margin: 1024 - 16 - 300 = 708px.
+    expect(panel.style.left).toBe('708px')
+    expect(panel.style.top).toBe('102px')
+    expect(panel.style.bottom).toBe('')
+    expect(panel.style.maxHeight).toBe('582px')
+
+    window.innerWidth = origWidth
+    window.innerHeight = origHeight
+    document.documentElement.style.removeProperty('color-scheme')
   })
 
   it('closes the panel when the session switches', async () => {

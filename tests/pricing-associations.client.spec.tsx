@@ -10,14 +10,16 @@ import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
 
 // The host package imports CSS unavailable to Node. Keep hover/focus behavior
 // in the stand-in; positioning and timing remain the host Tooltip's job.
+const tooltipProps = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
   const { cloneElement, useState } = await import('react')
-  return { Tooltip: ({ label, children }: { label: string; children: React.ReactElement }) => {
+  return { Tooltip: (props: { label: string; children: React.ReactElement } & Record<string, unknown>) => {
+    tooltipProps.push(props)
     const [visible, setVisible] = useState(false)
-    return <>{cloneElement(children, {
+    return <>{cloneElement(props.children, {
       onMouseEnter: () => setVisible(true), onMouseLeave: () => setVisible(false),
       onFocus: () => setVisible(true), onBlur: () => setVisible(false),
-    })}{visible && <span role="tooltip">{label}</span>}</>
+    })}{visible && <span role="tooltip">{props.label}</span>}</>
   } }
 })
 
@@ -371,12 +373,15 @@ describe('saved association management', () => {
     expect((screen.getByRole('button', { name: t('association.revoke') }) as HTMLButtonElement).disabled).toBe(true)
   })
   it('folded rows retain every original source, including dormant associations', () => {
+    tooltipProps.length = 0
     const resolutions: ModelResolution[] = [
       { ...unresolved('direct'), status: 'matched', modelId: 'm', method: 'alias' },
       ...['p/one', 'q/two'].map(rawName => ({ ...unresolved(rawName), status: 'matched' as const, modelId: 'm', method: 'manual' as const, association: active(rawName) })),
       { ...unresolved('p/auto'), status: 'matched', modelId: 'm', association: { sourceModel: 'p/auto', targetModelId: 'b', state: 'automatic-takeover', automaticModelId: 'm', targetDiffers: true } },
     ]
     render(<PricingAssociationProvider resolutions={resolutions} view={{ symbol: '￥', rate: 1 }} t={t}><ModelAssociationBadge model="M" t={t} /></PricingAssociationProvider>)
+    expect(tooltipProps.at(-1)?.portal).toBe(true)
+    expect(tooltipProps.at(-1)?.maxWidth).toBe(360)
     const label = t('association.tooltip', { models: 'p/one, q/two, p/auto' })
     const icon = screen.getByRole('img', { name: label })
     expect(icon.hasAttribute('title')).toBe(false)

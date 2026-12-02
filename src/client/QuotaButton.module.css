@@ -69,16 +69,14 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* Popup above the button, the menu plate. The WIDTH is tiered by what the
- * windows paint — the component sets an inline width (200 / 232 / 320px:
- * amount-only / one bar / two bars); this 320px is the fallback. It
- * centers on the button — the component measures an inline `left` against
- * this wrapper at open time (a plain right-aligned drop would skew up-left
- * from this seat) — nudged inside the 16px viewport margins. */
+/* Body-portaled menu plate (fixed, z-index 1100 to match the shell's
+ * ContextMeter panel and escape composerSeat's `will-change: transform` /
+ * `z-index: 9` containing block). Width is tiered by what the windows paint
+ * (200 / 232 / 320px); viewport coordinates (`left`, `top`/`bottom`,
+ * `maxHeight`) are computed by `useComposerPortalPanel`. */
 .panel {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  z-index: 100;
+  position: fixed;
+  z-index: 1100;
   box-sizing: border-box;
   width: 320px;
   max-width: calc(100vw - 32px);

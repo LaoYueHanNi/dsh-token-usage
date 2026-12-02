@@ -114,7 +114,7 @@ function HitCell({ cache, attribution, t }: { cache: RequestDetailCache; attribu
   const content = <span className={hitClassOf(cache)}>{text}</span>
   return tooltip === ''
     ? content
-    : <Tooltip label={tooltip} side="top" delayMs={100}><span tabIndex={0}>{content}</span></Tooltip>
+    : <Tooltip label={tooltip} side="top" delayMs={100} portal><span tabIndex={0}>{content}</span></Tooltip>
 }
 
 /** The model + kind-badge pair as one non-breaking inline group: the model
@@ -130,7 +130,7 @@ function ModelCell({ detail, cache, t }: { detail: RequestDetailView; cache: Req
       ? `${detail.requestedModel} → ${detail.responseModel}`
       : model
   const name = (
-    <Tooltip label={modelTooltip} side="top" delayMs={100}>
+    <Tooltip label={modelTooltip} side="top" delayMs={100} portal>
       <span className={styles['modelName']} tabIndex={0}>{model}</span>
     </Tooltip>
   )
@@ -153,7 +153,7 @@ function ModelCell({ detail, cache, t }: { detail: RequestDetailView; cache: Req
     <span className={styles['modelInline']}>
       {name}
       {kindLabel !== undefined && <span className={styles['auxKind']} aria-label={kindLabel}>{kindLabel}</span>}
-      <Tooltip label={hitTooltipOf(cache, t, detail.compactionAttribution)} side="top" delayMs={100}>
+      <Tooltip label={hitTooltipOf(cache, t, detail.compactionAttribution)} side="top" delayMs={100} portal>
         <span className={styles['cacheLoss']} tabIndex={0}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m10.3 3.8-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3.2l-8-14a2 2 0 0 0-3.4 0Z" /><path d="M12 9v4m0 4h.01" /></svg>
           {t('pool.cache.label')}
@@ -543,7 +543,7 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
                     <div>
                       <div className={styles['metricValue']}>
                         {outputEstimated
-                          ? <Tooltip label={t('pool.metric.outputLive')} side="top" delayMs={100}><span tabIndex={0}>{outputMetric}</span></Tooltip>
+                          ? <Tooltip label={t('pool.metric.outputLive')} side="top" delayMs={100} portal><span tabIndex={0}>{outputMetric}</span></Tooltip>
                           : outputMetric}
                       </div>
                       <div className={styles['metricLabel']}>{t('pool.col.output')}</div>
@@ -559,9 +559,9 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
                     <div>
                       <div className={styles['metricValue']}>
                         {speedEstimated
-                          ? <Tooltip label={t('pool.metric.speedLive')} side="top" delayMs={100}><span tabIndex={0}>{speedMetric}</span></Tooltip>
+                          ? <Tooltip label={t('pool.metric.speedLive')} side="top" delayMs={100} portal><span tabIndex={0}>{speedMetric}</span></Tooltip>
                           : inFlight
-                            ? <Tooltip label={t('pool.metric.speedSettled')} side="top" delayMs={100}><span tabIndex={0}>{speedMetric}</span></Tooltip>
+                            ? <Tooltip label={t('pool.metric.speedSettled')} side="top" delayMs={100} portal><span tabIndex={0}>{speedMetric}</span></Tooltip>
                             : speedMetric}
                       </div>
                       <div className={styles['metricLabel']}>{t('pool.col.speed')}</div>
@@ -579,7 +579,7 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
                      * an ellipsis; the full text is in the tooltip. */}
                     {notice !== undefined
                       ? (
-                          <Tooltip label={notice.full} side="top" delayMs={100}>
+                          <Tooltip label={notice.full} side="top" delayMs={100} portal>
                             <span className={noteClass} tabIndex={0}>{notice.text}</span>
                           </Tooltip>
                         )

@@ -53,18 +53,25 @@ button.pill[aria-expanded='true'] {
   z-index: 2;
 }
 
-/* Detail panel: menu chrome, upward of the dock row. */
+/* Body-portaled detail panel (fixed, z-index 1100 to match the shell's
+ * ContextMeter panel and escape composerSeat's `will-change: transform` /
+ * `z-index: 9` containing block); viewport coordinates and max-height come
+ * from `useComposerPortalPanel`. */
 .panel {
-  position: absolute;
-  bottom: calc(100% + 8px);
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
   width: 300px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--dsw-specific-menu);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   border: 1px solid var(--dsw-alias-border-inverted);
   border-radius: 12px;
   box-shadow: var(--dsw-shadow-lv3);
   padding: 12px 14px;
-  z-index: 30;
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
   color: var(--dsw-alias-label-primary);
 }

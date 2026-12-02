@@ -44,8 +44,9 @@
  * @module token-usage/client/QuotaButton
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges the standard session kit into the input-right runtime
@@ -64,6 +65,7 @@ import {
 } from './quota-format.ts'
 import type { QuotaSeverity } from './quota-format.ts'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
+import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
 import styles from './QuotaButton.module.css'
 
 /** The poll cadence fallback (seconds) while no payload has named one. */
@@ -123,45 +125,9 @@ export type QuotaButtonProps =
  */
 export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps): ReactNode | null {
   const rootRef = useRef<HTMLSpanElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   useColorSchemeMirror(rootRef)
   const [open, setOpen] = useState(false)
-
-  // The panel centers on the button rather than corner-anchoring to it:
-  // the harness's own popups sit flush right because their triggers own the
-  // row's right end, but this one renders left of the model chip, where a
-  // right-aligned panel would skew up-left. The slot exposes no positioned
-  // ancestor to lean on, so the offset is measured from the wrapper (whose
-  // position: relative hosts the panel) — panel center on button center,
-  // nudged to stay inside the viewport's 16px margins (the button sits in
-  // the right cluster, where a bare centering could push the panel
-  // off-screen on narrow windows). Set at open time, refreshed on resize
-  // and any ancestor scroll while open.
-  const [panelLeft, setPanelLeft] = useState<number | undefined>(undefined)
-  const [panelHeight, setPanelHeight] = useState<number | undefined>(undefined)
-  const [panelBelow, setPanelBelow] = useState(false)
-  const measurePanelLeft = useCallback((width: number): void => {
-    const wrapper = rootRef.current
-    if (wrapper === null) return
-    const { left: wrapperLeft, width: wrapperWidth, top, bottom } = wrapper.getBoundingClientRect()
-    const panelWidth = Math.min(width, window.innerWidth - 2 * PANEL_VIEWPORT_MARGIN)
-    const desired = (wrapperWidth - panelWidth) / 2
-    const minLeft = PANEL_VIEWPORT_MARGIN - wrapperLeft
-    const maxLeft = window.innerWidth - PANEL_VIEWPORT_MARGIN - panelWidth - wrapperLeft
-    setPanelLeft(Math.min(Math.max(desired, minLeft), Math.max(minLeft, maxLeft)))
-    // The shell's scroll body clips above its header, inside the viewport.
-    let clipTop = 0
-    let clipBottom = window.innerHeight
-    for (let parent = wrapper.parentElement; parent !== null; parent = parent.parentElement) {
-      if (!/^(auto|scroll|hidden|clip)$/u.test(getComputedStyle(parent).overflowY)) continue
-      const rect = parent.getBoundingClientRect()
-      clipTop = Math.max(clipTop, rect.top)
-      clipBottom = Math.min(clipBottom, rect.bottom)
-    }
-    const above = top - clipTop - 8 - PANEL_VIEWPORT_MARGIN
-    const below = clipBottom - bottom - 8 - PANEL_VIEWPORT_MARGIN
-    setPanelBelow(below > above)
-    setPanelHeight(Math.max(0, above, below))
-  }, [])
 
   // The provider + model the chip currently selects — the host-reported NEXT
   // selection, live before any request is sent. Seeded synchronously (the
@@ -227,39 +193,18 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
     if (!visible && open) setOpen(false)
   }, [visible, open])
 
-  // Outside click / Escape close — ContextMeter's pattern, one document
-  // listener pair while open.
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: PointerEvent): void => {
-      if (event.target instanceof Node && rootRef.current?.contains(event.target) === true) return
-      setOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open])
-
-  // While open, a viewport resize or any ancestor scroll moves the button
-  // — re-measure so the panel keeps following its center. Re-running on a
-  // width-tier change (a provider switch mid-panel) re-centers too.
-  useEffect(() => {
-    if (!open) return
-    const onViewportChange = (): void => { measurePanelLeft(panelWidth) }
-    measurePanelLeft(panelWidth)
-    window.addEventListener('resize', onViewportChange)
-    window.addEventListener('scroll', onViewportChange, true)
-    return () => {
-      window.removeEventListener('resize', onViewportChange)
-      window.removeEventListener('scroll', onViewportChange, true)
-    }
-  }, [open, panelWidth, measurePanelLeft])
+  // Body-portaled fixed placement (escapes composerSeat's `will-change: transform`
+  // and `z-index: 9` stacking context so wide panels never extend
+  // `[data-conversation-scroll]` horizontally), outside-pointer/Escape
+  // dismissal, and dark-mode color-scheme mirroring.
+  const panelStyle = useComposerPortalPanel({
+    open,
+    anchorRef: rootRef,
+    panelRef,
+    width: panelWidth,
+    onClose: () => { setOpen(false) },
+    margin: PANEL_VIEWPORT_MARGIN,
+  })
 
   if (!visible || payload === null) return null
 
@@ -301,40 +246,14 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
       })
       : t('quota.triggerSummary', { name: payload.providerName ?? payload.provider, figure })
 
-  return (
-    <span ref={rootRef} className={styles.root}>
-        {/* `portal` is load-bearing, not cosmetic: the composer seat is a
-          sticky, `will-change: transform` box, so an in-place fixed bubble
-          would be laid out inside `[data-conversation-scroll]` and grow its
-          scrollWidth into a horizontal scrollbar that shifts the composer —
-          the hover/tooltip feedback loop this component must not create.
-          See docs/decisions/implemented/2026-12-02-quota-tooltip-body-portal.md. */}
-        <Tooltip label={triggerTip} side="top" delayMs={200} disabled={open} portal>
-        <button
-          type="button"
-          className={triggerClassName}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          aria-label={t('quota.trigger')}
-          // Opening refreshes (the host's TTL cache keeps it cheap) and
-          // measures the centered placement before the panel's first paint;
-          // closing does neither — the poll cadence covers the data.
-          onClick={() => { if (!open) { retry(); measurePanelLeft(panelWidth) } setOpen(!open) }}
-        >
-          <QuotaGlyph share={quotaIconFillShare(finest)} />
-        </button>
-      </Tooltip>
-      {open && (
+  const panel = open
+    ? (
         <div
+          ref={panelRef}
           className={styles.panel}
           role="dialog"
           aria-label={t('quota.panel')}
-          style={{
-            width: `${String(panelWidth)}px`,
-            ...(panelLeft === undefined ? {} : { left: `${String(panelLeft)}px` }),
-            ...(panelHeight === undefined ? {} : { maxHeight: `${String(panelHeight)}px` }),
-            ...(panelBelow ? { top: 'calc(100% + 8px)', bottom: 'auto' } : {}),
-          }}
+          style={panelStyle}
         >
           <div className={styles.header}>
             <span className={styles.title}>
@@ -358,7 +277,32 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
             )
             : <QuotaCardGroups windows={payload.windows} t={t} />}
         </div>
-      )}
+      )
+    : null
+
+  return (
+    <span ref={rootRef} className={styles.root}>
+        {/* `portal` is load-bearing, not cosmetic: the composer seat is a
+          sticky, `will-change: transform` box, so an in-place fixed bubble
+          would be laid out inside `[data-conversation-scroll]` and grow its
+          scrollWidth into a horizontal scrollbar that shifts the composer —
+          the hover/tooltip feedback loop this component must not create.
+          See docs/decisions/implemented/2026-12-02-quota-tooltip-body-portal.md. */}
+        <Tooltip label={triggerTip} side="top" delayMs={200} disabled={open} portal>
+        <button
+          type="button"
+          className={triggerClassName}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={t('quota.trigger')}
+          // Opening refreshes (the host's TTL cache keeps it cheap);
+          // closing does not — the poll cadence covers the data.
+          onClick={() => { if (!open) retry(); setOpen(!open) }}
+        >
+          <QuotaGlyph share={quotaIconFillShare(finest)} />
+        </button>
+      </Tooltip>
+      {panel !== null && (typeof document !== 'undefined' ? createPortal(panel, document.body) : panel)}
     </span>
   )
 }

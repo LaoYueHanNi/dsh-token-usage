@@ -91,7 +91,10 @@ export function ModelAssociationBadge({ model, t }: { model: string; t: Translat
   const associated = names.filter(row => row.association !== undefined)
   if (associated.length === 0) return null
   const label = t('association.tooltip', { models: associated.map(row => row.rawName).join(', ') })
-  return <span className={styles.badgeWrap}><Tooltip label={label} side="top" delayMs={100}>
+  // Portal to document.body: this badge renders inside CostPill's backdrop-filter
+  // panel (itself inside composerSeat's `will-change: transform`), where an
+  // in-place fixed tooltip would be trapped by the panel's containing block.
+  return <span className={styles.badgeWrap}><Tooltip label={label} side="top" delayMs={100} maxWidth={360} portal>
     <span className={styles.badge} role="img" aria-label={label} tabIndex={0}>
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <circle cx="8" cy="8" r="6" stroke="currentColor" />

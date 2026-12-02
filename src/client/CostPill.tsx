@@ -31,8 +31,9 @@
  * @module token-usage/client/CostPill
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges SessionStandardProps / GlobalStandardProps (`sessionId`,
 // `useSessions`, `useProjection`) into the composer-dock runtime kit.
@@ -53,6 +54,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
 import { buildChildIndex, buildStatsFreshnessKey, subtreeIds } from './session-stats.ts'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
+import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
 import { useCostInflate } from './use-cost-inflate.ts'
 import styles from './CostPill.module.css'
 
@@ -116,6 +118,7 @@ export function splitUsage(tree: UsageSummary, self: UsageSummary): UsageSplit {
  */
 export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillProps): ReactNode | null {
   const rootRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const costRef = useRef<HTMLSpanElement>(null)
   useColorSchemeMirror(rootRef)
   const [open, setOpen] = useState(false)
@@ -217,45 +220,17 @@ export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillP
     setOpen(false)
   }, [sessionId])
 
-  // Outside pointer / Escape close — the harness popup pattern (ContextMeter
-  // and the quota button share it), anchored while open.
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: PointerEvent): void => {
-      if (event.target instanceof Node && rootRef.current?.contains(event.target) === true) return
-      setOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open])
-
-  // Center the panel on the pill, clamped to the viewport's margins (the
-  // dock row is full-width, but a bare left:0 could still skew off-screen
-  // on narrow windows). Measured at open, refreshed on resize while open.
-  const [panelLeft, setPanelLeft] = useState<number | undefined>(undefined)
-  const measurePanelLeft = useCallback((): void => {
-    const wrapper = rootRef.current
-    if (wrapper === null) return
-    const { left: wrapperLeft, width: wrapperWidth } = wrapper.getBoundingClientRect()
-    const panelWidth = Math.min(PANEL_WIDTH, window.innerWidth - 2 * PANEL_VIEWPORT_MARGIN)
-    const desired = (wrapperWidth - panelWidth) / 2
-    const minLeft = PANEL_VIEWPORT_MARGIN - wrapperLeft
-    const maxLeft = window.innerWidth - PANEL_VIEWPORT_MARGIN - panelWidth - wrapperLeft
-    setPanelLeft(Math.min(Math.max(desired, minLeft), Math.max(minLeft, maxLeft)))
-  }, [])
-  useEffect(() => {
-    if (!open) return
-    measurePanelLeft()
-    window.addEventListener('resize', measurePanelLeft)
-    return () => { window.removeEventListener('resize', measurePanelLeft) }
-  }, [open, measurePanelLeft])
+  // Body-portaled fixed placement (escapes composerSeat's `will-change: transform`
+  // and `z-index: 9` stacking context), outside-pointer/Escape dismissal, and
+  // dark-mode color-scheme mirroring.
+  const panelStyle = useComposerPortalPanel({
+    open,
+    anchorRef: rootRef,
+    panelRef,
+    width: PANEL_WIDTH,
+    onClose: () => { setOpen(false) },
+    margin: PANEL_VIEWPORT_MARGIN,
+  })
 
   if (summary === null || summary.total.requests === 0) return null
 
@@ -274,30 +249,9 @@ export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillP
   const split = selfSummary !== null ? splitUsage(summary, selfSummary) : null
   const subCount = scopeIds.length - 1
 
-  return (
-    <div ref={rootRef} className={styles.root}>
-    <PricingAssociationProvider resolutions={detail?.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
-      <button
-        type="button"
-        className={styles.pill}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`${ariaLabel}，${t('panel.openHint')}`}
-        onClick={() => { setOpen(!open) }}
-      >
-        <svg className={styles.glyph} viewBox="0 0 14 14" width="14" height="14" aria-hidden>
-          <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
-          <path
-            d="M4.8 4.5 L7 7.2 L9.2 4.5 M7 7.2 V10 M5.2 8 H8.8 M5.2 9.4 H8.8"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.2"
-          />
-        </svg>
-        <span ref={costRef} className={styles.cost}>{costText}</span>
-      </button>
-      {open && (
-        <div className={styles.panel} role="dialog" aria-label={t('panel.title')} style={{ left: panelLeft }}>
+  const panel = open
+    ? (
+        <div ref={panelRef} className={styles.panel} role="dialog" aria-label={t('panel.title')} style={panelStyle}>
           <span className={styles.panelHead}>
             <span className={styles.panelTitle}>
               {t('panel.title')}
@@ -360,7 +314,32 @@ export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillP
                 )}
           </span>
         </div>
-      )}
+      )
+    : null
+
+  return (
+    <div ref={rootRef} className={styles.root}>
+    <PricingAssociationProvider resolutions={detail?.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
+      <button
+        type="button"
+        className={styles.pill}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`${ariaLabel}，${t('panel.openHint')}`}
+        onClick={() => { setOpen(!open) }}
+      >
+        <svg className={styles.glyph} viewBox="0 0 14 14" width="14" height="14" aria-hidden>
+          <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          <path
+            d="M4.8 4.5 L7 7.2 L9.2 4.5 M7 7.2 V10 M5.2 8 H8.8 M5.2 9.4 H8.8"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.2"
+          />
+        </svg>
+        <span ref={costRef} className={styles.cost}>{costText}</span>
+      </button>
+      {panel !== null && (typeof document !== 'undefined' ? createPortal(panel, document.body) : panel)}
     </PricingAssociationProvider>
     </div>
   )

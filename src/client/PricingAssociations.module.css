@@ -6,11 +6,9 @@
 }
 .button:hover, .link:hover { background: var(--dsw-interactive-bg-hover); }
 .button:disabled { opacity: 0.5; cursor: default; }
+/* The tooltip bubble portals to document.body with maxWidth={360}, escaping
+ * backdrop-filter / will-change containing blocks (e.g. CostPill's panel). */
 .badgeWrap { display: inline-flex; flex: none; vertical-align: middle; }
-.badgeWrap :global([role="tooltip"]) {
-  font-size: 12px; font-weight: 400; line-height: 1.4; font-style: normal;
-  max-width: min(360px, calc(100vw - 24px)); white-space: normal; overflow-wrap: anywhere; animation: none;
-}
 .badge { display: inline-flex; align-items: center; flex: none; color: var(--dsw-alias-label-secondary); cursor: default; }
 .badge:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; border-radius: 50%; }
 .link { border: none; padding: 2px 4px; }
