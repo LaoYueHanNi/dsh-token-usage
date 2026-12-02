@@ -12,6 +12,7 @@ Status: implemented
 - **新增全局体检截图**：`docs/images/global-context-health_zh.png` 与英文对应图加入正文；`screenshots.json` 在首图之后插入 `global-context-health_zh.png`。现有 `token-usage_zh.png`、`usage-tab_zh.png` 重新采集（会话页需呈现上下文健康卡片与公式浮层），`settings-usage_zh.png`、`pricing-table_zh.png` 与两张配额图本次不重拍。
 - **脱敏规则沿用 2026-10-26 方案**：TreeWalker 就地替换文本节点，Windows 盘符路径 → `~/.dsh/token-usage`（正则 `/[A-Za-z]:\\[^\s]*/g`），用户名、侧栏工作区/会话标题、主会话与子会话标题、含 `-qa-` 等敏感项目名 → `••••••`；公开项目名（`dsh-*`、`deepseek-harness`、`model-price-table`、`magpie` 等）保留。左侧工作区与会话列表通过元素级裁剪或整屏裁剪去除，不做矩形涂抹。
 - **浮层截图为 body portal**：自动压缩线公式卡片挂载在 `document.body`，采集会话用量图时先点击固定浮层，再截取完整主内容列，禁止使用会裁掉 portal 的局部元素截图（除非同时包含 body 坐标系中的浮层区域）。
+- **流程固化为仓库级通用 Skill**：将上述增量调研、双语对齐、跨平台 DOM `TreeWalker` 脱敏、body portal 采集及逐张视觉验收 SOP 固化为 [readme-screenshot-refresh](../../../.agents/skills/readme-screenshot-refresh/SKILL.md) 纳入仓库，供所有维护者共用；Skill 在浏览器驱动（声明访问、JS `evaluate`、截图三项最小能力契约）、裁剪工具（不限于 Windows `.ps1`）与提交策略上全部解耦，不与单一工具、操作系统或个人工作流绑定。
 
 ## Alternatives considered
 
