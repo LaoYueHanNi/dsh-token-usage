@@ -21,8 +21,17 @@ import type { QuotaPayload } from '../src/wire.ts'
 
 // The tooltip is decoration around the trigger; stubbing it pass-through
 // keeps the css inside the primitives package out of the jsdom environment.
+// The stub records the props: jsdom performs no layout, so the ONE layout
+// contract this component owns — asking the shell Tooltip for a body portal
+// (an in-place fixed bubble is trapped by the composer seat's
+// `will-change: transform` containing block and grows the transcript's
+// horizontal scroll extent) — can only be pinned at this seam.
+const tooltipProps = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
-  Tooltip: ({ children }: { children: ReactElement }) => children,
+  Tooltip: (props: { children: ReactElement } & Record<string, unknown>) => {
+    tooltipProps.push(props)
+    return props.children
+  },
 }))
 
 /** zh-bound translate stub, template-replace semantics to match the real chain. */
@@ -136,6 +145,7 @@ function stubFetch(payload: QuotaPayload): ReturnType<typeof vi.fn> {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  tooltipProps.length = 0
 })
 
 afterEach(() => {
@@ -396,6 +406,27 @@ describe('QuotaButton', () => {
     const fullFill = await fillOf()
     expect(fullFill?.getAttribute('stroke-dasharray')).toBe(`${ringC.toFixed(3)} ${ringC.toFixed(3)}`)
     expect(fullFill?.getAttribute('stroke-linecap')).toBe('butt')
+  })
+
+  it('portals the hover tip to the body so it cannot grow the transcript scroller', async () => {
+    // The widest tip shape the button paints: a host-matched route's
+    // "alias · family" providerName plus the finest window's figure.
+    stubFetch({ ...OK_PAYLOAD, providerName: 'cc · Command Code' })
+    render(<QuotaButton {...propsOf()} />)
+    const trigger = await screen.findByLabelText('供应商配额')
+    const tip = tooltipProps.at(-1)
+    // Body portal: the bubble must not be laid out inside the composer seat
+    // (a `will-change: transform` containing block), where its fixed box
+    // would extend `[data-conversation-scroll]` horizontally.
+    expect(tip?.portal).toBe(true)
+    // The rest of the hover contract is unchanged.
+    expect(tip?.side).toBe('top')
+    expect(tip?.delayMs).toBe(200)
+    expect(tip?.label).toBe('cc · Command Code · 37.5%')
+    expect(tip?.disabled).toBe(false)
+    // An open panel still hides the hover tip.
+    fireEvent.click(trigger)
+    expect(tooltipProps.at(-1)?.disabled).toBe(true)
   })
 
   it('closes on outside pointerdown and on Escape', async () => {

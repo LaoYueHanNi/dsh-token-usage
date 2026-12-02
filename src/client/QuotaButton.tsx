@@ -22,7 +22,19 @@
  * KEEPS the button and shows the error with a retry inside the panel.
  *
  * The hover tooltip reads provider name + the finest window's exact
- * remaining figure (percent, or the amount when no ratio exists).
+ * remaining figure (percent, or the amount when no ratio exists). It MUST
+ * ride the shell Tooltip's `portal` mode: the composer seat is a
+ * `position: sticky` box carrying `will-change: transform` while the
+ * conversation is active, which makes it the containing block of the
+ * (otherwise viewport-positioned) fixed bubble. Rendered in place, the
+ * bubble lands inside `[data-conversation-scroll]`, grows that scroller's
+ * scrollWidth (its `overflow-y: auto` computes `overflow-x: auto` too) and
+ * a horizontal scrollbar shrinks the content box — the sticky composer
+ * jumps up, the button slides out from under the pointer, the bubble
+ * unmounts, everything falls back, and the hover re-arms the same cycle.
+ * The portal puts the bubble under `<body>` (viewport containing block,
+ * fixed, pointer-events: none, viewport-clamped), where it can no longer
+ * contribute to the transcript's scroll extents.
  *
  * The interaction copies ContextMeter verbatim (click toggles, document
  * pointerdown outside closes, Escape closes); mutual exclusion with the
@@ -287,7 +299,13 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
 
   return (
     <span ref={rootRef} className={styles.root}>
-        <Tooltip label={triggerTip} side="top" delayMs={200} disabled={open}>
+        {/* `portal` is load-bearing, not cosmetic: the composer seat is a
+          sticky, `will-change: transform` box, so an in-place fixed bubble
+          would be laid out inside `[data-conversation-scroll]` and grow its
+          scrollWidth into a horizontal scrollbar that shifts the composer —
+          the hover/tooltip feedback loop this component must not create.
+          See docs/decisions/implemented/2026-12-02-quota-tooltip-body-portal.md. */}
+        <Tooltip label={triggerTip} side="top" delayMs={200} disabled={open} portal>
         <button
           type="button"
           className={triggerClassName}
