@@ -624,4 +624,144 @@ describe('UsageView — Step 1 single-session context health UI', () => {
     expect(screen.queryByRole('button', { name: /减负 142K/ })).toBeNull()
     expect(screen.queryByText(/上下文占用/)).toBeNull()
   })
+
+  it('reveals a compact academic auto-compact trigger formula popover on hover with single-line parameter explanations and substituted math', async () => {
+    const budgetBoundHealth: SessionContextHealthSnapshot = {
+      ...WARN_HEALTH,
+      level: 'ok',
+      triggerReason: 'healthy',
+      composition: {
+        source: 'official-projection',
+        contextWindow: 1_048_576,
+        activeTokens: 29_000,
+        compactionTriggerTokens: 599_040,
+        compactionThresholdRatio: 0.8,
+        compactionHeadroomTokens: 65_536,
+        outputReserveTokens: 384_000,
+        buckets: {
+          systemAndToolsDefTokens: 14_000,
+          conversationAndInjectedTokens: 3_300,
+          activeReasoningTokens: 1_900,
+          toolCallsAndResultsTokens: 9_800,
+        },
+      },
+      economics: {
+        ...WARN_HEALTH.economics,
+        tokensToTrigger: 570_040,
+      },
+      axes: {
+        locality: { level: 'ok', steadyTurnCount: 6, recentAvgPrefixRetention: 0.96, cacheWasteCost: 0 },
+        rot: { level: 'ok', graceTurnsTau: 3, staleCount: 0, staleTokens: 0, rotRatio: 0, staleTaxRatio: 0, staleDragCost: 0, topStaleItems: [] },
+        pressure: { level: 'ok', effectivePressure: 0.048, latestCompactionPageFaults: 0 },
+      },
+      compactionRois: [],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => makeSummary({ contextHealth: budgetBoundHealth }),
+    })))
+
+    const { rerender } = render(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        contextHealthEnabled
+        t={t}
+      />,
+    )
+
+    const triggerBtn = await screen.findByRole('button', { name: '自动压缩线 599K (57%)' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    // Hover opens the compact academic formula card: formula, 4 one-line parameters, and substituted derivation.
+    fireEvent.mouseEnter(triggerBtn)
+    const popover = screen.getByRole('tooltip')
+    expect(popover.textContent).toContain(zh['contextHealth.bar.triggerFormula.title'])
+    expect(popover.textContent).toContain('T = ⌊ min(W · R, W − O − H) ⌋')
+    expect(popover.textContent).toContain(zh['contextHealth.bar.triggerFormula.paramW'])
+    expect(popover.textContent).toContain(zh['contextHealth.bar.triggerFormula.paramR'])
+    expect(popover.textContent).toContain(zh['contextHealth.bar.triggerFormula.paramO'])
+    expect(popover.textContent).toContain(zh['contextHealth.bar.triggerFormula.paramH'])
+    expect(popover.textContent).toContain('T = ⌊ min( 1,048,576 × 80%, 1,048,576 − 384,000 − 65,536 ) ⌋')
+    expect(popover.textContent).toContain('= min( 838,860, 599,040 )')
+    expect(popover.textContent).toContain('= 599,040 tokens → 599K (57%)')
+
+    // Clicking pins the card; Escape closes it cleanly.
+    fireEvent.click(triggerBtn)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    // Small-window safeguard branch renders the concise safeguard footnote and simplified substitution.
+    const smallWindowHealth: SessionContextHealthSnapshot = {
+      ...budgetBoundHealth,
+      composition: {
+        ...budgetBoundHealth.composition,
+        contextWindow: 128_000,
+        activeTokens: 20_000,
+        compactionTriggerTokens: 102_400,
+        compactionThresholdRatio: 0.8,
+        compactionHeadroomTokens: 65_536,
+        outputReserveTokens: 65_536,
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => makeSummary({ contextHealth: smallWindowHealth }),
+    })))
+    rerender(
+      <UsageView
+        key="small-window"
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        contextHealthEnabled
+        t={t}
+      />,
+    )
+
+    const smallTriggerBtn = await screen.findByRole('button', { name: '自动压缩线 102K (80%)' })
+    fireEvent.mouseEnter(smallTriggerBtn)
+    const smallPopover = screen.getByRole('tooltip')
+    expect(smallPopover.textContent).toContain(zh['contextHealth.bar.triggerFormula.safeguardNote'])
+    expect(smallPopover.textContent).toContain('T = ⌊ 128,000 × 80% ⌋')
+    expect(smallPopover.textContent).toContain('= 102,400 tokens → 102K (80%)')
+
+    // When a snapshot lacks compactionThresholdRatio (legacy backend) or has an external override,
+    // display the effective value explicitly so the derivation never contradicts the badge.
+    const overrideHealth: SessionContextHealthSnapshot = {
+      ...budgetBoundHealth,
+      composition: {
+        ...budgetBoundHealth.composition,
+        contextWindow: 256_000,
+        activeTokens: 20_000,
+        compactionTriggerTokens: 224_000,
+        compactionThresholdRatio: undefined,
+        compactionHeadroomTokens: 0,
+        outputReserveTokens: 32_000,
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => makeSummary({ contextHealth: overrideHealth }),
+    })))
+    rerender(
+      <UsageView
+        key="override-window"
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        contextHealthEnabled
+        t={t}
+      />,
+    )
+
+    const overrideTriggerBtn = await screen.findByRole('button', { name: '自动压缩线 224K (88%)' })
+    fireEvent.mouseEnter(overrideTriggerBtn)
+    const overridePopover = screen.getByRole('tooltip')
+    expect(overridePopover.textContent).toContain('实际采用：224,000 tokens → 224K (88%)')
+  })
 })

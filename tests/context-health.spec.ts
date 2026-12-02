@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   computeCompactionTriggerTokens,
   computeSessionContextHealth,
+  explainCompactionTriggerTokens,
   type ActiveToolResultItem,
   type CompactionEventSample,
   type ContextHealthTurnSample,
@@ -1243,6 +1244,7 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
     })
     // 256,000 - 32,000 - 65,536 = 158,464
     expect(snapDefault?.composition.compactionTriggerTokens).toBe(158_464)
+    expect(snapDefault?.composition.compactionThresholdRatio).toBe(0.8)
 
     // Update preset modelPolicies in-place without advancing lastSeq -> LRU must detect policyFingerprint change.
     presetCompactionConfig = {
@@ -1268,6 +1270,7 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
     })
     // min(256,000 * 0.95, 256,000 - 32,000 - 0) = 224,000
     expect(snapUpdated?.composition.compactionTriggerTokens).toBe(224_000)
+    expect(snapUpdated?.composition.compactionThresholdRatio).toBe(0.95)
     expect(snapUpdated?.composition.compactionHeadroomTokens).toBe(0)
     // retainTokens: 2048 overrides retainRatio: 0.16 -> estimatedPostTokens uses min(collapsible, 2048).
     expect(snapUpdated?.economics.breakEvenBreakdown?.estimatedPostTokens).toBeLessThan(20_000)
@@ -1427,5 +1430,63 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
       costState: 'ready',
     })
     expect(switchedSnap?.composition.compactionTriggerTokens).toBe(224_000)
+  })
+
+  it('explainCompactionTriggerTokens returns exact breakdown across ratio, budget, equal, and small-window safeguard branches', () => {
+    const budgetWins = explainCompactionTriggerTokens({
+      contextWindow: 1_048_576,
+      thresholdRatio: 0.8,
+      outputReserveTokens: 384_000,
+      headroomTokens: 65_536,
+    })
+    expect(budgetWins).toMatchObject({
+      windowTokens: 1_048_576,
+      thresholdRatio: 0.8,
+      outputReserveTokens: 384_000,
+      headroomTokens: 65_536,
+      ratioLimit: 838_860,
+      remainingBudget: 599_040,
+      usedSmallWindowSafeguard: false,
+      winningBranch: 'budget',
+      effectiveTriggerTokens: 599_040,
+    })
+
+    const ratioWins = explainCompactionTriggerTokens({
+      contextWindow: 1_048_576,
+      thresholdRatio: 0.8,
+      outputReserveTokens: 8_192,
+      headroomTokens: 65_536,
+    })
+    expect(ratioWins).toMatchObject({
+      ratioLimit: 838_860,
+      remainingBudget: 974_848,
+      usedSmallWindowSafeguard: false,
+      winningBranch: 'ratio',
+      effectiveTriggerTokens: 838_860,
+    })
+
+    const equalBranch = explainCompactionTriggerTokens({
+      contextWindow: 200_000,
+      thresholdRatio: 0.8,
+      outputReserveTokens: 20_000,
+      headroomTokens: 20_000,
+    })
+    expect(equalBranch.winningBranch).toBe('equal')
+    expect(equalBranch.effectiveTriggerTokens).toBe(160_000)
+
+    const safeguard = explainCompactionTriggerTokens({
+      contextWindow: 128_000,
+      thresholdRatio: 0.8,
+      outputReserveTokens: 65_536,
+      headroomTokens: 65_536,
+    })
+    expect(safeguard).toMatchObject({
+      ratioLimit: 102_400,
+      remainingBudget: -3_072,
+      minSaneBudget: 19_200,
+      usedSmallWindowSafeguard: true,
+      winningBranch: 'safeguard',
+      effectiveTriggerTokens: 102_400,
+    })
   })
 })

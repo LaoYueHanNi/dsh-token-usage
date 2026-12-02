@@ -285,14 +285,215 @@
 
 .triggerLabel {
   position: absolute;
-  top: 0;
+  top: -2px;
   transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
   white-space: nowrap;
+  font-family: inherit;
   font-size: 10px;
   font-weight: 500;
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
   color: light-dark(#b45309, #fbbf24);
-  pointer-events: none;
+  cursor: help;
+  text-decoration: underline dotted color-mix(in srgb, light-dark(#b45309, #fbbf24) 65%, transparent);
+  text-underline-offset: 2px;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.triggerLabel:hover,
+.triggerLabel:focus-visible,
+.triggerLabelOpen {
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 14%, transparent);
+  color: light-dark(#92400e, #fcd34d);
+  text-decoration: none;
+}
+
+.triggerLabel:focus-visible {
+  outline: 2px solid color-mix(in srgb, light-dark(#d97706, #fbbf24) 65%, transparent);
+  outline-offset: 1px;
+}
+
+/* ---- Auto-compact trigger formula hover card (body portal) ---- */
+.triggerPopover {
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  width: 400px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 15px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: light-dark(
+    var(--dsw-alias-bg-layer-1, #ffffff),
+    color-mix(in srgb, var(--dsw-alias-bg-base) 50%, var(--dsw-alias-bg-layer-1))
+  );
+  box-shadow: var(--dsw-shadow-lv3, 0 10px 28px rgba(0, 0, 0, 0.42));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.triggerPopHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.triggerPopTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.triggerPopBadge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 12%, transparent);
+  border: 1px solid color-mix(in srgb, light-dark(#d97706, #f59e0b) 35%, transparent);
+  color: light-dark(#b45309, #fbbf24);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.triggerFormulaBox {
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: light-dark(rgba(0, 0, 0, 0.028), var(--dsw-alias-bg-base));
+  text-align: center;
+}
+
+.triggerFormulaMath {
+  font-family: "STIX Two Math", "Cambria Math", "Times New Roman", Georgia, serif;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+  color: var(--dsw-alias-label-primary);
+}
+
+.triggerMathVar {
+  font-family: "STIX Two Math", "Cambria Math", "Times New Roman", Georgia, serif;
+  font-style: italic;
+  font-weight: 600;
+  padding-right: 0.08em;
+  color: var(--dsw-alias-label-primary);
+}
+
+.triggerMathOp {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.triggerSafeguardNote {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.triggerParamList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.triggerParamRow {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 8px;
+  font-size: 12px;
+}
+
+.triggerParamSym {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.triggerParamDesc {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.triggerParamVal {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.triggerCalcSection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.triggerCalcTitle {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.triggerCalcLines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.triggerCalcLine {
+  overflow-wrap: anywhere;
+}
+
+.triggerCalcVar {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.triggerCalcGhost {
+  font-weight: 600;
+  visibility: hidden;
+}
+
+.triggerCalcHit {
+  font-weight: 600;
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.triggerCalcOverride {
+  margin-top: 3px;
+  font-weight: 600;
+  color: light-dark(#b45309, #fbbf24);
 }
 
 .triggerLine {

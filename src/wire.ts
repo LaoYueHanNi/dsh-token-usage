@@ -1026,6 +1026,8 @@ export interface ContextCompositionSnapshot {
   activeTokens: number
   /** Effective compaction trigger threshold T_trigger aligned with dsh-compaction-basic. */
   compactionTriggerTokens: number
+  /** Effective compaction threshold ratio in (0, 1] used to compute `compactionTriggerTokens` (defaults to 0.8 when absent). */
+  compactionThresholdRatio?: number
   /** Automatic compaction headroom reserve (headroomTokens). */
   compactionHeadroomTokens: number
   /** Reserved completion output window (maxOutputTokens). */

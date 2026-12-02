@@ -1846,6 +1846,7 @@ export class ContextHealthService {
         contextWindow,
         activeTokens,
         compactionTriggerTokens,
+        compactionThresholdRatio: thresholdRatio,
         compactionHeadroomTokens,
         outputReserveTokens,
         buckets,

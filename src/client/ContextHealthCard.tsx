@@ -12,12 +12,15 @@
  * @module token-usage/client/ContextHealthCard
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { explainCompactionTriggerTokens } from '../context-health.ts'
 import type {
   CompactionRoiRecord,
+  ContextCompositionSnapshot,
   HealthLevel,
   SessionContextHealthSnapshot,
 } from '../wire.ts'
@@ -59,6 +62,303 @@ function formatPct(ratio: number): string {
   const pct = ratio * 100
   const text = pct.toFixed(1)
   return text.endsWith('.0') ? text.slice(0, -2) : text
+}
+
+function formatSignedInt(value: number): string {
+  const rounded = Math.round(value)
+  if (rounded < 0) return `−${Math.abs(rounded).toLocaleString('en-US')}`
+  return rounded.toLocaleString('en-US')
+}
+
+function formatRatioPct(ratio: number): string {
+  const pct = ratio * 100
+  if (Math.abs(pct - Math.round(pct)) < 1e-6) return `${Math.round(pct)}%`
+  return `${Number(pct.toFixed(2))}%`
+}
+
+/** Hover/focus/click-pinnable compact academic formula card for the auto-compact trigger line. */
+function CompactionTriggerLabel(props: {
+  composition: ContextCompositionSnapshot
+  windowTokens: number
+  triggerPct: number
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const { composition, windowTokens, triggerPct, t } = props
+  const tooltipId = useId()
+  const anchorRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [pinned, setPinned] = useState(false)
+  const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 12, top: 12 })
+
+  const open = hovered || focused || pinned
+
+  const cancelClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleClose = useCallback(() => {
+    cancelClose()
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null
+      setHovered(false)
+    }, 140)
+  }, [cancelClose])
+
+  useEffect(() => cancelClose, [cancelClose])
+
+  const updatePosition = useCallback(() => {
+    const anchor = anchorRef.current
+    if (anchor === null) return
+    const rect = anchor.getBoundingClientRect()
+    const vw = window.innerWidth || 1024
+    const vh = window.innerHeight || 768
+    const margin = 12
+    const gap = 8
+    const popRect = popoverRef.current?.getBoundingClientRect()
+    const popW = popRect !== undefined && popRect.width > 0 ? popRect.width : Math.min(400, vw - margin * 2)
+    const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 260
+
+    const centeredLeft = rect.left + rect.width / 2 - popW / 2
+    const left = Math.max(margin, Math.min(centeredLeft, vw - popW - margin))
+
+    const spaceAbove = rect.top - margin - gap
+    const spaceBelow = vh - rect.bottom - margin - gap
+    const preferredTop = spaceAbove >= popH || spaceAbove >= spaceBelow
+      ? rect.top - gap - popH
+      : rect.bottom + gap
+    const top = Math.max(margin, Math.min(preferredTop, vh - popH - margin))
+
+    setCoords({ left, top })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updatePosition()
+    const onReflow = () => updatePosition()
+    window.addEventListener('resize', onReflow)
+    window.addEventListener('scroll', onReflow, true)
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
+      observer = new ResizeObserver(onReflow)
+      observer.observe(popoverRef.current)
+    }
+    return () => {
+      window.removeEventListener('resize', onReflow)
+      window.removeEventListener('scroll', onReflow, true)
+      observer?.disconnect()
+    }
+  }, [open, updatePosition, composition])
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      cancelClose()
+      setHovered(false)
+      setFocused(false)
+      setPinned(false)
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (!pinned) return
+      const target = event.target as Node | null
+      if (target === null) return
+      if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) return
+      setPinned(false)
+      setHovered(false)
+      setFocused(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [open, pinned, cancelClose])
+
+  const breakdown = explainCompactionTriggerTokens({
+    contextWindow: composition.contextWindow,
+    thresholdRatio: composition.compactionThresholdRatio,
+    headroomTokens: composition.compactionHeadroomTokens,
+    outputReserveTokens: composition.outputReserveTokens,
+  })
+  const triggerTokens = composition.compactionTriggerTokens
+  const triggerShort = formatTokens(triggerTokens)
+  const triggerPctText = String(Math.round((triggerTokens / windowTokens) * 100))
+  const ratioPctText = formatRatioPct(breakdown.thresholdRatio)
+  const wText = formatSignedInt(breakdown.windowTokens)
+  const oText = formatSignedInt(breakdown.outputReserveTokens)
+  const hText = formatSignedInt(breakdown.headroomTokens)
+  const formulaMatchesDisplayed = Math.abs(breakdown.effectiveTriggerTokens - triggerTokens) <= 1
+
+  const formulaResultTokens = formulaMatchesDisplayed ? triggerTokens : breakdown.effectiveTriggerTokens
+  const formulaResultShort = formatTokens(formulaResultTokens)
+  const formulaResultPct = String(Math.round((formulaResultTokens / windowTokens) * 100))
+  const formulaResultText = `${formatSignedInt(formulaResultTokens)} tokens → ${formulaResultShort} (${formulaResultPct}%)`
+
+  const ratioActive = formulaMatchesDisplayed
+    && (breakdown.winningBranch === 'ratio' || breakdown.winningBranch === 'equal' || breakdown.winningBranch === 'safeguard')
+  const budgetActive = formulaMatchesDisplayed
+    && (breakdown.winningBranch === 'budget' || breakdown.winningBranch === 'equal')
+
+  const popover = open
+    ? (
+        <div
+          ref={popoverRef}
+          id={tooltipId}
+          role="tooltip"
+          className={styles['triggerPopover']}
+          style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+          onMouseEnter={() => {
+            cancelClose()
+            setHovered(true)
+          }}
+          onMouseLeave={scheduleClose}
+        >
+          <div className={styles['triggerPopHead']}>
+            <span className={styles['triggerPopTitle']}>{t('contextHealth.bar.triggerFormula.title')}</span>
+            <span className={styles['triggerPopBadge']}>{`${triggerShort} (${triggerPctText}%)`}</span>
+          </div>
+
+          <div className={styles['triggerFormulaBox']}>
+            <div className={styles['triggerFormulaMath']}>
+              <span className={styles['triggerMathVar']}>T</span>
+              <span className={styles['triggerMathOp']}> = ⌊</span>
+              <span> min(</span>
+              <span className={styles['triggerMathVar']}>W</span>
+              <span> · </span>
+              <span className={styles['triggerMathVar']}>R</span>
+              <span>, </span>
+              <span className={styles['triggerMathVar']}>W</span>
+              <span> − </span>
+              <span className={styles['triggerMathVar']}>O</span>
+              <span> − </span>
+              <span className={styles['triggerMathVar']}>H</span>
+              <span>) </span>
+              <span className={styles['triggerMathOp']}>⌋</span>
+            </div>
+            {breakdown.usedSmallWindowSafeguard && (
+              <div className={styles['triggerSafeguardNote']}>
+                {t('contextHealth.bar.triggerFormula.safeguardNote')}
+              </div>
+            )}
+          </div>
+
+          <ul className={styles['triggerParamList']}>
+            <li className={styles['triggerParamRow']}>
+              <span className={styles['triggerParamSym']}>W</span>
+              <span className={styles['triggerParamDesc']}>{t('contextHealth.bar.triggerFormula.paramW')}</span>
+              <span className={styles['triggerParamVal']}>{wText}</span>
+            </li>
+            <li className={styles['triggerParamRow']}>
+              <span className={styles['triggerParamSym']}>R</span>
+              <span className={styles['triggerParamDesc']}>{t('contextHealth.bar.triggerFormula.paramR')}</span>
+              <span className={styles['triggerParamVal']}>{ratioPctText}</span>
+            </li>
+            <li className={styles['triggerParamRow']}>
+              <span className={styles['triggerParamSym']}>O</span>
+              <span className={styles['triggerParamDesc']}>{t('contextHealth.bar.triggerFormula.paramO')}</span>
+              <span className={styles['triggerParamVal']}>{oText}</span>
+            </li>
+            <li className={styles['triggerParamRow']}>
+              <span className={styles['triggerParamSym']}>H</span>
+              <span className={styles['triggerParamDesc']}>{t('contextHealth.bar.triggerFormula.paramH')}</span>
+              <span className={styles['triggerParamVal']}>{hText}</span>
+            </li>
+          </ul>
+
+          <div className={styles['triggerCalcSection']}>
+            <div className={styles['triggerCalcTitle']}>{t('contextHealth.bar.triggerFormula.calcTitle')}</div>
+            <div className={styles['triggerCalcLines']}>
+              {breakdown.usedSmallWindowSafeguard ? (
+                <>
+                  <div className={styles['triggerCalcLine']}>
+                    <span className={styles['triggerCalcVar']}>T</span>
+                    <span>{` = ⌊ ${wText} × ${ratioPctText} ⌋`}</span>
+                  </div>
+                  <div className={styles['triggerCalcLine']}>
+                    <span className={styles['triggerCalcGhost']} aria-hidden="true">T</span>
+                    <span>{' = '}</span>
+                    <span className={formulaMatchesDisplayed ? styles['triggerCalcHit'] : undefined}>{formulaResultText}</span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className={styles['triggerCalcLine']}>
+                    <span className={styles['triggerCalcVar']}>T</span>
+                    <span>{` = ⌊ min( ${wText} × ${ratioPctText}, ${wText} − ${oText} − ${hText} ) ⌋`}</span>
+                  </div>
+                  <div className={styles['triggerCalcLine']}>
+                    <span className={styles['triggerCalcGhost']} aria-hidden="true">T</span>
+                    <span>{' = min( '}</span>
+                    <span className={ratioActive ? styles['triggerCalcHit'] : undefined}>{formatSignedInt(breakdown.ratioLimit)}</span>
+                    <span>{', '}</span>
+                    <span className={budgetActive ? styles['triggerCalcHit'] : undefined}>{formatSignedInt(breakdown.remainingBudget)}</span>
+                    <span>{' )'}</span>
+                  </div>
+                  <div className={styles['triggerCalcLine']}>
+                    <span className={styles['triggerCalcGhost']} aria-hidden="true">T</span>
+                    <span>{' = '}</span>
+                    <span className={formulaMatchesDisplayed ? styles['triggerCalcHit'] : undefined}>{formulaResultText}</span>
+                  </div>
+                </>
+              )}
+              {!formulaMatchesDisplayed && (
+                <div className={styles['triggerCalcOverride']}>
+                  {t('contextHealth.bar.triggerFormula.resultOverride', {
+                    exact: formatSignedInt(triggerTokens),
+                    tokens: triggerShort,
+                    pct: triggerPctText,
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )
+    : null
+
+  return (
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        className={`${styles['triggerLabel']} ${open ? (styles['triggerLabelOpen'] ?? '') : ''}`}
+        style={{ left: `${Math.min(92, Math.max(8, triggerPct)).toFixed(1)}%` }}
+        aria-describedby={open ? tooltipId : undefined}
+        aria-expanded={open}
+        onMouseEnter={() => {
+          cancelClose()
+          setHovered(true)
+        }}
+        onMouseLeave={scheduleClose}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onClick={() => {
+          cancelClose()
+          if (pinned) {
+            setPinned(false)
+            setHovered(false)
+            setFocused(false)
+          } else {
+            setPinned(true)
+          }
+        }}
+      >
+        {t('contextHealth.bar.triggerLine', {
+          tokens: triggerShort,
+          pct: triggerPctText,
+        })}
+      </button>
+      {popover !== null && typeof document !== 'undefined' ? createPortal(popover, document.body) : popover}
+    </>
+  )
 }
 
 function badgeClassOf(level: HealthLevel): string {
@@ -536,15 +836,12 @@ export function ContextHealthCard(props: {
 
       {/* 1. Stacked context occupancy bar with T_trigger dashed marker and reserve hatches */}
       <div className={styles['barWrap']}>
-        <div
-          className={styles['triggerLabel']}
-          style={{ left: `${Math.min(92, Math.max(8, triggerPct)).toFixed(1)}%` }}
-        >
-          {t('contextHealth.bar.triggerLine', {
-            tokens: formatTokens(composition.compactionTriggerTokens),
-            pct: String(Math.round((composition.compactionTriggerTokens / windowTokens) * 100)),
-          })}
-        </div>
+        <CompactionTriggerLabel
+          composition={composition}
+          windowTokens={windowTokens}
+          triggerPct={triggerPct}
+          t={t}
+        />
         <div className={styles['barTrack']} role="img" aria-label={t('contextHealth.card.title')}>
           <div className={styles['segSystem']} style={{ width: `${sysPct.toFixed(2)}%` }} title={t('contextHealth.bar.system')} />
           <div className={styles['segChat']} style={{ width: `${chatPct.toFixed(2)}%` }} title={t('contextHealth.bar.chat')} />

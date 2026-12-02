@@ -191,19 +191,44 @@ export function resolveContextHealthConfig(partial?: Partial<ContextHealthConfig
   }
 }
 
+/** Detailed step-by-step breakdown of how `compactionTriggerTokens` is derived. */
+export interface CompactionTriggerBreakdown {
+  /** Sanitized model context window W (>= 1). */
+  windowTokens: number
+  /** Sanitized threshold ratio in (0, 1]. */
+  thresholdRatio: number
+  /** Sanitized output completion reserve (maxTokens >= 0). */
+  outputReserveTokens: number
+  /** Sanitized automatic compaction headroom (headroomTokens >= 0). */
+  headroomTokens: number
+  /** Candidate 1: floor(W * thresholdRatio). */
+  ratioLimit: number
+  /** Candidate 2: W - outputReserveTokens - headroomTokens (may be <= 0 on tiny windows). */
+  remainingBudget: number
+  /** Minimum budget floor (floor(W * 0.15)) below which fixed reserve deduction is ignored. */
+  minSaneBudget: number
+  /** True when `remainingBudget < minSaneBudget` and the safeguard fell back to `ratioLimit`. */
+  usedSmallWindowSafeguard: boolean
+  /** Which candidate determined the final trigger line. */
+  winningBranch: 'ratio' | 'budget' | 'equal' | 'safeguard'
+  /** Final positive integer trigger threshold in tokens. */
+  effectiveTriggerTokens: number
+}
+
 /**
- * Compute the effective compaction trigger limit `T_trigger` aligned with
- * `@deepseek-ai/dsh-compaction-basic`:
- * `max(1, floor(min(W * thresholdRatio, W - outputReserveTokens - headroomTokens)))`.
+ * Compute and explain the effective compaction trigger limit `T_trigger` aligned
+ * with `@deepseek-ai/dsh-compaction-basic`:
+ * `max(1, floor(min(W * thresholdRatio, W - outputReserveTokens - headroomTokens)))`
+ * with the small-window safeguard when `W - outputReserveTokens - headroomTokens < floor(W * 0.15)`.
  * @param params - window, reserve, and compaction policy parameters.
- * @returns positive integer trigger threshold in tokens.
+ * @returns full arithmetic breakdown and winning branch.
  */
-export function computeCompactionTriggerTokens(params: {
+export function explainCompactionTriggerTokens(params: {
   contextWindow: number
-  thresholdRatio?: number
-  headroomTokens?: number
-  outputReserveTokens?: number
-}): number {
+  thresholdRatio?: number | undefined
+  headroomTokens?: number | undefined
+  outputReserveTokens?: number | undefined
+}): CompactionTriggerBreakdown {
   const safeWindow = Number.isFinite(params.contextWindow) && params.contextWindow > 0 ? params.contextWindow : 1
   const windowTokens = Math.max(1, Math.floor(safeWindow))
   const rawRatio = params.thresholdRatio
@@ -225,10 +250,45 @@ export function computeCompactionTriggerTokens(params: {
   // compaction-basic treats the fixed headroom as inapplicable rather than
   // collapsing the trigger line to 1 token. Fall back to the window ratio limit.
   const minSaneBudget = Math.floor(windowTokens * 0.15)
-  const effectiveTrigger = remainingBudget >= minSaneBudget
-    ? Math.min(ratioLimit, remainingBudget)
-    : ratioLimit
-  return Math.max(1, effectiveTrigger)
+  const usedSmallWindowSafeguard = remainingBudget < minSaneBudget
+  const effectiveTrigger = usedSmallWindowSafeguard
+    ? ratioLimit
+    : Math.min(ratioLimit, remainingBudget)
+  const winningBranch: CompactionTriggerBreakdown['winningBranch'] = usedSmallWindowSafeguard
+    ? 'safeguard'
+    : ratioLimit < remainingBudget
+      ? 'ratio'
+      : remainingBudget < ratioLimit
+        ? 'budget'
+        : 'equal'
+  return {
+    windowTokens,
+    thresholdRatio,
+    outputReserveTokens,
+    headroomTokens,
+    ratioLimit,
+    remainingBudget,
+    minSaneBudget,
+    usedSmallWindowSafeguard,
+    winningBranch,
+    effectiveTriggerTokens: Math.max(1, effectiveTrigger),
+  }
+}
+
+/**
+ * Compute the effective compaction trigger limit `T_trigger` aligned with
+ * `@deepseek-ai/dsh-compaction-basic`:
+ * `max(1, floor(min(W * thresholdRatio, W - outputReserveTokens - headroomTokens)))`.
+ * @param params - window, reserve, and compaction policy parameters.
+ * @returns positive integer trigger threshold in tokens.
+ */
+export function computeCompactionTriggerTokens(params: {
+  contextWindow: number
+  thresholdRatio?: number | undefined
+  headroomTokens?: number | undefined
+  outputReserveTokens?: number | undefined
+}): number {
+  return explainCompactionTriggerTokens(params).effectiveTriggerTokens
 }
 
 /**
