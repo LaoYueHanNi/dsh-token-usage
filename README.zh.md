@@ -177,7 +177,7 @@ dsh plugin --profile web add @laoyuehanni/dsh-token-usage
 | **OpenRouter** | $ 剩余额度 |
 | **Magpie 网关** | 全部上游账号配额卡，按所选模型自动限定到对应供应商 |
 
-> 不支持的供应商自动隐藏按钮；查询失败可在面板内重试。默认开启，可用 `quota.enabled: false` 关闭。暂不支持：火山方舟、ZenMux、智谱团队版、Claude / Codex / Gemini / Grok 官方订阅、GitHub Copilot。
+> 不支持的供应商自动隐藏按钮；查询失败可在面板内重试。该能力由独立子组件 `token-usage-quota`（**额度与余额查询**）提供，默认开启；主组件不读取任何 API 密钥（仅启动时联网同步公开定价表）。不需要配额查询时，可在 DSH 插件详情页的「包含的组件」列表中直接关闭 `token-usage-quota`（关闭后不再读取密钥或发起余额请求），或在 `cordis.yml` 的 `token-usage-quota` 条目下设置 `enabled: false`。暂不支持：火山方舟、ZenMux、智谱团队版、Claude / Codex / Gemini / Grok 官方订阅、GitHub Copilot。
 
 <details>
 <summary>Magpie 网关接入与缓存说明</summary>
@@ -200,8 +200,9 @@ plugins:
     path: D:/data/token-usage   # 默认：~/.dsh/token-usage/（修改后自动迁移历史数据）
     pricingRegion: overseas     # domestic（Gitee 镜像，¥ 人民币）| overseas（GitHub 镜像，$ 美元）
     contextHealthEnabled: false # Beta：上下文体检（默认关闭；设为 true 启用单会话与全局体检视图）
-    quota:
-      enabled: true             # 设为 false 关闭输入栏配额按钮
+  token-usage-quota:
+    enabled: true               # 也可在插件详情页「包含的组件」中直接开关，关闭后不再读密钥或联网查余额
+    intervalSec: 60             # 轮询间隔（秒，15–3600）
 ```
 
 > 在插件页修改 `path` 会自动迁移已有数据、无需重启；对话进行中时保存会被拒绝，等待对话结束再保存即可。

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import * as plugin from '../src/index.ts'
+import * as quotaPlugin from '../src/quota/plugin.ts'
 import { messageEvent } from './helpers.ts'
 
 class MockSessionPersistence extends Service {
@@ -105,19 +106,40 @@ describe('host wiring compatibility', () => {
     app.registry.delete(plugin)
   })
 
-  it('reads quota settings through describe()', async () => {
+  it('reads quota settings through describe() in the quota sub-component while main entry warns on deprecated config.quota', async () => {
     const app = new Context()
     await app.plugin(MockSessionPersistence)
     await app.plugin(MockSessions)
     const settings = new FakeSettingsForms(app)
+    const describeSpy = vi.spyOn(settings, 'describe')
     settings.serve({ ns: 'llm-pi-ai', value: { providers: { 'zai-coding-cn': { apiKeyEnv: 'ZAI_KEY' } } } })
 
-    await app.plugin(plugin, { quota: { enabled: true } })
-    expect(app.registry.has(plugin)).toBe(true)
+    const warns: string[] = []
+    const disposeExporter = app.logger.exporter({
+      levels: { default: 3 },
+      export(message) {
+        if (message.type === 'warn') {
+          warns.push(message.args.map(String).join(' '))
+        }
+      },
+    })
 
-    await new Promise(resolve => { setTimeout(resolve, 50) })
-    expect(settings.configured.length).toBe(1)
-    app.registry.delete(plugin)
+    try {
+      await app.plugin(plugin, { quota: { enabled: false } })
+      expect(app.registry.has(plugin)).toBe(true)
+      expect(warns.some(msg => msg.includes('config.quota') && msg.includes('deprecated'))).toBe(true)
+
+      await app.plugin(quotaPlugin, { enabled: true })
+      expect(app.registry.has(quotaPlugin)).toBe(true)
+
+      await new Promise(resolve => { setTimeout(resolve, 50) })
+      expect(settings.configured.length).toBe(1)
+      expect(describeSpy).not.toHaveBeenCalled()
+    } finally {
+      disposeExporter()
+      app.registry.delete(quotaPlugin)
+      app.registry.delete(plugin)
+    }
   })
 
   it('re-runs the section-driven start on loader/volatile-update, idempotently', async () => {

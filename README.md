@@ -177,7 +177,7 @@ An input-bar button (left of the model chip) follows the currently selected prov
 | **OpenRouter** | $ remaining credits |
 | **Magpie Gateway** | Aggregated upstream account quota cards scoped to the selected model's provider |
 
-> Unsupported providers hide the button automatically; failed queries can be retried inline. Enabled by default (`quota.enabled: false` to disable). Not supported yet: Volcengine, ZenMux, Zhipu Team plan, Claude / Codex / Gemini / Grok official subscriptions, GitHub Copilot.
+> Unsupported providers hide the button automatically; failed queries can be retried inline. This capability runs in the standalone `token-usage-quota` (**Quota & balance lookup**) sub-component, enabled by default; the main component never reads API keys (it only syncs the public pricing mirror on startup). To stop all key reads and quota requests, turn off `token-usage-quota` under **Components** on the DSH plugin detail page, or set `enabled: false` under the `token-usage-quota` entry in `cordis.yml`. Not supported yet: Volcengine, ZenMux, Zhipu Team plan, Claude / Codex / Gemini / Grok official subscriptions, GitHub Copilot.
 
 <details>
 <summary>Magpie Gateway integration details</summary>
@@ -200,8 +200,9 @@ plugins:
     path: D:/data/token-usage    # default: ~/.dsh/token-usage/ (migrates history automatically)
     pricingRegion: overseas      # domestic (Gitee, ¥ RMB) | overseas (GitHub mirror, $ USD)
     contextHealthEnabled: false  # Beta: context checkup (off by default; set true to enable session & global diagnostics)
-    quota:
-      enabled: true              # set false to hide the input-bar quota button
+  token-usage-quota:
+    enabled: true                # or toggle under Components on the plugin detail page (disabling stops key reads & quota requests)
+    intervalSec: 60              # poll interval in seconds (15–3600)
 ```
 
 > Changing `path` via the Plugins page migrates existing history automatically with no restart (blocked while a conversation is actively streaming).

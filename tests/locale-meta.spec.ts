@@ -17,13 +17,14 @@ import { beforeAll, describe, expect, it } from 'vitest'
 
 const repoRoot = join(import.meta.dirname, '..')
 const localeDir = join(repoRoot, 'locale')
+const quotaLocaleDir = join(localeDir, 'quota')
 const require = createRequire(join(repoRoot, 'smoke.cjs'))
 const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
   name: string
   description: string
   icon?: string
   engines?: { node?: string; dsh?: string }
-  exports: Record<string, string>
+  exports: Record<string, string | { types?: string; default?: string }>
   files: string[]
 }
 
@@ -113,9 +114,10 @@ describe('package locale metadata contract', () => {
   })
 
   it('词典文件名匹配宿主语言 id 形状（zh 而非 zh-CN）', () => {
-    expect(readdirSync(localeDir).filter((f) => f.endsWith('.json')).map((f) => basename(f, '.json')))
+    const jsonFiles = readdirSync(localeDir).filter((f) => f.endsWith('.json'))
+    expect(jsonFiles.map((f) => basename(f, '.json')))
       .toEqual(expect.arrayContaining(['en', 'zh']))
-    for (const id of readdirSync(localeDir).map((f) => basename(f, '.json'))) {
+    for (const id of jsonFiles.map((f) => basename(f, '.json'))) {
       expect(LOCALE_ID_PATTERN.test(id)).toBe(true)
     }
   })
@@ -201,5 +203,56 @@ describe('插件图标与 DSH 引擎元数据', () => {
     // DSH 插件管理页以图片方式加载图标，禁止脚本、外链、样式块与文本节点。
     expect(svg).not.toMatch(/<(?:script|style|text|image|foreignObject)\b/i)
     expect(svg).not.toMatch(/\son[a-z]+\s*=/i)
+  })
+})
+
+describe('quota 子组件本地化与图标契约', () => {
+  const readQuotaMeta = (id: string): Meta =>
+    JSON.parse(readFileSync(join(quotaLocaleDir, `${id}.json`), 'utf8')).meta ?? {}
+
+  const quotaLocalizedText = (): Record<string, Meta> => {
+    const text: Record<string, Meta> = {}
+    for (const file of readdirSync(quotaLocaleDir).filter((f) => f.endsWith('.json'))) {
+      const id = basename(file, '.json')
+      if (!LOCALE_ID_PATTERN.test(id)) continue
+      const meta = readQuotaMeta(id)
+      if (meta.title) text[id] = { ...text[id], title: meta.title }
+      if (meta.description) text[id] = { ...text[id], description: meta.description }
+    }
+    return text
+  }
+
+  it('exports 放行 ./quota、./quota/locale/*.json 与 ./quota/icon（子路径组件不继承包根 package.json）', () => {
+    expect(pkg.exports['./quota']).toEqual({
+      types: './lib/quota/plugin.d.ts',
+      default: './lib/quota/plugin.js',
+    })
+    expect(pkg.exports['./quota/locale/*.json']).toBe('./locale/quota/*.json')
+    expect(pkg.exports['./quota/icon']).toBe('./icon.svg')
+  })
+
+  it('locale/quota 下包含 en.json 与 zh.json 且 meta 字段完整、语言匹配', () => {
+    const jsonFiles = readdirSync(quotaLocaleDir).filter((f) => f.endsWith('.json'))
+    expect(jsonFiles.map((f) => basename(f, '.json')).sort()).toEqual(['en', 'zh'])
+    const en = readQuotaMeta('en')
+    const zh = readQuotaMeta('zh')
+    expect(typeof en.title).toBe('string')
+    expect(en.title).not.toBe('')
+    expect(typeof en.description).toBe('string')
+    expect(en.description).not.toBe('')
+    expect(`${en.title} ${en.description}`).not.toMatch(/[\u4e00-\u9fa5]/u)
+    expect(typeof zh.title).toBe('string')
+    expect(zh.title).not.toBe('')
+    expect(typeof zh.description).toBe('string')
+    expect(zh.description).not.toBe('')
+  })
+
+  it('LocaleRuntime 按当前界面语言解析子组件标题与说明', () => {
+    const text = quotaLocalizedText()
+    const runtime = new LocaleRuntime({ emit() {} }, undefined, undefined)
+    runtime.setLocale('zh')
+    expect(runtime.resolveText(text)).toEqual(readQuotaMeta('zh'))
+    runtime.setLocale('en')
+    expect(runtime.resolveText(text)).toEqual(readQuotaMeta('en'))
   })
 })

@@ -30,12 +30,18 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./quota": {
+      "types": "./lib/quota/plugin.d.ts",
+      "default": "./lib/quota/plugin.js"
+    },
     "./client": {
       "types": "./lib/client/index.d.ts",
       "default": "./lib/client.js"
     },
     "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./quota/locale/*.json": "./locale/quota/*.json",
+    "./quota/icon": "./icon.svg"
   },
   "files": [
     "lib",

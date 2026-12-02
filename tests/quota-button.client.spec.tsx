@@ -480,6 +480,34 @@ describe('QuotaButton', () => {
     })
   })
 
+  it('hides the button and stops background polling on HTTP 404 (disabled sub-component)', async () => {
+    let answer404 = true
+    const fetchMock = vi.fn(async () => answer404
+      ? new Response('Not Found', { status: 404 })
+      : new Response(JSON.stringify(OK_PAYLOAD), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const chip = modelDirectoryOf('zai-coding-cn')
+    render(<QuotaButton {...propsOf('session-disabled', chip.handle)} />)
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+    expect(screen.queryByLabelText('供应商配额')).toBeNull()
+
+    // Background polling stops while disabled (no repeated 404 ticks).
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(screen.queryByLabelText('供应商配额')).toBeNull()
+
+    // Hot re-enable recovers on the next provider/model switch without a page reload.
+    answer404 = false
+    act(() => { chip.select('minimax') })
+    await screen.findByLabelText('供应商配额')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('bounds the panel to the larger vertical space and updates on resize', async () => {
     stubFetch(OK_PAYLOAD)
     const { container } = render(<div style={{ overflowY: 'auto' }}><QuotaButton {...propsOf()} /></div>)

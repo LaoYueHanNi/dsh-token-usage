@@ -5,3 +5,5 @@
 - insert:
     - id: token-usage
       name: '@laoyuehanni/dsh-token-usage'
+    - id: token-usage-quota
+      name: '@laoyuehanni/dsh-token-usage/quota'

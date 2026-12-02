@@ -16,3 +16,6 @@
       # macOS / Linux:
       #   name: 'file:///home/you/code/dsh-token-usage/lib/index.js'
       name: 'file:///E:/Documents/MyCode/oyw-dsh-plugin/dsh-token-usage/lib/index.js'
+    - id: token-usage-quota
+      # Optional: remove this row to test with the quota sub-component disabled.
+      name: 'file:///E:/Documents/MyCode/oyw-dsh-plugin/dsh-token-usage/lib/quota/plugin.js'

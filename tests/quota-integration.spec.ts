@@ -15,6 +15,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import * as plugin from '../src/index.ts'
+import * as quotaPlugin from '../src/quota/plugin.ts'
 import type { QuotaPayload } from '../src/wire.ts'
 
 /** Returns persisted sessions from a shared mutable list. */
@@ -247,7 +248,7 @@ describe('quota integration', () => {
     webServer = next.get('webServer') as MockWebServer
     const fetchMock = vi.fn(async () => new Response(ZHIPU_BODY, { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
-    await next.plugin(plugin, { ...config})
+    await next.plugin(quotaPlugin, { ...(config.quota ?? {}) })
     host = next
     return fetchMock
   }
@@ -278,7 +279,7 @@ describe('quota integration', () => {
 
   afterEach(async () => {
     if (host !== undefined) {
-      host.registry.delete(plugin)
+      host.registry.delete(quotaPlugin)
       host = undefined
       webServer = undefined
       settings = undefined
@@ -363,12 +364,37 @@ describe('quota integration', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('serves the disabled variant without querying when the config turns the feature off', async () => {
-    const fetchMock = await mount({ quota: { enabled: false } }, { apiKeyRef: true })
+  it('serves the disabled variant without querying or touching credentials when the config turns the feature off', async () => {
+    const fetchMock = await mount({ quota: { enabled: false } }, { apiKeyRef: true, apiRecord: true })
+    const resolveSpy = vi.spyOn(credentials!, 'resolve')
+    const readRecordSpy = vi.spyOn(credentials!, 'readRecord')
     host!.emit('session/event', { id: 's1' }, contextEvent('zai-coding-cn', 'glm-5.2'))
     const { payload } = await callQuota('s1')
     expect(payload).toEqual({ status: 'disabled', intervalSec: 60 })
     expect(fetchMock).not.toHaveBeenCalled()
+    expect(resolveSpy).not.toHaveBeenCalled()
+    expect(readRecordSpy).not.toHaveBeenCalled()
+  })
+
+  it('isolates the main plugin from credentials and the quota route when token-usage-quota is not mounted', async () => {
+    const isolated = new Context()
+    await isolated.plugin(MockSessions)
+    await isolated.plugin(persistenceService([]))
+    await isolated.plugin(FakeCredentials)
+    const isolatedCreds = isolated.get('credentials') as FakeCredentials
+    const resolveSpy = vi.spyOn(isolatedCreds, 'resolve')
+    const readRecordSpy = vi.spyOn(isolatedCreds, 'readRecord')
+    await isolated.plugin(MockWebServer)
+    const isolatedWeb = isolated.get('webServer') as MockWebServer
+
+    await isolated.plugin(plugin, {})
+    try {
+      expect(isolatedWeb.routes.some(route => route.path === '/token-usage/quota')).toBe(false)
+      expect(resolveSpy).not.toHaveBeenCalled()
+      expect(readRecordSpy).not.toHaveBeenCalled()
+    } finally {
+      isolated.registry.delete(plugin)
+    }
   })
 
   it('stamps the configured poll cadence on enabled payloads', async () => {

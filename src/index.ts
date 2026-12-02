@@ -21,7 +21,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
-import { credentialRef } from '@deepseek-ai/dsh-credentials'
 // Type-only: pulls the ctx.settings declaration merge (SettingsForms:
 // configure/describe) and the `loader/volatile-update` event declaration
 // into this program.
@@ -63,16 +62,8 @@ import { ContextHealthService, type SessionEventLike } from './context-health-se
 import { WORKING_SET_GRACE_MAX, WORKING_SET_GRACE_MIN } from './context-health.ts'
 import {
   REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN, currencyOfRegion, resolveRequestPoolLimit,
-  type ContextHealthConfig, type CostState, type DirectoryGuardView, type FullSyncView, type QuotaPayload,
+  type ContextHealthConfig, type CostState, type DirectoryGuardView, type FullSyncView,
 } from './wire.ts'
-import { createQuotaRoute } from './quota/quota-route.ts'
-import { QuotaService } from './quota/quota-service.ts'
-import { ProviderTracker, resolveCurrentSighting } from './quota/provider-tracking.ts'
-import {
-  resolveQuotaCredentials, withCatalogBaseUrl,
-  type CredentialRecordReader, type CredentialResolver, type ProviderDirectory, type SettingsReader,
-} from './quota/credentials.ts'
-import type { AccountBalanceReader, AccountPurseBalance } from './quota/types.ts'
 
 /**
  * Read through the volatile wrapper the loader places over `.volatile()`
@@ -105,9 +96,11 @@ export interface Config {
   /** Which mirror to pull when `pricingUrl` is unset: `domestic` (default,
    * gitee) or `overseas` (github). Set once per install — no IP sniffing. */
   pricingRegion?: Volatile<'domestic' | 'overseas' | undefined> | 'domestic' | 'overseas'
-  /** The provider quota feature (the input-bar button): enabled by default,
-   * with the poll cadence the host asks the browser to follow.
-   * Composition-only. */
+  /**
+   * @deprecated Quota lookup now runs as the standalone `token-usage-quota`
+   * sub-component. Accepted here only for backward compatibility with older
+   * `cordis.yml` files and ignored at runtime.
+   */
   quota?: QuotaConfig
   /** Whether compaction summarize requests (`compaction/summary` events)
    * are recorded and billed like plain requests (default `true`). `false`
@@ -455,6 +448,12 @@ export function apply(ctx: Context, config: Config = {}) {
   // The plugin's named logger: every diagnostic joins the framework's log
   // pipeline instead of raw console output (the Cordis logging service).
   const logger = ctx.logger('token-usage')
+  if (config.quota !== undefined) {
+    logger.warn(
+      '[token-usage] config.quota on the main entry is deprecated and has no effect; '
+      + 'toggle the "token-usage-quota" component in Plugins or move settings to the "token-usage-quota" entry.',
+    )
+  }
 
   // Live open-turn tracking: avoids calling the deprecated `session.snapshotEvents()`
   // on every directory-guard / relocation check. When `ctx.agents.turnBoundaryOf`
@@ -842,11 +841,6 @@ export function apply(ctx: Context, config: Config = {}) {
     return { started: true }
   }
 
-  // ---- Provider quota feature (input-bar button, `/token-usage/quota`) ----
-  // Live tracking of which provider route each session uses: fed by the
-  // same session events the recorder reads, but registered at apply scope
-  // so tracking works before (and regardless of) the data directory start.
-  const quotaTracker = new ProviderTracker()
   ctx.on('session/event', (session: Session, event: SessionEvent) => {
     if (!isOwnSessionEvent(session, event)) return
     if (event.type === 'turn/start') {
@@ -855,30 +849,10 @@ export function apply(ctx: Context, config: Config = {}) {
     }
     if (event.type === 'turn/end') {
       openTurns.delete(session.id)
-      return
-    }
-    // request/context fires at dispatch — the provider is known before the
-    // first token; assistant/message re-confirms it from the provenance.
-    if (event.type === 'request/context') {
-      quotaTracker.observe(session.id, event.data.provider, event.data.model)
-      return
-    }
-    if (event.type === 'assistant/message') {
-      quotaTracker.observe(session.id, event.data.message.source.provider, event.data.message.source.model)
     }
   })
 
-  // The three seams the credential chain runs over. Each starts as a no-op
-  // and upgrades when its (optional) host service attaches; a missing seam
-  // shortens the chain rather than breaking it.
-  let quotaDirectory: ProviderDirectory | undefined
-  let quotaReadSettings: SettingsReader = () => undefined
-  let quotaResolveCredential: CredentialResolver | undefined
-  let quotaReadRecord: CredentialRecordReader | undefined
   ctx.inject(['llm'], (llmCtx) => {
-    // The provider directory maps a route key to its settings location —
-    // the one authoritative source (the built-in fallback in
-    // credentials.ts covers hosts without the llm service).
     llmCtx.effect(() => {
       refreshNamedProviders = () => {
         try {
@@ -887,101 +861,15 @@ export function apply(ctx: Context, config: Config = {}) {
           // Inactive context: the last snapshot still names the routes.
         }
       }
-      quotaDirectory = (provider) => {
-        const entry = llmCtx.llm.listConfigurableProviders().find(item => item.provider === provider)
-        return entry === undefined ? undefined : {
-          settingsNs: entry.settingsNs,
-          settingsPath: entry.settingsPath,
-          displayName: entry.displayName,
-        }
-      }
       // The llm service is attached: read the directory right away, so the
       // names land on disk without waiting for the next recorded row.
       rememberProviderNames(undefined, true)
       return () => {
-        quotaDirectory = undefined
         refreshNamedProviders = () => {}
         namedProviders = []
       }
-    }, 'token-usage: quota provider directory')
+    }, 'token-usage: provider directory')
   })
-  ctx.inject(['settings'], (settingsCtx) => {
-    settingsCtx.effect(() => {
-      // SettingsForms serves every live namespace value through describe();
-      // the credentials chain reads provider sections (e.g. an apiKeyEnv
-      // placement) through it.
-      quotaReadSettings = (ns) => settingsCtx.settings.describe().find(entry => entry.ns === ns)?.value
-      return () => { quotaReadSettings = () => undefined }
-    }, 'token-usage: quota settings reader')
-  })
-  // The host's default model selection: what a brand-new, never-requesting
-  // session would dispatch to. Optional seam — a deployment without the
-  // service leaves the quota button hidden until the session's first
-  // request names its provider.
-  let defaultProviderSelection: (() => string | undefined) | undefined
-  ctx.inject(['agentDefaultModel'], (agentCtx) => {
-    agentCtx.effect(() => {
-      const service = (agentCtx as unknown as {
-        agentDefaultModel?: { currentSelection?: () => { provider?: unknown } }
-      }).agentDefaultModel
-      if (service !== undefined && typeof service.currentSelection === 'function') {
-        defaultProviderSelection = () => {
-          const provider = service.currentSelection?.().provider
-          return typeof provider === 'string' && provider !== '' ? provider : undefined
-        }
-      }
-      return () => { defaultProviderSelection = undefined }
-    }, 'token-usage: default model selection seam')
-  })
-  // The signed-in DeepSeek account's wallets. The account route has no API
-  // key; `getBalance` is the host's own Platform read. A host without the
-  // account service leaves the reader unset, and the adapter reports
-  // signed-out rather than hiding the button.
-  let readAccountBalance: AccountBalanceReader | undefined
-  ctx.inject(['deepseekAccount'], (accountCtx) => {
-    accountCtx.effect(() => {
-      const account = (accountCtx as unknown as {
-        deepseekAccount?: {
-          getBalance?: (client: {
-            version: string
-            locale: string
-            timezoneOffsetSeconds: number
-          }) => Promise<AccountPurseBalance | null>
-        }
-      }).deepseekAccount
-      const getBalance = account?.getBalance
-      if (typeof getBalance !== 'function') return () => {}
-      readAccountBalance = () => getBalance.call(account, {
-        version: process.env.DSH_CLIENT_VERSION !== undefined && process.env.DSH_CLIENT_VERSION !== ''
-          ? process.env.DSH_CLIENT_VERSION
-          : '0.0.0',
-        locale: Intl.DateTimeFormat().resolvedOptions().locale || 'zh-CN',
-        timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
-      })
-      return () => { readAccountBalance = undefined }
-    }, 'token-usage: deepseek account balance')
-  })
-  ctx.inject(['credentials'], (credentialsCtx) => {
-    credentialsCtx.effect(() => {
-      quotaResolveCredential = async ref =>
-        (await credentialsCtx.credentials.resolve(credentialRef(ref)))?.value
-      // The record store is newer than the installed typings; read it
-      // feature-detected (absent on older hosts — the env layer covers).
-      const recordReader = (credentialsCtx.credentials as unknown as {
-        readRecord?: (key: string) => Promise<{ key?: string } | undefined>
-      }).readRecord
-      if (typeof recordReader === 'function') {
-        quotaReadRecord = key => recordReader.call(credentialsCtx.credentials, key)
-      }
-      return () => {
-        quotaResolveCredential = undefined
-        quotaReadRecord = undefined
-      }
-    }, 'token-usage: quota credential seam')
-  })
-
-  const quotaEnabled = config.quota?.enabled !== false
-  const quotaIntervalSec = Math.min(3600, Math.max(15, Math.round(config.quota?.intervalSec ?? 60)))
 
   /**
    * Live request observation for the conversation usage tab's request pool
@@ -1140,22 +1028,6 @@ export function apply(ctx: Context, config: Config = {}) {
     clearRecordCache(dir)
     void invalidateSummary(dir).catch(error => logger.error('[token-usage] cannot invalidate rollup:', error))
   }
-  const quotaService = new QuotaService({
-    resolveSighting: sessionId => resolveCurrentSighting({
-      tracker: quotaTracker,
-      ...(sessionId !== undefined ? { sessionId } : {}),
-      defaultProvider: () => defaultProviderSelection?.(),
-    }),
-    resolveCredentials: async provider => withCatalogBaseUrl(provider, await resolveQuotaCredentials({
-      provider,
-      ...(quotaDirectory !== undefined ? { directory: quotaDirectory } : {}),
-      readSettings: quotaReadSettings,
-      ...(quotaResolveCredential !== undefined ? { resolveCredential: quotaResolveCredential } : {}),
-      ...(quotaReadRecord !== undefined ? { readRecord: quotaReadRecord } : {}),
-    })),
-    readAccountBalance: () => readAccountBalance?.() ?? Promise.resolve(null),
-    intervalSec: quotaIntervalSec,
-  })
 
   /**
    * Open (or move) the running data directory at the section-resolved
@@ -1571,15 +1443,6 @@ export function apply(ctx: Context, config: Config = {}) {
       webCtx.effect(() => webCtx.webServer.register(
         createPricingAssociationsRoute(associations, logger),
       ), 'token-usage: pricing associations route')
-      // The input-bar quota button's data channel: the current provider's
-      // quota snapshot (rate-limit windows / balance), served by the quota
-      // service. A disabled feature still answers — with the `disabled`
-      // variant the button hides behind, rather than a 404.
-      webCtx.effect(() => webCtx.webServer.register(
-        createQuotaRoute((sessionId, providerHint, modelHint) => quotaEnabled
-          ? quotaService.snapshot(sessionId, providerHint, modelHint)
-          : Promise.resolve({ status: 'disabled', intervalSec: quotaIntervalSec } satisfies QuotaPayload)),
-      ), 'token-usage: quota route')
     })
 
     logger.info(`[token-usage] plugin loaded (data dir: ${dir})`)

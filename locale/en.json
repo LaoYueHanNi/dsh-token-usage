@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Token Usage",
-    "description": "Records every provider-billed call's tokens and cost and breaks them down by project, model, session and provider: the sidebar's Token Usage dashboard, Settings → Token Usage, and the Usage tab in a conversation all show the same metrics.",
+    "description": "Records every provider-billed call's tokens and cost and breaks them down by project, model, session and provider: the sidebar's Token Usage dashboard, Settings → Token Usage, and the Usage tab in a conversation all show the same metrics. Never reads API keys (only fetches the public pricing mirror on startup); API-key quota lookup lives in the separate Quota & balance lookup sub-component and can be disabled independently.",
     "detail": "docs/DETAIL.md"
   }
 }

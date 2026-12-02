@@ -208,12 +208,16 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
   // two bars — see {@link panelWidthOf}); errors read the full plate.
   const panelWidth = panelWidthOf(payload)
   // The cadence follows the host's config (stamped on every payload); the
-  // fallback only covers the very first polls.
+  // fallback only covers the very first polls. Stop background polling when
+  // the feature (or optional `token-usage-quota` sub-component) is disabled;
+  // switching session or model still probes once, allowing hot re-enable.
+  const disabled = payload?.status === 'disabled'
   const pollMs = (payload?.intervalSec ?? DEFAULT_POLL_SEC) * 1000
   useEffect(() => {
+    if (disabled) return
     const timer = setInterval(retry, pollMs)
     return () => { clearInterval(timer) }
-  }, [pollMs, retry])
+  }, [disabled, pollMs, retry])
 
   // Visible only for a determinable, adapter-backed provider; errors keep
   // the button (the panel carries them).
@@ -578,6 +582,10 @@ async function fetchQuotaPayload(sessionId: string, provider: string | undefined
     headers: { accept: 'application/json' },
     signal,
   })
+  // When the optional `token-usage-quota` sub-component is switched off, the
+  // route is absent (404). Treat 404 as disabled so the button stays hidden
+  // without retrying.
+  if (response.status === 404) return { status: 'disabled', intervalSec: 60 }
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
   const value: unknown = await response.json()
   if (!looksLikeQuotaPayload(value)) throw new Error('unexpected quota response')
