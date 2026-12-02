@@ -15,7 +15,7 @@ Status: implemented
    - 在 `src/context-health.ts` 中抽取纯函数 `explainCompactionTriggerTokens`，返回完整中间量（`ratioLimit`、`remainingBudget`、`minSaneBudget`、`usedSmallWindowSafeguard`、`winningBranch`、`effectiveTriggerTokens`）；`computeCompactionTriggerTokens` 改为直接委托该函数，确保服务端计算结果与客户端代入展示共享同一套算术逻辑。
 2. **自动压缩线紧凑学术公式悬浮卡片**：
    - 将 `ContextHealthCard.tsx` 中的 `自动压缩线` 标签升级为可交互按钮（`cursor: help` + 虚线下划线），支持鼠标悬停、键盘聚焦与点击锁定，按 `Escape` 或点击外部区域关闭，并通过 `createPortal(..., document.body)` 挂载浮层并基于视口边界自动防裁剪、上下翻转。
-   - 浮层按极简三段式结构展示（宽度约 `400px`）：
+   - 浮层按极简三段式结构展示（最小宽度 `400px`，随代入算式宽度自适应至最多 `560px`，窄屏贴边限宽）：
      1. 学术风格公式 `T = ⌊ min(W · R, W − O − H) ⌋`（仅在触发小窗口 15% 保护时附一行脚注说明简化为 `T = ⌊W · R⌋`）；
      2. `W` / `R` / `O` / `H` 四个大写参数的单行简短通俗说明与右对齐当前数值；
      3. 等号对齐的实际数字代入推导式，高亮实际起作用的较小项并给出最终阈值结果（若快照存在外部覆盖或旧后端缺失比例字段导致结果与公式不同，额外附一行「实际采用」提示）。

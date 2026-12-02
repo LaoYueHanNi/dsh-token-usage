@@ -122,7 +122,7 @@ function CompactionTriggerLabel(props: {
     const margin = 12
     const gap = 8
     const popRect = popoverRef.current?.getBoundingClientRect()
-    const popW = popRect !== undefined && popRect.width > 0 ? popRect.width : Math.min(400, vw - margin * 2)
+    const popW = popRect !== undefined && popRect.width > 0 ? popRect.width : Math.min(460, vw - margin * 2)
     const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 260
 
     const centeredLeft = rect.left + rect.width / 2 - popW / 2

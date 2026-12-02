@@ -325,8 +325,9 @@
   position: fixed;
   z-index: 1100;
   box-sizing: border-box;
-  width: 400px;
-  max-width: calc(100vw - 24px);
+  width: max-content;
+  min-width: min(400px, calc(100vw - 24px));
+  max-width: min(560px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
   overflow-y: auto;
   display: flex;
