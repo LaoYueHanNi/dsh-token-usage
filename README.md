@@ -4,7 +4,7 @@
 
 # dsh-token-usage
 
-**All-in-one token usage, cost accounting, model performance & provider quota plugin for [DeepSeek Harness (dsh)][dsh].**
+**All-in-one token usage, cost accounting, model performance, context health & provider quota plugin for [DeepSeek Harness (dsh)][dsh].**
 
 <p>
   <a href="https://awesome-dsh-plugin.com"><img src="https://awesome-dsh-plugin.com/badge.svg" alt="awesome · DSH plugin" height="20" /></a>
@@ -16,7 +16,7 @@
 
 [简体中文](./README.zh.md) · **English**
 
-[Install](#install) · [Features](#features) · [Provider Quota](#provider-quota) · [Model Pricing](#4-cost-figures--model-pricing) · [Configuration](#configuration) · [Development](#development)
+[Install](#install) · [Features](#features) · [Provider Quota](#provider-quota) · [Model Pricing](#5-cost-figures--model-pricing) · [Configuration](#configuration) · [Development](#development)
 
 </div>
 
@@ -31,7 +31,8 @@
 | Capability | What you get |
 | --- | --- |
 | **Usage & Cost Dashboard** | Full-width sidebar dashboard + **Settings → Token Usage** across 5 dimensions: projects, sessions, models, providers, and runtime overhead. |
-| **Per-Session & Live Pool** | Dedicated **Usage** tab beside Chat / Trajectory with subagent drill-down, live in-flight request pool, failure breakdown, and low cache-hit alerts. |
+| **Session Usage & Live Pool** | Dedicated **Usage** tab with subagent drill-down, live in-flight request pool, failure breakdown, low cache-hit alerts, and real-time streaming output/speed estimates. |
+| **Context Health (Beta)** | Per-session runtime diagnostics (cache stability, stale tool drag, compaction break-even) plus a global checkup view with abnormal-session triage and CNY/USD-separated extra overhead. |
 | **Model Speed & Latency** | Streaming output speed (tok/s), time-to-first-token (TTFT), and request latency rankings across models. |
 | **Cloud Pricing Engine** | Automatic timestamp-accurate cost calculation synced from [model-price-table](https://github.com/LaoYueHanNi/model-price-table) with ¥ / $ support and local alias mapping. |
 | **Provider Quota Monitor** | Input-bar quota ring & panel for Zhipu GLM, Kimi, MiniMax, OpenCode Go, Command Code, DeepSeek, OpenRouter, and Magpie gateway. |
@@ -79,9 +80,9 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 
 ### 1. Full-Width Dashboard & Web Settings Page
 
-- **Two synchronized surfaces**: the sidebar **Usage Analytics** entry opens a five-board full-width dashboard (auto-collapses to one column on narrow viewports); **Settings → Token Usage** keeps the five pure billing tabs (**Projects / Models / Sessions / Providers / Runtime overhead**).
+- **Two synchronized surfaces**: the sidebar **Usage Analytics** entry opens a full-width dashboard (auto-collapses to one column on narrow viewports); **Settings → Token Usage** keeps the five pure billing tabs (**Projects / Models / Sessions / Providers / Runtime overhead**).
 - **Flexible filtering & navigation**: shared date range + project + model filters + `1d` / `7d` / `30d` shortcuts, eight compact summary cards (with **failed** and **overhead** pills), and an hourly (single-day) or daily (multi-day) trend chart. Sort rows by tokens, cost, or last activity; **Ctrl+click** a session row to jump directly to that conversation.
-- **Sidebar & visibility toggles**: in the host **Plugins** page configuration card, enable **Pin to sidebar** to move the entry out of **More** into a resident sidebar row (mutually exclusive), toggle **Show Token Usage in Settings** (on by default), or enable **Context checkup (Beta, off by default)** to unlock the global Context Checkup view and single-session diagnostics.
+- **Sidebar & visibility toggles**: in the host **Plugins** page configuration card, enable **Pin to sidebar** to move the entry out of **More** into a resident sidebar row (mutually exclusive), toggle **Show Token Usage in Settings** (on by default), or enable **Context checkup (Beta, off by default)**. Once enabled, the dashboard gains a peer **Token Usage | Context Checkup** view switch, while **Settings → Token Usage** stays a pure billing view.
 
 <p align="center">
   <img src="docs/images/settings-usage.png" alt="Token Usage settings page" width="100%" />
@@ -103,16 +104,41 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 The conversation pane gains a **Usage** view tab beside **Chat** and **Trajectory**:
 
 - **Session dashboard**: six metric cards (successful requests with a hoverable per-class failure pill, cost, cache hit rate, mean TTFT, throughput, total tokens), a 4-bucket token strip, per-interval/cumulative trend chart, and per-model breakdown.
+- **Streaming estimates**: while a request is generating, both the **Latest request** card and every streaming row in the **Live requests** table show output tokens and instantaneous throughput estimated from the stream via a 3-second sliding window, prefixed with `~`. Token density is calibrated online with a per-`(provider, model)` EMA; polling speeds up to 500 ms while any request is streaming, then switches back to exact provider usage on completion.
 - **Subagent & Team drill-down**: toggle **Session / With subagents** and drill into any child session. Recognizes subagent **semantic names** (DSH 0.2.2+, e.g. `researcher`, `agent-1`), shows a **Team mode** badge when agent-team collaboration is active, and marks remote **external subagents** as dimmed non-local rows.
-- **Live request pool**: **Latest request** card plus a **Live requests** table (up to 19 recent attempts) tracking waiting, streaming, failed, and cancelled requests in real time, with inline low cache-hit diagnostics.
+- **Live request pool**: **Latest request** card plus a **Live requests** table (up to 19 recent attempts by default, configurable up to 1,000 via `requestPoolLimit`) tracking waiting, streaming, failed, and cancelled requests in real time, with inline low cache-hit diagnostics.
+- **Context health (Beta)**: an anchor health pill in the session header, an expandable **net savings + working-set page-fault audit** badge on compaction rows, and a standalone **Context usage & health** card below the pool (cache stability, stale tool-output drag, compaction progress and break-even). The card explains every axis in plain language, never stores or shows tool output content, and degrades gracefully to structural diagnostics for unpriced models.
 
 <p align="center">
-  <img src="docs/images/usage-tab.png" alt="Session Usage tab" width="100%" />
+  <img src="docs/images/usage-tab.png" alt="Session Usage tab with context health card and compaction formula popover" width="100%" />
 </p>
 
 ---
 
-### 3. Model Performance View
+### 3. Context Health Checkup (Beta)
+
+Enable **Context checkup (Beta)** in the plugin card to unlock both surfaces. It is off by default to keep the billing view lean, and takes effect immediately after saving.
+
+- **Auto-compaction trigger formula**: the **Auto-compaction line** label in the context card is an interactive trigger. Hover, focus, or click to pin a compact academic popover rendered via a body portal. It shows the exact formula `T = ⌊min(W·R, W−O−H)⌋`, one-line plain-language definitions of the window capacity `W`, trigger ratio `R`, output reserve `O`, and compaction buffer `H` with their current values, an aligned numeric substitution derivation, and a small-window safeguard/override note when `W−O−H` falls below `⌊0.15W⌋`.
+- **Per-Preset policy resolution**: the trigger line follows the active agent's Preset-scoped compaction policy, peer agents in the same Preset, `ctx.loader` merged declarations, host-global configuration, and built-in defaults, including `modelPolicies` and `retainTokens` overrides. Cache invalidation is keyed by a policy fingerprint, so the displayed line matches the actual trigger point.
+- **Global checkup view**: the full-width dashboard gains a peer **Token Usage | Context Checkup** switch. The checkup view shows a health distribution, currency-separated cumulative extra overhead (stale-tool re-reads, cache-invalidation premium, retries), structural averages, and a paginated abnormal-session triage list (10 per page) filterable by project and trigger reason. Sort by extra loss, compaction pressure, stale output share, or recent activity; open a session's model-switch trail to see when each model/provider change happened. The **Sessions** card in the billing view also gains an **Only abnormal** toggle and an **Extra loss** sort.
+
+<p align="center">
+  <img src="docs/images/global-context-health.png" alt="Global context checkup view" width="100%" />
+</p>
+
+<details>
+<summary>Details: diagnostic axes, scanning & privacy</summary>
+
+- **Three orthogonal axes**: prefix-cache locality (excluding first turns, the first turn after compaction/prune, the first turn after a model switch, and natural expiry after 5+ idle minutes), stale tool-output drag (only tool results still alive after the last successful compaction, counted past a 3-user-turn grace period and priced at the cache-read baseline without double-counting cache-invalidation premium), and capacity/pressure with compaction break-even and working-set page-fault audit.
+- **Read-only and privacy-first**: the plugin never persists or displays tool output bodies; only truncated target summaries, token counts, and call/sequence references are kept. Clicking **View trail ↗** opens the host's official trajectory drawer, loading the turn first.
+- **Historical scan**: the plugin card's **Start scan** backfills health metrics for existing sessions. Unreadable legacy logs are reported neutrally; sessions created while Beta was off are detected via the `contextHealthSyncedAt` stamp instead of being repeatedly prompted for a rescan.
+
+</details>
+
+---
+
+### 4. Model Performance View
 
 Switch any model table from usage to **mean output speed**, **time to first token (TTFT)**, and **request latency**:
 
@@ -122,7 +148,7 @@ Switch any model table from usage to **mean output speed**, **time to first toke
 
 ---
 
-### 4. Cost Figures & Model Pricing
+### 5. Cost Figures & Model Pricing
 
 Per-request cost is calculated live at each record's own timestamp (`¥` or `$` per million tokens); unpriced models warn clearly and count as 0.
 
@@ -200,6 +226,7 @@ plugins:
     path: D:/data/token-usage    # default: ~/.dsh/token-usage/ (migrates history automatically)
     pricingRegion: overseas      # domestic (Gitee, ¥ RMB) | overseas (GitHub mirror, $ USD)
     contextHealthEnabled: false  # Beta: context checkup (off by default; set true to enable session & global diagnostics)
+    requestPoolLimit: 20         # max requests in Latest + Live requests (1–1000; omit for default 20)
   token-usage-quota:
     enabled: true                # or toggle under Components on the plugin detail page (disabling stops key reads & quota requests)
     intervalSec: 60              # poll interval in seconds (15–3600)
