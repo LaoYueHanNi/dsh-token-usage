@@ -21,7 +21,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/token-usage.png" alt="Token Usage dashboard" width="100%" />
+  <img src="docs/images/token-usage.png" alt="Token Usage dashboard with four-bucket stacked trend chart and five analytics boards" width="100%" />
 </p>
 
 ---
@@ -30,8 +30,8 @@
 
 | Capability | What you get |
 | --- | --- |
-| **Usage & Cost Dashboard** | Full-width sidebar dashboard + **Settings → Token Usage** across 5 dimensions: projects, sessions, models, providers, and runtime overhead. |
-| **Session Usage & Live Pool** | Dedicated **Usage** tab with subagent drill-down, live in-flight request pool, failure breakdown, low cache-hit alerts, and real-time streaming output/speed estimates. |
+| **Usage & Cost Dashboard** | Full-width sidebar dashboard + **Settings → Token Usage** across 5 dimensions, featuring an upgraded trend chart (4-bucket interval bars / cumulative stacked area, `Tokens \| Cost` toggle, and 24h bar drill-down). |
+| **Session Usage & Live Pool** | Dedicated **Usage** tab with a full-width trend chart and embedded model breakdown band, `Time \| Order` X-axis & `With aux` toggle, subagent drill-down, live request pool, and streaming speed estimates. |
 | **Context Health (Beta)** | Per-session runtime diagnostics (cache stability, stale tool drag, compaction break-even) plus a global checkup view with abnormal-session triage and CNY/USD-separated extra overhead. |
 | **Model Speed & Latency** | Streaming output speed (tok/s), time-to-first-token (TTFT), and request latency rankings across models. |
 | **Cloud Pricing Engine** | Automatic timestamp-accurate cost calculation synced from [model-price-table](https://github.com/LaoYueHanNi/model-price-table) with ¥ / $ support and local alias mapping. |
@@ -81,11 +81,12 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 ### 1. Full-Width Dashboard & Web Settings Page
 
 - **Two synchronized surfaces**: the sidebar **Usage Analytics** entry opens a full-width dashboard (auto-collapses to one column on narrow viewports); **Settings → Token Usage** keeps the five pure billing tabs (**Projects / Models / Sessions / Providers / Runtime overhead**).
-- **Flexible filtering & navigation**: shared date range + project + model filters + `1d` / `7d` / `30d` shortcuts, eight compact summary cards (with **failed** and **overhead** pills), and an hourly (single-day) or daily (multi-day) trend chart. Sort rows by tokens, cost, or last activity; **Ctrl+click** a session row to jump directly to that conversation.
+- **Flexible filtering & navigation**: shared date range + project + model filters + `1d` / `7d` / `30d` shortcuts, and eight compact summary cards (with **failed** and **overhead** pills). Sort rows by tokens, cost, or last activity; **Ctrl+click** a session row to jump directly to that conversation.
+- **Interactive stacked trend chart**: both the dashboard and Settings page share **Tokens | Cost** and **Interval | Cumulative** toggles — interval mode renders four-bucket rounded stacked bars (cache read / input / cache write / output), a dashed non-zero mean line, and amber-gold cost bars; cumulative mode renders a four-bucket smooth stacked area with a hover left-bright/right-dimmed split and a glowing end anchor. Includes an interactive four-bucket legend (click to toggle, double-click to isolate and rescale the Y-axis), an adaptive HTML rich-card tooltip, and **24h single-day drill-down** by clicking any daily bar with a one-click **Back to range** button.
 - **Sidebar & visibility toggles**: in the host **Plugins** page configuration card, enable **Pin to sidebar** to move the entry out of **More** into a resident sidebar row (mutually exclusive), toggle **Show Token Usage in Settings** (on by default), or enable **Context checkup (Beta, off by default)**. Once enabled, the dashboard gains a peer **Token Usage | Context Checkup** view switch, while **Settings → Token Usage** stays a pure billing view.
 
 <p align="center">
-  <img src="docs/images/settings-usage.png" alt="Token Usage settings page" width="100%" />
+  <img src="docs/images/settings-usage.png" alt="Token Usage settings page with four-bucket stacked trend chart and five billing tabs" width="100%" />
 </p>
 
 <details>
@@ -103,14 +104,15 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 
 The conversation pane gains a **Usage** view tab beside **Chat** and **Trajectory**:
 
-- **Session dashboard**: six metric cards (successful requests with a hoverable per-class failure pill, cost, cache hit rate, mean TTFT, throughput, total tokens), a 4-bucket token strip, per-interval/cumulative trend chart, and per-model breakdown.
+- **Session dashboard**: six metric cards (successful requests with a hoverable per-class failure pill, cost, cache hit rate, mean TTFT, throughput, total tokens), an interactive 4-bucket token strip, and a full-width trend card.
+- **Full-width trend, model band & auxiliary layering**: the trend chart spans full width with an embedded model breakdown band beneath its divider — single-model sessions collapse into one compact row (preserving unpriced badges and alias-mapping affordances), while multi-model sessions expand a proportional color bar where clicking a model row highlights matching bars in the trend chart. Switch the X-axis between **Time | Order** (interval Order bars adaptively fold to fit container width when narrowing and expand 1:1 as space allows). By default, the chart tracks the clean main-conversation context trajectory and folds system bypass calls (such as title generation and auto review) into cyan baseline diamond markers with hover details; when auxiliary calls exist, a **With aux** pill toggle in the trend header lets you expand them as visually dimmed bars.
 - **Streaming estimates**: while a request is generating, both the **Latest request** card and every streaming row in the **Live requests** table show output tokens and instantaneous throughput estimated from the stream via a 3-second sliding window, prefixed with `~`. Token density is calibrated online with a per-`(provider, model)` EMA; polling speeds up to 500 ms while any request is streaming, then switches back to exact provider usage on completion.
 - **Subagent & Team drill-down**: toggle **Session / With subagents** and drill into any child session. Recognizes subagent **semantic names** (DSH 0.2.2+, e.g. `researcher`, `agent-1`), shows a **Team mode** badge when agent-team collaboration is active, and marks remote **external subagents** as dimmed non-local rows.
 - **Live request pool**: **Latest request** card plus a **Live requests** table (up to 19 recent attempts by default, configurable up to 1,000 via `requestPoolLimit`) tracking waiting, streaming, failed, and cancelled requests in real time, with inline low cache-hit diagnostics.
 - **Context health (Beta)**: an anchor health pill in the session header, an expandable **net savings + working-set page-fault audit** badge on compaction rows, and a standalone **Context usage & health** card below the pool (cache stability, stale tool-output drag, compaction progress and break-even). The card explains every axis in plain language, never stores or shows tool output content, and degrades gracefully to structural diagnostics for unpriced models.
 
 <p align="center">
-  <img src="docs/images/usage-tab.png" alt="Session Usage tab with context health card and compaction formula popover" width="100%" />
+  <img src="docs/images/usage-tab.png" alt="Session Usage tab with full-width trend chart, embedded model breakdown band, live request pool, and context health card" width="100%" />
 </p>
 
 ---
