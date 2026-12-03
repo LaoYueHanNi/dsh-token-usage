@@ -28,11 +28,14 @@
 
 .root > * { flex-shrink: 0; }
 
+/* Anchor the scope switch to the leading edge and the dynamic-width
+ * context-health pill to the trailing edge so badge/copy changes on the
+ * right never shift the interactive scope buttons under the pointer. */
 .head {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
+  justify-content: space-between;
+  gap: 8px 12px;
   flex-wrap: wrap;
 }
 
@@ -41,6 +44,7 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  margin-left: auto;
 }
 
 .back {
@@ -73,6 +77,10 @@
 }
 
 .segBtn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
@@ -81,6 +89,19 @@
   padding: 4px 12px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+/* Reserve the bold active width so toggling 500 <-> 600 never shifts
+ * sibling segments by 1-2px. */
+.segBtn::after {
+  content: attr(data-label);
+  height: 0;
+  visibility: hidden;
+  overflow: hidden;
+  user-select: none;
+  pointer-events: none;
+  font-weight: 600;
 }
 
 .segBtn:hover:not(.segActive) {

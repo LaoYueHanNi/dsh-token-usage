@@ -588,29 +588,36 @@ export function UsageView({
   const readySummary = summaryState.status === 'ready' ? summaryState.value : undefined
   const hasAnyRequests = readySummary !== undefined
     && (readySummary.total.requests > 0 || (readySummary.total.failures ?? 0) > 0)
+  const showContextHealthPill = effectiveContextHealthEnabled
+    && hasAnyRequests
+    && readySummary?.contextHealth !== undefined
 
+  const sessionScopeLabel = t('view.scope.session')
+  const treeScopeLabel = t('view.scope.tree')
   const header = (
     <header className={styles['head']}>
-      <div className={styles['headRight']}>
-        <div className={styles['segmented']} role="group" aria-label={t('view.scope.label')}>
-          <button
-            type="button"
-            className={scope === 'session' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-            aria-pressed={scope === 'session'}
-            onClick={() => setScope('session')}
-          >
-            {t('view.scope.session')}
-          </button>
-          <button
-            type="button"
-            className={scope === 'tree' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-            aria-pressed={scope === 'tree'}
-            onClick={() => setScope('tree')}
-          >
-            {t('view.scope.tree')}
-          </button>
-        </div>
-        {effectiveContextHealthEnabled && (
+      <div className={styles['segmented']} role="group" aria-label={t('view.scope.label')}>
+        <button
+          type="button"
+          className={scope === 'session' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+          aria-pressed={scope === 'session'}
+          data-label={sessionScopeLabel}
+          onClick={() => setScope('session')}
+        >
+          {sessionScopeLabel}
+        </button>
+        <button
+          type="button"
+          className={scope === 'tree' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+          aria-pressed={scope === 'tree'}
+          data-label={treeScopeLabel}
+          onClick={() => setScope('tree')}
+        >
+          {treeScopeLabel}
+        </button>
+      </div>
+      {showContextHealthPill && (
+        <div className={styles['headRight']}>
           <ContextHealthPill
             snapshot={readySummary?.contextHealth}
             hasRequests={hasAnyRequests}
@@ -618,8 +625,8 @@ export function UsageView({
             onJump={jumpToContextHealth}
             t={t}
           />
-        )}
-      </div>
+        </div>
+      )}
     </header>
   )
 
@@ -794,6 +801,7 @@ export function UsageView({
                               type="button"
                               className={effectiveAxis === 'time' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
                               aria-pressed={effectiveAxis === 'time'}
+                              data-label={t('chart.axis.time')}
                               onClick={() => setChartAxis('time')}
                             >
                               {t('chart.axis.time')}
@@ -802,6 +810,7 @@ export function UsageView({
                               type="button"
                               className={effectiveAxis === 'sequence' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
                               aria-pressed={effectiveAxis === 'sequence'}
+                              data-label={t('chart.axis.sequence')}
                               onClick={() => setChartAxis('sequence')}
                             >
                               {t('chart.axis.sequence')}
@@ -816,6 +825,7 @@ export function UsageView({
                               type="button"
                               className={effectiveMetric === 'tokens' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
                               aria-pressed={effectiveMetric === 'tokens'}
+                              data-label={t('chart.metric.tokens')}
                               onClick={() => setChartMetric('tokens')}
                             >
                               {t('chart.metric.tokens')}
@@ -824,6 +834,7 @@ export function UsageView({
                               type="button"
                               className={effectiveMetric === 'cost' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
                               aria-pressed={effectiveMetric === 'cost'}
+                              data-label={t('chart.metric.cost')}
                               onClick={() => setChartMetric('cost')}
                             >
                               {t('chart.metric.cost')}
@@ -836,6 +847,7 @@ export function UsageView({
                           type="button"
                           className={chartMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
                           aria-pressed={chartMode === 'interval'}
+                          data-label={t('chart.mode.interval')}
                           onClick={() => setChartMode('interval')}
                         >
                           {t('chart.mode.interval')}
@@ -844,6 +856,7 @@ export function UsageView({
                           type="button"
                           className={chartMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
                           aria-pressed={chartMode === 'cumulative'}
+                          data-label={t('chart.mode.cumulative')}
                           onClick={() => setChartMode('cumulative')}
                         >
                           {t('chart.mode.cumulative')}

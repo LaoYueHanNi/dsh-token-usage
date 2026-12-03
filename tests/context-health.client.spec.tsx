@@ -7,7 +7,7 @@
  * 4. Renders expandable Compaction ROI + working-set page-fault audit badge in RequestPool;
  * 5. Handles unpriced degradation, cold/empty session state, and tree-scope main-session note.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -763,5 +763,59 @@ describe('UsageView — Step 1 single-session context health UI', () => {
     fireEvent.mouseEnter(overrideTriggerBtn)
     const overridePopover = screen.getByRole('tooltip')
     expect(overridePopover.textContent).toContain('实际采用：224,000 tokens → 224K (88%)')
+  })
+
+  it('anchors the scope switch separately from the trailing health pill and reserves bold segment width', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => makeSummary(),
+    })))
+
+    const { container, rerender } = render(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        contextHealthEnabled
+        t={t}
+      />,
+    )
+
+    const pillBtn = await screen.findByRole('button', { name: new RegExp(zh['contextHealth.pill.warn']) })
+    const header = container.querySelector('header')!
+    expect(header).not.toBeNull()
+    const scopeGroup = within(header).getByRole('group', { name: zh['view.scope.label'] })
+    // Leading child is the scope switch; trailing child holds the variable-width health pill.
+    expect(header.children).toHaveLength(2)
+    expect(header.children[0]).toBe(scopeGroup)
+    expect(header.children[1]!.contains(pillBtn)).toBe(true)
+    expect(header.children[1]!.contains(scopeGroup)).toBe(false)
+
+    // Both scope buttons publish data-label so CSS ::after reserves font-weight 600 width.
+    const sessionBtn = within(scopeGroup).getByRole('button', { name: zh['view.scope.session'] })
+    const treeBtn = within(scopeGroup).getByRole('button', { name: zh['view.scope.tree'] })
+    expect(sessionBtn.getAttribute('data-label')).toBe(zh['view.scope.session'])
+    expect(treeBtn.getAttribute('data-label')).toBe(zh['view.scope.tree'])
+
+    // Switching to tree scope adds the main-session tag inside the trailing slot without moving scopeGroup.
+    fireEvent.click(treeBtn)
+    await waitFor(() => {
+      expect(within(header.children[1] as HTMLElement).getByText(zh['contextHealth.pill.mainSessionNote'])).toBeTruthy()
+    })
+    expect(header.children[0]).toBe(scopeGroup)
+
+    // Disabling context health removes the trailing slot cleanly while leaving scopeGroup leading.
+    rerender(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        contextHealthEnabled={false}
+        t={t}
+      />,
+    )
+    expect(header.children).toHaveLength(1)
+    expect(header.children[0]).toBe(scopeGroup)
   })
 })
