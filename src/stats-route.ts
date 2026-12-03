@@ -483,6 +483,7 @@ function slimSessionPayload(input: {
   if (fields === 'chip') return chip
   return {
     ...chip,
+    ...(summary.peakBreakdown !== undefined ? { peakBreakdown: summary.peakBreakdown } : {}),
     byModel: summary.byModel,
     modelResolutions: summary.modelResolutions,
     byDay: summary.byDay,

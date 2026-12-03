@@ -934,35 +934,38 @@ describe('TokenUsageSection filtering', () => {
       .toEqual(['计费条件', '入/M', '出/M', '缓/M', '写/M'])
     // The regular group (outside the rule window) opens the table…
     expect(within(glmTable).getByText('常规（规则期外）')).toBeTruthy()
-    // …default rates (cache falls back to the input rate), then the context
-    // tier, then the root peak slot with both of its windows. Slots carrying
-    // `daysOfWeek` render by label + windows only — the weekday restriction
-    // stays out of the condition text.
-    expect(within(glmTable).getAllByText('默认')[0]!.closest('tr')!.textContent).toBe('默认￥2￥8￥2￥2')
-    expect(within(glmTable).getByText('上下文 ≥512K').closest('tr')!.textContent).toBe('上下文 ≥512K￥6￥24￥6￥6')
-    expect(within(glmTable).getByText('峰时 09:00-12:00、14:00-18:00').closest('tr')!.textContent)
-      .toBe('峰时 09:00-12:00、14:00-18:00￥4￥16￥4￥4')
+    // …off-peak rates (labeled as off-peak whenever the node defines dailySlots),
+    // then the context tier (also off-peak because it owns its own slot), its
+    // weekend peak slot with multiplier badge, and the root weekday peak slot.
+    expect(within(glmTable).getAllByText('谷时（其余时间）')[0]!.closest('tr')!.textContent).toBe('谷时（其余时间）￥2￥8￥2￥2')
+    expect(within(glmTable).getByText('上下文 ≥512K · 谷时（其余时间）').closest('tr')!.textContent).toBe('上下文 ≥512K · 谷时（其余时间）￥6￥24￥6￥6')
+    expect(within(glmTable).getByText('峰时 · 周一至周五 09:00-12:00、14:00-18:00').closest('tr')!.textContent)
+      .toBe('峰时 · 周一至周五 09:00-12:00、14:00-18:00×2￥4￥16￥4￥4')
     // …then the time rule gets its own group with its date window, an
-    // isolated default, its own tier, and its own peak slot.
+    // isolated off-peak base, its flat tier (no slots → no off-peak suffix),
+    // and its own peak slot with weekday restriction.
     expect(within(glmTable).getByText('原价 2026-01-01 ~ 2026-02-01')).toBeTruthy()
-    expect(within(glmTable).getAllByText('默认')).toHaveLength(2)
-    expect(within(glmTable).getAllByText('默认')[1]!.closest('tr')!.textContent).toBe('默认￥1￥2￥1￥1')
+    expect(within(glmTable).getAllByText('谷时（其余时间）')).toHaveLength(2)
+    expect(within(glmTable).getAllByText('谷时（其余时间）')[1]!.closest('tr')!.textContent).toBe('谷时（其余时间）￥1￥2￥1￥1')
     expect(within(glmTable).getByText('上下文 ≥128K').closest('tr')!.textContent).toBe('上下文 ≥128K￥3￥6￥3￥3')
-    expect(within(glmTable).getByText('上下文 ≥512K · 峰时 10:00-11:00').closest('tr')!.textContent)
-      .toBe('上下文 ≥512K · 峰时 10:00-11:00￥6.50￥26￥6.50￥6.50')
-    expect(within(glmTable).getByText('峰时 10:00-11:00').closest('tr')!.textContent).toBe('峰时 10:00-11:00￥1.50￥3￥1.50￥1.50')
+    expect(within(glmTable).getByText('上下文 ≥512K · 峰时 · 周六、周日 10:00-11:00').closest('tr')!.textContent)
+      .toBe('上下文 ≥512K · 峰时 · 周六、周日 10:00-11:00×1.1￥6.50￥26￥6.50￥6.50')
+    expect(within(glmTable).getByText('峰时 · 周一、周三 10:00-11:00').closest('tr')!.textContent).toBe('峰时 · 周一、周三 10:00-11:00×1.5￥1.50￥3￥1.50￥1.50')
+    // A model carrying dailySlots notes Beijing time (UTC+8) beneath the table.
+    expect(within(dialog).getByText('峰谷时段按北京时间（UTC+8）计算')).toBeTruthy()
 
     // The close button dismisses the dialog.
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
     expect(screen.queryByRole('dialog')).toBeNull()
 
     // The flat model: one default row, explicit cache read rate, cache
-    // write falling back to the input rate, no group divider.
+    // write falling back to the input rate, no group divider, no timezone note.
     fireEvent.click(screen.getByRole('button', { name: '查看 deepseek-reasoner 定价' }))
     const flatDialog = await screen.findByRole('dialog')
     const flatTable = within(flatDialog).getByRole('table')
     expect(within(flatTable).queryByText('常规（规则期外）')).toBeNull()
     expect(within(flatTable).getByText('默认').closest('tr')!.textContent).toBe('默认￥4￥16￥1￥4')
+    expect(within(flatDialog).queryByText('峰谷时段按北京时间（UTC+8）计算')).toBeNull()
   })
 
   it('drops the bogus 1970 start of a since-forever time rule', async () => {

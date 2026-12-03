@@ -53,7 +53,7 @@ import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, ContextHealthPill } from 
 import { RequestPoolSections } from './RequestPool.tsx'
 import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
 import type { SubagentRow } from './session-stats.ts'
-import { KPI_ICONS, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
+import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
 import { BucketLegend, TrendChart, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
@@ -511,6 +511,9 @@ export function UsageView({
                 value={costsAvailable(summary.costState) ? formatCost(summary.totalCost, view) : '—'}
                 icon={KPI_ICONS.cost}
                 accent="cost"
+                {...(costsAvailable(summary.costState) && summary.peakBreakdown !== undefined && summary.peakBreakdown.peakCost > 0 && summary.totalCost > 0
+                  ? { labelExtra: <PeakCostPill breakdown={summary.peakBreakdown} totalCost={summary.totalCost} view={view} t={t} /> }
+                  : {})}
               />
               <StatCard label={t('stat.totalTokens')} value={formatTokens(totalTokens(total))} icon={KPI_ICONS.tokens} />
               <StatCard label={t('stat.hitRate')} value={<HitRateText totals={total} />} icon={KPI_ICONS.hit} accent="hit" />

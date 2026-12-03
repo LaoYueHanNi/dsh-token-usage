@@ -15,6 +15,7 @@ import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ContextTier, DailySlot, ModelPricing, ModelRates, RateWindow } from '../wire.ts'
+import { hasDailySlots } from '../wire.ts'
 import { dayKeyOf } from './day.ts'
 import { formatRate, formatRateWithSymbol, formatTokens } from './format.ts'
 import type { CurrencyView } from './format.ts'
@@ -38,9 +39,81 @@ export function windowText(window: RateWindow): string {
   return `${clock(window.startMinute)}-${clock(window.endMinute)}`
 }
 
-/** The when-it-applies text of one peak slot: its label plus its windows. */
-function slotCondition(slot: DailySlot, t: TranslateNS<'token-usage'>): string {
-  return `${slot.label ?? t('pricing.peak')} ${slot.windows.map(windowText).join(t('pricing.windowSep'))}`
+const WEEKDAY_KEYS = [
+  'pricing.weekday.1',
+  'pricing.weekday.2',
+  'pricing.weekday.3',
+  'pricing.weekday.4',
+  'pricing.weekday.5',
+  'pricing.weekday.6',
+  'pricing.weekday.7',
+] as const
+
+/** Format ISO weekday restriction (`1..7`) for display; returns null when the
+ * slot applies every day (absent, empty, or all seven days). Runs of 3+
+ * consecutive days collapse into a range (`周一至周五` / `Mon–Fri`); pairs
+ * keep explicit labels (`周六、周日` / `Sat, Sun`). */
+export function formatDaysOfWeek(days: readonly number[] | undefined, t: TranslateNS<'token-usage'>): string | null {
+  if (days === undefined || days.length === 0) return null
+  const unique = [...new Set(days.filter(day => Number.isInteger(day) && day >= 1 && day <= 7))].sort((a, b) => a - b)
+  if (unique.length === 0 || unique.length === 7) return null
+  const parts: string[] = []
+  let i = 0
+  while (i < unique.length) {
+    let j = i
+    while (j + 1 < unique.length && unique[j + 1] === unique[j]! + 1) j++
+    const runLen = j - i + 1
+    if (runLen >= 3) {
+      parts.push(t('pricing.weekdayRange', {
+        start: t(WEEKDAY_KEYS[unique[i]! - 1]!),
+        end: t(WEEKDAY_KEYS[unique[j]! - 1]!),
+      }))
+    } else {
+      for (let k = i; k <= j; k++) {
+        parts.push(t(WEEKDAY_KEYS[unique[k]! - 1]!))
+      }
+    }
+    i = j + 1
+  }
+  return parts.join(t('pricing.windowSep'))
+}
+
+/** Format a positive multiplier concisely (`2` → `2`, `1.50` → `1.5`). */
+function formatMult(value: number): string {
+  const rounded = Math.round(value * 10) / 10
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+}
+
+/** Ratio badge (`×2`, `×1.5–2`) comparing a peak slot's positive rates against
+ * its owning node's off-peak rates; returns null when not strictly higher. */
+export function peakMultiplierBadge(slotRates: ModelPricing, baseRates: ModelPricing): string | null {
+  const pairs: Array<[number, number]> = [
+    [slotRates.inputPerMillion, baseRates.inputPerMillion],
+    [slotRates.outputPerMillion, baseRates.outputPerMillion],
+    [slotRates.cacheReadPerMillion ?? slotRates.inputPerMillion, baseRates.cacheReadPerMillion ?? baseRates.inputPerMillion],
+    [slotRates.cacheWritePerMillion ?? slotRates.inputPerMillion, baseRates.cacheWritePerMillion ?? baseRates.inputPerMillion],
+  ]
+  const ratios: number[] = []
+  for (const [peak, base] of pairs) {
+    if (peak > 0 && base > 0) ratios.push(peak / base)
+  }
+  if (ratios.length === 0) return null
+  const min = Math.min(...ratios)
+  const max = Math.max(...ratios)
+  if (min <= 1.01) return null
+  if (max - min <= 0.05) return `×${formatMult((min + max) / 2)}`
+  return `×${formatMult(min)}–${formatMult(max)}`
+}
+
+/** The when-it-applies text of one peak slot: its label, optional weekday
+ * restriction, and its windows. */
+export function slotCondition(slot: DailySlot, t: TranslateNS<'token-usage'>): string {
+  const baseLabel = slot.label ?? t('pricing.peak')
+  const daysText = formatDaysOfWeek(slot.daysOfWeek, t)
+  const windowsText = slot.windows.map(windowText).join(t('pricing.windowSep'))
+  return daysText !== null
+    ? `${baseLabel} · ${daysText} ${windowsText}`
+    : `${baseLabel} ${windowsText}`
 }
 
 /**
@@ -52,27 +125,45 @@ function slotCondition(slot: DailySlot, t: TranslateNS<'token-usage'>): string {
 interface PriceRow {
   condition: string
   rates: ModelPricing
+  multiplier?: string | null
 }
 
 /**
  * The price rows of one rate node (a time rule's or the model root's): the
- * node's own base rates, then its peak slots, then its context tiers
- * (ascending), each tier followed by the peak slots hanging on that tier —
- * mirroring {@link resolveRate}'s node chain, where a matching tier's slots
- * replace the node's and peak rates replace the node's rates wholesale.
+ * node's own base rates (labeled off-peak when the node defines peak slots),
+ * then its context tiers (ascending, each followed by the peak slots hanging
+ * on that tier), then the node's peak slots — mirroring {@link resolveRate}'s
+ * node chain, where a matching tier's slots replace the node's and peak rates
+ * replace the node's rates wholesale.
  */
 function nodePriceRows(node: { rates: ModelPricing; tiers?: ContextTier[] | undefined; slots?: DailySlot[] | undefined }, t: TranslateNS<'token-usage'>): PriceRow[] {
-  const rows: PriceRow[] = [{ condition: t('pricing.default'), rates: node.rates }]
+  const nodeSlots = node.slots ?? []
+  const rows: PriceRow[] = [{
+    condition: nodeSlots.length > 0 ? t('pricing.offPeak') : t('pricing.default'),
+    rates: node.rates,
+  }]
   const tiers = [...node.tiers ?? []].sort((a, b) => a.threshold - b.threshold)
   for (const tier of tiers) {
+    const tierSlots = tier.dailySlots ?? []
     const tierCondition = t('pricing.tier', { threshold: formatTokens(tier.threshold) })
-    rows.push({ condition: tierCondition, rates: tier.rates })
-    for (const slot of tier.dailySlots ?? []) {
-      rows.push({ condition: `${tierCondition} · ${slotCondition(slot, t)}`, rates: slot.rates })
+    rows.push({
+      condition: tierSlots.length > 0 ? `${tierCondition} · ${t('pricing.offPeak')}` : tierCondition,
+      rates: tier.rates,
+    })
+    for (const slot of tierSlots) {
+      rows.push({
+        condition: `${tierCondition} · ${slotCondition(slot, t)}`,
+        rates: slot.rates,
+        multiplier: peakMultiplierBadge(slot.rates, tier.rates),
+      })
     }
   }
-  for (const slot of node.slots ?? []) {
-    rows.push({ condition: slotCondition(slot, t), rates: slot.rates })
+  for (const slot of nodeSlots) {
+    rows.push({
+      condition: slotCondition(slot, t),
+      rates: slot.rates,
+      multiplier: peakMultiplierBadge(slot.rates, node.rates),
+    })
   }
   return rows
 }
@@ -131,7 +222,12 @@ export function ModelPriceTable({ rules, view, t }: {
               const billed = billedRates(row.rates, view)
               return (
                 <tr key={`${group.title ?? ''}-${index}-${row.condition}`}>
-                  <td className={styles['conditionCell']}>{row.condition}</td>
+                  <td className={styles['conditionCell']}>
+                    <span>{row.condition}</span>
+                    {row.multiplier !== undefined && row.multiplier !== null
+                      ? <span className={styles['peakMult']}>{row.multiplier}</span>
+                      : null}
+                  </td>
                   <td>{billed.input}</td>
                   <td>{billed.output}</td>
                   <td>{billed.cacheRead}</td>
@@ -142,6 +238,9 @@ export function ModelPriceTable({ rules, view, t }: {
           ])}
         </tbody>
       </table>
+      {hasDailySlots(rules)
+        ? <p className={styles['rateNote']}>{t('pricing.tzNote')}</p>
+        : null}
       {view.symbol === '$'
         ? <p className={styles['rateNote']}>{t('pricing.exchangeRateNote', { rate: formatRate(view.rate) })}</p>
         : null}

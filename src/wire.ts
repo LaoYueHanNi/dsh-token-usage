@@ -541,6 +541,68 @@ export function hasRateRules(rates: ModelRates): boolean {
   return rates.contextTiers.length > 0 || rates.dailySlots.length > 0 || rates.timeRules.length > 0
 }
 
+/** True when any node of the model (root, context tier, or time rule) defines
+ * at least one peak/off-peak daily slot. */
+export function hasDailySlots(rates: ModelRates): boolean {
+  if (rates.dailySlots.length > 0) return true
+  if (rates.contextTiers.some(tier => (tier.dailySlots?.length ?? 0) > 0)) return true
+  return rates.timeRules.some(rule =>
+    (rule.dailySlots?.length ?? 0) > 0
+    || (rule.contextTiers?.some(tier => (tier.dailySlots?.length ?? 0) > 0) ?? false))
+}
+
+/**
+ * Default timezone offset (hours from UTC) for daily peak/off-peak windows:
+ * UTC+8 (Asia/Shanghai / Beijing time). This plugin consumes RMB cloud feeds
+ * whose daily slot schedules (e.g. DeepSeek V4 weekday peak hours) are
+ * defined in Beijing time rather than the host machine's local clock.
+ */
+export const SLOT_TZ_OFFSET_HOURS = 8
+
+/** The minute-of-day (0..1439) of a Unix-seconds timestamp under a fixed UTC
+ * offset in hours. */
+export function localMinuteOfDay(epochSeconds: number, tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS): number {
+  const local = epochSeconds + tzOffsetHours * 3600
+  const secondOfDay = ((local % 86400) + 86400) % 86400
+  return Math.floor(secondOfDay / 60)
+}
+
+/** The ISO weekday (1=Monday … 7=Sunday) of a Unix-seconds timestamp under a
+ * fixed UTC offset in hours: 1970-01-01 was a Thursday, so local day 0 maps to 4. */
+export function localWeekday(epochSeconds: number, tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS): number {
+  const localDay = Math.floor((epochSeconds + tzOffsetHours * 3600) / 86400)
+  return (((localDay + 3) % 7) + 7) % 7 + 1
+}
+
+/**
+ * The first peak slot that applies to the timestamp — its windows contain the
+ * offset-adjusted minute and its `daysOfWeek` (absent = every day) includes
+ * the matching ISO weekday; -1 when off-peak. Slots skipped on the weekday
+ * check do not stop the search, so a weekend inside a weekday-only window
+ * still bills off-peak.
+ * @param slots - candidate peak slots on the resolved rate node.
+ * @param epochSeconds - request or wall-clock Unix seconds.
+ * @param tzOffsetHours - UTC offset in hours (defaults to {@link SLOT_TZ_OFFSET_HOURS}).
+ * @returns matching slot index, or -1 when off-peak.
+ */
+export function matchingDailySlot(
+  slots: readonly DailySlot[] | undefined,
+  epochSeconds: number,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+): number {
+  if (slots === undefined || slots.length === 0) return -1
+  const minute = localMinuteOfDay(epochSeconds, tzOffsetHours)
+  const weekday = localWeekday(epochSeconds, tzOffsetHours)
+  for (let index = 0; index < slots.length; index++) {
+    const days = slots[index]!.daysOfWeek
+    if (days !== undefined && days.length > 0 && !days.includes(weekday)) continue
+    for (const window of slots[index]!.windows) {
+      if (window.startMinute <= minute && minute < window.endMinute) return index
+    }
+  }
+  return -1
+}
+
 /**
  * The identity of the rate one record was billed at: which time rule (by its
  * window), which context tier (by its threshold), and which peak slot (by
@@ -914,6 +976,27 @@ export function currencyOfRegion(region: 'domestic' | 'overseas' | undefined): D
 }
 
 /**
+ * Peak vs. off-peak cost breakdown over the active filter window (RMB).
+ * Present on a summary only when at least one rate row was billed under a
+ * peak slot (`rate.slot >= 0`) and `costState === 'ready'`, so flat-rate
+ * workloads stay uncluttered.
+ */
+export interface PeakCostBreakdown {
+  /** Billed cost (¥) of requests that hit a peak slot (`rate.slot >= 0`). */
+  peakCost: number
+  /** Billed cost (¥) of requests billed outside peak slots (`rate.slot < 0`). */
+  offPeakCost: number
+  /** Successful request count billed at peak rates. */
+  peakRequests: number
+  /** Total tokens (input + output + cacheRead + cacheWrite) billed at peak rates. */
+  peakTokens: number
+  /** Estimated savings (¥) had every peak-billed row been billed at its own
+   * node's off-peak rate (`ratesForKey(rules, { ...rate, slot: -1 })`),
+   * clamped at 0 so discount slots never report negative savings. */
+  offPeakSaving: number
+}
+
+/**
  * The token aggregation plus the cost layer — what {@link attachCosts}
  * produces before the route stamps the display-currency metadata.
  */
@@ -927,6 +1010,8 @@ export interface CostedSummary extends TokenSummary {
   dataDir: string
   /** Billed cost (¥); unpriced models count 0. Trust only when costState is ready. */
   totalCost: number
+  /** Peak vs. off-peak split over the active window; absent when no request hit a peak slot. */
+  peakBreakdown?: PeakCostBreakdown
   /** Models with usage but no entry in the pricing table, byModel order. */
   unpricedModels: string[]
   /** The snapshot pricing dictionary, including resolved names for details. */

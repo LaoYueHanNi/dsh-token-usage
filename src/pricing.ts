@@ -27,6 +27,7 @@ import { createHash } from 'node:crypto'
 import { createModelResolver, modelKey, validateModelIdentities } from './model-resolution.ts'
 import { AssociationError, associationWritesPaused, pricingDirectoryEpoch, readAssociations, withPricingDirectoryRead, withPricingDirectoryWrite, type AssociationSnapshot } from './pricing-associations.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
+import { matchingDailySlot, SLOT_TZ_OFFSET_HOURS } from './wire.ts'
 import type {
   ContextTier,
   DailySlot,
@@ -428,38 +429,6 @@ function resolveTier(tiers: ContextTier[], contextSize: number): ContextTier | n
   return best
 }
 
-/** The local minute-of-day of a Unix-seconds timestamp under a tz offset in hours. */
-function localMinuteOfDay(epochSeconds: number, tzOffsetHours: number): number {
-  const local = epochSeconds + tzOffsetHours * 3600
-  const secondOfDay = ((local % 86400) + 86400) % 86400
-  return Math.floor(secondOfDay / 60)
-}
-
-/** The ISO weekday (1=Monday … 7=Sunday) of a Unix-seconds timestamp under a
- * tz offset in hours: 1970-01-01 was a Thursday, so local day 0 maps to 4. */
-function localWeekday(epochSeconds: number, tzOffsetHours: number): number {
-  const localDay = Math.floor((epochSeconds + tzOffsetHours * 3600) / 86400)
-  return (((localDay + 3) % 7) + 7) % 7 + 1
-}
-
-/** The first peak slot that applies to the timestamp — its windows contain the
- * local minute and its `daysOfWeek` (absent = every day) includes the local
- * weekday; -1 when off-peak. Slots skipped on the weekday check do not stop
- * the search, so a weekend inside a weekday-only window still bills off-peak. */
-function matchingSlot(slots: DailySlot[] | undefined, epochSeconds: number, tzOffsetHours: number): number {
-  if (slots === undefined || slots.length === 0) return -1
-  const minute = localMinuteOfDay(epochSeconds, tzOffsetHours)
-  const weekday = localWeekday(epochSeconds, tzOffsetHours)
-  for (let index = 0; index < slots.length; index++) {
-    const days = slots[index]!.daysOfWeek
-    if (days !== undefined && days.length > 0 && !days.includes(weekday)) continue
-    for (const window of slots[index]!.windows) {
-      if (window.startMinute <= minute && minute < window.endMinute) return index
-    }
-  }
-  return -1
-}
-
 /** One resolved node of the rule chain: its rates and its peak slots. */
 interface RateNode {
   rates: ModelPricing
@@ -473,15 +442,15 @@ interface RateNode {
  * @param rates - the model's full rule set.
  * @param timeMs - the request's epoch milliseconds.
  * @param contextTokens - the request's input-side tokens (tier approximation).
- * @param tzOffsetHours - local tz offset in hours for peak windows
- * (defaults to the host's).
+ * @param tzOffsetHours - timezone offset in hours for peak windows
+ * (defaults to {@link SLOT_TZ_OFFSET_HOURS}, UTC+8 Beijing time).
  * @returns the billed prices plus the identity they resolved through.
  */
 export function resolveRate(
   rates: ModelRates,
   timeMs: number,
   contextTokens: number,
-  tzOffsetHours: number = -new Date().getTimezoneOffset() / 60,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
 ): { prices: ModelPricing; key: RateKey } {
   const seconds = Math.floor(timeMs / 1000)
   const rule = rates.timeRules.find(r => seconds >= r.startTime && seconds <= r.endTime) ?? null
@@ -495,7 +464,7 @@ export function resolveRate(
     : rule !== null
       ? { rates: rule.rates, slots: rule.dailySlots ?? [] }
       : { rates: rates.base, slots: rates.dailySlots }
-  const slot = matchingSlot(node.slots, seconds, tzOffsetHours)
+  const slot = matchingDailySlot(node.slots, seconds, tzOffsetHours)
   return {
     prices: slot >= 0 ? node.slots[slot]!.rates : node.rates,
     key: {
@@ -658,7 +627,7 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
   const associationsKey = associations.state === 'ready'
     ? associations.file.associations.map(saved => [modelKey(saved.sourceModel), modelKey(saved.targetModelId)]).sort((a, b) => a[0]!.localeCompare(b[0]!))
     : null
-  const fingerprint = createHash('sha256').update(JSON.stringify({ algorithm: 3, available: feed !== null, models: semantic, associations: associationsKey },
+  const fingerprint = createHash('sha256').update(JSON.stringify({ algorithm: 4, available: feed !== null, models: semantic, associations: associationsKey },
     (key, value: unknown) => key === 'label' ? undefined : value)).digest('hex')
   return {
     ...(feed !== null ? { feedVersion: feed.version } : {}),

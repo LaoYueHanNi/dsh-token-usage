@@ -1082,6 +1082,11 @@ export function attachCosts(
   const dayCosts = new Map<string, number>()
   const providerCosts = new Map<string, number>()
   let totalCost = 0
+  let peakCost = 0
+  let offPeakCost = 0
+  let peakRequests = 0
+  let peakTokens = 0
+  let offPeakSaving = 0
   for (const row of summary.rateRows) {
     const rules = rulesOf(row.model)
     if (rules === undefined) continue
@@ -1091,7 +1096,19 @@ export function attachCosts(
     const provider = row.provider ?? ''
     providerCosts.set(provider, (providerCosts.get(provider) ?? 0) + cost)
     totalCost += cost
+    if (row.rate.slot >= 0) {
+      peakCost += cost
+      peakRequests += row.totals.requests
+      peakTokens += row.totals.inputTokens + row.totals.outputTokens + row.totals.cacheReadTokens + row.totals.cacheWriteTokens
+      const offPeakRowCost = costOf(row.totals, ratesForKey(rules, { ...row.rate, slot: -1 }))
+      offPeakSaving += Math.max(0, cost - offPeakRowCost)
+    } else {
+      offPeakCost += cost
+    }
   }
+  const peakBreakdown = costState === 'ready' && peakRequests > 0
+    ? { peakCost, offPeakCost, peakRequests, peakTokens, offPeakSaving }
+    : undefined
   // Session cells bill from their own rate identity — the same units the
   // per-model cost folds from, so the session table's cost column and the
   // summary card reconcile without any extra plumbing. An unpriced model's
@@ -1223,6 +1240,7 @@ export function attachCosts(
     dataDir: summary.dataDir,
     total: summary.total,
     totalCost,
+    ...(peakBreakdown !== undefined ? { peakBreakdown } : {}),
     costState,
     ...(context?.feedVersion !== undefined ? { feedVersion: context.feedVersion } : {}),
     ...(context?.associations.state === 'unavailable' ? { associationStorageError: context.associations.error } : {}),

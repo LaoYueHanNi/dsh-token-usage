@@ -560,17 +560,18 @@ describe('createStatsRoute', () => {
 
   it('bills each record through the cloud rule chain at its own timestamp', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'token-usage-route-'))
-    // Two records on one day, local time: 10:00 falls inside the peak window
-    // (09:00–12:00 local minutes), 20:00 is off-peak.
-    const peak = { ...fixtureRecord(new Date(2026, 0, 15, 10).getTime()), requestId: 'peak' }
-    const off = { ...fixtureRecord(new Date(2026, 0, 15, 20).getTime()), requestId: 'off' }
+    // Two records on one day in both Beijing time (UTC+8) and US timezones:
+    // 09:00 UTC (17:00 CST) falls inside the afternoon peak window (14:00–18:00),
+    // 12:00 UTC (20:00 CST) is off-peak.
+    const peak = { ...fixtureRecord(Date.UTC(2026, 0, 15, 9, 0, 0)), requestId: 'peak' }
+    const off = { ...fixtureRecord(Date.UTC(2026, 0, 15, 12, 0, 0)), requestId: 'off' }
     await writeFile(join(dir, 'usage-2026-01-15.jsonl'), `${JSON.stringify(peak)}\n${JSON.stringify(off)}\n`)
     await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
       version: 57, updatedAt: 1, currency: 'RMB',
       models: [{
         modelId: 'deepseek-chat',
         inputCostPerMillion: 1, outputCostPerMillion: 2, cacheReadCostPerMillion: 0.1,
-        dailySlots: [{ windows: [{ startMinute: 540, endMinute: 720 }], inputCostPerMillion: 3, outputCostPerMillion: 6, cacheReadCostPerMillion: 0.3 }],
+        dailySlots: [{ windows: [{ startMinute: 840, endMinute: 1080 }], inputCostPerMillion: 3, outputCostPerMillion: 6, cacheReadCostPerMillion: 0.3 }],
       }],
     }))
     const route = createStatsRoute(() => dir)
@@ -578,6 +579,7 @@ describe('createStatsRoute', () => {
     await route.handler(fakeRequest(), res)
     const body = JSON.parse(captured.body) as {
       totalCost: number
+      peakBreakdown?: { peakCost: number; offPeakCost: number; peakRequests: number; peakTokens: number; offPeakSaving: number }
       rateRows: Array<{ rate: { slot: number }; totals: { inputTokens: number } }>
     }
     // Peak row: 10×3 + 5×6 + 3×0.3 = 60.9 per million tokens; off-peak:
@@ -586,6 +588,21 @@ describe('createStatsRoute', () => {
     expect(body.rateRows).toHaveLength(2)
     // Sorted by rate identity (slot -1 before 0), not by record time.
     expect(body.rateRows.map(row => row.rate.slot)).toEqual([-1, 0])
+    expect(body.peakBreakdown).toBeDefined()
+    expect(body.peakBreakdown!.peakCost).toBeCloseTo(60.9 / 1_000_000, 12)
+    expect(body.peakBreakdown!.offPeakCost).toBeCloseTo(20.3 / 1_000_000, 12)
+    expect(body.peakBreakdown!.peakRequests).toBe(1)
+    expect(body.peakBreakdown!.peakTokens).toBe(18)
+    expect(body.peakBreakdown!.offPeakSaving).toBeCloseTo((60.9 - 20.3) / 1_000_000, 12)
+
+    // Session-scoped `fields=session` also carries peakBreakdown.
+    const sessRes = fakeResponse()
+    await route.handler(fakeRequest({ url: `${STATS_PATH}?sessionId=s1&fields=session` }), sessRes.res)
+    const sessBody = JSON.parse(sessRes.captured.body) as {
+      peakBreakdown?: { peakCost: number; offPeakSaving: number }
+    }
+    expect(sessBody.peakBreakdown?.peakCost).toBeCloseTo(60.9 / 1_000_000, 12)
+    expect(sessBody.peakBreakdown?.offPeakSaving).toBeCloseTo((60.9 - 20.3) / 1_000_000, 12)
   })
 
   it('recomputes costs after filtering, dropping other models from the totals', async () => {

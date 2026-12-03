@@ -144,15 +144,20 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+/** Fixed off-peak wall clock: 2026-10-20 20:00 Beijing time (12:00 UTC). */
+const OFF_PEAK_NOW_MS = Date.UTC(2026, 9, 20, 12, 0, 0)
+/** Fixed weekday peak wall clock: Tuesday 2026-10-20 10:00 Beijing time (02:00 UTC). */
+const PEAK_NOW_MS = Date.UTC(2026, 9, 20, 2, 0, 0)
+
 /** Render the dialog over a ready overview; resolves once the table shows. */
-async function renderReady(payload: PricingOverviewPayload = OVERVIEW) {
+async function renderReady(payload: PricingOverviewPayload = OVERVIEW, nowMs: number = OFF_PEAK_NOW_MS) {
   const urls: string[] = []
   stubFetch(async (input: string | URL | Request) => {
     urls.push(String(input))
     return { ok: true, json: async () => payload }
   })
   const onClose = vi.fn()
-  render(<PricingOverviewDialog usedModels={USED} view={{ symbol: '￥', rate: 1 }} onClose={onClose} t={t} />)
+  render(<PricingOverviewDialog usedModels={USED} view={{ symbol: '￥', rate: 1 }} onClose={onClose} t={t} nowMs={nowMs} />)
   const dialog = await screen.findByRole('dialog', { name: '定价表' })
   await within(dialog).findByText('deepseek-chat')
   return { dialog, onClose, urls }
@@ -168,9 +173,17 @@ describe('hitNodeOf', () => {
     expect(node.slots).toEqual([])
     expect(node.tier).toBeUndefined()
     // Outside every rule → the root world: base prices + the root slot.
+    // 10s after epoch is 08:00:10 Beijing time (off-peak).
     const root = hitNodeOf(V4_PRO_RATES, 100_000_000, 10 * 1000)
     expect(root.baseRates).toEqual(V4_PRO_RATES.base)
+    expect(root.activeRates).toEqual(V4_PRO_RATES.base)
+    expect(root.activeSlotIndex).toBe(-1)
     expect(root.slots).toEqual(V4_PRO_RATES.dailySlots)
+    // Inside peak hours (Tuesday 10:00 Beijing time): activeRates switches to the peak slot.
+    const peak = hitNodeOf(V4_PRO_RATES, 100_000_000, PEAK_NOW_MS)
+    expect(peak.activeSlotIndex).toBe(0)
+    expect(peak.activeRates).toEqual(V4_PRO_RATES.dailySlots[0]!.rates)
+    expect(peak.baseRates).toEqual(V4_PRO_RATES.base)
   })
 
   it('hits the largest context tier the input side clears', () => {
@@ -410,11 +423,12 @@ describe('PricingOverviewDialog', () => {
 
   it('falls back to the root world after expiry and expands its slot row', async () => {
     const { dialog } = await renderReady()
-    // Both rules expired → the root world: base prices (2M×4.5 + 457K×13.5
-    // + 98M×0.15 = ¥29.87) and the root peak-slot row, shown regardless of
-    // the current minute.
+    // Off-peak wall clock → main row shows off-peak base prices (¥29.87) with
+    // an off-peak badge, and expanding reveals the peak slot row (¥59.74).
     const row = within(dialog).getByRole('button', { name: '查看 deepseek-v4-pro 定价' })
+    expect(within(row).getByText('谷时')).toBeTruthy()
     expect(within(row).getByText('29.87￥')).toBeTruthy()
+    expect(within(dialog).getByText('峰谷时段按北京时间（UTC+8）计算')).toBeTruthy()
     const arrow = within(row).getByRole('button', { name: '展开定价条件' })
     fireEvent.click(arrow)
     // The click stays on the arrow: no detail dialog opens.
@@ -427,6 +441,23 @@ describe('PricingOverviewDialog', () => {
     // The row itself still opens the detail dialog.
     fireEvent.click(row)
     expect(await screen.findByRole('dialog', { name: '模型定价' })).toBeTruthy()
+  })
+
+  it('tracks live peak rates on the main row during peak hours and expands the off-peak fallback', async () => {
+    const { dialog } = await renderReady(OVERVIEW, PEAK_NOW_MS)
+    const row = within(dialog).getByRole('button', { name: '查看 deepseek-v4-pro 定价' })
+    // Main row reflects the active peak slot (¥59.74) with a peak badge.
+    expect(within(row).getByText('峰时')).toBeTruthy()
+    expect(within(row).getByText('59.74￥')).toBeTruthy()
+    // Cost descending sort uses the active peak cost: ¥59.74 ranks above glm-4.6 (¥50.46).
+    fireEvent.click(within(dialog).getByRole('button', { name: /模拟费用/ }))
+    const posV4 = dialog.textContent!.indexOf('deepseek-v4-pro')
+    const posGlm = dialog.textContent!.indexOf('glm-4.6')
+    expect(posV4).toBeLessThan(posGlm)
+    // Expanding reveals the off-peak base row (¥29.87) for direct comparison.
+    fireEvent.click(within(row).getByRole('button', { name: '展开定价条件' }))
+    expect(within(dialog).getByText('谷时（其余时间）')).toBeTruthy()
+    expect(within(dialog).getByText('29.87￥')).toBeTruthy()
   })
 
   it('expands the context tier the scenario input side clears', async () => {

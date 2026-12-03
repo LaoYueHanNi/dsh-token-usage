@@ -11,6 +11,9 @@ Status: implemented
 > [!NOTE]
 > 本决策中的 更新规则时沿用旧 RateKey 即可正确重算的假设 已于 2026-10-10 由 [DR: 统一模型自动识别与带定价指纹的历史重算](2026-10-10-model-pricing-resolution.md) 取代。
 
+> [!NOTE]
+> 本决策中的 峰谷时段与星期默认取宿主本地时区偏移 的约定已于 2026-12-03 由 [DR: 峰谷定价按北京时间解析与价格表/看板展示](2026-12-03-peak-offpeak-pricing-ux.md) 取代（改为默认按 UTC+8 北京时间解析）。
+
 解析维持既有两层结构，只在第二层加星期判定（`src/pricing.ts`、`src/wire.ts`）：
 
 - 第一层不动：仍先按 `timeRules` 的日期区间（`startTime`/`endTime`）选定定价时代（节点），历史期与新时代天然由不同节点承载。

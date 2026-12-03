@@ -183,4 +183,57 @@ describe('OverviewBoard', () => {
     render(board({ costState: 'pricing-unavailable' }))
     expect(screen.queryByRole('button', { name: zh['chart.metric.cost'] })).toBeNull()
   })
+
+  it('renders peak cost pill with rich hover card showing split and off-peak saving', () => {
+    render(board({
+      totalCost: 20,
+      peakBreakdown: {
+        peakCost: 12,
+        offPeakCost: 8,
+        peakRequests: 30,
+        peakTokens: 1_500_000,
+        offPeakSaving: 6,
+      },
+    }))
+    const pill = screen.getByRole('button', { name: '峰 60%' })
+    expect(pill).toBeTruthy()
+    // Before hover the detailed breakdown stays tucked inside the pill's hover card (no duplicate strip outside).
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(screen.queryByText(zh['peak.popover.saving'])).toBeNull()
+
+    fireEvent.mouseEnter(pill)
+    const popover = screen.getByRole('tooltip')
+    expect(popover.textContent).toContain(zh['peak.popover.title'])
+    expect(popover.textContent).toContain(formatCost(20, VIEW))
+    expect(popover.textContent).toContain('60%')
+    expect(popover.textContent).toContain(formatCost(12, VIEW))
+    expect(popover.textContent).toContain('30 次 · 1.5M tok')
+    expect(popover.textContent).toContain('40%')
+    expect(popover.textContent).toContain(formatCost(8, VIEW))
+    expect(popover.textContent).toContain(zh['peak.popover.saving'])
+    expect(popover.textContent).toContain(formatCost(6, VIEW))
+    expect(popover.textContent).toContain(zh['pricing.tzNote'])
+
+    // Escape dismisses the open popover.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('omits peak cost pill when no peak usage exists or costs are unavailable', () => {
+    const clean = render(board({ peakBreakdown: undefined }))
+    expect(screen.queryByRole('button', { name: /峰 / })).toBeNull()
+    clean.unmount()
+    render(board({
+      costState: 'pricing-unavailable',
+      totalCost: 20,
+      peakBreakdown: {
+        peakCost: 12,
+        offPeakCost: 8,
+        peakRequests: 30,
+        peakTokens: 1_500_000,
+        offPeakSaving: 6,
+      },
+    }))
+    expect(screen.queryByRole('button', { name: '峰 60%' })).toBeNull()
+  })
 })

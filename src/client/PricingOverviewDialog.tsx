@@ -29,14 +29,14 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { LocaleKeysOf, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ContextTier, DailySlot, ModelPricing, ModelRates, PricingOverviewModel, PricingOverviewPayload } from '../wire.ts'
-import { PRICING_PATH } from '../wire.ts'
+import { hasDailySlots, matchingDailySlot, PRICING_PATH, SLOT_TZ_OFFSET_HOURS } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
 import { PricingAssociationDialog, PricingAssociationManagerButton } from './PricingAssociations.tsx'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatRate, formatTokens } from './format.ts'
-import { billedRates, PricingDialog, windowText } from './PricingDialog.tsx'
+import { billedRates, PricingDialog, slotCondition } from './PricingDialog.tsx'
 import shared from './PricingDialog.module.css'
 import styles from './PricingOverviewDialog.module.css'
 import surface from './surface.module.css'
@@ -152,8 +152,14 @@ function simCostOf(scenario: SimScenario, rates: ModelPricing): number {
  * its slots and tiers are the expandable special rows — never the root's.
  */
 export interface EffectiveNode {
-  /** The world's default rates: the main row's four prices and cost. */
+  /** The world's base / off-peak rates. */
   baseRates: ModelPricing
+  /** The rates active at `nowMs`: the matched peak slot's rates during a peak
+   * window, otherwise {@link baseRates}. Drives the main row and cost sort. */
+  activeRates: ModelPricing
+  /** Index into {@link slots} currently active at `nowMs`; -1 when off-peak
+   * or when the world defines no daily slots. */
+  activeSlotIndex: number
   /** Slot rows of this world: shown whenever defined, regardless of the
    * current minute (peaks recur daily — hiding them at off-peak hours
    * would hide the information). */
@@ -172,13 +178,20 @@ function hitTier(tiers: ContextTier[], ctxTokens: number): ContextTier | undefin
   return hit
 }
 
-export function hitNodeOf(rules: ModelRates, ctxTokens: number, nowMs: number): EffectiveNode {
+export function hitNodeOf(
+  rules: ModelRates,
+  ctxTokens: number,
+  nowMs: number,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+): EffectiveNode {
   const nowSec = Math.floor(nowMs / 1000)
   const rule = rules.timeRules.find(candidate => candidate.startTime <= nowSec && nowSec <= candidate.endTime)
-  if (rule !== undefined) {
-    return { baseRates: rule.rates, slots: rule.dailySlots ?? [], tier: hitTier(rule.contextTiers ?? [], ctxTokens) }
-  }
-  return { baseRates: rules.base, slots: rules.dailySlots, tier: hitTier(rules.contextTiers, ctxTokens) }
+  const baseRates = rule !== undefined ? rule.rates : rules.base
+  const slots = rule !== undefined ? (rule.dailySlots ?? []) : rules.dailySlots
+  const tier = hitTier(rule !== undefined ? (rule.contextTiers ?? []) : rules.contextTiers, ctxTokens)
+  const activeSlotIndex = matchingDailySlot(slots, nowSec, tzOffsetHours)
+  const activeRates = activeSlotIndex >= 0 ? slots[activeSlotIndex]!.rates : baseRates
+  return { baseRates, activeRates, activeSlotIndex, slots, tier }
 }
 
 /** The workload picture of one case — the input line (input-side total
@@ -249,11 +262,13 @@ function fetchPricingOverview(signal: AbortSignal): Promise<PricingOverviewPaylo
  * page's display currency. Mounts only while open; every close path
  * funnels through the dialog's `close` event, which unmounts it.
  */
-export function PricingOverviewDialog({ usedModels, view, onClose, t }: {
+export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fixedNowMs }: {
   usedModels: ReadonlySet<string>
   view: CurrencyView
   onClose: () => void
   t: TranslateNS<'token-usage'>
+  /** Optional fixed wall clock (epoch ms) for deterministic tests. */
+  nowMs?: number | undefined
 }): ReactNode {
   const dialogRef = useRef<HTMLDialogElement>(null)
   // Whether the press that precedes a dialog-targeting click started on
@@ -285,7 +300,8 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t }: {
   const [associationsOpen, setAssociationsOpen] = useState(false)
   // The wall clock the effective-world hits are judged at: taken once on
   // mount so a dialog left open never reshuffles itself at a rule boundary.
-  const [nowMs] = useState(() => Date.now())
+  const [mountNowMs] = useState(() => fixedNowMs ?? Date.now())
+  const nowMs = fixedNowMs ?? mountNowMs
   // The one model whose special-rate rows are expanded under its main row.
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
@@ -318,15 +334,21 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t }: {
   const rows = useMemo(() => {
     const withCost = sorted.map(model => {
       const node = hitNodeOf(model.rules, ctxTokens, nowMs)
+      const isPeakNow = node.activeSlotIndex >= 0
       return {
         model,
         node,
-        cost: simCostOf(scenario, node.baseRates),
+        cost: simCostOf(scenario, node.activeRates),
         specials: [
           ...(node.tier !== undefined
-            ? [{ kind: 'tier' as const, tier: node.tier, slot: undefined as DailySlot | undefined, cost: simCostOf(scenario, node.tier.rates) }]
+            ? [{ kind: 'tier' as const, tier: node.tier, slot: undefined as DailySlot | undefined, rates: node.tier.rates, cost: simCostOf(scenario, node.tier.rates) }]
             : []),
-          ...node.slots.map(slot => ({ kind: 'slot' as const, tier: undefined as ContextTier | undefined, slot, cost: simCostOf(scenario, slot.rates) })),
+          ...(isPeakNow
+            ? [{ kind: 'off-peak' as const, tier: undefined as ContextTier | undefined, slot: undefined as DailySlot | undefined, rates: node.baseRates, cost: simCostOf(scenario, node.baseRates) }]
+            : []),
+          ...node.slots
+            .filter((_, slotIndex) => slotIndex !== node.activeSlotIndex)
+            .map(slot => ({ kind: 'slot' as const, tier: undefined as ContextTier | undefined, slot, rates: slot.rates, cost: simCostOf(scenario, slot.rates) })),
         ],
       }
     })
@@ -334,6 +356,10 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t }: {
     if (sortMode === 'family') return withCost
     return [...withCost].sort((a, b) => (sortMode === 'cost-desc' ? b.cost - a.cost : a.cost - b.cost))
   }, [sorted, scenario, query, sortMode, ctxTokens, nowMs])
+  const anyDailySlots = useMemo(
+    () => rows.some(({ model }) => hasDailySlots(model.rules)),
+    [rows],
+  )
 
   return (
     <dialog
@@ -549,8 +575,9 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t }: {
                 </thead>
                 <tbody>
                   {rows.map(({ model, node, cost, specials }) => {
-                    const billed = billedRates(node.baseRates, view)
+                    const billed = billedRates(node.activeRates, view)
                     const expanded = expandedId === model.modelId
+                    const activeSlot = node.activeSlotIndex >= 0 ? node.slots[node.activeSlotIndex] : undefined
                     return (
                       <Fragment key={model.modelId}>
                         <tr
@@ -585,6 +612,25 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t }: {
                                 )
                                 : <span className={styles['arrowGap']} aria-hidden />}
                               <span className={styles['modelName']}>{model.modelId}</span>
+                              {activeSlot !== undefined
+                                ? (
+                                  <span
+                                    className={styles['peakTag']}
+                                    title={t('pricing.activePeakTitle', { condition: slotCondition(activeSlot, t) })}
+                                  >
+                                    {t('pricing.peak')}
+                                  </span>
+                                )
+                                : node.slots.length > 0
+                                  ? (
+                                    <span
+                                      className={styles['offPeakTag']}
+                                      title={t('pricing.activeOffPeakTitle')}
+                                    >
+                                      {t('pricing.offPeakShort')}
+                                    </span>
+                                  )
+                                  : null}
                               {usedModels.has(model.modelId)
                                 ? <span className={styles['usedTag']}>{t('pricing.used')}</span>
                                 : null}
@@ -602,10 +648,12 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t }: {
                               <td colSpan={6}>
                                 <div className={styles['specialRows']}>
                                   {specials.map((special, index) => {
-                                    const specialBilled = billedRates(special.tier?.rates ?? special.slot!.rates, view)
+                                    const specialBilled = billedRates(special.rates, view)
                                     const label = special.kind === 'tier'
                                       ? t('pricing.tier', { threshold: formatTokens(special.tier!.threshold) })
-                                      : `${special.slot!.label ?? t('pricing.peak')} ${special.slot!.windows.map(windowText).join(t('pricing.windowSep'))}`
+                                      : special.kind === 'off-peak'
+                                        ? t('pricing.offPeak')
+                                        : slotCondition(special.slot!, t)
                                     return (
                                       <div key={index} className={styles['specialRow']}>
                                         <span className={styles['specialLabel']}>{label}</span>
@@ -627,6 +675,9 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t }: {
                   })}
                 </tbody>
               </table>
+              {anyDailySlots
+                ? <p className={shared['rateNote']}>{t('pricing.tzNote')}</p>
+                : null}
               {view.symbol === '$'
                 ? <p className={shared['rateNote']}>{t('pricing.exchangeRateNote', { rate: formatRate(view.rate) })}</p>
                 : null}

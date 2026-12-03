@@ -576,6 +576,7 @@ export function TokenUsageSection({
             <OverviewBoard
               total={total}
               totalCost={state.value.totalCost}
+              peakBreakdown={state.value.peakBreakdown}
               costState={state.value.costState}
               pricingUnavailableReason={state.value.pricingUnavailableReason}
               associationStorageError={state.value.associationStorageError}

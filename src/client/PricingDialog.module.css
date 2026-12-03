@@ -117,6 +117,22 @@ td.conditionCell {
   color: var(--dsw-alias-label-secondary);
 }
 
+/* Compact peak-rate multiplier chip (`×2`) sitting inline after the slot's
+ * condition copy in the model price table. */
+.peakMult {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  vertical-align: 1px;
+  color: light-dark(#b45309, #f59e0b);
+  background: color-mix(in srgb, light-dark(#b45309, #f59e0b) 12%, transparent);
+  border: 1px solid color-mix(in srgb, light-dark(#b45309, #f59e0b) 28%, transparent);
+  border-radius: 6px;
+}
+
 /* A group divider row (the model root or one time rule's window): spans
  * the table, sits flush left while its condition rows indent under it, and
  * separates from the previous group with a rule (border-collapse merges it

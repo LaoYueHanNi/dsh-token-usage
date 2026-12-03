@@ -1422,3 +1422,81 @@ describe('web search rows', () => {
     expect(outside.webRows).toHaveLength(0)
   })
 })
+
+describe('attachCosts peakBreakdown', () => {
+  const peakModelPricing: PricingTable = {
+    'deepseek-v4-flash': {
+      base: { inputPerMillion: 1, outputPerMillion: 4, cacheReadPerMillion: 0.02 },
+      contextTiers: [],
+      dailySlots: [{
+        label: '工作日高峰时段',
+        windows: [{ startMinute: 540, endMinute: 720 }],
+        daysOfWeek: [1, 2, 3, 4, 5],
+        rates: { inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.04 },
+      }],
+      timeRules: [],
+    },
+    'flat-model': {
+      base: { inputPerMillion: 10, outputPerMillion: 20 },
+      contextTiers: [],
+      dailySlots: [],
+      timeRules: [],
+    },
+  }
+
+  it('omits peakBreakdown when no rate row hit a peak slot', () => {
+    const summary = summarizeRecords([
+      record(Date.UTC(2026, 0, 15, 12), 'deepseek-v4-flash', { input: 1_000_000, output: 0 }),
+    ], () => ({ ruleStart: 0, ruleEnd: 0, tier: 0, slot: -1 }))
+    const costed = attachCosts({ dataDir: '/x', ...summary }, peakModelPricing)
+    expect(costed.peakBreakdown).toBeUndefined()
+  })
+
+  it('splits peak vs off-peak cost and computes off-peak savings against slot -1', () => {
+    const peakTime = Date.UTC(2026, 0, 15, 2)
+    const offTime = Date.UTC(2026, 0, 15, 12)
+    const summary = summarizeRecords([
+      record(peakTime, 'deepseek-v4-flash', { input: 1_000_000, output: 500_000 }),
+      record(offTime, 'deepseek-v4-flash', { input: 1_000_000, output: 0 }),
+      record(offTime + 1000, 'flat-model', { input: 1_000_000, output: 0 }),
+    ], row => ({
+      ruleStart: 0,
+      ruleEnd: 0,
+      tier: 0,
+      slot: row.time === peakTime ? 0 : -1,
+    }))
+    const costed = attachCosts({ dataDir: '/x', ...summary }, peakModelPricing)
+    // Peak row: 1M*2 + 0.5M*8 = ¥6; if billed at off-peak (slot -1): 1M*1 + 0.5M*4 = ¥3 → saving ¥3.
+    // Off-peak + flat rows: ¥1 + ¥10 = ¥11; total = ¥17.
+    expect(costed.totalCost).toBeCloseTo(17, 12)
+    expect(costed.peakBreakdown).toEqual({
+      peakCost: 6,
+      offPeakCost: 11,
+      peakRequests: 1,
+      peakTokens: 1_500_000,
+      offPeakSaving: 3,
+    })
+  })
+
+  it('clamps offPeakSaving at 0 for discount slots and omits breakdown when costState is not ready', () => {
+    const discountPricing: PricingTable = {
+      'promo-model': {
+        base: { inputPerMillion: 4, outputPerMillion: 8 },
+        contextTiers: [],
+        dailySlots: [{
+          windows: [{ startMinute: 0, endMinute: 60 }],
+          rates: { inputPerMillion: 2, outputPerMillion: 4 },
+        }],
+        timeRules: [],
+      },
+    }
+    const summary = summarizeRecords([
+      record(Date.UTC(2026, 0, 15, 2), 'promo-model', { input: 1_000_000, output: 0 }),
+    ], () => ({ ruleStart: 0, ruleEnd: 0, tier: 0, slot: 0 }))
+    const costed = attachCosts({ dataDir: '/x', ...summary }, discountPricing)
+    expect(costed.peakBreakdown?.offPeakSaving).toBe(0)
+
+    const unavailable = attachCosts({ dataDir: '/x', ...summary, costState: 'pricing-unavailable' }, discountPricing)
+    expect(unavailable.peakBreakdown).toBeUndefined()
+  })
+})

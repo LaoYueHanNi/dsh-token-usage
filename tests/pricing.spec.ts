@@ -138,6 +138,13 @@ describe('resolveRate (the analyzer rule chain)', () => {
     expect(outside.key.slot).toBe(-1)
   })
 
+  it('defaults peak window matching to Beijing time (UTC+8) when tzOffsetHours is omitted', () => {
+    const rulesUtc8 = { ...rules, timeRules: [], contextTiers: [] }
+    // 01:30 UTC is 09:30 Beijing time (inside 09:00–12:00); 10:00 UTC is 18:00 Beijing time (outside).
+    expect(resolveRate(rulesUtc8, Date.UTC(2026, 7, 15, 1, 30, 0), 0).key.slot).toBe(0)
+    expect(resolveRate(rulesUtc8, Date.UTC(2026, 7, 15, 10, 0, 0), 0).key.slot).toBe(-1)
+  })
+
   it('ratesForKey re-prices an identity under the same table', () => {
     expect(ratesForKey(rules, { ruleStart: 0, ruleEnd: RULE_END, tier: 0, slot: -1 }).inputPerMillion).toBe(1.0)
     expect(ratesForKey(rules, { ruleStart: 0, ruleEnd: 0, tier: 0, slot: 0 }).inputPerMillion).toBe(3.0)

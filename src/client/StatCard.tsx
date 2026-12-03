@@ -15,11 +15,15 @@
  * @module token-usage/client/StatCard
  */
 
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { UsageAuxKindRow } from '../wire.ts'
-import { failuresTooltip, overheadTooltip } from './format.ts'
+import type { PeakCostBreakdown, UsageAuxKindRow } from '../wire.ts'
+import type { CurrencyView } from './format.ts'
+import { failuresTooltip, formatCost, formatTokens, overheadTooltip } from './format.ts'
+import { useColorSchemeMirror } from './use-color-scheme.ts'
 import styles from './StatCard.module.css'
 import surface from './surface.module.css'
 
@@ -270,6 +274,267 @@ export function OverheadPill({
           {t('stat.overheadPill', { count: requests.toLocaleString() })}
         </button>
       </Tooltip>
+    </span>
+  )
+}
+
+/** Props for the compact peak-share pill parked on the cost card's label row. */
+export interface PeakCostPillProps {
+  breakdown: PeakCostBreakdown | undefined
+  totalCost: number
+  view: CurrencyView
+  t: TranslateNS<'token-usage'>
+}
+
+const PEAK_POPOVER_WIDTH = 276
+const PEAK_POPOVER_MARGIN = 12
+const PEAK_POPOVER_GAP = 8
+
+/**
+ * Compact amber "峰 74%" pill parked on the cost card's label row (same height
+ * budget as the compact lead card's overhead pill so sibling cards never grow).
+ * Hovering, focusing, or clicking opens a rich body-portaled card with the
+ * two-tone peak/off-peak split bar, cost breakdown, call volume, and estimated
+ * off-peak saving — avoiding a redundant full-width strip beneath the KPI row.
+ */
+export function PeakCostPill({ breakdown, totalCost, view, t }: PeakCostPillProps): ReactNode {
+  if (breakdown === undefined || breakdown.peakCost <= 0 || totalCost <= 0) return null
+  return <PeakCostPillInner breakdown={breakdown} totalCost={totalCost} view={view} t={t} />
+}
+
+function PeakCostPillInner({
+  breakdown,
+  totalCost,
+  view,
+  t,
+}: {
+  breakdown: PeakCostBreakdown
+  totalCost: number
+  view: CurrencyView
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const popoverId = useId()
+  const anchorRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [pinned, setPinned] = useState(false)
+  const [coords, setCoords] = useState<{ left: number; top: number; placement: 'bottom' | 'top' }>({
+    left: PEAK_POPOVER_MARGIN,
+    top: PEAK_POPOVER_MARGIN,
+    placement: 'bottom',
+  })
+
+  const open = hovered || focused || pinned
+  useColorSchemeMirror(popoverRef, open)
+
+  const cancelClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleClose = useCallback(() => {
+    cancelClose()
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null
+      setHovered(false)
+    }, 140)
+  }, [cancelClose])
+
+  useEffect(() => cancelClose, [cancelClose])
+
+  const updatePosition = useCallback(() => {
+    const anchor = anchorRef.current
+    if (anchor === null) return
+    const rect = anchor.getBoundingClientRect()
+    const vw = window.innerWidth || 1024
+    const vh = window.innerHeight || 768
+    const popRect = popoverRef.current?.getBoundingClientRect()
+    const popW = popRect !== undefined && popRect.width > 0
+      ? popRect.width
+      : Math.min(PEAK_POPOVER_WIDTH, vw - PEAK_POPOVER_MARGIN * 2)
+    const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 196
+
+    const centeredLeft = rect.left + rect.width / 2 - popW / 2
+    const left = Math.max(PEAK_POPOVER_MARGIN, Math.min(centeredLeft, vw - popW - PEAK_POPOVER_MARGIN))
+
+    const spaceBelow = vh - rect.bottom - PEAK_POPOVER_MARGIN - PEAK_POPOVER_GAP
+    const spaceAbove = rect.top - PEAK_POPOVER_MARGIN - PEAK_POPOVER_GAP
+    const preferBelow = spaceBelow >= popH || spaceBelow >= spaceAbove
+    const preferredTop = preferBelow
+      ? rect.bottom + PEAK_POPOVER_GAP
+      : rect.top - PEAK_POPOVER_GAP - popH
+    const top = Math.max(PEAK_POPOVER_MARGIN, Math.min(preferredTop, vh - popH - PEAK_POPOVER_MARGIN))
+
+    setCoords({ left, top, placement: preferBelow ? 'bottom' : 'top' })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updatePosition()
+    const onReflow = (): void => { updatePosition() }
+    window.addEventListener('resize', onReflow)
+    window.addEventListener('scroll', onReflow, true)
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
+      observer = new ResizeObserver(onReflow)
+      observer.observe(popoverRef.current)
+    }
+    return () => {
+      window.removeEventListener('resize', onReflow)
+      window.removeEventListener('scroll', onReflow, true)
+      observer?.disconnect()
+    }
+  }, [open, updatePosition, breakdown, totalCost])
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      cancelClose()
+      setHovered(false)
+      setFocused(false)
+      setPinned(false)
+    }
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!pinned) return
+      const target = event.target as Node | null
+      if (target === null) return
+      if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) return
+      setPinned(false)
+      setHovered(false)
+      setFocused(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [open, pinned, cancelClose])
+
+  const ratio = Math.min(1, Math.max(0, breakdown.peakCost / totalCost))
+  const pct = Math.round(ratio * 100)
+  const pillLabel = pct < 1 ? t('peak.pillLt1') : t('peak.pill', { pct: String(pct) })
+  const peakPctText = pct < 1 ? '<1%' : `${String(pct)}%`
+  const offPctText = pct < 1 ? '>99%' : `${String(Math.max(0, 100 - pct))}%`
+  const showOffPeakSeg = ratio < 0.995
+  const peakSegWidth = `${Math.max(4, Math.min(100, ratio * 100)).toFixed(1)}%`
+
+  const popover = open
+    ? (
+        <div
+          ref={popoverRef}
+          id={popoverId}
+          role="tooltip"
+          data-placement={coords.placement}
+          className={styles['peakPopover']}
+          style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+          onMouseEnter={() => {
+            cancelClose()
+            setHovered(true)
+          }}
+          onMouseLeave={scheduleClose}
+        >
+          <div className={styles['peakPopHead']}>
+            <span className={styles['peakPopTitle']}>{t('peak.popover.title')}</span>
+            <span className={styles['peakPopTotal']}>{formatCost(totalCost, view)}</span>
+          </div>
+
+          <div className={styles['peakPopTrack']} aria-hidden="true">
+            <span
+              className={styles['peakPopSegPeak']}
+              style={{ width: showOffPeakSeg ? peakSegWidth : '100%' }}
+            />
+            {showOffPeakSeg ? <span className={styles['peakPopSegOffPeak']} /> : null}
+          </div>
+
+          <div className={styles['peakPopRows']}>
+            <div className={styles['peakPopRowGroup']}>
+              <div className={styles['peakPopRow']}>
+                <span className={styles['peakPopLabel']}>
+                  <span className={`${styles['peakDot']} ${styles['peakDotPeak']}`} aria-hidden="true" />
+                  <span className={styles['peakPopName']}>{t('peak.popover.peak')}</span>
+                  <span className={styles['peakPopPctPeak']}>{peakPctText}</span>
+                </span>
+                <span className={styles['peakPopCost']}>{formatCost(breakdown.peakCost, view)}</span>
+              </div>
+              <div className={styles['peakPopMeta']}>
+                {t('peak.popover.peakMeta', {
+                  requests: breakdown.peakRequests.toLocaleString(),
+                  tokens: formatTokens(breakdown.peakTokens),
+                })}
+              </div>
+            </div>
+
+            <div className={styles['peakPopRow']}>
+              <span className={styles['peakPopLabel']}>
+                <span className={`${styles['peakDot']} ${styles['peakDotOffPeak']}`} aria-hidden="true" />
+                <span className={styles['peakPopNameMuted']}>{t('peak.popover.offPeak')}</span>
+                <span className={styles['peakPopPctMuted']}>{offPctText}</span>
+              </span>
+              <span className={styles['peakPopCostMuted']}>{formatCost(breakdown.offPeakCost, view)}</span>
+            </div>
+          </div>
+
+          {breakdown.offPeakSaving > 0
+            ? (
+                <div className={styles['peakPopSaving']}>
+                  <span className={styles['peakPopSavingLabel']}>
+                    <svg className={styles['peakPopSavingIcon']} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M2.5 5.2 6.8 9.5 9.2 7.1 13.5 11.4" />
+                      <path d="M10.2 11.4h3.3V8.1" />
+                    </svg>
+                    {t('peak.popover.saving')}
+                  </span>
+                  <span className={styles['peakPopSavingAmount']}>{formatCost(breakdown.offPeakSaving, view)}</span>
+                </div>
+              )
+            : null}
+
+          <div className={styles['peakPopFoot']}>{t('pricing.tzNote')}</div>
+        </div>
+      )
+    : null
+
+  return (
+    <span className={styles['pillWrap']}>
+      <button
+        ref={anchorRef}
+        type="button"
+        className={styles['pillPeak']}
+        aria-expanded={open}
+        aria-describedby={open ? popoverId : undefined}
+        onMouseEnter={() => {
+          cancelClose()
+          setHovered(true)
+        }}
+        onMouseLeave={scheduleClose}
+        onFocus={() => {
+          cancelClose()
+          setFocused(true)
+        }}
+        onBlur={() => {
+          setFocused(false)
+        }}
+        onClick={() => {
+          cancelClose()
+          setPinned(prev => {
+            if (prev) {
+              setHovered(false)
+              setFocused(false)
+            }
+            return !prev
+          })
+        }}
+      >
+        {pillLabel}
+      </button>
+      {popover !== null && (typeof document !== 'undefined' ? createPortal(popover, document.body) : popover)}
     </span>
   )
 }

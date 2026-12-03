@@ -13,10 +13,10 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AssociationStorageError, AuxSummary, CostState, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import type { AssociationStorageError, AuxSummary, CostState, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { PricingStatus } from './PricingStatus.tsx'
-import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill } from './StatCard.tsx'
+import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill, PeakCostPill } from './StatCard.tsx'
 import { BucketLegend, TrendChart, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { HitRateText } from './HitRateText.tsx'
@@ -34,6 +34,8 @@ export interface OverviewBoardProps {
   total: UsageTotals
   /** Billed cost (¥) of the window; dashed when the cost layer is out. */
   totalCost: number
+  /** Peak vs. off-peak split over the active window; absent when no request hit a peak slot. */
+  peakBreakdown?: PeakCostBreakdown | undefined
   costState: CostState
   pricingUnavailableReason?: PricingUnavailableReason | undefined
   associationStorageError?: AssociationStorageError | undefined
@@ -73,6 +75,7 @@ export interface OverviewBoardProps {
 export function OverviewBoard({
   total,
   totalCost,
+  peakBreakdown,
   costState,
   pricingUnavailableReason,
   associationStorageError,
@@ -143,7 +146,16 @@ export function OverviewBoard({
             t={t}
           />
         </div>
-        <StatCard size={cardSize} icon={KPI_ICONS.cost} accent="cost" label={t('stat.cost')} value={canPlotCost ? formatCost(totalCost, view) : '—'} />
+        <StatCard
+          size={cardSize}
+          icon={KPI_ICONS.cost}
+          accent="cost"
+          label={t('stat.cost')}
+          value={canPlotCost ? formatCost(totalCost, view) : '—'}
+          {...(canPlotCost && peakBreakdown !== undefined && peakBreakdown.peakCost > 0 && totalCost > 0
+            ? { labelExtra: <PeakCostPill breakdown={peakBreakdown} totalCost={totalCost} view={view} t={t} /> }
+            : {})}
+        />
         <StatCard size={cardSize} icon={KPI_ICONS.tokens} label={t('stat.totalTokens')} value={formatTokens(totalTokens(total))} />
         <StatCard size={cardSize} icon={KPI_ICONS.hit} accent="hit" label={t('stat.hitRate')} value={<HitRateText totals={total} />} />
         <StatCard size={cardSize} icon={BUCKET_DOTS.input} label={t('stat.input')} value={formatTokens(total.inputTokens)} />
