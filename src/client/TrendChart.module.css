@@ -141,7 +141,25 @@
 .segCacheRead { fill: var(--dsw-alias-state-success-primary, #16a34a); }
 .segCacheWrite { fill: light-dark(#b45309, #d9ac64); }
 .segCost { fill: light-dark(#b45309, #f59e0b); }
+.segCostPeak { fill: light-dark(#d97706, #f59e0b); }
+.segCostOffPeak { fill: light-dark(#16a34a, #34d399); }
 .segTotal { fill: var(--dsw-alias-label-primary); }
+
+/* Subtle peak-hour backdrop bands (beneath gridlines and bars). */
+.peakBand {
+  fill: light-dark(rgba(217, 119, 6, 0.06), rgba(245, 158, 11, 0.075));
+}
+
+.peakBandTop {
+  fill: light-dark(rgba(217, 119, 6, 0.28), rgba(245, 158, 11, 0.32));
+}
+
+.peakBandText {
+  fill: light-dark(rgba(180, 83, 9, 0.52), rgba(251, 191, 36, 0.48));
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
 
 .markerFailure {
   fill: var(--dsw-alias-state-error-primary, #f87171);
@@ -264,6 +282,15 @@
   background: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 15%, transparent);
 }
 
+.tipPeakBadge {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: light-dark(#b45309, #fbbf24);
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 16%, transparent);
+}
+
 .tipReq {
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
@@ -352,6 +379,23 @@
 .tipHit {
   color: var(--dsw-alias-state-success-primary, #16a34a);
   font-weight: 500;
+}
+
+.tipPeakRow {
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.tipPeakDot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex: none;
+  background: light-dark(#d97706, #f59e0b);
 }
 
 .tipAlertCompaction {
@@ -500,6 +544,29 @@
   height: 6.5px;
   clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
   background: light-dark(#0891b2, #22d3ee);
+}
+
+.markerSwatchPeak {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: light-dark(#d97706, #f59e0b);
+}
+
+.markerSwatchOffPeak {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: light-dark(#16a34a, #34d399);
+}
+
+.markerSwatchBand {
+  width: 10px;
+  height: 8px;
+  border-radius: 2px;
+  background: light-dark(rgba(217, 119, 6, 0.14), rgba(245, 158, 11, 0.16));
+  border-top: 1.5px solid light-dark(rgba(217, 119, 6, 0.45), rgba(245, 158, 11, 0.5));
+  box-sizing: border-box;
 }
 
 .empty {

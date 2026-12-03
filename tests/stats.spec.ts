@@ -1476,6 +1476,15 @@ describe('attachCosts peakBreakdown', () => {
       peakTokens: 1_500_000,
       offPeakSaving: 3,
     })
+    // Daily row attaches peakCost matching the day's peak rate rows.
+    const peakDayRow = costed.byDay.find(d => (d.peakCost ?? 0) > 0)
+    expect(peakDayRow?.peakCost).toBeCloseTo(6, 12)
+    // Hourly row at Beijing 10:00 (02:00 UTC) resolves peak slot; Beijing 20:00 (12:00 UTC) stays off-peak.
+    const peakHourRows = costed.byHour.filter(h => (h.peakCost ?? 0) > 0)
+    expect(peakHourRows).toHaveLength(1)
+    expect(peakHourRows[0]!.model).toBe('deepseek-v4-flash')
+    expect(peakHourRows[0]!.peakCost).toBeCloseTo(6, 12)
+    expect(costed.byHour.filter(h => h.model === 'flat-model').every(h => h.peakCost === undefined)).toBe(true)
   })
 
   it('clamps offPeakSaving at 0 for discount slots and omits breakdown when costState is not ready', () => {

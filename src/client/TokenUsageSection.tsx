@@ -18,8 +18,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { UsageSummary } from '../wire.ts'
-import { STATS_PATH } from '../wire.ts'
+import type { DailySlot, UsageSummary } from '../wire.ts'
+import { activePeakScheduleOf, STATS_PATH } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
 import type { ContextHealthFeatureSource } from './card-form.ts'
 import { DateRangePicker } from './DateRangePicker.tsx'
@@ -502,6 +502,18 @@ export function TokenUsageSection({
   // older host payload carries no auxiliary layer at all).
   const auxRequests = state.value.aux !== undefined ? auxCallCount(state.value.aux.total) : 0
   const webCalls = state.value.web?.calls ?? 0
+  // Merge daily peak slots across models actually used in the active window so
+  // single-day 24h charts highlight peak hours only for peak-priced workloads.
+  const activePeakSlots: DailySlot[] = []
+  if (state.value.costState === 'ready') {
+    const nowMs = Date.now()
+    for (const row of state.value.byModel) {
+      const rules = state.value.pricing[row.model]
+      if (rules === undefined) continue
+      const schedule = activePeakScheduleOf(row.model, rules, nowMs)
+      if (schedule !== undefined) activePeakSlots.push(...schedule.slots)
+    }
+  }
   return (
     <div ref={rootRef} className={rootClass}>
     <PricingAssociationProvider resolutions={state.value.modelResolutions} feedVersion={state.value.feedVersion} view={view} t={t}>
@@ -577,6 +589,7 @@ export function TokenUsageSection({
               total={total}
               totalCost={state.value.totalCost}
               peakBreakdown={state.value.peakBreakdown}
+              {...(activePeakSlots.length > 0 ? { peakSlots: activePeakSlots } : {})}
               costState={state.value.costState}
               pricingUnavailableReason={state.value.pricingUnavailableReason}
               associationStorageError={state.value.associationStorageError}

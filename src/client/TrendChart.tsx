@@ -13,13 +13,14 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AuxKind, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import type { AuxKind, DailySlot, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import { peakWindowsInEpochSpan, peakWindowsOnLocalDay } from '../wire.ts'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatTokens } from './format.ts'
 import { tickValues } from './trend-chart/axis.ts'
 import { barLayout, maxSequenceBars, stackedBarSegments } from './trend-chart/bars.ts'
 import { areaPath, gapAfter, smoothSeriesPath, smoothStackedBandPath } from './trend-chart/path.ts'
-import type { BucketKey, ChartPoint } from './trend-chart/points.ts'
+import type { BucketKey, ChartPoint, ChartSeries } from './trend-chart/points.ts'
 import {
   STACK_BUCKET_ORDER, activeTokensOf, buildChartPoints, cumulateSeries, effectiveAverage, hasBucketBreakdown,
 } from './trend-chart/points.ts'
@@ -107,13 +108,96 @@ function bucketDotClass(key: BucketKey): string {
   return styles['dotCacheWrite'] ?? ''
 }
 
-function segmentColorClass(key: BucketKey | 'total', metric: TrendChartMetric): string {
+function segmentColorClass(key: BucketKey | 'total' | 'costPeak' | 'costOffPeak', metric: TrendChartMetric): string {
+  if (key === 'costPeak') return styles['segCostPeak'] ?? ''
+  if (key === 'costOffPeak') return styles['segCostOffPeak'] ?? ''
   if (metric === 'cost') return styles['segCost'] ?? ''
   if (key === 'inputTokens') return styles['segInput'] ?? ''
   if (key === 'outputTokens') return styles['segOutput'] ?? ''
   if (key === 'cacheReadTokens') return styles['segCacheRead'] ?? ''
   if (key === 'cacheWriteTokens') return styles['segCacheWrite'] ?? ''
   return styles['segTotal'] ?? ''
+}
+
+/** One horizontal peak-time backdrop span in SVG viewBox coordinates. */
+export interface PeakBandRange {
+  x: number
+  width: number
+}
+
+/** Maximum temporal span (ms) over which peak backdrop bands are drawn; beyond
+ * seven days the chart compresses too tightly for legible hourly bands. */
+const MAX_TEMPORAL_PEAK_BAND_SPAN_MS = 7 * 86_400_000
+
+/**
+ * Project peak daily slots onto SVG x-ranges for the active trend series.
+ * - Single-day 24h series (`kind === 'hour'`, 24 local hours on one day):
+ *   maps Beijing-time slots into the host-local day `[0, 1440)` and aligns
+ *   with the 24 equal hour slots (interval) or 0..23 grid (cumulative).
+ * - Temporal request series (`mode === 'temporal'`, span <= 7 days):
+ *   maps concrete epoch spans onto the series' exact time domain.
+ * Multi-day and request-sequence series return `[]` (no wall-clock hour axis).
+ */
+export function computePeakBandRanges(input: {
+  series: ChartSeries
+  mode: TrendChartMode
+  peakSlots?: readonly DailySlot[] | undefined
+  leftEdge: number
+  rightEdge: number
+  barWidth: number
+}): PeakBandRange[] {
+  const { series, mode, peakSlots, leftEdge, rightEdge, barWidth } = input
+  if (peakSlots === undefined || peakSlots.length === 0) return []
+  const innerWidth = rightEdge - leftEdge
+  if (innerWidth <= 0) return []
+
+  if (series.mode === 'equidistant' && series.kind === 'hour' && series.points.length === 24) {
+    const firstDay = series.points[0]!.key.slice(0, 10)
+    const lastDay = series.points[23]!.key.slice(0, 10)
+    if (firstDay !== lastDay) return []
+    const windows = peakWindowsOnLocalDay(peakSlots, firstDay)
+    const out: PeakBandRange[] = []
+    for (const win of windows) {
+      const x0 = mode === 'interval'
+        ? leftEdge + (win.startMinute / 1440) * innerWidth
+        : leftEdge + (Math.min(23, win.startMinute / 60) / 23) * innerWidth
+      const x1 = mode === 'interval'
+        ? leftEdge + (win.endMinute / 1440) * innerWidth
+        : leftEdge + (Math.min(23, win.endMinute / 60) / 23) * innerWidth
+      const clampedStart = Math.max(leftEdge, Math.min(rightEdge, x0))
+      const clampedEnd = Math.max(leftEdge, Math.min(rightEdge, x1))
+      if (clampedEnd - clampedStart >= 1.5) {
+        out.push({ x: clampedStart, width: clampedEnd - clampedStart })
+      }
+    }
+    return out
+  }
+
+  if (series.mode === 'temporal' && series.points.length >= 2) {
+    const temporal = series.points
+    const first = temporal[0]!.time
+    const lastEnd = mode === 'interval'
+      ? Math.max(temporal[temporal.length - 1]!.end, temporal[temporal.length - 1]!.time)
+      : temporal[temporal.length - 1]!.time
+    const span = lastEnd - first
+    if (span <= 0 || span > MAX_TEMPORAL_PEAK_BAND_SPAN_MS) return []
+    const pad = mode === 'interval' ? Math.min(barWidth / 2 + 2, innerWidth / 4) : 0
+    const usable = Math.max(1, innerWidth - pad * 2)
+    const spans = peakWindowsInEpochSpan(peakSlots, first, lastEnd)
+    const out: PeakBandRange[] = []
+    for (const item of spans) {
+      const x0 = leftEdge + pad + ((item.startMs - first) / span) * usable
+      const x1 = leftEdge + pad + ((item.endMs - first) / span) * usable
+      const clampedStart = Math.max(leftEdge, Math.min(rightEdge, x0))
+      const clampedEnd = Math.max(leftEdge, Math.min(rightEdge, x1))
+      if (clampedEnd - clampedStart >= 1.5) {
+        out.push({ x: clampedStart, width: clampedEnd - clampedStart })
+      }
+    }
+    return out
+  }
+
+  return []
 }
 
 function bucketColorValue(key: BucketKey): string {
@@ -272,6 +356,7 @@ export function TrendChart({
   costAvailable = true,
   hiddenBuckets,
   highlightModel,
+  peakSlots,
   showAverage = true,
   height = HEIGHT,
   onDayClick,
@@ -290,6 +375,9 @@ export function TrendChart({
   costAvailable?: boolean
   hiddenBuckets?: ReadonlySet<BucketKey>
   highlightModel?: string | null
+  /** Active models' peak/off-peak daily slots (UTC+8) for single-day 24h and
+   * temporal-axis peak backdrop bands; omitted for flat-rate views. */
+  peakSlots?: readonly DailySlot[] | undefined
   showAverage?: boolean
   height?: number
   onDayClick?: (day: string) => void
@@ -446,6 +534,16 @@ export function TrendChart({
   const hasAnyFailures = points.some(point => (point.failures ?? 0) > 0)
   const hasAnyCompactions = points.some(point => (point.compactions ?? 0) > 0)
   const hasAnyAuxMarkers = points.some(point => point.isAux !== true && (point.auxDetails?.length ?? 0) > 0)
+  const hasAnyPeakCost = points.some(point => (point.peakCost ?? 0) > 0)
+  const splitPeakCost = effectiveMetric === 'cost' && hasAnyPeakCost
+  const peakBands = computePeakBandRanges({
+    series,
+    mode,
+    peakSlots,
+    leftEdge: leftMargin,
+    rightEdge: width - rightMargin,
+    barWidth: bars.barWidth,
+  })
 
   const hitExtent = (index: number): { start: number; width: number } => {
     if (points.length === 1) return { start: leftMargin, width: width - leftMargin - rightMargin }
@@ -607,6 +705,45 @@ export function TrendChart({
           )
           : null}
 
+        {/* Peak-hour backdrop bands (rendered beneath grid lines and bars) */}
+        {peakBands.length > 0
+          ? (
+            <g pointerEvents="none" data-peak-bands="true">
+              {peakBands.map((band, bandIdx) => (
+                <g key={bandIdx} data-peak-band="true">
+                  <rect
+                    x={band.x}
+                    y={TOP}
+                    width={band.width}
+                    height={innerHeight}
+                    rx={3}
+                    className={styles['peakBand']}
+                  />
+                  <rect
+                    x={band.x}
+                    y={TOP}
+                    width={band.width}
+                    height={1.5}
+                    className={styles['peakBandTop']}
+                  />
+                  {band.width >= 28
+                    ? (
+                      <text
+                        x={band.x + band.width / 2}
+                        y={TOP + 11}
+                        textAnchor="middle"
+                        className={styles['peakBandText']}
+                      >
+                        {t('chart.peakBandLabel')}
+                      </text>
+                    )
+                    : null}
+                </g>
+              ))}
+            </g>
+          )
+          : null}
+
         {ticks.map(tick => (
           <g key={tick}>
             <line x1={leftMargin} y1={y(tick)} x2={width - rightMargin} y2={y(tick)} className={styles['grid']} />
@@ -645,6 +782,7 @@ export function TrendChart({
                   innerHeight,
                   top,
                   hiddenBuckets,
+                  splitPeakCost,
                 })
                 if (segs.length === 0) return null
                 const modelMuted = highlightModel !== undefined && highlightModel !== null && highlightModel !== ''
@@ -936,6 +1074,9 @@ export function TrendChart({
               <div className={styles['tipHead']}>
                 <span className={styles['tipTitle']}>
                   {activePoint.full}
+                  {activePoint.peak === true
+                    ? <span className={styles['tipPeakBadge']} data-peak-badge="true">{t('chart.peak.badge')}</span>
+                    : null}
                   {auxBadgeText !== null
                     ? <span className={styles['tipAuxBadge']} data-aux-badge="true">{auxBadgeText}</span>
                     : null}
@@ -994,6 +1135,23 @@ export function TrendChart({
                   {hit !== null ? <span className={styles['tipHit']}>{hit}</span> : null}
                 </span>
               </div>
+              {showCost && (activePoint.peakCost ?? 0) > 0
+                ? (() => {
+                  const peakVal = Math.min(activePoint.cost!, activePoint.peakCost!)
+                  const offPeakVal = Math.max(0, activePoint.cost! - peakVal)
+                  return (
+                    <div className={styles['tipPeakRow']} data-peak-tooltip="true">
+                      <span className={styles['tipPeakDot']} aria-hidden="true" />
+                      {offPeakVal > 1e-6
+                        ? t('chart.tooltip.peakSplit', {
+                          peak: formatCost(peakVal, view),
+                          offPeak: formatCost(offPeakVal, view),
+                        })
+                        : t('chart.tooltip.peakOnly')}
+                    </div>
+                  )
+                })()
+                : null}
               {(activePoint.compactions ?? 0) > 0
                 ? (
                   <div className={styles['tipAlertCompaction']}>
@@ -1026,10 +1184,32 @@ export function TrendChart({
         })()
         : null}
 
-      {/* Compact marker legend when any event exists */}
-      {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers
+      {/* Compact marker & peak legend when any event, peak band, or split cost bar exists */}
+      {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers || peakBands.length > 0 || (mode === 'interval' && splitPeakCost)
         ? (
           <div className={styles['markerFoot']}>
+            {mode === 'interval' && splitPeakCost
+              ? (
+                <>
+                  <span className={styles['markerItem']} data-legend-cost-peak="true">
+                    <span className={styles['markerSwatchPeak']} aria-hidden="true" />
+                    {t('chart.legend.costPeak')}
+                  </span>
+                  <span className={styles['markerItem']} data-legend-cost-offpeak="true">
+                    <span className={styles['markerSwatchOffPeak']} aria-hidden="true" />
+                    {t('chart.legend.costOffPeak')}
+                  </span>
+                </>
+              )
+              : null}
+            {peakBands.length > 0
+              ? (
+                <span className={styles['markerItem']} data-legend-peak-band="true">
+                  <span className={styles['markerSwatchBand']} aria-hidden="true" />
+                  {t('chart.legend.peakBand')}
+                </span>
+              )
+              : null}
             {hasAnyFailures
               ? (
                 <span className={styles['markerItem']}>

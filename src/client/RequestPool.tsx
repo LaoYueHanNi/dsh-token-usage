@@ -214,6 +214,19 @@ function costTextOf(detail: RequestDetailView, view: CurrencyView): string {
   return detail.cost !== undefined && detail.pricingStatus === 'priced' ? formatCost(detail.cost, view) : '—'
 }
 
+/** Compact amber peak-rate marker rendered beside a peak-billed request's cost. */
+function PeakCostTag({ detail, t }: { detail: RequestDetailView; t: TranslateNS<'token-usage'> }): ReactNode {
+  if (detail.peak !== true || detail.cost === undefined || detail.pricingStatus !== 'priced') return null
+  const label = detail.peakMultiplier !== undefined
+    ? t('pool.peak.tooltipMult', { mult: `×${detail.peakMultiplier}` })
+    : t('pool.peak.tooltip')
+  return (
+    <Tooltip label={label} side="top" delayMs={100} portal>
+      <span className={styles['peakTag']} tabIndex={0} data-peak-tag="true">{t('pool.peak.badge')}</span>
+    </Tooltip>
+  )
+}
+
 /** Token-bucket text: a present count formats; an absent one stays —
  * (explicit 0 is a count and renders 0). */
 function tokenTextOf(value: number | undefined): string {
@@ -326,7 +339,7 @@ function noticeOf(
  * whatever surplus remains equally across all columns, and once the pane
  * can no longer fit the floors the table scrolls. The optional cache-write
  * column carries its own floor. */
-const POOL_COL_FLOORS: readonly number[] = [52, 52, 64, 120, 56, 52, 58, 56, 44, 52, 78, 60]
+const POOL_COL_FLOORS: readonly number[] = [52, 52, 64, 120, 56, 52, 58, 56, 44, 52, 78, 72]
 const POOL_COL_FLOOR_CACHE_WRITE = 56
 
 /** One history row: the metrics stay in the visible order cache hit, input,
@@ -383,7 +396,12 @@ function PoolRow({
             ? <><span className={styles['metricApprox']}>~</span>{speedText.slice(1)}</>
             : speedText}
         </td>
-        <td data-label={t('pool.col.cost')} className={styles['costCol']}>{costTextOf(detail, view)}</td>
+        <td data-label={t('pool.col.cost')} className={styles['costCol']}>
+          <span className={styles['costCellInner']}>
+            <PeakCostTag detail={detail} t={t} />
+            <span>{costTextOf(detail, view)}</span>
+          </span>
+        </td>
       </tr>
       {detail.kind === 'compaction' && roi !== undefined && (
         <tr className={healthStyles['roiRow']}>
@@ -569,7 +587,7 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
                   </div>
                   <div className={styles['requestFooter']}>
                     <div className={styles['requestBuckets']}>
-                      <span>{t('pool.metric.cost')} <b>{costTextOf(latest, view)}</b></span>
+                      <span className={styles['bucketCostItem']}>{t('pool.metric.cost')} <b>{costTextOf(latest, view)}</b><PeakCostTag detail={latest} t={t} /></span>
                       <span>{t('pool.metric.cacheRead')} <b>{tokenTextOf(latest.cacheReadTokens)}</b></span>
                       {showCacheWrite && <span>{t('pool.metric.cacheWrite')} <b>{tokenTextOf(latest.cacheWriteTokens)}</b></span>}
                     </div>

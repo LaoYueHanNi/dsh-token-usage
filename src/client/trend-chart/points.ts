@@ -36,6 +36,8 @@ export interface ChartPoint {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   cost?: number
+  peakCost?: number
+  peak?: true
   requests?: number
   failures?: number
   compactions?: number
@@ -148,6 +150,8 @@ export function buildChartPoints(input: BuildPointsInput): ChartSeries | null {
         ...(point.cacheReadTokens !== undefined ? { cacheReadTokens: point.cacheReadTokens } : {}),
         ...(point.cacheWriteTokens !== undefined ? { cacheWriteTokens: point.cacheWriteTokens } : {}),
         ...(point.cost !== undefined ? { cost: point.cost } : {}),
+        ...(point.peakCost !== undefined && point.peakCost > 0 ? { peakCost: point.peakCost } : {}),
+        ...(point.peak === true ? { peak: true } : {}),
         ...(point.failures !== undefined && point.failures > 0 ? { failures: point.failures } : {}),
         ...(point.compactions !== undefined && point.compactions > 0 ? { compactions: point.compactions } : {}),
         ...(point.models !== undefined && point.models.length > 0 ? { models: point.models } : {}),
@@ -181,6 +185,8 @@ export function buildChartPoints(input: BuildPointsInput): ChartSeries | null {
           ...(bucket.cacheReadTokens !== undefined ? { cacheReadTokens: bucket.cacheReadTokens } : {}),
           ...(bucket.cacheWriteTokens !== undefined ? { cacheWriteTokens: bucket.cacheWriteTokens } : {}),
           ...(bucket.cost !== undefined ? { cost: bucket.cost } : {}),
+          ...(bucket.peakCost !== undefined && bucket.peakCost > 0 ? { peakCost: bucket.peakCost } : {}),
+          ...(bucket.peak === true ? { peak: true } : {}),
           ...(bucket.failures !== undefined && bucket.failures > 0 ? { failures: bucket.failures } : {}),
           ...(bucket.compactions !== undefined && bucket.compactions > 0 ? { compactions: bucket.compactions } : {}),
           ...(bucket.models !== undefined && bucket.models.length > 0 ? { models: bucket.models } : {}),
@@ -219,8 +225,10 @@ export function cumulateSeries(series: ChartSeries): ChartSeries {
   let runningCacheRead = 0
   let runningCacheWrite = 0
   let runningCost = 0
+  let runningPeakCost = 0
   const hasBuckets = series.points.some(hasBucketBreakdown)
   const hasCost = series.points.some(point => point.cost !== undefined)
+  const hasPeakCost = series.points.some(point => (point.peakCost ?? 0) > 0)
   const fold = <T extends ChartPoint>(points: readonly T[]): T[] =>
     points.map(point => {
       runningTokens += point.tokens
@@ -229,6 +237,7 @@ export function cumulateSeries(series: ChartSeries): ChartSeries {
       runningCacheRead += point.cacheReadTokens ?? 0
       runningCacheWrite += point.cacheWriteTokens ?? 0
       runningCost += point.cost ?? 0
+      runningPeakCost += point.peakCost ?? 0
       return {
         ...point,
         tokens: runningTokens,
@@ -241,6 +250,7 @@ export function cumulateSeries(series: ChartSeries): ChartSeries {
             }
           : {}),
         ...(hasCost ? { cost: runningCost } : {}),
+        ...(hasPeakCost && runningPeakCost > 0 ? { peakCost: runningPeakCost } : {}),
       }
     })
   if (series.mode === 'equidistant') {
@@ -263,6 +273,8 @@ function bucketsOf(requests: readonly RequestPoint[]): TrendBucket[] {
       ...(point.cacheReadTokens !== undefined ? { cacheReadTokens: point.cacheReadTokens } : {}),
       ...(point.cacheWriteTokens !== undefined ? { cacheWriteTokens: point.cacheWriteTokens } : {}),
       ...(point.cost !== undefined ? { cost: point.cost } : {}),
+      ...(point.peakCost !== undefined && point.peakCost > 0 ? { peakCost: point.peakCost } : {}),
+      ...(point.peak === true ? { peak: true } : {}),
       ...(point.failures !== undefined && point.failures > 0 ? { failures: point.failures } : {}),
       ...(point.compactions !== undefined && point.compactions > 0 ? { compactions: point.compactions } : {}),
       ...(point.models !== undefined && point.models.length > 0 ? { models: [...point.models] } : {}),
@@ -288,6 +300,7 @@ function dayToPoint(point: DayPoint): ChartPoint {
     ...(point.failures > 0 ? { failures: point.failures } : {}),
     ...(point.compactions > 0 ? { compactions: point.compactions } : {}),
     ...(point.cost !== undefined ? { cost: point.cost } : {}),
+    ...(point.peakCost !== undefined && point.peakCost > 0 ? { peakCost: point.peakCost } : {}),
     drillDay: point.day,
   }
 }
@@ -306,6 +319,7 @@ function hourToPoint(point: HourPoint): ChartPoint {
     ...(point.failures > 0 ? { failures: point.failures } : {}),
     ...(point.compactions > 0 ? { compactions: point.compactions } : {}),
     ...(point.cost !== undefined ? { cost: point.cost } : {}),
+    ...(point.peakCost !== undefined && point.peakCost > 0 ? { peakCost: point.peakCost } : {}),
     ...(point.models.length > 0 ? { models: point.models } : {}),
   }
 }

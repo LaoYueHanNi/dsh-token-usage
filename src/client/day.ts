@@ -87,6 +87,7 @@ export interface DayPoint {
   failures: number
   compactions: number
   cost?: number
+  peakCost?: number
 }
 
 /**
@@ -121,6 +122,7 @@ export function daySeries(rows: readonly UsageDayRow[], from?: string, to?: stri
       failures: totals?.failures ?? 0,
       compactions: totals?.compactions ?? 0,
       ...(hasCost ? { cost: row?.cost ?? 0 } : {}),
+      ...(row?.peakCost !== undefined && row.peakCost > 0 ? { peakCost: row.peakCost } : {}),
     })
     cursor.setDate(cursor.getDate() + 1)
   }
@@ -139,6 +141,7 @@ export interface HourPoint {
   failures: number
   compactions: number
   cost?: number
+  peakCost?: number
   models: string[]
 }
 
@@ -180,6 +183,7 @@ export function hourSeries(rows: readonly UsageHourRow[], from?: string, to?: st
         failures: row.totals.failures ?? 0,
         compactions: row.totals.compactions ?? 0,
         ...(hasCost ? { cost: row.cost ?? 0 } : {}),
+        ...(row.peakCost !== undefined && row.peakCost > 0 ? { peakCost: row.peakCost } : {}),
         models: row.model !== '' ? [row.model] : [],
       })
     } else {
@@ -192,6 +196,9 @@ export function hourSeries(rows: readonly UsageHourRow[], from?: string, to?: st
       existing.failures += row.totals.failures ?? 0
       existing.compactions += row.totals.compactions ?? 0
       if (hasCost) existing.cost = (existing.cost ?? 0) + (row.cost ?? 0)
+      if (row.peakCost !== undefined && row.peakCost > 0) {
+        existing.peakCost = (existing.peakCost ?? 0) + row.peakCost
+      }
       if (row.model !== '' && !existing.models.includes(row.model)) existing.models.push(row.model)
     }
   }

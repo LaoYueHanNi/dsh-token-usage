@@ -681,6 +681,7 @@ export function UsageView({
                     costAvailable={canPlotCost}
                     hiddenBuckets={hiddenBuckets}
                     highlightModel={activeModelHighlight}
+                    peakSlots={summary.peakSchedule?.slots}
                     onActiveChange={setScrub}
                     t={t}
                     {...(effectiveAxis === 'sequence' && activeRequestSequence !== undefined

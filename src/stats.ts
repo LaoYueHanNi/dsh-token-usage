@@ -696,18 +696,20 @@ export function requestSeriesSplitOf(
     const rawModel = effectiveModelOf(record)
     const resolvedModel = rawModel !== '' ? canonicalName(rawModel, canonical ?? new Map()) : ''
     let cost: number | undefined
+    let isPeak = false
     if (pricing !== undefined && pricing.available) {
       const rules = rawModel !== '' ? pricing.ratesForModel(rawModel) : undefined
       if (rules !== undefined && usage !== undefined) {
         const contextTokens = inputTokens + cacheReadTokens + cacheWriteTokens
-        const { prices } = resolveRate(rules, record.time, contextTokens)
+        const resolved = resolveRate(rules, record.time, contextTokens)
+        isPeak = resolved.key.slot >= 0
         cost = costOf({
           requests: 1,
           inputTokens,
           outputTokens,
           cacheReadTokens,
           cacheWriteTokens,
-        }, prices)
+        }, resolved.prices)
       } else {
         cost = 0
       }
@@ -719,6 +721,8 @@ export function requestSeriesSplitOf(
         ? { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }
         : {}),
       ...(cost !== undefined ? { cost } : {}),
+      ...(isPeak && cost !== undefined && cost > 0 ? { peakCost: cost } : {}),
+      ...(isPeak ? { peak: true as const } : {}),
       ...(isFailure ? { failures: 1 } : {}),
       ...(record.kind === 'compaction' ? { compactions: 1 } : {}),
       ...(resolvedModel !== '' ? { models: [resolvedModel] } : {}),
@@ -1080,6 +1084,7 @@ export function attachCosts(
     : context !== undefined ? context.ratesForModel(name) : pricing[name]
   const costs = new Map<string, number>()
   const dayCosts = new Map<string, number>()
+  const dayPeakCosts = new Map<string, number>()
   const providerCosts = new Map<string, number>()
   let totalCost = 0
   let peakCost = 0
@@ -1098,6 +1103,7 @@ export function attachCosts(
     totalCost += cost
     if (row.rate.slot >= 0) {
       peakCost += cost
+      dayPeakCosts.set(row.day, (dayPeakCosts.get(row.day) ?? 0) + cost)
       peakRequests += row.totals.requests
       peakTokens += row.totals.inputTokens + row.totals.outputTokens + row.totals.cacheReadTokens + row.totals.cacheWriteTokens
       const offPeakRowCost = costOf(row.totals, ratesForKey(rules, { ...row.rate, slot: -1 }))
@@ -1222,7 +1228,14 @@ export function attachCosts(
   const byProvider: CostedProviderRow[] = (summary.byProvider ?? [])
     .map(row => ({ ...row, cost: providerCosts.get(row.provider) ?? 0 }))
   const byDay: UsageDayRow[] = costState === 'ready'
-    ? summary.byDay.map(row => ({ ...row, cost: dayCosts.get(row.day) ?? 0 }))
+    ? summary.byDay.map(row => {
+      const peak = dayPeakCosts.get(row.day) ?? 0
+      return {
+        ...row,
+        cost: dayCosts.get(row.day) ?? 0,
+        ...(peak > 0 ? { peakCost: peak } : {}),
+      }
+    })
     : summary.byDay
   const byHour: UsageHourRow[] = costState === 'ready'
     ? summary.byHour.map(row => {
@@ -1232,8 +1245,13 @@ export function attachCosts(
       const avgContext = row.totals.requests > 0
         ? (row.totals.inputTokens + row.totals.cacheReadTokens + row.totals.cacheWriteTokens) / row.totals.requests
         : 0
-      const { prices } = resolveRate(rules, Number.isFinite(midpoint) ? midpoint : 0, avgContext)
-      return { ...row, cost: costOf(row.totals, prices) }
+      const resolved = resolveRate(rules, Number.isFinite(midpoint) ? midpoint : 0, avgContext)
+      const cost = costOf(row.totals, resolved.prices)
+      return {
+        ...row,
+        cost,
+        ...(resolved.key.slot >= 0 && cost > 0 ? { peakCost: cost } : {}),
+      }
     })
     : summary.byHour
   return {

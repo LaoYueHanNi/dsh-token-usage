@@ -51,8 +51,8 @@ export interface BarLayoutResult {
 
 /** One rendered segment of a stacked bar. */
 export interface StackedSegment {
-  /** Bucket key, or `'total'` when falling back to a single-colour bar. */
-  key: BucketKey | 'total'
+  /** Bucket key, peak/off-peak cost slice, or `'total'` for a single-colour bar. */
+  key: BucketKey | 'total' | 'costPeak' | 'costOffPeak'
   /** SVG path `d` string for this rounded bar segment. */
   path: string
   /** Numeric value represented by this segment. */
@@ -167,13 +167,68 @@ export function stackedBarSegments(input: {
   innerHeight: number
   top: number
   hiddenBuckets?: ReadonlySet<BucketKey> | undefined
+  /** When true under `metric === 'cost'`, splits each bar into off-peak (bottom)
+   * and peak (top) segments so peak-rate spend stands out across the series. */
+  splitPeakCost?: boolean | undefined
 }): StackedSegment[] {
-  const { point, metric, x, width, yZero, innerHeight, top, hiddenBuckets } = input
+  const { point, metric, x, width, yZero, innerHeight, top, hiddenBuckets, splitPeakCost } = input
   if (top <= 0 || innerHeight <= 0 || width <= 0) return []
   const topRadius = Math.min(width / 2, 3.5)
 
-  if (metric === 'cost' || !hasBucketBreakdown(point)) {
-    const value = metric === 'cost' ? (point.cost ?? 0) : point.tokens
+  if (metric === 'cost') {
+    const value = point.cost ?? 0
+    if (value <= 0) return []
+    if (splitPeakCost === true) {
+      const peak = Math.min(value, Math.max(0, point.peakCost ?? 0))
+      const offPeak = Math.max(0, value - peak)
+      const eps = 1e-12
+      const slices: { key: 'costOffPeak' | 'costPeak'; value: number }[] = []
+      if (offPeak > eps) slices.push({ key: 'costOffPeak', value: offPeak })
+      if (peak > eps) slices.push({ key: 'costPeak', value: peak })
+      if (slices.length === 1) {
+        const only = slices[0]!
+        const rawH = (only.value / top) * innerHeight
+        const height = Math.min(innerHeight, Math.max(rawH, MIN_SEGMENT_HEIGHT_PX))
+        return [{
+          key: only.key,
+          value: only.value,
+          path: roundedBarPath(x, yZero - height, width, height, topRadius, 1),
+        }]
+      }
+      if (slices.length === 2) {
+        const gapTotal = STACK_GAP_PX
+        const rawHeights = slices.map(seg => Math.max((seg.value / top) * innerHeight, MIN_SEGMENT_HEIGHT_PX))
+        const totalRaw = rawHeights[0]! + rawHeights[1]!
+        const available = Math.max(1, innerHeight - gapTotal)
+        const scale = totalRaw > available ? available / totalRaw : 1
+        const out: StackedSegment[] = []
+        let cursorY = yZero
+        for (let i = 0; i < slices.length; i += 1) {
+          const seg = slices[i]!
+          const drawH = Math.max(1.2, rawHeights[i]! * scale)
+          const segY = cursorY - drawH
+          const isTop = i === slices.length - 1
+          out.push({
+            key: seg.key,
+            value: seg.value,
+            path: roundedBarPath(x, segY, width, drawH, isTop ? topRadius : 1, 1),
+          })
+          cursorY = segY - STACK_GAP_PX
+        }
+        return out
+      }
+    }
+    const rawH = (value / top) * innerHeight
+    const height = Math.min(innerHeight, Math.max(rawH, MIN_SEGMENT_HEIGHT_PX))
+    return [{
+      key: 'total',
+      value,
+      path: roundedBarPath(x, yZero - height, width, height, topRadius, 1),
+    }]
+  }
+
+  if (!hasBucketBreakdown(point)) {
+    const value = point.tokens
     if (value <= 0) return []
     const rawH = (value / top) * innerHeight
     const height = Math.min(innerHeight, Math.max(rawH, MIN_SEGMENT_HEIGHT_PX))

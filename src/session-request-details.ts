@@ -22,7 +22,7 @@ import { effectiveModelOf, type AuxKind, type UsageRecord } from './usage-record
 import type { CompactionAttributionItem } from './compaction-attribution.ts'
 import { assessRequestCache, routeExclusionsOf, settledSpeedOf } from './request-details.ts'
 import type { LiveAttempt } from './request-observe.ts'
-import { resolveRequestPoolLimit, type ConversationStatus, type RequestDetailView, type SessionRequestDetails } from './wire.ts'
+import { peakMultiplierOf, resolveRequestPoolLimit, type ConversationStatus, type RequestDetailView, type SessionRequestDetails } from './wire.ts'
 
 /** How per-record pricing reaches the builder: the route's own resolver
  * (request-time pricing, context tiers, currency stay the server's job). */
@@ -190,7 +190,12 @@ function attemptOfLive(live: LiveAttempt): MergedAttempt & { startedAt: number }
  * model/time/tokens. A failure attempt carries no usage and no cost — the
  * existing billing semantics (failures never bill) pass through untouched.
  */
-function priceOf(attempt: MergedAttempt, pricing: RequestPricing): { cost?: number; pricingStatus: RequestDetailView['pricingStatus'] } {
+function priceOf(attempt: MergedAttempt, pricing: RequestPricing): {
+  cost?: number
+  peak?: true
+  peakMultiplier?: number
+  pricingStatus: RequestDetailView['pricingStatus']
+} {
   const model = effectiveModelOf({
     model: attempt.requestedModel,
     ...(attempt.responseModel !== undefined ? { responseModel: attempt.responseModel } : {}),
@@ -202,15 +207,7 @@ function priceOf(attempt: MergedAttempt, pricing: RequestPricing): { cost?: numb
     return { pricingStatus: 'unknown' }
   }
   if (!pricing.ready || rules === undefined) return { pricingStatus: 'unpriced' }
-  const cost = costOf({
-    requests: 1,
-    inputTokens: attempt.inputTokens,
-    outputTokens: attempt.outputTokens,
-    cacheReadTokens: attempt.cacheReadTokens ?? 0,
-    cacheWriteTokens: attempt.cacheWriteTokens ?? 0,
-    compactions: 0,
-    failures: 0,
-  }, ratesForKey(rules, pricing.resolve({
+  const rateKey = pricing.resolve({
     requestId: attempt.durableRequestId ?? attempt.id,
     // Billing follows the ledger's settlement timestamp, never its sort key.
     time: attempt.recordTime,
@@ -223,8 +220,27 @@ function priceOf(attempt: MergedAttempt, pricing: RequestPricing): { cost?: numb
       ...(attempt.cacheReadTokens !== undefined ? { cacheReadTokens: attempt.cacheReadTokens } : {}),
       ...(attempt.cacheWriteTokens !== undefined ? { cacheWriteTokens: attempt.cacheWriteTokens } : {}),
     },
-  })))
-  return { cost, pricingStatus: 'priced' }
+  })
+  const prices = ratesForKey(rules, rateKey)
+  const cost = costOf({
+    requests: 1,
+    inputTokens: attempt.inputTokens,
+    outputTokens: attempt.outputTokens,
+    cacheReadTokens: attempt.cacheReadTokens ?? 0,
+    cacheWriteTokens: attempt.cacheWriteTokens ?? 0,
+    compactions: 0,
+    failures: 0,
+  }, prices)
+  const isPeak = rateKey.slot >= 0
+  const peakMultiplier = isPeak
+    ? peakMultiplierOf(prices, ratesForKey(rules, { ...rateKey, slot: -1 }))
+    : undefined
+  return {
+    cost,
+    ...(isPeak ? { peak: true as const } : {}),
+    ...(peakMultiplier !== undefined ? { peakMultiplier } : {}),
+    pricingStatus: 'priced',
+  }
 }
 
 /** Fold one linked live attempt back into its persisted row — a FIELD merge,
@@ -332,7 +348,7 @@ export function buildSessionRequestDetails(input: {
       ...(attempt.cacheWriteTokens !== undefined ? { cacheWriteTokens: attempt.cacheWriteTokens } : {}),
       ...(sequenceExclusion !== undefined ? { sequenceExclusion } : {}),
     })
-    const { cost, pricingStatus } = priceOf(attempt, pricing)
+    const { cost, peak, peakMultiplier, pricingStatus } = priceOf(attempt, pricing)
     const effectiveModel = effectiveModelOf({
       model: attempt.requestedModel,
       ...(attempt.responseModel !== undefined ? { responseModel: attempt.responseModel } : {}),
@@ -388,6 +404,8 @@ export function buildSessionRequestDetails(input: {
       ...(speedEstimated ? { speedEstimated } : {}),
       ...(attempt.failureCode !== undefined ? { failureCode: attempt.failureCode } : {}),
       ...(cost !== undefined ? { cost } : {}),
+      ...(peak === true ? { peak } : {}),
+      ...(peakMultiplier !== undefined ? { peakMultiplier } : {}),
       pricingStatus,
       cache,
     }

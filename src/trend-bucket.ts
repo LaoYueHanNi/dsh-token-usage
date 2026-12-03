@@ -23,6 +23,8 @@ export interface TrendBucket {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   cost?: number
+  peakCost?: number
+  peak?: true
   failures?: number
   compactions?: number
   models?: string[]
@@ -92,6 +94,8 @@ function mergeDetails(target: {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   cost?: number
+  peakCost?: number
+  peak?: true
   failures?: number
   compactions?: number
   models?: string[]
@@ -113,6 +117,9 @@ function mergeDetails(target: {
   if (source.cost !== undefined) {
     target.cost = (target.cost ?? 0) + source.cost
   }
+  if (source.peakCost !== undefined && source.peakCost > 0) {
+    target.peakCost = (target.peakCost ?? 0) + source.peakCost
+  }
   if (source.failures !== undefined && source.failures > 0) {
     target.failures = (target.failures ?? 0) + source.failures
   }
@@ -129,9 +136,11 @@ function mergeDetails(target: {
   if (isFirst) {
     if (source.isAux === true) target.isAux = true
     if (source.auxKind !== undefined) target.auxKind = source.auxKind
+    if (source.peak === true) target.peak = true
   } else {
     if (source.isAux !== true) delete target.isAux
     if (target.auxKind !== source.auxKind) delete target.auxKind
+    if (source.peak !== true) delete target.peak
   }
   const mergedAux = mergeAuxDetails(target.auxDetails, source.auxDetails)
   if (mergedAux !== undefined && mergedAux.length > 0) {
@@ -221,6 +230,8 @@ export function sequenceSeries(
       cacheReadTokens?: number
       cacheWriteTokens?: number
       cost?: number
+      peakCost?: number
+      peak?: true
       failures?: number
       compactions?: number
       models?: string[]
@@ -241,6 +252,8 @@ export function sequenceSeries(
       ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: details.cacheReadTokens } : {}),
       ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: details.cacheWriteTokens } : {}),
       ...(details.cost !== undefined ? { cost: details.cost } : {}),
+      ...(details.peakCost !== undefined && details.peakCost > 0 ? { peakCost: details.peakCost } : {}),
+      ...(details.peak === true ? { peak: true } : {}),
       ...(details.failures !== undefined && details.failures > 0 ? { failures: details.failures } : {}),
       ...(details.compactions !== undefined && details.compactions > 0 ? { compactions: details.compactions } : {}),
       ...(details.models !== undefined && details.models.length > 0 ? { models: details.models } : {}),
@@ -268,6 +281,8 @@ export function pointsOfBuckets(buckets: readonly TrendBucket[]): RequestPoint[]
     ...(bucket.cacheReadTokens !== undefined ? { cacheReadTokens: bucket.cacheReadTokens } : {}),
     ...(bucket.cacheWriteTokens !== undefined ? { cacheWriteTokens: bucket.cacheWriteTokens } : {}),
     ...(bucket.cost !== undefined ? { cost: bucket.cost } : {}),
+    ...(bucket.peakCost !== undefined && bucket.peakCost > 0 ? { peakCost: bucket.peakCost } : {}),
+    ...(bucket.peak === true ? { peak: true } : {}),
     ...(bucket.failures !== undefined && bucket.failures > 0 ? { failures: bucket.failures } : {}),
     ...(bucket.compactions !== undefined && bucket.compactions > 0 ? { compactions: bucket.compactions } : {}),
     ...(bucket.models !== undefined && bucket.models.length > 0 ? { models: bucket.models } : {}),

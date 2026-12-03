@@ -20,7 +20,7 @@ import {
   syncCloudPricing,
 } from '../src/pricing.ts'
 import type { ModelRates } from '../src/wire.ts'
-import { hasRateRules } from '../src/wire.ts'
+import { activePeakScheduleOf, hasRateRules, peakScheduleStatus, peakWindowsInEpochSpan, peakWindowsOnLocalDay } from '../src/wire.ts'
 import type { UsageTotals } from '../src/wire.ts'
 
 /** One totals row fixture. */
@@ -628,5 +628,76 @@ describe('syncCloudPricing', () => {
     const table = await readPricingTable(dir)
     expect(table['deepseek-chat']).toEqual(flat(2, 8))
     expect(table['deepseek-v3']).toBe(table['deepseek-chat'])
+  })
+})
+
+describe('peak schedule status and window projection', () => {
+  const v4Rates: ModelRates = {
+    base: { inputPerMillion: 1, outputPerMillion: 4, cacheReadPerMillion: 0.02 },
+    contextTiers: [],
+    dailySlots: [{
+      label: '工作日高峰时段',
+      windows: [{ startMinute: 540, endMinute: 720 }, { startMinute: 840, endMinute: 1080 }],
+      daysOfWeek: [1, 2, 3, 4, 5],
+      rates: { inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.04 },
+    }],
+    timeRules: [],
+  }
+
+  it('evaluates active peak, midday off-peak, and weekend-to-Monday transitions in Beijing time', () => {
+    const schedule = activePeakScheduleOf('deepseek-v4-flash', v4Rates, Date.UTC(2026, 0, 15, 3, 0))!
+    expect(schedule).toBeDefined()
+
+    // Thu 11:30 Beijing (03:30 UTC): in morning peak, 30m until 12:00 off-peak.
+    const morningPeak = peakScheduleStatus(schedule, Date.UTC(2026, 0, 15, 3, 30))
+    expect(morningPeak.isPeak).toBe(true)
+    expect(morningPeak.multiplier).toBe(2)
+    expect(morningPeak.nextTransition).toMatchObject({
+      toPeak: false,
+      minuteOfDay: 720,
+      weekday: 4,
+      deltaMs: 30 * 60_000,
+    })
+
+    // Thu 12:30 Beijing (04:30 UTC): midday off-peak, 90m until 14:00 afternoon peak.
+    const middayOff = peakScheduleStatus(schedule, Date.UTC(2026, 0, 15, 4, 30))
+    expect(middayOff.isPeak).toBe(false)
+    expect(middayOff.nextTransition).toMatchObject({
+      toPeak: true,
+      minuteOfDay: 840,
+      weekday: 4,
+      deltaMs: 90 * 60_000,
+    })
+
+    // Sat 10:00 Beijing (2026-01-17 02:00 UTC): weekend off-peak, next peak is Mon 09:00 Beijing (weekday 1).
+    const satOff = peakScheduleStatus(schedule, Date.UTC(2026, 0, 17, 2, 0))
+    expect(satOff.isPeak).toBe(false)
+    expect(satOff.nextTransition).toMatchObject({
+      toPeak: true,
+      minuteOfDay: 540,
+      weekday: 1,
+      atMs: Date.UTC(2026, 0, 19, 1, 0),
+    })
+  })
+
+  it('merges adjacent peak epoch spans and projects weekday windows onto any host-local calendar day', () => {
+    const spans = peakWindowsInEpochSpan(
+      v4Rates.dailySlots,
+      Date.UTC(2026, 0, 15, 0, 0),
+      Date.UTC(2026, 0, 15, 12, 0),
+    )
+    expect(spans).toEqual([
+      { startMs: Date.UTC(2026, 0, 15, 1, 0), endMs: Date.UTC(2026, 0, 15, 4, 0) },
+      { startMs: Date.UTC(2026, 0, 15, 6, 0), endMs: Date.UTC(2026, 0, 15, 10, 0) },
+    ])
+    // On a weekday local date, total peak duration projected across the day stays positive (<= 7h)
+    // and never drops below 0 or exceeds 1440 regardless of host timezone.
+    const localDayWins = peakWindowsOnLocalDay(v4Rates.dailySlots, '2026-01-15')
+    expect(localDayWins.length).toBeGreaterThanOrEqual(1)
+    for (const win of localDayWins) {
+      expect(win.startMinute).toBeGreaterThanOrEqual(0)
+      expect(win.endMinute).toBeLessThanOrEqual(1440)
+      expect(win.endMinute).toBeGreaterThan(win.startMinute)
+    }
   })
 })

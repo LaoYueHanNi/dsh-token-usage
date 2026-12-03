@@ -322,6 +322,9 @@ export interface UsageDayRow {
    * at the cost layer (`attachCosts`) when pricing is ready, never persisted
    * in the rollup file. */
   cost?: number
+  /** Billed cost (¥) of peak-slot requests (`rate.slot >= 0`) on this day;
+   * present only when pricing is ready and at least one peak request billed > 0. */
+  peakCost?: number
 }
 
 /** Folded summary of auxiliary (bypass) model calls grouped by {@link AuxKind}.
@@ -367,6 +370,10 @@ export interface RequestPoint {
   cacheWriteTokens?: number
   /** Billed cost (¥) of this point/bucket when pricing is ready. */
   cost?: number
+  /** Billed cost (¥) from peak-slot calls in this point/bucket; present only when > 0. */
+  peakCost?: number
+  /** True when every priced request in this point/bucket hit a peak slot (`rate.slot >= 0`). */
+  peak?: true
   /** Failed attempt count associated with this point/bucket (for baseline markers). */
   failures?: number
   /** Compaction summarize requests in this point/bucket (for baseline markers). */
@@ -453,6 +460,9 @@ export interface UsageHourRow {
   /** Estimated billed cost (¥) of this hour × model row under the active
    * pricing table; attached at the cost layer when pricing is ready. */
   cost?: number
+  /** Estimated peak-slot billed cost (¥) of this hour × model row when its
+   * midpoint falls in a peak slot (`key.slot >= 0`) and billed > 0. */
+  peakCost?: number
 }
 
 /** One per-model aggregation row (token counts only; see the cost layer below). */
@@ -601,6 +611,233 @@ export function matchingDailySlot(
     }
   }
   return -1
+}
+
+/**
+ * Lightweight active peak-pricing schedule of one model, shipped on session
+ * stats responses (`chip` and `session`) ONLY when the session's active model
+ * defines daily peak/off-peak slots. Flat-rate models omit this field entirely.
+ */
+export interface ActivePeakSchedule {
+  /** Canonical model id (or effective model name) owning this schedule. */
+  model: string
+  /** Active rate node's off-peak base prices, used to compute the peak multiplier. */
+  base: ModelPricing
+  /** Active rate node's daily peak slots (defined in Beijing time, UTC+8). */
+  slots: DailySlot[]
+}
+
+/** One concrete peak-pricing epoch span `[startMs, endMs)`, merged across
+ * overlapping or abutting daily slots. */
+export interface PeakEpochSpan {
+  startMs: number
+  endMs: number
+}
+
+/** Next peak ↔ off-peak transition event computed from an {@link ActivePeakSchedule}. */
+export interface PeakScheduleTransition {
+  /** Exact epoch ms when the transition happens. */
+  atMs: number
+  /** True when transitioning into peak; false when transitioning into off-peak. */
+  toPeak: boolean
+  /** Minute of day (0..1439) in slot timezone (UTC+8) at the transition. */
+  minuteOfDay: number
+  /** ISO weekday (1=Mon … 7=Sun) in slot timezone (UTC+8) at the transition. */
+  weekday: number
+  /** Milliseconds remaining until `atMs` (`>= 0`). */
+  deltaMs: number
+}
+
+/** Live peak/off-peak evaluation at a wall-clock instant. */
+export interface PeakScheduleStatus {
+  isPeak: boolean
+  slotIndex: number
+  /** Peak-to-off-peak price ratio (rounded to 1 decimal, > 1) when applicable. */
+  multiplier?: number
+  /** Next transition within the next 7 days; omitted for 24/7 peak schedules. */
+  nextTransition?: PeakScheduleTransition
+}
+
+/**
+ * Derive the peak-to-off-peak price multiplier (e.g. `2` for 2× peak) from
+ * one peak slot's rates relative to its node's off-peak base rates. Returns
+ * `undefined` when rates are equal, discounted, or incomparable.
+ */
+export function peakMultiplierOf(slotRates: ModelPricing, baseRates: ModelPricing): number | undefined {
+  const ratios: number[] = []
+  if (baseRates.inputPerMillion > 0 && slotRates.inputPerMillion > 0) {
+    ratios.push(slotRates.inputPerMillion / baseRates.inputPerMillion)
+  }
+  if (baseRates.outputPerMillion > 0 && slotRates.outputPerMillion > 0) {
+    ratios.push(slotRates.outputPerMillion / baseRates.outputPerMillion)
+  }
+  if (ratios.length === 0) return undefined
+  const first = Math.round(ratios[0]! * 10) / 10
+  if (first <= 1) return undefined
+  const aligned = ratios.every(r => Math.abs(r - ratios[0]!) < 0.05)
+  const chosen = aligned ? first : Math.round(Math.max(...ratios) * 10) / 10
+  return chosen > 1 ? chosen : undefined
+}
+
+/**
+ * Extract the active peak-pricing schedule of `rules` at `nowMs`. Follows the
+ * same time-rule containment check as the pricing resolver and returns
+ * `undefined` when no daily peak slots exist on the active node.
+ */
+export function activePeakScheduleOf(
+  model: string,
+  rules: ModelRates,
+  nowMs: number,
+): ActivePeakSchedule | undefined {
+  if (rules.base === undefined) return undefined
+  const sec = Math.floor(nowMs / 1000)
+  let base: ModelPricing = rules.base
+  let slots: readonly DailySlot[] = rules.dailySlots ?? []
+  let tiers: readonly ContextTier[] = rules.contextTiers ?? []
+  for (const rule of rules.timeRules ?? []) {
+    if (rule.startTime <= sec && sec <= rule.endTime) {
+      base = rule.rates
+      slots = rule.dailySlots ?? []
+      tiers = rule.contextTiers ?? []
+      break
+    }
+  }
+  if (slots.length === 0) {
+    const tierWithSlots = tiers.find(tier => (tier.dailySlots?.length ?? 0) > 0)
+    if (tierWithSlots !== undefined && tierWithSlots.dailySlots !== undefined) {
+      base = tierWithSlots.rates
+      slots = tierWithSlots.dailySlots
+    }
+  }
+  if (slots.length === 0) return undefined
+  return { model, base, slots: [...slots] }
+}
+
+/**
+ * Expand `slots` into sorted, merged epoch-ms spans intersecting `[startMs, endMs)`.
+ * Uses exact UTC-offset calendar arithmetic so callers in any host timezone
+ * see identical peak windows.
+ */
+export function peakWindowsInEpochSpan(
+  slots: readonly DailySlot[],
+  startMs: number,
+  endMs: number,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+): PeakEpochSpan[] {
+  if (slots.length === 0 || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return []
+  }
+  const offsetSec = tzOffsetHours * 3600
+  const startDay = Math.floor((Math.floor(startMs / 1000) + offsetSec) / 86400)
+  const endDay = Math.floor((Math.ceil(endMs / 1000) + offsetSec) / 86400)
+  const raw: PeakEpochSpan[] = []
+  for (let day = startDay; day <= endDay; day++) {
+    const weekday = (((day + 3) % 7) + 7) % 7 + 1
+    for (const slot of slots) {
+      const days = slot.daysOfWeek
+      if (days !== undefined && days.length > 0 && !days.includes(weekday)) continue
+      for (const win of slot.windows) {
+        if (win.endMinute <= win.startMinute) continue
+        const winStartMs = (day * 86400 + win.startMinute * 60 - offsetSec) * 1000
+        const winEndMs = (day * 86400 + win.endMinute * 60 - offsetSec) * 1000
+        const s = Math.max(startMs, winStartMs)
+        const e = Math.min(endMs, winEndMs)
+        if (e > s) raw.push({ startMs: s, endMs: e })
+      }
+    }
+  }
+  if (raw.length <= 1) return raw
+  raw.sort((left, right) => left.startMs - right.startMs || left.endMs - right.endMs)
+  const merged: PeakEpochSpan[] = [raw[0]!]
+  for (let i = 1; i < raw.length; i++) {
+    const next = raw[i]!
+    const prev = merged[merged.length - 1]!
+    if (next.startMs <= prev.endMs) {
+      if (next.endMs > prev.endMs) prev.endMs = next.endMs
+    } else {
+      merged.push({ ...next })
+    }
+  }
+  return merged
+}
+
+/**
+ * Project Beijing-time (or `tzOffsetHours`) peak slots onto one host-local
+ * calendar day (`YYYY-MM-DD`) as fractional minute intervals in `[0, 1440]`.
+ * Aligns 24-hour trend chart peak bands across all host timezones (and DST).
+ */
+export function peakWindowsOnLocalDay(
+  slots: readonly DailySlot[],
+  localDayKey: string,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+): RateWindow[] {
+  if (slots.length === 0) return []
+  const parts = localDayKey.split('-').map(Number)
+  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return []
+  const dayStartMs = new Date(parts[0]!, parts[1]! - 1, parts[2]!, 0, 0, 0, 0).getTime()
+  const dayEndMs = new Date(parts[0]!, parts[1]! - 1, parts[2]! + 1, 0, 0, 0, 0).getTime()
+  const span = dayEndMs - dayStartMs
+  if (!Number.isFinite(span) || span <= 0) return []
+  return peakWindowsInEpochSpan(slots, dayStartMs, dayEndMs, tzOffsetHours).map(item => ({
+    startMinute: Math.max(0, Math.min(1440, ((item.startMs - dayStartMs) / span) * 1440)),
+    endMinute: Math.max(0, Math.min(1440, ((item.endMs - dayStartMs) / span) * 1440)),
+  })).filter(win => win.endMinute > win.startMinute)
+}
+
+/**
+ * Evaluate the live peak/off-peak state and next transition of `schedule` at
+ * `nowMs`. Scans up to 8 days ahead so weekend off-peak windows resolve
+ * cleanly to Monday morning's peak start.
+ */
+export function peakScheduleStatus(
+  schedule: ActivePeakSchedule,
+  nowMs: number,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+): PeakScheduleStatus {
+  const horizonEnd = nowMs + 8 * 86_400_000
+  const spans = peakWindowsInEpochSpan(schedule.slots, nowMs - 86_400_000, horizonEnd, tzOffsetHours)
+  const activeSpan = spans.find(span => span.startMs <= nowMs && nowMs < span.endMs)
+  const slotIndex = matchingDailySlot(schedule.slots, Math.floor(nowMs / 1000), tzOffsetHours)
+  if (activeSpan !== undefined) {
+    const slot = slotIndex >= 0 ? schedule.slots[slotIndex] : schedule.slots[0]
+    const multiplier = slot !== undefined ? peakMultiplierOf(slot.rates, schedule.base) : undefined
+    const transition: PeakScheduleTransition | undefined = activeSpan.endMs < horizonEnd
+      ? {
+          atMs: activeSpan.endMs,
+          toPeak: false,
+          minuteOfDay: localMinuteOfDay(Math.floor(activeSpan.endMs / 1000), tzOffsetHours),
+          weekday: localWeekday(Math.floor(activeSpan.endMs / 1000), tzOffsetHours),
+          deltaMs: Math.max(0, activeSpan.endMs - nowMs),
+        }
+      : undefined
+    return {
+      isPeak: true,
+      slotIndex,
+      ...(multiplier !== undefined ? { multiplier } : {}),
+      ...(transition !== undefined ? { nextTransition: transition } : {}),
+    }
+  }
+  const nextSpan = spans.find(span => span.startMs > nowMs)
+  const nextSlotIdx = nextSpan !== undefined
+    ? matchingDailySlot(schedule.slots, Math.floor(nextSpan.startMs / 1000), tzOffsetHours)
+    : -1
+  const nextSlot = nextSlotIdx >= 0 ? schedule.slots[nextSlotIdx] : schedule.slots[0]
+  const multiplier = nextSlot !== undefined ? peakMultiplierOf(nextSlot.rates, schedule.base) : undefined
+  const transition: PeakScheduleTransition | undefined = nextSpan !== undefined
+    ? {
+        atMs: nextSpan.startMs,
+        toPeak: true,
+        minuteOfDay: localMinuteOfDay(Math.floor(nextSpan.startMs / 1000), tzOffsetHours),
+        weekday: localWeekday(Math.floor(nextSpan.startMs / 1000), tzOffsetHours),
+        deltaMs: Math.max(0, nextSpan.startMs - nowMs),
+      }
+    : undefined
+  return {
+    isPeak: false,
+    slotIndex: -1,
+    ...(multiplier !== undefined ? { multiplier } : {}),
+    ...(transition !== undefined ? { nextTransition: transition } : {}),
+  }
 }
 
 /**
@@ -1113,6 +1350,9 @@ export type StatsPayload = (CostedSummaryWire & {
   subagents?: SubagentRoster
   /** Single-session runtime context health snapshot on `fields=session` reads only. */
   contextHealth?: SessionContextHealthSnapshot
+  /** Active model's daily peak/off-peak schedule on session-scoped reads (`chip` / `session` / `full`);
+   * omitted when the active model is flat-rate or pricing is unavailable. */
+  peakSchedule?: ActivePeakSchedule
 })
 
 /** Runtime context health severity level. */
@@ -1598,6 +1838,10 @@ export interface RequestDetailView {
   failureCode?: string
   /** 本请求计费（¥，wire 币种不变）；未定价时缺失。 */
   cost?: number
+  /** 本请求是否命中峰时定价槽位（`rate.slot >= 0`）；仅已定价且命中峰时为 `true`。 */
+  peak?: true
+  /** 命中的峰时槽位相对谷时的倍率（如 `2` 表示 ×2）；仅 > 1 时携带。 */
+  peakMultiplier?: number
   pricingStatus: 'priced' | 'unpriced' | 'unknown'
   cache: RequestDetailCache
 }
@@ -1693,6 +1937,9 @@ export interface UsageSummary extends Omit<CostedSummary, 'bySession'> {
   /** Whole-scope payloads only: global context health summary across all root
    * sessions in the active filter window. */
   contextHealthOverview?: GlobalContextHealthOverview
+  /** Session-scoped reads only: active model's daily peak/off-peak schedule
+   * (omitted for flat-rate models or when pricing is unavailable). */
+  peakSchedule?: ActivePeakSchedule
 }
 
 /** One normalized quota window tier, mirroring the tier vocabulary the

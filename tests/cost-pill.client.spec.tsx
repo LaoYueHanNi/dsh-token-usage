@@ -570,4 +570,53 @@ describe('CostPill', () => {
     )
     await waitFor(() => { expect(screen.getByRole('button').textContent).toContain('20.00￥') })
   }, 10_000)
+
+  it('shows live peak/off-peak badge and countdown banner when peakSchedule is present, and omits both for flat models', async () => {
+    const peakSchedule = {
+      model: 'deepseek-v4-flash',
+      base: { inputPerMillion: 1, outputPerMillion: 4 },
+      slots: [{
+        label: '工作日高峰时段',
+        windows: [{ startMinute: 540, endMinute: 720 }, { startMinute: 840, endMinute: 1080 }],
+        daysOfWeek: [1, 2, 3, 4, 5],
+        rates: { inputPerMillion: 2, outputPerMillion: 8 },
+      }],
+    }
+    const peakSummary: UsageSummary = {
+      ...TREE_SUMMARY,
+      peakSchedule,
+      peakBreakdown: {
+        peakCost: 9.0,
+        offPeakCost: 3.34,
+        peakRequests: 7,
+        peakTokens: 1_000_000,
+        offPeakSaving: 4.5,
+      },
+    }
+    stubFetch(peakSummary)
+    // 2026-01-15 03:30 UTC = Beijing Thu 11:30 → active peak (×2), 30m until 12:00 off-peak.
+    const peakInstant = Date.UTC(2026, 0, 15, 3, 30)
+    const { rerender } = render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} nowMs={peakInstant} />)
+    const pill = await screen.findByRole('button')
+    expect(pill.querySelector('[data-peak-state="peak"]')?.textContent).toBe('峰')
+    expect(pill.getAttribute('title')).toContain('当前峰时 ×2')
+    expect(pill.getAttribute('title')).toContain('12:00 转谷')
+    expect(pill.getAttribute('title')).toContain('剩 30m')
+
+    fireEvent.click(pill)
+    const dialog = await screen.findByRole('dialog', { name: t('panel.title') })
+    const banner = dialog.querySelector('[data-peak-banner="peak"]')
+    expect(banner?.textContent).toContain('当前峰时')
+    expect(banner?.textContent).toContain('×2')
+    expect(banner?.textContent).toContain('12:00 转谷 · 剩 30m')
+    expect(banner?.textContent).toContain('峰时占比 73%')
+    expect(banner?.textContent).toContain('错峰可省 4.50￥')
+
+    // Move clock to Beijing Thu 12:30 (04:30 UTC) → off-peak, 1h 30m until 14:00 peak.
+    rerender(<CostPill {...propsOf('session-a', SOLO_BY_ID)} nowMs={Date.UTC(2026, 0, 15, 4, 30)} />)
+    expect(screen.getByRole('button').querySelector('[data-peak-state="off-peak"]')?.textContent).toBe('谷')
+    const offBanner = screen.getByRole('dialog', { name: t('panel.title') }).querySelector('[data-peak-banner="off-peak"]')
+    expect(offBanner?.textContent).toContain('当前谷时')
+    expect(offBanner?.textContent).toContain('14:00 转峰 · 剩 1h 30m')
+  })
 })

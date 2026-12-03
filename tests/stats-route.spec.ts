@@ -1444,4 +1444,90 @@ describe('createStatsRoute session table', () => {
       expect((await query(search)).subagents).toBeUndefined()
     }
   })
+
+  it('ships active peakSchedule on chip and session reads for peak-priced models (ignoring bypass aux models) and omits it for flat models', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-route-peak-schedule-'))
+    const feed = {
+      version: 150,
+      updatedAt: 1,
+      currency: 'RMB',
+      models: [
+        {
+          modelId: 'deepseek-v4-flash',
+          inputCostPerMillion: 1,
+          outputCostPerMillion: 4,
+          dailySlots: [{
+            label: '工作日高峰时段',
+            windows: [{ startMinute: 540, endMinute: 720 }, { startMinute: 840, endMinute: 1080 }],
+            daysOfWeek: [1, 2, 3, 4, 5],
+            inputCostPerMillion: 2,
+            outputCostPerMillion: 8,
+          }],
+        },
+        {
+          modelId: 'flat-aux',
+          inputCostPerMillion: 0.5,
+          outputCostPerMillion: 1,
+        },
+      ],
+    }
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify(feed))
+    const peakTime = Date.UTC(2026, 0, 15, 9, 0) // Beijing Thu 17:00
+    const auxTime = peakTime + 1_000
+    const records: UsageRecord[] = [
+      {
+        requestId: 'r-main',
+        sessionId: 'sess-peak',
+        time: peakTime,
+        model: 'deepseek-v4-flash',
+        usage: { inputTokens: 1_000_000, outputTokens: 0 },
+      },
+      // A newer bypass aux call on a flat model must NOT shadow the conversation's main peak model.
+      {
+        requestId: 'r-aux',
+        sessionId: 'sess-peak',
+        kind: 'aux',
+        auxKind: 'session-title',
+        time: auxTime,
+        model: 'flat-aux',
+        usage: { inputTokens: 100, outputTokens: 20 },
+      },
+      {
+        requestId: 'r-flat',
+        sessionId: 'sess-flat',
+        time: peakTime,
+        model: 'flat-aux',
+        usage: { inputTokens: 1000, outputTokens: 100 },
+      },
+    ]
+    await writeFile(join(dir, 'usage-2026-01-15.jsonl'), `${records.map(r => JSON.stringify(r)).join('\n')}\n`)
+
+    const route = createStatsRoute(() => dir)
+    const get = async (url: string): Promise<Record<string, unknown>> => {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url }), res)
+      expect(captured.status).toBe(200)
+      return JSON.parse(captured.body) as Record<string, unknown>
+    }
+
+    const chipPeak = await get(`${STATS_PATH}?root=sess-peak&fields=chip`)
+    expect(chipPeak.peakSchedule).toMatchObject({
+      model: 'deepseek-v4-flash',
+      base: { inputPerMillion: 1, outputPerMillion: 4 },
+    })
+    expect((chipPeak.peakSchedule as { slots: unknown[] }).slots).toHaveLength(1)
+
+    const sessionPeak = await get(`${STATS_PATH}?root=sess-peak&fields=session`)
+    expect(sessionPeak.peakSchedule).toMatchObject({ model: 'deepseek-v4-flash' })
+    const seq = sessionPeak.mainRequestSequence as Array<{ peak?: true; peakCost?: number }>
+    expect(seq[0]?.peak).toBe(true)
+    expect(seq[0]?.peakCost).toBeCloseTo(2, 12)
+    const details = sessionPeak.requestDetails as { items: Array<{ id: string; peak?: true; peakMultiplier?: number }> }
+    const mainDetail = details.items.find(i => i.id === 'r-main')
+    expect(mainDetail?.peak).toBe(true)
+    expect(mainDetail?.peakMultiplier).toBe(2)
+
+    const chipFlat = await get(`${STATS_PATH}?root=sess-flat&fields=chip`)
+    expect(chipFlat.peakSchedule).toBeUndefined()
+  })
 })

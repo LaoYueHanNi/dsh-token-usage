@@ -632,4 +632,54 @@ describe('buildSessionRequestDetails — derived figures', () => {
     expect(failed.speed).toBeUndefined()
     expect(failed.speedEstimated).toBeUndefined()
   })
+
+  it('marks peak-billed settled requests with peak=true and peakMultiplier, leaving off-peak rows unmarked', () => {
+    const peakRules = {
+      base: { inputPerMillion: 1, outputPerMillion: 4 },
+      contextTiers: [],
+      dailySlots: [{
+        label: '高峰时段',
+        windows: [{ startMinute: 540, endMinute: 720 }],
+        daysOfWeek: [1, 2, 3, 4, 5],
+        rates: { inputPerMillion: 2, outputPerMillion: 8 },
+      }],
+      timeRules: [],
+    }
+    const peakTime = Date.UTC(2026, 0, 15, 2, 0) // Beijing Thu 10:00 (peak)
+    const offTime = Date.UTC(2026, 0, 15, 12, 0) // Beijing Thu 20:00 (off-peak)
+    const details = buildSessionRequestDetails({
+      records: [
+        {
+          requestId: 'req-peak',
+          sessionId: 's1',
+          time: peakTime,
+          model: 'deepseek-v4-flash',
+          usage: { inputTokens: 1_000_000, outputTokens: 500_000 },
+        },
+        {
+          requestId: 'req-off',
+          sessionId: 's1',
+          time: offTime,
+          model: 'deepseek-v4-flash',
+          usage: { inputTokens: 1_000_000, outputTokens: 500_000 },
+        },
+      ],
+      live: { attempts: [], activeCount: 0 },
+      pricing: {
+        ready: true,
+        rulesOf: () => peakRules,
+        resolve: rec => ({ ruleStart: 0, ruleEnd: 0, tier: 0, slot: rec.time === peakTime ? 0 : -1 }),
+      },
+      asOf: offTime + 1_000,
+      liveCapability: 'settled-only',
+    })
+    const peakRow = details.items.find(item => item.id === 'req-peak')!
+    const offRow = details.items.find(item => item.id === 'req-off')!
+    expect(peakRow.cost).toBeCloseTo(6, 12)
+    expect(peakRow.peak).toBe(true)
+    expect(peakRow.peakMultiplier).toBe(2)
+    expect(offRow.cost).toBeCloseTo(3, 12)
+    expect(offRow.peak).toBeUndefined()
+    expect(offRow.peakMultiplier).toBeUndefined()
+  })
 })

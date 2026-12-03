@@ -1549,4 +1549,74 @@ describe('UsageView request pool', () => {
     expect(document.querySelectorAll('[data-bar-index]')).toHaveLength(4)
     expect(document.querySelectorAll('[data-aux-bar="true"]')).toHaveLength(2)
   })
+
+  it('renders peak tags next to peak-billed requests in the request pool (both latest card and history rows)', async () => {
+    const t0 = Date.UTC(2026, 0, 15, 2, 0)
+    const poolSummary: UsageSummary = {
+      ...TREE_SUMMARY,
+      requestDetails: {
+        asOf: t0 + 10_000,
+        limit: 20,
+        activeCount: 0,
+        liveCapability: 'settled-only',
+        items: [
+          {
+            id: 'req-latest-peak',
+            sessionId: 'root',
+            state: 'completed',
+            kind: 'request',
+            requestedModel: 'deepseek-v4-flash',
+            orderAt: t0 + 5_000,
+            orderBasis: 'record',
+            recordTime: t0 + 5_000,
+            inputTokens: 100_000,
+            outputTokens: 20_000,
+            cost: 0.36,
+            peak: true,
+            peakMultiplier: 2,
+            pricingStatus: 'priced',
+            cache: { eligibility: 'eligible', band: 'normal', rate: 0.9 },
+          },
+          {
+            id: 'req-hist-peak',
+            sessionId: 'root',
+            state: 'completed',
+            kind: 'request',
+            requestedModel: 'deepseek-v4-flash',
+            orderAt: t0 + 2_000,
+            orderBasis: 'record',
+            recordTime: t0 + 2_000,
+            inputTokens: 50_000,
+            outputTokens: 10_000,
+            cost: 0.18,
+            peak: true,
+            peakMultiplier: 2,
+            pricingStatus: 'priced',
+            cache: { eligibility: 'eligible', band: 'normal', rate: 0.85 },
+          },
+          {
+            id: 'req-hist-off',
+            sessionId: 'root',
+            state: 'completed',
+            kind: 'request',
+            requestedModel: 'deepseek-v4-flash',
+            orderAt: t0,
+            orderBasis: 'record',
+            recordTime: t0,
+            inputTokens: 50_000,
+            outputTokens: 10_000,
+            cost: 0.09,
+            pricingStatus: 'priced',
+            cache: { eligibility: 'eligible', band: 'normal', rate: 0.85 },
+          },
+        ],
+      },
+    }
+    stubFetch({ root: poolSummary })
+    renderView({ liveStats: LIVE_STATS })
+    await screen.findByText('最新请求')
+    const peakTags = document.querySelectorAll('[data-peak-tag="true"]')
+    expect(peakTags).toHaveLength(2)
+    expect(peakTags[0]?.textContent).toBe('峰')
+  })
 })

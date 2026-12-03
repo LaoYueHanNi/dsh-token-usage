@@ -267,4 +267,106 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     fireEvent.mouseEnter(container.querySelectorAll('rect[role="button"]')[0]!)
     expect(container.querySelector('[data-aux-badge="true"]')?.textContent).toBe('标题生成')
   })
+
+  it('draws peak backdrop bands on weekday 24h charts, omits them on weekends, and splits cost bars into peak/off-peak segments', () => {
+    const weekdaySlots = [{
+      label: '工作日高峰时段',
+      windows: [{ startMinute: 540, endMinute: 720 }, { startMinute: 840, endMinute: 1080 }],
+      daysOfWeek: [1, 2, 3, 4, 5],
+      rates: { inputPerMillion: 2, outputPerMillion: 8 },
+    }]
+    // 2026-01-15 is a Thursday; 2026-01-17 is a Saturday.
+    const weekdayHours = [
+      {
+        hour: '2026-01-15T10',
+        model: 'deepseek-v4-flash',
+        cost: 0.6,
+        peakCost: 0.6,
+        totals: { requests: 2, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      },
+      {
+        hour: '2026-01-15T20',
+        model: 'deepseek-v4-flash',
+        cost: 0.3,
+        totals: { requests: 1, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      },
+    ]
+    const { container, rerender } = render(
+      <TrendChart
+        rows={[]}
+        hours={weekdayHours}
+        from="2026-01-15"
+        to="2026-01-15"
+        metric="cost"
+        peakSlots={weekdaySlots}
+        t={t}
+      />,
+    )
+    // Two weekday peak bands (morning + afternoon) and split peak/off-peak cost segments.
+    expect(container.querySelectorAll('[data-peak-band="true"]').length).toBeGreaterThanOrEqual(1)
+    expect(container.querySelector('[data-legend-peak-band="true"]')).not.toBeNull()
+    expect(container.querySelector('[data-legend-cost-peak="true"]')).not.toBeNull()
+    expect(container.querySelector('[data-legend-cost-offpeak="true"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-bucket-seg="costPeak"]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-bucket-seg="costOffPeak"]')).toHaveLength(1)
+
+    // Mixed peak + off-peak day splits into two stacked segments and shows peak split in tooltip.
+    const mixedDays: UsageDayRow[] = [
+      {
+        day: '2026-01-15',
+        cost: 1.0,
+        peakCost: 0.6,
+        totals: { requests: 3, inputTokens: 2000, outputTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      },
+      {
+        day: '2026-01-16',
+        cost: 0.4,
+        totals: { requests: 2, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      },
+    ]
+    rerender(<TrendChart rows={mixedDays} metric="cost" t={t} />)
+    const day0Bar = container.querySelector('[data-bar-index="0"]')!
+    expect(day0Bar.querySelector('[data-bucket-seg="costOffPeak"]')).not.toBeNull()
+    expect(day0Bar.querySelector('[data-bucket-seg="costPeak"]')).not.toBeNull()
+    fireEvent.mouseEnter(container.querySelectorAll('rect[role="button"]')[0]!)
+    expect(container.querySelector('[data-peak-tooltip="true"]')?.textContent).toContain('峰时')
+    expect(container.querySelector('[data-peak-tooltip="true"]')?.textContent).toContain('谷时')
+
+    // Saturday 2026-01-17 stays entirely within Beijing weekend across UTC-8..UTC+8
+    // (00:00–24:00 CST = Sat BJT; 00:00–24:00 PST = Sat 16:00 – Sun 16:00 BJT),
+    // so weekday-only peak slots must draw zero bands in every tested timezone.
+    const saturdayHours = [{
+      hour: '2026-01-17T10',
+      model: 'deepseek-v4-flash',
+      cost: 0.3,
+      totals: { requests: 1, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }]
+    rerender(
+      <TrendChart
+        rows={[]}
+        hours={saturdayHours}
+        from="2026-01-17"
+        to="2026-01-17"
+        metric="cost"
+        peakSlots={weekdaySlots}
+        t={t}
+      />,
+    )
+    expect(container.querySelectorAll('[data-peak-band="true"]')).toHaveLength(0)
+
+    // Multi-day temporal session spanning 4 weekdays (<= 7d) still draws peak bands; >7d hides them.
+    const fourDayReqs: RequestPoint[] = [
+      { time: Date.UTC(2026, 0, 12, 8, 0), end: Date.UTC(2026, 0, 12, 9, 0), count: 1, tokens: 1000, cost: 0.2, peakCost: 0.2 },
+      { time: Date.UTC(2026, 0, 16, 2, 0), end: Date.UTC(2026, 0, 16, 3, 0), count: 1, tokens: 1000, cost: 0.2, peakCost: 0.2 },
+    ]
+    rerender(<TrendChart rows={[]} requests={fourDayReqs} metric="cost" peakSlots={weekdaySlots} t={t} />)
+    expect(container.querySelectorAll('[data-peak-band="true"]').length).toBeGreaterThanOrEqual(4)
+
+    const tenDayReqs: RequestPoint[] = [
+      { time: Date.UTC(2026, 0, 12, 8, 0), end: Date.UTC(2026, 0, 12, 9, 0), count: 1, tokens: 1000 },
+      { time: Date.UTC(2026, 0, 22, 8, 0), end: Date.UTC(2026, 0, 22, 9, 0), count: 1, tokens: 1000 },
+    ]
+    rerender(<TrendChart rows={[]} requests={tenDayReqs} peakSlots={weekdaySlots} t={t} />)
+    expect(container.querySelectorAll('[data-peak-band="true"]')).toHaveLength(0)
+  })
 })

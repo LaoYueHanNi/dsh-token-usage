@@ -42,8 +42,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-session-stats/client'
 // Type-only: pulls the `conversation.composer.dock` SlotMap key.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { CostedModelRow, UsageSummary } from '../wire.ts'
-import { STATS_PATH, encodeStatsQuery } from '../wire.ts'
+import type { CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, UsageSummary } from '../wire.ts'
+import { STATS_PATH, encodeStatsQuery, localWeekday, peakScheduleStatus } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import { totalTokens } from './day.ts'
 import { currencyViewOf, formatCost, formatTokens, hitRateDisplay } from './format.ts'
@@ -71,6 +71,9 @@ export const FETCH_FAILURE_RETRY_MS = 3_000
 const PANEL_WIDTH = 300
 const PANEL_VIEWPORT_MARGIN = 16
 
+/** Live clock tick interval (ms) while a peak-scheduled model is active. */
+const PEAK_CLOCK_TICK_MS = 30_000
+
 /** Props the pill binds for the composer-dock slot: the framework's session
  * kit (`sessionId` + the global `useSessions` mirror used to walk the
  * subagent tree) plus the locale seat from the registration's `locale:`
@@ -78,6 +81,72 @@ const PANEL_VIEWPORT_MARGIN = 16
 export type CostPillProps =
   PropsRuntime<'conversation.composer.dock'>
   & PropsLocale<'token-usage'>
+  & {
+    /** Optional wall-clock override (epoch ms) for deterministic tests. */
+    nowMs?: number | undefined
+  }
+
+/** Format a positive countdown duration compactly (`<1m`, `27m`, `1h 12m`, `2d 3h`). */
+export function formatPeakCountdown(deltaMs: number): string {
+  if (!Number.isFinite(deltaMs) || deltaMs < 60_000) return '<1m'
+  const totalMinutes = Math.ceil(deltaMs / 60_000)
+  if (totalMinutes < 60) return `${totalMinutes}m`
+  const totalHours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (totalHours < 24) return minutes > 0 ? `${totalHours}h ${minutes}m` : `${totalHours}h`
+  const days = Math.floor(totalHours / 24)
+  const hours = totalHours % 24
+  return hours > 0 ? `${days}d ${hours}h` : `${days}d`
+}
+
+type WeekdayKey =
+  | 'pricing.weekday.1' | 'pricing.weekday.2' | 'pricing.weekday.3'
+  | 'pricing.weekday.4' | 'pricing.weekday.5' | 'pricing.weekday.6' | 'pricing.weekday.7'
+
+const WEEKDAY_KEYS: readonly WeekdayKey[] = [
+  'pricing.weekday.1',
+  'pricing.weekday.2',
+  'pricing.weekday.3',
+  'pricing.weekday.4',
+  'pricing.weekday.5',
+  'pricing.weekday.6',
+  'pricing.weekday.7',
+]
+
+function formatSlotMinute(minute: number): string {
+  const h = Math.floor(minute / 60)
+  const m = minute % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+}
+
+function formatTransitionClock(
+  transition: PeakScheduleTransition,
+  nowMs: number,
+  t: TranslateNS<'token-usage'>,
+): string {
+  const clock = formatSlotMinute(transition.minuteOfDay)
+  const todayWeekday = localWeekday(Math.floor(nowMs / 1000))
+  if (transition.weekday !== todayWeekday || transition.deltaMs >= 20 * 3_600_000) {
+    const dayKey = WEEKDAY_KEYS[transition.weekday - 1]
+    if (dayKey !== undefined) return `${t(dayKey)} ${clock}`
+  }
+  return clock
+}
+
+function peakTransitionSummary(
+  status: PeakScheduleStatus,
+  nowMs: number,
+  t: TranslateNS<'token-usage'>,
+): string | null {
+  const next = status.nextTransition
+  if (next === undefined) return null
+  const time = formatTransitionClock(next, nowMs, t)
+  const head = next.toPeak ? t('panel.peak.toPeak', { time }) : t('panel.peak.toOffPeak', { time })
+  if (next.deltaMs < 24 * 3_600_000) {
+    return `${head} · ${t('panel.peak.remaining', { duration: formatPeakCountdown(next.deltaMs) })}`
+  }
+  return head
+}
 
 /**
  * The session / subagents split of one folded summary. Subagent figures are
@@ -116,13 +185,14 @@ export function splitUsage(tree: UsageSummary, self: UsageSummary): UsageSplit {
  * @param props - framework session id, the session-list mirror, and the locale seat.
  * @returns the pill (plus its open detail panel), or null when empty/unavailable.
  */
-export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillProps): ReactNode | null {
+export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: CostPillProps): ReactNode | null {
   const rootRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const costRef = useRef<HTMLSpanElement>(null)
   useColorSchemeMirror(rootRef)
   const [open, setOpen] = useState(false)
   const [associationTick, setAssociationTick] = useState(0)
+  const [clockMs, setClockMs] = useState<number>(() => nowMs ?? Date.now())
   usePricingAssociationRefresh(() => setAssociationTick(tick => tick + 1))
 
   // Same membership as the Usage tab's "with subagents" scope: the active
@@ -220,6 +290,18 @@ export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillP
     setOpen(false)
   }, [sessionId])
 
+  const peakSchedule = summary?.peakSchedule
+  // Run a lightweight 30s ticker ONLY when the active model carries daily peak
+  // slots and no deterministic `nowMs` override was passed.
+  useEffect(() => {
+    if (nowMs !== undefined || peakSchedule === undefined) return
+    setClockMs(Date.now())
+    const timer = window.setInterval(() => {
+      setClockMs(Date.now())
+    }, PEAK_CLOCK_TICK_MS)
+    return () => { window.clearInterval(timer) }
+  }, [nowMs, peakSchedule])
+
   // Body-portaled fixed placement (escapes composerSeat's `will-change: transform`
   // and `z-index: 9` stacking context), outside-pointer/Escape dismissal, and
   // dark-mode color-scheme mirroring.
@@ -234,13 +316,30 @@ export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillP
 
   if (summary === null || summary.total.requests === 0) return null
 
+  const effectiveNowMs = nowMs ?? clockMs
+  const peakStatus = peakSchedule !== undefined && costsAvailable(summary.costState)
+    ? peakScheduleStatus(peakSchedule, effectiveNowMs)
+    : undefined
+  const peakTransitionText = peakStatus !== undefined
+    ? peakTransitionSummary(peakStatus, effectiveNowMs, t)
+    : null
   const view = currencyViewOf(summary)
   const costText = costsAvailable(summary.costState) ? formatCost(summary.totalCost, view) : '—'
   const tokensValue = formatTokens(totalTokens(summary.total))
   const hit = hitRateDisplay(summary.total)
-  const ariaLabel = hasSubs
+  const baseAriaLabel = hasSubs
     ? t('pill.costWithSubs', { value: costText })
     : t('pill.cost', { value: costText })
+  const ariaLabel = peakStatus !== undefined
+    ? `${baseAriaLabel} · ${t(peakStatus.isPeak ? 'pill.peak.ariaPeak' : 'pill.peak.ariaOffPeak')}`
+    : baseAriaLabel
+  const pillTitle = peakStatus !== undefined
+    ? [
+        `${t(peakStatus.isPeak ? 'panel.peak.activePeak' : 'panel.peak.activeOffPeak')}${peakStatus.isPeak && peakStatus.multiplier !== undefined ? ` ×${peakStatus.multiplier}` : ''}`,
+        peakTransitionText,
+        t('panel.peak.tzHint'),
+      ].filter((part): part is string => part !== null && part !== '').join(' · ')
+    : undefined
 
   // Panel shares: the split waits on the solo read; per-model waits on the
   // detail read. While either is in flight its block shows a quiet ellipsis.
@@ -248,6 +347,14 @@ export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillP
   const detail = detailRes.status === 'ready' ? detailRes.value : null
   const split = selfSummary !== null ? splitUsage(summary, selfSummary) : null
   const subCount = scopeIds.length - 1
+  const detailPeak = detail?.peakBreakdown
+  const showDetailPeakShare = detailPeak !== undefined
+    && detailPeak.peakCost > 0
+    && costsAvailable(summary.costState)
+    && summary.totalCost > 0
+  const detailPeakPct = showDetailPeakShare
+    ? Math.max(1, Math.min(100, Math.round((detailPeak.peakCost / summary.totalCost) * 100)))
+    : null
 
   const panel = open
     ? (
@@ -270,6 +377,36 @@ export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillP
               {t('panel.hitRate', { value: hit.text })}
             </span>
           </span>
+          {peakStatus !== undefined && (
+            <div
+              className={`${styles.peakBanner} ${peakStatus.isPeak ? styles.peakBannerPeak : styles.peakBannerOffPeak}`}
+              title={t('panel.peak.tzHint')}
+              data-peak-banner={peakStatus.isPeak ? 'peak' : 'off-peak'}
+            >
+              <div className={styles.peakBannerMain}>
+                <span className={styles.peakBannerState}>
+                  <span className={styles.peakDot} aria-hidden="true" />
+                  <span>{t(peakStatus.isPeak ? 'panel.peak.activePeak' : 'panel.peak.activeOffPeak')}</span>
+                  {peakStatus.isPeak && peakStatus.multiplier !== undefined && (
+                    <span className={styles.peakMult}>×{peakStatus.multiplier}</span>
+                  )}
+                </span>
+                {peakTransitionText !== null && (
+                  <span className={styles.peakBannerNext}>{peakTransitionText}</span>
+                )}
+              </div>
+              {showDetailPeakShare && detailPeakPct !== null && (
+                <div className={styles.peakBannerSub}>
+                  <span>{t('panel.peak.share', { pct: String(detailPeakPct) })}</span>
+                  {detailPeak.offPeakSaving > 0 && (
+                    <span className={styles.peakBannerSaving}>
+                      {t('panel.peak.saving', { amount: formatCost(detailPeak.offPeakSaving, view) })}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <div className={styles.rows}>
             <PricingStatus costState={summary.costState} pricingUnavailableReason={summary.pricingUnavailableReason} associationStorageError={summary.associationStorageError} t={t} />
             <span className={styles.row}>
@@ -326,6 +463,7 @@ export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillP
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`${ariaLabel}，${t('panel.openHint')}`}
+        title={pillTitle}
         onClick={() => { setOpen(!open) }}
       >
         <svg className={styles.glyph} viewBox="0 0 14 14" width="14" height="14" aria-hidden>
@@ -338,6 +476,15 @@ export function CostPill({ sessionId, useSessions, useProjection, t }: CostPillP
           />
         </svg>
         <span ref={costRef} className={styles.cost}>{costText}</span>
+        {peakStatus !== undefined && (
+          <span
+            className={peakStatus.isPeak ? styles.peakBadge : styles.offPeakBadge}
+            data-peak-state={peakStatus.isPeak ? 'peak' : 'off-peak'}
+          >
+            <span className={styles.peakDot} aria-hidden="true" />
+            {t(peakStatus.isPeak ? 'pill.peak.badge' : 'pill.offPeak.badge')}
+          </span>
+        )}
       </button>
       {panel !== null && (typeof document !== 'undefined' ? createPortal(panel, document.body) : panel)}
     </PricingAssociationProvider>

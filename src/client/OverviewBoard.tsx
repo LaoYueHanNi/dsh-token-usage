@@ -13,7 +13,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AssociationStorageError, AuxSummary, CostState, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import type { AssociationStorageError, AuxSummary, CostState, DailySlot, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { PricingStatus } from './PricingStatus.tsx'
 import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill, PeakCostPill } from './StatCard.tsx'
@@ -36,6 +36,8 @@ export interface OverviewBoardProps {
   totalCost: number
   /** Peak vs. off-peak split over the active window; absent when no request hit a peak slot. */
   peakBreakdown?: PeakCostBreakdown | undefined
+  /** Active models' peak/off-peak daily slots (UTC+8) for single-day 24h peak backdrop bands. */
+  peakSlots?: readonly DailySlot[] | undefined
   costState: CostState
   pricingUnavailableReason?: PricingUnavailableReason | undefined
   associationStorageError?: AssociationStorageError | undefined
@@ -76,6 +78,7 @@ export function OverviewBoard({
   total,
   totalCost,
   peakBreakdown,
+  peakSlots,
   costState,
   pricingUnavailableReason,
   associationStorageError,
@@ -238,6 +241,7 @@ export function OverviewBoard({
           view={view}
           costAvailable={canPlotCost}
           hiddenBuckets={hiddenBuckets}
+          peakSlots={peakSlots}
           onActiveChange={setScrub}
           t={t}
           {...from !== '' ? { from } : {}}

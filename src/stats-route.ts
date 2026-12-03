@@ -22,8 +22,8 @@ import { SessionMetaStore } from './session-meta.ts'
 import { readSyncState } from './sync-state.ts'
 import { belongedCwdOf, dirTailOf, projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets, sequenceSeries } from './trend-bucket.ts'
-import { decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH, UNPRICED_KEY } from './wire.ts'
-import type { ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
+import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH, UNPRICED_KEY } from './wire.ts'
+import type { ActivePeakSchedule, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -442,8 +442,9 @@ function slimSessionPayload(input: {
   providerNames: Readonly<Record<string, string>> | undefined
   subagents: SubagentRoster | undefined
   contextHealth: SessionContextHealthSnapshot | undefined
+  peakSchedule: ActivePeakSchedule | undefined
 }): unknown {
-  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth } = input
+  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth, peakSchedule } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
@@ -464,6 +465,7 @@ function slimSessionPayload(input: {
     ...(providerNames !== undefined ? { providerNames } : {}),
     ...children !== undefined ? { children } : {},
     ...timing !== undefined ? { timing } : {},
+    ...(peakSchedule !== undefined ? { peakSchedule } : {}),
   }
   if (fields === 'full') return full
   const chip = {
@@ -479,6 +481,7 @@ function slimSessionPayload(input: {
     currency,
     usdExchangeRate,
     ...children !== undefined ? { children } : {},
+    ...(peakSchedule !== undefined ? { peakSchedule } : {}),
   }
   if (fields === 'chip') return chip
   return {
@@ -754,6 +757,34 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const splitSeries = scoped !== undefined
           ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, context)
           : undefined
+        // Active peak/off-peak schedule for session-scoped surfaces (CostPill &
+        // TrendChart peak bands): prefer the latest main-conversation model so
+        // bypass auxiliary calls (e.g. session-title) never shadow the active
+        // conversation model; fall back to any record / top byModel. Flat-rate
+        // models stay undefined.
+        const peakSchedule = scoped !== undefined && summary.costState === 'ready'
+          ? (() => {
+            let activeRaw = ''
+            let fallbackRaw = ''
+            for (let i = scoped.length - 1; i >= 0; i -= 1) {
+              const rec = scoped[i]!
+              if (rec.kind === 'web' || rec.kind === 'failure' || rec.failureCode !== undefined) continue
+              const model = effectiveModelOf(rec)
+              if (model === '') continue
+              if (rec.kind !== 'aux') {
+                activeRaw = model
+                break
+              }
+              if (fallbackRaw === '') fallbackRaw = model
+            }
+            const chosen = activeRaw !== '' ? activeRaw : (fallbackRaw !== '' ? fallbackRaw : (summary.byModel[0]?.model ?? ''))
+            if (chosen === '') return undefined
+            const rules = context.ratesForModel(chosen)
+            if (rules === undefined) return undefined
+            const modelId = context.resolveModel(chosen).modelId ?? chosen
+            return activePeakScheduleOf(modelId, rules, asOf)
+          })()
+          : undefined
         const payload = scoped !== undefined && splitSeries !== undefined
           ? slimSessionPayload({
             summary,
@@ -770,6 +801,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             providerNames,
             subagents,
             contextHealth,
+            peakSchedule,
           })
           : {
             ...summaryRest,
