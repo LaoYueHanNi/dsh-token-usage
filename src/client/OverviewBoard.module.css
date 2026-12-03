@@ -61,6 +61,24 @@
   display: contents;
 }
 
+.costCardSlot,
+.costCardWithPeak {
+  display: contents;
+}
+
+/* In the tightest 9-track band (1180–1360px) and the compact 4-track settings
+ * grid, drop the decorative icon on the cost card while the peak-share pill is
+ * shown so "费用" / "Cost" never ellipsizes beside "峰 100%" / "Peak 100%". */
+@container (min-width: 1180px) and (max-width: 1360px) {
+  .costCardWithPeak [data-kpi-label-icon] {
+    display: none;
+  }
+}
+
+.metricGridCompact .costCardWithPeak [data-kpi-label-icon] {
+  display: none;
+}
+
 /* The trend card: the shared surface.module.css `.surface` chrome, with a
  * unified toolbar head carrying the live scrub readout, four-bucket legend,
  * metric switch (Tokens | Cost), and mode switch (Interval | Cumulative). */

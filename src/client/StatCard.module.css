@@ -49,7 +49,7 @@
  * figures read small and hollow in a 1200px nine-track row. */
 .cardLg {
   gap: 4px;
-  padding: 12px 14px;
+  padding: 12px;
 }
 
 .cardLg .cardLabel {
@@ -114,13 +114,18 @@
 .cardLabelRow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px;
   min-width: 0;
 }
 
 .cardLabelRow > .cardLabel {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
+}
+
+.cardLabelRow .cardLabelIcon {
+  margin-right: 3px;
 }
 
 .cardLabelIcon {
@@ -300,7 +305,7 @@
 .cardLabelRow .pillPeak {
   font-size: 10px;
   line-height: 13px;
-  padding: 0 6px;
+  padding: 0 5px;
 }
 
 /* The compact lead card's value line must stay one line: a wrap there is

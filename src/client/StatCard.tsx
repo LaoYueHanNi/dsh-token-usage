@@ -90,7 +90,7 @@ export function StatCard({ label, value, size, labelExtra, icon, accent }: StatC
   const card = [surface['surface'], styles['card'], sizeClass, accentClass].filter(Boolean).join(' ')
   const labelNode = (
     <span className={styles['cardLabel']}>
-      {icon !== undefined && <span className={styles['cardLabelIcon']} aria-hidden="true">{icon}</span>}
+      {icon !== undefined && <span className={styles['cardLabelIcon']} data-kpi-label-icon="true" aria-hidden="true">{icon}</span>}
       {label}
     </span>
   )

@@ -149,16 +149,18 @@ export function OverviewBoard({
             t={t}
           />
         </div>
-        <StatCard
-          size={cardSize}
-          icon={KPI_ICONS.cost}
-          accent="cost"
-          label={t('stat.cost')}
-          value={canPlotCost ? formatCost(totalCost, view) : '—'}
-          {...(canPlotCost && peakBreakdown !== undefined && peakBreakdown.peakCost > 0 && totalCost > 0
-            ? { labelExtra: <PeakCostPill breakdown={peakBreakdown} totalCost={totalCost} view={view} t={t} /> }
-            : {})}
-        />
+        <div className={canPlotCost && peakBreakdown !== undefined && peakBreakdown.peakCost > 0 && totalCost > 0 ? styles['costCardWithPeak'] : styles['costCardSlot']}>
+          <StatCard
+            size={cardSize}
+            icon={KPI_ICONS.cost}
+            accent="cost"
+            label={t('stat.cost')}
+            value={canPlotCost ? formatCost(totalCost, view) : '—'}
+            {...(canPlotCost && peakBreakdown !== undefined && peakBreakdown.peakCost > 0 && totalCost > 0
+              ? { labelExtra: <PeakCostPill breakdown={peakBreakdown} totalCost={totalCost} view={view} t={t} /> }
+              : {})}
+          />
+        </div>
         <StatCard size={cardSize} icon={KPI_ICONS.tokens} label={t('stat.totalTokens')} value={formatTokens(totalTokens(total))} />
         <StatCard size={cardSize} icon={KPI_ICONS.hit} accent="hit" label={t('stat.hitRate')} value={<HitRateText totals={total} />} />
         <StatCard size={cardSize} icon={BUCKET_DOTS.input} label={t('stat.input')} value={formatTokens(total.inputTokens)} />
