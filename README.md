@@ -4,7 +4,7 @@
 
 # dsh-token-usage
 
-**All-in-one token usage, cost accounting, model performance, context health & provider quota plugin for [DeepSeek Harness (dsh)][dsh].**
+**All-in-one token usage, DeepSeek peak/off-peak & holiday billing, model performance, context health & provider quota plugin for [DeepSeek Harness (dsh)][dsh].**
 
 <p>
   <a href="https://awesome-dsh-plugin.com"><img src="https://awesome-dsh-plugin.com/badge.svg" alt="awesome · DSH plugin" height="20" /></a>
@@ -16,7 +16,7 @@
 
 [简体中文](./README.zh.md) · **English**
 
-[Install](#install) · [Features](#features) · [Provider Quota](#provider-quota) · [Model Pricing](#5-cost-figures--model-pricing) · [Configuration](#configuration) · [Development](#development)
+[Install](#install) · [Features](#features) · [Provider Quota](#provider-quota) · [Peak Pricing](#5-deepseek-peak--off-peak-pricing--cost-accounting) · [Configuration](#configuration) · [Development](#development)
 
 </div>
 
@@ -30,11 +30,12 @@
 
 | Capability | What you get |
 | --- | --- |
+| **DeepSeek Peak / Off-Peak & Holiday Pricing** | Accurate **Beijing-time (UTC+8)** billing for DeepSeek V4 weekday peak windows and all-day off-peak weekends & statutory public holidays, with cost-card peak/off-peak split and off-peak savings, trend chart peak shading and dual-color cost bars, request-pool peak tags, and live composer-pill peak/off-peak countdowns. |
 | **Usage & Cost Dashboard** | Full-width sidebar dashboard + **Settings → Token Usage** across 5 dimensions, featuring an upgraded trend chart (4-bucket interval bars / cumulative stacked area, `Tokens \| Cost` toggle, and 24h bar drill-down). |
 | **Session Usage & Live Pool** | Dedicated **Usage** tab with a full-width trend chart and embedded model breakdown band, `Time \| Order` X-axis & `With aux` toggle, subagent drill-down, live request pool, and streaming speed estimates. |
 | **Context Health (Beta)** | Per-session runtime diagnostics (cache stability, stale tool drag, compaction break-even) plus a global checkup view with abnormal-session triage and CNY/USD-separated extra overhead. |
 | **Model Speed & Latency** | Streaming output speed (tok/s), time-to-first-token (TTFT), and request latency rankings across models. |
-| **Cloud Pricing Engine** | Automatic timestamp-accurate cost calculation synced from [model-price-table](https://github.com/LaoYueHanNi/model-price-table) with ¥ / $ support and local alias mapping. |
+| **Cloud Pricing & Alias Mapping** | Automatic timestamp-accurate cost sync from [model-price-table](https://github.com/LaoYueHanNi/model-price-table) with ¥ / $ conversion, live peak/off-peak pricing overview, and local alias mapping. |
 | **Provider Quota Monitor** | Input-bar quota ring & panel for Zhipu GLM, Kimi, MiniMax, OpenCode Go, Command Code, DeepSeek, OpenRouter, and Magpie gateway. |
 
 ---
@@ -81,8 +82,8 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 ### 1. Full-Width Dashboard & Web Settings Page
 
 - **Two synchronized surfaces**: the sidebar **Usage Analytics** entry opens a full-width dashboard (auto-collapses to one column on narrow viewports); **Settings → Token Usage** keeps the five pure billing tabs (**Projects / Models / Sessions / Providers / Runtime overhead**).
-- **Flexible filtering & navigation**: shared date range + project + model filters + `1d` / `7d` / `30d` shortcuts, and eight compact summary cards (with **failed** and **overhead** pills). Sort rows by tokens, cost, or last activity; **Ctrl+click** a session row to jump directly to that conversation.
-- **Interactive stacked trend chart**: both the dashboard and Settings page share **Tokens | Cost** and **Interval | Cumulative** toggles — interval mode renders four-bucket rounded stacked bars (cache read / input / cache write / output), a dashed non-zero mean line, and amber-gold cost bars; cumulative mode renders a four-bucket smooth stacked area with a hover left-bright/right-dimmed split and a glowing end anchor. Includes an interactive four-bucket legend (click to toggle, double-click to isolate and rescale the Y-axis), an adaptive HTML rich-card tooltip, and **24h single-day drill-down** by clicking any daily bar with a one-click **Back to range** button.
+- **Flexible filtering & navigation**: shared date range + project + model filters + `1d` / `7d` / `30d` shortcuts, and eight compact summary cards (with **failed** and **overhead** pills; when peak spend exists, the Cost card displays a **Peak XX%** pill whose hover popover breaks down peak vs. off-peak spend and calculates **Off-peak saves**). Sort rows by tokens, cost, or last activity; **Ctrl+click** a session row to jump directly to that conversation.
+- **Interactive stacked trend chart**: both the dashboard and Settings page share **Tokens | Cost** and **Interval | Cumulative** toggles — interval mode renders four-bucket rounded stacked bars (cache read / input / cache write / output), a dashed non-zero mean line, and cost bars (automatically split into **peak amber + off-peak emerald** segments when peak billing applies); cumulative mode renders a four-bucket smooth stacked area with a hover left-bright/right-dimmed split and a glowing end anchor. Includes an interactive four-bucket legend (click to toggle, double-click to isolate and rescale the Y-axis), an adaptive HTML rich-card tooltip, and **24h single-day drill-down** by clicking any daily bar (with Beijing-time peak shading on single-day views) plus a one-click **Back to range** button.
 - **Sidebar & visibility toggles**: in the host **Plugins** page configuration card, enable **Pin to sidebar** to move the entry out of **More** into a resident sidebar row (mutually exclusive), toggle **Show Token Usage in Settings** (on by default), or enable **Context checkup (Beta, off by default)**. Once enabled, the dashboard gains a peer **Token Usage | Context Checkup** view switch, while **Settings → Token Usage** stays a pure billing view.
 
 <p align="center">
@@ -104,11 +105,11 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 
 The conversation pane gains a **Usage** view tab beside **Chat** and **Trajectory**:
 
-- **Session dashboard**: six metric cards (successful requests with a hoverable per-class failure pill, cost, cache hit rate, mean TTFT, throughput, total tokens), an interactive 4-bucket token strip, and a full-width trend card.
-- **Full-width trend, model band & auxiliary layering**: the trend chart spans full width with an embedded model breakdown band beneath its divider — single-model sessions collapse into one compact row (preserving unpriced badges and alias-mapping affordances), while multi-model sessions expand a proportional color bar where clicking a model row highlights matching bars in the trend chart. Switch the X-axis between **Time | Order** (interval Order bars adaptively fold to fit container width when narrowing and expand 1:1 as space allows). By default, the chart tracks the clean main-conversation context trajectory and folds system bypass calls (such as title generation and auto review) into cyan baseline diamond markers with hover details; when auxiliary calls exist, a **With aux** pill toggle in the trend header lets you expand them as visually dimmed bars.
+- **Session dashboard & live composer peak pill**: six metric cards (successful requests with a hoverable per-class failure pill, cost with a hoverable **Peak XX%** split & off-peak savings popover, cache hit rate, mean TTFT, throughput, total tokens), an interactive 4-bucket token strip, and a full-width trend card. When the active model uses peak/off-peak pricing, the composer-dock cost pill displays a live **Peak / Off-peak** badge and countdown to the next switch (e.g. `Off-peak 12:00 · 30m left`, switching to `MM-DD HH:mm` across multi-day public holidays), with an expandable banner showing the active multiplier and session peak share.
+- **Full-width trend, model band & auxiliary layering**: the trend chart spans full width with an embedded model breakdown band beneath its divider — single-model sessions collapse into one compact row (preserving unpriced badges and alias-mapping affordances), while multi-model sessions expand a proportional color bar where clicking a model row highlights matching bars in the trend chart. In **Time** mode (spans ≤ 7 days), peak-scheduled models automatically overlay **Beijing-time peak shading** (skipping weekends and statutory public holidays). Switch the X-axis between **Time | Order** (interval Order bars adaptively fold to fit container width when narrowing and expand 1:1 as space allows). By default, the chart tracks the clean main-conversation context trajectory and folds system bypass calls (such as title generation and auto review) into cyan baseline diamond markers with hover details; when auxiliary calls exist, a **With aux** pill toggle in the trend header lets you expand them as visually dimmed bars.
 - **Streaming estimates**: while a request is generating, both the **Latest request** card and every streaming row in the **Live requests** table show output tokens and instantaneous throughput estimated from the stream via a 3-second sliding window, prefixed with `~`. Token density is calibrated online with a per-`(provider, model)` EMA; polling speeds up to 500 ms while any request is streaming, then switches back to exact provider usage on completion.
 - **Subagent & Team drill-down**: toggle **Session / With subagents** and drill into any child session. Recognizes subagent **semantic names** (DSH 0.2.2+, e.g. `researcher`, `agent-1`), shows a **Team mode** badge when agent-team collaboration is active, and marks remote **external subagents** as dimmed non-local rows.
-- **Live request pool**: **Latest request** card plus a **Live requests** table (up to 19 recent attempts by default, configurable up to 1,000 via `requestPoolLimit`) tracking waiting, streaming, failed, and cancelled requests in real time, with inline low cache-hit diagnostics.
+- **Live request pool**: **Latest request** card plus a **Live requests** table (up to 19 recent attempts by default, configurable up to 1,000 via `requestPoolLimit`) tracking waiting, streaming, failed, and cancelled requests in real time, tagging peak-billed calls with a **Peak** badge (hover for multiplier), and providing inline low cache-hit diagnostics.
 - **Context health (Beta)**: an anchor health pill in the session header, an expandable **net savings + working-set page-fault audit** badge on compaction rows, and a standalone **Context usage & health** card below the pool (cache stability, stale tool-output drag, compaction progress and break-even). The card explains every axis in plain language, never stores or shows tool output content, and degrades gracefully to structural diagnostics for unpriced models.
 
 <p align="center">
@@ -150,12 +151,17 @@ Switch any model table from usage to **mean output speed**, **time to first toke
 
 ---
 
-### 5. Cost Figures & Model Pricing
+### 5. DeepSeek Peak / Off-Peak Pricing & Cost Accounting
 
-Per-request cost is calculated live at each record's own timestamp (`¥` or `$` per million tokens); unpriced models warn clearly and count as 0.
+Per-request cost is calculated live at each record's own timestamp (`¥` or `$` per million tokens), with full support for **DeepSeek V4 weekday peak windows and all-day off-peak weekends & public holidays**; unpriced models warn clearly and count as 0:
 
-- Click a priced model name to view its full rate table, or **Ctrl+click** to filter by that model.
-- Use the **Pricing table** button in the filter bar to browse/search all cloud models, run simulated billing, and manage local **Model alias associations** (with revocation).
+- **Unified Beijing time (UTC+8)**: daily peak windows and ISO weekdays always evaluate in Beijing time (`09:00–12:00`, `14:00–18:00` on weekdays for DeepSeek V4), so machines in any timezone match official billing identically.
+- **All-day off-peak on statutory holidays & weekends**: consumes the holiday calendar from [model-price-table](https://github.com/LaoYueHanNi/model-price-table) (covering 2026–2027 Chinese statutory holidays), billing all weekday public holidays as well as Saturdays and Sundays (even on make-up workdays) at off-peak rates; calendar updates automatically trigger historical cost recalculation.
+- **End-to-end peak visibility & savings**:
+  - **Cost card**: shows a **Peak XX%** pill whenever peak spend exists, with a hover popover breaking down peak/off-peak costs and showing **Off-peak saves**;
+  - **Trend chart & live pool**: splits cost bars into peak/off-peak stacked colors, overlays Beijing-time peak shading on 24h and ≤ 7-day session timelines (skipping weekends and public holidays), and tags peak calls in the request pool;
+  - **Live composer pill**: displays a real-time **Peak / Off-peak** badge and countdown to the next transition (15-day lookahead covering 9-day Spring Festival breaks, formatting `MM-DD HH:mm` across multi-day holidays).
+- **Live pricing overview & alias mapping**: click a priced model name to view its full rate table (showing weekday restrictions, **excl. holidays**, and `×2` peak multipliers), or open the **Pricing table** dialog in the filter bar to browse/search all cloud models with live active peak/off-peak rates, run simulated billing, and manage local **Model alias associations** (with revocation).
 
 <p align="center">
   <img src="docs/images/pricing-table.png" alt="Pricing table" width="100%" />
