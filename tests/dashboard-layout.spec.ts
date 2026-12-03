@@ -21,7 +21,10 @@ describe('dashboard layout contracts', () => {
       visitor: {
         Rule: {
           style(rule) {
-            if (JSON.stringify(rule.value.selectors).includes('"name":"metricGridCompact"')) {
+            const targetsCompactGrid = rule.value.selectors.some(
+              (sel) => sel.length === 1 && sel[0]?.type === 'class' && sel[0].name === 'metricGridCompact',
+            )
+            if (targetsCompactGrid) {
               compactGrid = JSON.stringify(rule.value.declarations)
             }
           },
