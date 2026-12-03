@@ -1035,7 +1035,8 @@ describe('UsageView request pool', () => {
     expect(Array.from(table.querySelectorAll('th')).map(cell => cell.textContent)).toEqual([
       '来源', '状态', '时间', '模型', '缓存命中', '输入', '输出', '缓存读', '首字', '耗时', '速度', '费用',
     ])
-    expect(screen.queryByText('缓存写')).toBeNull()
+    expect(within(table).queryByText('缓存写')).toBeNull()
+    expect(within(screen.getByRole('region', { name: '最新请求' })).queryByText(/缓存写/)).toBeNull()
   })
 
   it('shows the canonical pricing model id in the latest panel', async () => {
@@ -1618,5 +1619,98 @@ describe('UsageView request pool', () => {
     const peakTags = document.querySelectorAll('[data-peak-tag="true"]')
     expect(peakTags).toHaveLength(2)
     expect(peakTags[0]?.textContent).toBe('峰')
+  })
+
+  it('renders the compact single-row KPI band with token share bar, minimum floor segments, interactive filter, and cost-mode pause', async () => {
+    const skewedSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      costState: 'ready',
+      total: {
+        requests: 340,
+        inputTokens: 916_000,
+        outputTokens: 225_000,
+        cacheReadTokens: 81_000_000,
+        cacheWriteTokens: 0,
+      },
+      totalCost: 3.43,
+    }
+    stubFetch({ root: skewedSummary })
+    renderView({ liveStats: LIVE_STATS })
+
+    const band = await waitFor(() => {
+      const el = document.querySelector('[data-kpi-band="true"]')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    const mixCard = within(band).getByRole('group', { name: '按类别筛选趋势' })
+    expect(mixCard.getAttribute('data-token-mix')).toBe('true')
+
+    // Four buckets carry values, shares, and full-name tooltips; zero cacheWrite omits a stacked segment.
+    const inputBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="inputTokens"]')!
+    const outputBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="outputTokens"]')!
+    const cacheReadBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="cacheReadTokens"]')!
+    const cacheWriteBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="cacheWriteTokens"]')!
+    expect(inputBtn.textContent).toContain('916K')
+    expect(inputBtn.textContent).toContain('1.1%')
+    expect(inputBtn.getAttribute('title')).toContain('输入 916K (1.1%)')
+    expect(inputBtn.getAttribute('title')).toContain('单击显隐，双击隔离')
+    expect(outputBtn.textContent).toContain('225K')
+    expect(outputBtn.textContent).toContain('0.3%')
+    expect(cacheReadBtn.textContent).toContain('81M')
+    expect(cacheReadBtn.textContent).toContain('98.6%')
+    expect(cacheWriteBtn.textContent).toContain('0%')
+
+    // Small non-zero buckets stay visible in the stacked bar via the floor width.
+    const outputSeg = mixCard.querySelector<HTMLButtonElement>('[data-mix-seg="outputTokens"]')!
+    expect(outputSeg).not.toBeNull()
+    expect(parseFloat(outputSeg.style.width)).toBeGreaterThanOrEqual(3.5)
+    expect(mixCard.querySelector('[data-mix-seg="cacheWriteTokens"]')).toBeNull()
+
+    // Single-click toggles one bucket after the 150ms dblclick guard and reveals Reset.
+    fireEvent.click(inputBtn)
+    await waitFor(() => expect(inputBtn.getAttribute('aria-pressed')).toBe('false'))
+    expect(mixCard.querySelector('[data-mix-seg="inputTokens"]')).toBeNull()
+    const resetBtn = within(mixCard).getByRole('button', { name: '重置' })
+
+    // Double-click isolates one bucket; Reset restores all four.
+    fireEvent.doubleClick(outputBtn)
+    expect(outputBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(cacheReadBtn.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(resetBtn)
+    expect(inputBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(cacheReadBtn.getAttribute('aria-pressed')).toBe('true')
+
+    // Switching trend metric to Cost disables bucket filtering and marks the bar paused.
+    fireEvent.click(screen.getByRole('button', { name: '费用' }))
+    expect(inputBtn.disabled).toBe(true)
+    expect(within(mixCard).getByText('费用模式')).toBeTruthy()
+    // Without peakBreakdown, the cost card stays unflagged for narrow-band icon hiding.
+    expect(document.querySelector('[data-cost-card-with-peak="true"]')).toBeNull()
+  })
+
+  it('marks the cost card slot when PeakCostPill is present so narrow 6-column bands hide the decorative icon', async () => {
+    const peakSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      costState: 'ready',
+      totalCost: 2.57,
+      peakBreakdown: {
+        peakCost: 2.57,
+        offPeakCost: 0,
+        peakRequests: 10,
+        peakTokens: 170_000,
+        offPeakSaving: 1.28,
+      },
+    }
+    stubFetch({ root: peakSummary })
+    renderView({ liveStats: LIVE_STATS })
+
+    const slot = await waitFor(() => {
+      const el = document.querySelector('[data-cost-card-with-peak="true"]')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    expect(within(slot).getByText('费用')).toBeTruthy()
+    expect(within(slot).getByRole('button', { name: '峰 100%' })).toBeTruthy()
+    expect(slot.querySelector('[data-kpi-label-icon="true"]')).not.toBeNull()
   })
 })

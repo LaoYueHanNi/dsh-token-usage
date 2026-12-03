@@ -141,27 +141,216 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* Band 1: the six stat cards in one row on a wide pane. */
+/* Band 1: ultra-compact single-row overview band — 6 slim KPI cards on the left
+ * paired with a compact four-bucket share & filter tile on the right (~50px tall). */
+.kpiBand {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(272px, auto);
+  gap: 8px;
+  align-items: stretch;
+  min-width: 0;
+}
+
 .cards {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
+  gap: 6px;
+  min-width: 0;
 }
 
-/* Band 1b: interactive four-bucket strip driving trend y-axis filtering. */
-.tokenStrip {
+.costCardSlot,
+.costCardWithPeak {
+  display: contents;
+}
+
+/* Drop the decorative coin icon on the cost card in the two tightest 6-column
+ * bands while PeakCostPill is rendered so "费用" / "Cost" never ellipsizes
+ * beside "峰 100%" / "Peak 100%" (mirrors OverviewBoard's 08e4942 rule). */
+@container usage (min-width: 1061px) and (max-width: 1260px) {
+  .costCardWithPeak [data-kpi-label-icon] {
+    display: none;
+  }
+}
+
+@container usage (min-width: 721px) and (max-width: 880px) {
+  .costCardWithPeak [data-kpi-label-icon] {
+    display: none;
+  }
+}
+
+/* Right-hand compact companion tile: slim stacked share bar over inline
+ * four-bucket toggles (matches the ~50px single-row card height on wide panes,
+ * and folds into a single slim bar beneath the 6-card row on <= 980px panes). */
+.tokenMixCard {
+  --dtu-surface-tint: 3.2%;
+  --dtu-surface-fade: 65%;
+  --dtu-surface-edge: 4.5%;
+  --dtu-surface-edge-hover: 8%;
+  --dtu-surface-glow: 3.5%;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.tokenMixBarRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tokenMixHint {
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tokenMixReset {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--dsw-alias-link-primary, var(--dsw-alias-label-primary));
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.tokenMixReset:hover {
+  text-decoration: underline;
+}
+
+.tokenMixReset:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l2);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.tokenMixBar {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 84px;
+  height: 6px;
+  gap: 2px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  transition: opacity 0.14s ease;
+}
+
+.tokenMixBarDisabled {
+  opacity: 0.45;
+}
+
+.tokenMixSeg {
+  height: 100%;
+  border: none;
+  padding: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: width 0.2s ease, opacity 0.14s ease, filter 0.14s ease;
+}
+
+.tokenMixSeg:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.tokenMixSeg:disabled {
+  cursor: default;
+}
+
+.tokenMixList {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 14px;
-  flex-wrap: wrap;
-  padding: 2px 0 0;
+  gap: 4px 10px;
+  min-width: 0;
 }
 
-.tokenStripHint {
+.tokenMixItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font-family: inherit;
   font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.tokenMixItem:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+
+.tokenMixItem:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l2);
+  outline-offset: 1px;
+}
+
+.tokenMixItem:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.tokenMixItemHidden {
+  opacity: 0.36;
+}
+
+.tokenMixItemHidden .tokenMixVal {
+  text-decoration: line-through;
+}
+
+.tokenMixDot {
+  align-self: center;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.tokenMixName {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.tokenMixVal {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.tokenMixValZero {
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  opacity: 0.72;
+}
+
+/* Percentages stay hidden in the compact side-by-side seat to keep width tight,
+ * and surface automatically once the tile folds into a full-width slim strip. */
+.tokenMixPct {
+  display: none;
+  font-size: 10px;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
 }
+
+.mixColorInput { background: light-dark(#2563eb, #60a5fa); }
+.mixColorOutput { background: light-dark(#7c3aed, #a78bfa); }
+.mixColorCacheRead { background: var(--dsw-alias-state-success-primary, #16a34a); }
+.mixColorCacheWrite { background: light-dark(#b45309, #d9ac64); }
 
 /* Band 2: full-width trend panel with embedded bottom model composition band
  * (Plan 1: eliminates the empty half-width model card on single-model sessions
@@ -1249,10 +1438,59 @@
   }
 }
 
-/* Narrow panes fall back to stacked bands. */
-@container usage (max-width: 900px) {
+/* Mid-narrow panes (<= 1060px): keep all 6 KPI cards in one tight row (avoiding
+ * wide empty 3×2 boxes) and fold TokenMixCard beneath as a slim single-row bar. */
+@container usage (max-width: 1060px) {
+  .kpiBand {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .tokenMixCard {
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 10px;
+  }
+
+  .tokenMixBarRow {
+    flex: 0 1 168px;
+  }
+
+  .tokenMixList {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+  }
+
+  .tokenMixPct {
+    display: inline;
+  }
+}
+
+/* Narrow panes (<= 720px): 6 single-row cards drop below ~104px each (where
+ * "Cost" + "Peak 100%" or "248 tok/s" would cramp), so fold to 3×2 (or 2×3 on
+ * phones) while keeping the bottom token mix wrappable. */
+@container usage (max-width: 720px) {
   .cards {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tokenMixCard {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .tokenMixBarRow {
+    flex: none;
+  }
+}
+
+@container usage (max-width: 420px) {
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

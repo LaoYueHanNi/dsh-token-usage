@@ -18,8 +18,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 10px 12px;
+  justify-content: center;
+  gap: 1px;
+  padding: 6px 9px;
   border-radius: 8px;
   min-width: 0;
 }
@@ -167,7 +168,8 @@
 
 /* The label: small, secondary color, ellipsized when the card narrows. */
 .cardLabel {
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 15px;
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -183,8 +185,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 8px;
-  font-size: 18px;
+  gap: 3px 6px;
+  font-size: 15px;
+  line-height: 20px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-primary);
@@ -245,11 +248,11 @@
 .pillNeutral,
 .pillPeak {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
-  line-height: 1.4;
-  padding: 1px 7px;
+  line-height: 1.35;
+  padding: 0 6px;
   border-radius: 999px;
   white-space: nowrap;
 }

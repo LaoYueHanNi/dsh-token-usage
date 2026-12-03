@@ -39,7 +39,7 @@ import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 // Type-only: merges the sessionStats key into SessionProjectionMap so
 // useProjection('sessionStats') reads its real type.
 import type {} from '@deepseek-ai/dsh-session-stats/client'
-import type { UsageSummary } from '../wire.ts'
+import type { UsageSummary, UsageTotals } from '../wire.ts'
 import { encodeStatsQuery, STATS_PATH } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import type { ContextHealthFeatureSource } from './card-form.ts'
@@ -54,7 +54,7 @@ import { RequestPoolSections } from './RequestPool.tsx'
 import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
 import type { SubagentRow } from './session-stats.ts'
 import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
-import { BucketLegend, TrendChart, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
+import { BUCKET_DISPLAY_ORDER, TrendChart, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import styles from './UsageView.module.css'
@@ -164,12 +164,183 @@ function SubagentNameCell(props: {
     )
 }
 
+/** Minimum visual width share (%) for a non-zero token bucket segment so small
+ * buckets (e.g. 0.3% output next to 98% cache read) remain visible and clickable. */
+const MIN_MIX_SEGMENT_PCT = 4
+
+function tokenMixShortLabelKey(key: BucketKey): 'stat.input' | 'stat.output' | 'stat.cacheRead' | 'stat.cacheWrite' {
+  if (key === 'inputTokens') return 'stat.input'
+  if (key === 'outputTokens') return 'stat.output'
+  if (key === 'cacheReadTokens') return 'stat.cacheRead'
+  return 'stat.cacheWrite'
+}
+
+function tokenMixFullLabelKey(key: BucketKey): 'view.tokenMix.input' | 'view.tokenMix.output' | 'view.tokenMix.cacheRead' | 'view.tokenMix.cacheWrite' {
+  if (key === 'inputTokens') return 'view.tokenMix.input'
+  if (key === 'outputTokens') return 'view.tokenMix.output'
+  if (key === 'cacheReadTokens') return 'view.tokenMix.cacheRead'
+  return 'view.tokenMix.cacheWrite'
+}
+
+function tokenMixColorClass(key: BucketKey): string {
+  if (key === 'inputTokens') return styles['mixColorInput'] ?? ''
+  if (key === 'outputTokens') return styles['mixColorOutput'] ?? ''
+  if (key === 'cacheReadTokens') return styles['mixColorCacheRead'] ?? ''
+  return styles['mixColorCacheWrite'] ?? ''
+}
+
+function formatBucketShare(value: number, total: number): string {
+  if (value <= 0 || total <= 0) return '0%'
+  const pct = (value / total) * 100
+  if (pct < 0.1) return '<0.1%'
+  if (pct >= 99.95) return '100%'
+  return `${String(Number(pct.toFixed(1)))}%`
+}
+
+/**
+ * Compact companion tile in the single-row top overview band: on wide panes it
+ * sits flush beside the 6 single-row KPI cards (~50px tall: stacked share bar
+ * over the 4 inline toggle chips); on narrower panes (<= 980px) it folds beneath
+ * the 6-card row as a slim single-line strip showing values, shares, and the
+ * inline share bar. Single-click toggles a bucket, double-click isolates it.
+ */
+function TokenMixCard({
+  totals,
+  hiddenBuckets,
+  disabled,
+  onToggle,
+  onSolo,
+  onReset,
+  t,
+}: {
+  totals: UsageTotals
+  hiddenBuckets: ReadonlySet<BucketKey>
+  disabled: boolean
+  onToggle: (bucket: BucketKey) => void
+  onSolo: (bucket: BucketKey) => void
+  onReset: () => void
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const clickTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => {
+    window.clearTimeout(clickTimer.current)
+  }, [])
+
+  const handleClick = (bucket: BucketKey): void => {
+    if (disabled) return
+    window.clearTimeout(clickTimer.current)
+    clickTimer.current = window.setTimeout(() => onToggle(bucket), 150)
+  }
+
+  const handleDoubleClick = (bucket: BucketKey): void => {
+    if (disabled) return
+    window.clearTimeout(clickTimer.current)
+    onSolo(bucket)
+  }
+
+  const grandTotal = totalTokens(totals)
+  const items = BUCKET_DISPLAY_ORDER.map(key => {
+    const value = totals[key]
+    const hidden = !disabled && hiddenBuckets.has(key)
+    return {
+      key,
+      shortLabel: t(tokenMixShortLabelKey(key)),
+      fullLabel: t(tokenMixFullLabelKey(key)),
+      value,
+      hidden,
+      shareText: formatBucketShare(value, grandTotal),
+      colorClass: tokenMixColorClass(key),
+    }
+  })
+
+  const activeSegments = items.filter(item => !item.hidden && item.value > 0)
+  const activeTotal = activeSegments.reduce((sum, item) => sum + item.value, 0)
+  const rawWidths = activeSegments.map(item => Math.max(MIN_MIX_SEGMENT_PCT, (item.value / activeTotal) * 100))
+  const widthSum = rawWidths.reduce((sum, w) => sum + w, 0)
+  const hasHidden = !disabled && hiddenBuckets.size > 0
+
+  return (
+    <div
+      className={`${surface['surface']} ${styles['tokenMixCard']}`}
+      role="group"
+      aria-label={t('chart.legend.label')}
+      data-token-mix="true"
+    >
+      <div className={styles['tokenMixBarRow']}>
+        <div
+          className={disabled ? `${styles['tokenMixBar']} ${styles['tokenMixBarDisabled']}` : styles['tokenMixBar']}
+          data-token-mix-bar="true"
+        >
+          {activeSegments.map((item, idx) => {
+            const widthPct = widthSum > 0 ? (rawWidths[idx]! / widthSum) * 100 : 0
+            const tip = disabled
+              ? `${item.fullLabel} ${formatTokens(item.value)} (${item.shareText})`
+              : `${item.fullLabel} ${formatTokens(item.value)} (${item.shareText}) · ${t('chart.legend.toggleHint')}`
+            return (
+              <button
+                key={item.key}
+                type="button"
+                tabIndex={-1}
+                disabled={disabled}
+                data-mix-seg={item.key}
+                title={tip}
+                className={`${styles['tokenMixSeg']} ${item.colorClass}`}
+                style={{ width: `${widthPct.toFixed(1)}%` }}
+                onClick={() => handleClick(item.key)}
+                onDoubleClick={() => handleDoubleClick(item.key)}
+              />
+            )
+          })}
+        </div>
+        {hasHidden
+          ? (
+            <button type="button" className={styles['tokenMixReset']} onClick={onReset}>
+              {t('chart.legend.reset')}
+            </button>
+          )
+          : disabled
+            ? <span className={styles['tokenMixHint']}>{t('view.tokenMix.costModeHint')}</span>
+            : null}
+      </div>
+
+      <div className={styles['tokenMixList']}>
+        {items.map(item => {
+          const tip = disabled
+            ? `${item.fullLabel} ${formatTokens(item.value)} (${item.shareText})`
+            : `${item.fullLabel} ${formatTokens(item.value)} (${item.shareText}) · ${t('chart.legend.toggleHint')}`
+          return (
+            <button
+              key={item.key}
+              type="button"
+              disabled={disabled}
+              aria-pressed={!item.hidden}
+              data-bucket={item.key}
+              title={tip}
+              className={item.hidden ? `${styles['tokenMixItem']} ${styles['tokenMixItemHidden']}` : styles['tokenMixItem']}
+              onClick={() => handleClick(item.key)}
+              onDoubleClick={() => handleDoubleClick(item.key)}
+            >
+              <span className={`${styles['tokenMixDot']} ${item.colorClass}`} aria-hidden="true" />
+              <span className={styles['tokenMixName']}>{item.shortLabel}</span>
+              <b className={item.value === 0 ? `${styles['tokenMixVal']} ${styles['tokenMixValZero']}` : styles['tokenMixVal']}>
+                {formatTokens(item.value)}
+              </b>
+              <span className={styles['tokenMixPct']}>{item.shareText}</span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 /**
  * Render the Usage view tab for the active conversation.
  * @param props - the framework session kit, the session mirror, and the
  * locale seat (from the registration's `locale:` declaration).
- * @returns the dashboard: header (title, scope switch, back), stat cards
- * and the 4-token strip, the chart/model columns, and the subagent table.
+ * @returns the dashboard: header (scope switch, context health pill),
+ * the compact single-row KPI band (6 slim stat cards + 4-bucket share/filter tile),
+ * the full-width trend/model panel, the request pool, and the subagent table.
  */
 export function UsageView({
   useSessions,
@@ -486,6 +657,10 @@ export function UsageView({
   const speedText = headerTiming.tokensPerSec !== undefined ? formatSpeed(headerTiming.tokensPerSec) : '—'
   const view = currencyViewOf(summary)
   const { total } = summary
+  const hasPeakPill = costsAvailable(summary.costState)
+    && summary.peakBreakdown !== undefined
+    && summary.peakBreakdown.peakCost > 0
+    && summary.totalCost > 0
   return (
     <div ref={rootRef} className={styles['root']} {...COMPOSER_OVERLAY}>
     <PricingAssociationProvider resolutions={summary.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
@@ -498,30 +673,35 @@ export function UsageView({
         ? <p className={styles['empty']}>{t('view.empty')}</p>
         : (
           <>
-            <div className={styles['cards']}>
-              <RequestsStatCard
-                requests={total.requests}
-                failures={total.failures ?? 0}
-                failuresByCode={total.failuresByCode}
-                icon={KPI_ICONS.requests}
-                t={t}
-              />
-              <StatCard
-                label={t('stat.cost')}
-                value={costsAvailable(summary.costState) ? formatCost(summary.totalCost, view) : '—'}
-                icon={KPI_ICONS.cost}
-                accent="cost"
-                {...(costsAvailable(summary.costState) && summary.peakBreakdown !== undefined && summary.peakBreakdown.peakCost > 0 && summary.totalCost > 0
-                  ? { labelExtra: <PeakCostPill breakdown={summary.peakBreakdown} totalCost={summary.totalCost} view={view} t={t} /> }
-                  : {})}
-              />
-              <StatCard label={t('stat.totalTokens')} value={formatTokens(totalTokens(total))} icon={KPI_ICONS.tokens} />
-              <StatCard label={t('stat.hitRate')} value={<HitRateText totals={total} />} icon={KPI_ICONS.hit} accent="hit" />
-              <StatCard label={t('view.ttft')} value={ttftText} icon={KPI_ICONS.ttft} />
-              <StatCard label={t('view.speed')} value={`${speedText} tok/s`} icon={KPI_ICONS.speed} />
-            </div>
-            <div className={styles['tokenStrip']}>
-              <BucketLegend
+            <div className={styles['kpiBand']} data-kpi-band="true">
+              <div className={styles['cards']}>
+                <RequestsStatCard
+                  requests={total.requests}
+                  failures={total.failures ?? 0}
+                  failuresByCode={total.failuresByCode}
+                  icon={KPI_ICONS.requests}
+                  t={t}
+                />
+                <div
+                  className={hasPeakPill ? styles['costCardWithPeak'] : styles['costCardSlot']}
+                  data-cost-card-with-peak={hasPeakPill ? 'true' : undefined}
+                >
+                  <StatCard
+                    label={t('stat.cost')}
+                    value={costsAvailable(summary.costState) ? formatCost(summary.totalCost, view) : '—'}
+                    icon={KPI_ICONS.cost}
+                    accent="cost"
+                    {...(hasPeakPill && summary.peakBreakdown !== undefined
+                      ? { labelExtra: <PeakCostPill breakdown={summary.peakBreakdown} totalCost={summary.totalCost} view={view} t={t} /> }
+                      : {})}
+                  />
+                </div>
+                <StatCard label={t('stat.totalTokens')} value={formatTokens(totalTokens(total))} icon={KPI_ICONS.tokens} />
+                <StatCard label={t('stat.hitRate')} value={<HitRateText totals={total} />} icon={KPI_ICONS.hit} accent="hit" />
+                <StatCard label={t('view.ttft')} value={ttftText} icon={KPI_ICONS.ttft} />
+                <StatCard label={t('view.speed')} value={`${speedText} tok/s`} icon={KPI_ICONS.speed} />
+              </div>
+              <TokenMixCard
                 totals={total}
                 hiddenBuckets={hiddenBuckets}
                 disabled={chartMetric === 'cost' && costsAvailable(summary.costState)}
@@ -530,7 +710,6 @@ export function UsageView({
                 onReset={() => setHiddenBuckets(new Set())}
                 t={t}
               />
-              <span className={styles['tokenStripHint']}>{t('chart.legend.toggleHint')}</span>
             </div>
             <PricingStatus costState={summary.costState} pricingUnavailableReason={summary.pricingUnavailableReason} associationStorageError={summary.associationStorageError} t={t} />
             {costsAvailable(summary.costState) && summary.unpricedModels.length > 0

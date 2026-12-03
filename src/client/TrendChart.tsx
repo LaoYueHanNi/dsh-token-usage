@@ -209,8 +209,8 @@ function bucketColorValue(key: BucketKey): string {
 
 /**
  * Shared interactive four-bucket legend: single-click toggles a bucket (re-scaling
- * the trend y-axis), double-click isolates that bucket alone. Used both inline in
- * `OverviewBoard` trend heads and as the upgraded `tokenStrip` in `UsageView`.
+ * the trend y-axis), double-click isolates that bucket alone. Used inline in
+ * `OverviewBoard` trend heads.
  */
 export function BucketLegend({
   hiddenBuckets,
