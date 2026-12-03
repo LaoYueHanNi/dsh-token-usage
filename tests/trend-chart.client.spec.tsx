@@ -368,5 +368,22 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     ]
     rerender(<TrendChart rows={[]} requests={tenDayReqs} peakSlots={weekdaySlots} t={t} />)
     expect(container.querySelectorAll('[data-peak-band="true"]')).toHaveLength(0)
+
+    // Statutory holiday weekday (Thu 2026-10-01) draws zero peak bands when listed in offDays,
+    // while regular Thu 2026-10-08 still draws both Beijing peak bands.
+    const holidaySlots: DailySlot[] = [{ ...weekdaySlots[0]!, calendar: 'cn-holidays', offDays: ['2026-10-01'] }]
+    const nationalDayReqs: RequestPoint[] = [
+      { time: Date.UTC(2026, 9, 1, 0, 0), end: Date.UTC(2026, 9, 1, 1, 0), count: 1, tokens: 1000 },
+      { time: Date.UTC(2026, 9, 1, 12, 0), end: Date.UTC(2026, 9, 1, 13, 0), count: 1, tokens: 1000 },
+    ]
+    rerender(<TrendChart rows={[]} requests={nationalDayReqs} peakSlots={holidaySlots} t={t} />)
+    expect(container.querySelectorAll('[data-peak-band="true"]')).toHaveLength(0)
+
+    const regularThuReqs: RequestPoint[] = [
+      { time: Date.UTC(2026, 9, 8, 0, 0), end: Date.UTC(2026, 9, 8, 1, 0), count: 1, tokens: 1000 },
+      { time: Date.UTC(2026, 9, 8, 12, 0), end: Date.UTC(2026, 9, 8, 13, 0), count: 1, tokens: 1000 },
+    ]
+    rerender(<TrendChart rows={[]} requests={regularThuReqs} peakSlots={holidaySlots} t={t} />)
+    expect(container.querySelectorAll('[data-peak-band="true"]')).toHaveLength(2)
   })
 })

@@ -36,7 +36,7 @@ import { PricingAssociationDialog, PricingAssociationManagerButton } from './Pri
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatRate, formatTokens } from './format.ts'
-import { billedRates, PricingDialog, slotCondition } from './PricingDialog.tsx'
+import { billedRates, hasHolidayCalendarSlots, PricingDialog, slotCondition } from './PricingDialog.tsx'
 import shared from './PricingDialog.module.css'
 import styles from './PricingOverviewDialog.module.css'
 import surface from './surface.module.css'
@@ -360,6 +360,10 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
     () => rows.some(({ model }) => hasDailySlots(model.rules)),
     [rows],
   )
+  const anyHolidaySlots = useMemo(
+    () => rows.some(({ model }) => hasHolidayCalendarSlots(model.rules)),
+    [rows],
+  )
 
   return (
     <dialog
@@ -676,7 +680,7 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
                 </tbody>
               </table>
               {anyDailySlots
-                ? <p className={shared['rateNote']}>{t('pricing.tzNote')}</p>
+                ? <p className={shared['rateNote']}>{t(anyHolidaySlots ? 'pricing.tzHolidayNote' : 'pricing.tzNote')}</p>
                 : null}
               {view.symbol === '$'
                 ? <p className={shared['rateNote']}>{t('pricing.exchangeRateNote', { rate: formatRate(view.rate) })}</p>

@@ -11,6 +11,7 @@ import {
   DEFAULT_PRICING_URL,
   DEFAULT_PRICING_URL_DOMESTIC,
   DEFAULT_PRICING_URL_OVERSEAS,
+  pricingContextOf,
   ratesForKey,
   readPricingOverview,
   readPricingTable,
@@ -699,5 +700,99 @@ describe('peak schedule status and window projection', () => {
       expect(win.endMinute).toBeLessThanOrEqual(1440)
       expect(win.endMinute).toBeGreaterThan(win.startMinute)
     }
+  })
+
+  it('validates calendars, applies offDays > workDays > daysOfWeek, scans across 9-day holidays, and updates fingerprint', () => {
+    const springFestivalOffDays = [
+      '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19',
+      '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
+      '2026-10-01', '2026-10-05',
+    ]
+    const rawFeed = {
+      version: 151,
+      updatedAt: 1796275295,
+      currency: 'RMB',
+      calendars: {
+        'cn-holidays': { label: '中国法定节假日', timeZone: 'Asia/Shanghai', offDays: springFestivalOffDays },
+        'makeup-test': { offDays: ['2026-10-01'], workDays: ['2026-10-10'] },
+      },
+      models: [
+        {
+          modelId: 'deepseek-v4.1-flash',
+          inputCostPerMillion: 1,
+          outputCostPerMillion: 4,
+          cacheReadCostPerMillion: 0.02,
+          cacheCreationCostPerMillion: 0,
+          dailySlots: [{
+            label: '工作日高峰时段',
+            windows: [{ startMinute: 540, endMinute: 720 }, { startMinute: 840, endMinute: 1080 }],
+            daysOfWeek: [1, 2, 3, 4, 5],
+            calendar: 'cn-holidays',
+            inputCostPerMillion: 2,
+            outputCostPerMillion: 8,
+            cacheReadCostPerMillion: 0.04,
+            cacheCreationCostPerMillion: 0,
+          }],
+        },
+        {
+          modelId: 'makeup-model',
+          inputCostPerMillion: 1,
+          outputCostPerMillion: 4,
+          dailySlots: [{
+            label: '含调休峰时',
+            windows: [{ startMinute: 540, endMinute: 720 }],
+            daysOfWeek: [1, 2, 3, 4, 5],
+            calendar: 'makeup-test',
+            inputCostPerMillion: 2,
+            outputCostPerMillion: 8,
+          }],
+        },
+      ],
+    }
+
+    const feed = coerceCloudPricing(rawFeed)
+    expect(feed).not.toBeNull()
+    const table = cloudToTable(feed!)
+    const dsRules = table['deepseek-v4.1-flash']!
+    // National Day Thu 2026-10-01 10:00 BJT (02:00 UTC) and Mon 2026-10-05 15:00 BJT → off-peak.
+    expect(resolveRate(dsRules, Date.UTC(2026, 9, 1, 2, 0), 0).key.slot).toBe(-1)
+    expect(resolveRate(dsRules, Date.UTC(2026, 9, 5, 7, 0), 0).key.slot).toBe(-1)
+    // Make-up Saturday 2026-10-10 10:00 BJT → still off-peak for cn-holidays (no workDays).
+    expect(resolveRate(dsRules, Date.UTC(2026, 9, 10, 2, 0), 0).key.slot).toBe(-1)
+    // Regular Thu 2026-10-08 10:00 BJT → peak.
+    expect(resolveRate(dsRules, Date.UTC(2026, 9, 8, 2, 0), 0).key.slot).toBe(0)
+    // Custom calendar with workDays overrides Saturday 2026-10-10 into peak, while offDays stays off-peak.
+    const makeupRules = table['makeup-model']!
+    expect(resolveRate(makeupRules, Date.UTC(2026, 9, 10, 2, 0), 0).key.slot).toBe(0)
+    expect(resolveRate(makeupRules, Date.UTC(2026, 9, 1, 2, 0), 0).key.slot).toBe(-1)
+
+    // 9-day Spring Festival break (2026-02-15..02-23): on 2026-02-15 10:00 BJT (02:00 UTC),
+    // next peak resolves cleanly to Tue 2026-02-24 09:00 BJT (01:00 UTC).
+    const schedule = activePeakScheduleOf('deepseek-v4.1-flash', dsRules, Date.UTC(2026, 1, 15, 2, 0))!
+    const status = peakScheduleStatus(schedule, Date.UTC(2026, 1, 15, 2, 0))
+    expect(status.isPeak).toBe(false)
+    expect(status.nextTransition).toMatchObject({
+      toPeak: true,
+      minuteOfDay: 540,
+      weekday: 2,
+      atMs: Date.UTC(2026, 1, 24, 1, 0),
+    })
+
+    // Calendar date changes alter the pricing context fingerprint so rollups rebuild.
+    const ctxA = pricingContextOf(feed)
+    const feedB = coerceCloudPricing({
+      ...rawFeed,
+      calendars: {
+        ...rawFeed.calendars,
+        'cn-holidays': { ...rawFeed.calendars['cn-holidays'], offDays: [...springFestivalOffDays, '2026-10-02'] },
+      },
+    })
+    expect(pricingContextOf(feedB).fingerprint).not.toBe(ctxA.fingerprint)
+
+    // Invalid calendar feeds are rejected wholesale.
+    expect(coerceCloudPricing({ ...rawFeed, calendars: { bad: { offDays: ['2026-02-30'] } } })).toBeNull()
+    expect(coerceCloudPricing({ ...rawFeed, calendars: { bad: { offDays: ['2026-10-01'], workDays: ['2026-10-01'] } } })).toBeNull()
+    expect(coerceCloudPricing({ ...rawFeed, calendars: { Bad_Key: { offDays: ['2026-10-01'] } } })).toBeNull()
+    expect(coerceCloudPricing({ ...rawFeed, calendars: {} })).toBeNull()
   })
 })

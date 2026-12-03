@@ -619,4 +619,34 @@ describe('CostPill', () => {
     expect(offBanner?.textContent).toContain('当前谷时')
     expect(offBanner?.textContent).toContain('14:00 转峰 · 剩 1h 30m')
   })
+
+  it('stays off-peak during a 9-day statutory holiday and formats the post-holiday peak transition with MM-DD', async () => {
+    const springFestivalSummary: UsageSummary = {
+      ...TREE_SUMMARY,
+      peakSchedule: {
+        model: 'deepseek-v4.1-flash',
+        base: { inputPerMillion: 1, outputPerMillion: 4 },
+        slots: [{
+          label: '工作日高峰时段',
+          windows: [{ startMinute: 540, endMinute: 720 }, { startMinute: 840, endMinute: 1080 }],
+          daysOfWeek: [1, 2, 3, 4, 5],
+          calendar: 'cn-holidays',
+          offDays: [
+            '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19',
+            '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
+          ],
+          rates: { inputPerMillion: 2, outputPerMillion: 8 },
+        }],
+      },
+    }
+    stubFetch(springFestivalSummary)
+    // Mon 2026-02-16 10:00 BJT (02:00 UTC): Spring Festival holiday → off-peak, next peak 02-24 09:00.
+    render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} nowMs={Date.UTC(2026, 1, 16, 2, 0)} />)
+    const pill = await screen.findByRole('button')
+    expect(pill.querySelector('[data-peak-state="off-peak"]')?.textContent).toBe('谷')
+    expect(pill.getAttribute('title')).toContain('02-24 09:00 转峰')
+    fireEvent.click(pill)
+    const banner = (await screen.findByRole('dialog', { name: t('panel.title') })).querySelector('[data-peak-banner="off-peak"]')
+    expect(banner?.textContent).toContain('02-24 09:00 转峰')
+  })
 })

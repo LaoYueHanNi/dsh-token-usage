@@ -11,9 +11,10 @@ README 的深度延伸:计费规则链、价格文件格式、fork 维护者的�
 
 细节:
 
-- `dailySlots` 可用 `daysOfWeek` 把峰谷限制在 ISO 星期(`1`=周一 … `7`=周日;缺省=每天),统一按**北京时间（UTC+8）**匹配时段与星期——例如 DeepSeek V4 的周末峰时按峰谷价之外的谷价计，海外机器也与官方计费口径一致。
+- `dailySlots` 可用 `daysOfWeek` 把峰谷限制在 ISO 星期(`1`=周一 … `7`=周日;缺省=每天)，并可用可选 `calendar` 引用顶层 `calendars` 节假日/例外日历（`offDays` 强制全天谷时 > `workDays` 跳过星期限制 > `daysOfWeek`），统一按**北京时间（UTC+8）**匹配时段、星期与日期——例如 DeepSeek V4 在法定节假日和周末（含调休周六日）全天按谷价计费，海外机器也与官方计费口径一致。
+- 非法日历键、非法公历日期、`offDays`/`workDays` 重叠以及悬空 `dailySlots[].calendar` 引用都会导致整份 feed 校验失败（`invalid-feed`），保留旧有效镜像。
 - 档位匹配以上下文 token 量近似:本请求 `input + cacheRead + cacheWrite`。
-- 定价上下文（识别算法、名称或价格规则）变化后，下次读取从原始记录重建冻结汇总并重新选规则；旧汇总缺指纹同样重建。首次读取可能较慢，请求数和 token 不变。源记录不完整时保留可用用量、隐藏无法可靠重算的费用。
+- 定价上下文（识别算法、名称、价格或节假日日历规则）变化后，下次读取从原始记录重建冻结汇总并重新选规则；旧汇总缺指纹同样重建。首次读取可能较慢，请求数和 token 不变。源记录不完整时保留可用用量、隐藏无法可靠重算的费用。
 
 ## 模型识别
 
@@ -117,6 +118,7 @@ README 的深度延伸:计费规则链、价格文件格式、fork 维护者的�
 ## 相关决策记录
 
 - [峰谷 daysOfWeek 语义](./decisions/implemented/2026-08-29-daily-slots-days-of-week.md)
+- [节假日日历与非工作日全天闲时](./decisions/implemented/2026-12-03-holiday-calendar-offpeak.md)
 - [上下文压缩请求计费](./decisions/implemented/2026-09-02-compaction-billing.md)
 - [废除手工 pricing.json 定价文件](./decisions/implemented/2026-09-05-abolish-manual-pricing-json.md)
 

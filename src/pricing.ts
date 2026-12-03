@@ -133,12 +133,22 @@ interface CloudTimeRule extends CloudRates {
   contextTiers?: CloudTier[]
 }
 
+/** One raw holiday/exception calendar of the cloud feed. */
+export interface CloudCalendar {
+  label?: string
+  timeZone?: string
+  offDays?: string[]
+  workDays?: string[]
+}
+
 /** One raw peak slot of the cloud feed. */
 interface CloudSlot {
   label?: string
   windows: Array<{ startMinute: number; endMinute: number }>
   /** ISO weekdays 1..7 the slot applies to; absent = every day. */
   daysOfWeek?: number[]
+  /** Optional key in top-level `calendars` overriding `daysOfWeek`. */
+  calendar?: string
   inputCostPerMillion: number
   outputCostPerMillion: number
   cacheReadCostPerMillion?: number
@@ -164,12 +174,90 @@ export interface CloudPricingData {
   /** RMB per USD for display conversion; absent when the feed omits it or
    * the value is not a positive finite number. */
   usdExchangeRate?: number
+  /** Optional named holiday/exception calendars referenced by `dailySlots[].calendar`. */
+  calendars?: Record<string, CloudCalendar>
   models: CloudPricingModel[]
 }
 
 /** A usable exchange rate: finite and strictly positive (0 would divide by zero). */
 function isExchangeRate(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+const CALENDAR_KEY_RE = /^[a-z0-9-]+$/
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+/** True when `value` is a real Gregorian `YYYY-MM-DD` calendar date string. */
+function isValidDateKey(value: unknown): value is string {
+  if (typeof value !== 'string' || !DATE_KEY_RE.test(value)) return false
+  const [y, m, d] = value.split('-').map(Number)
+  if (y === undefined || m === undefined || d === undefined) return false
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d
+}
+
+/** Validate an optional date-key array: unique real dates, returned sorted for stable fingerprinting. */
+function coerceCalendarDateList(value: unknown): string[] | null {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return null
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!isValidDateKey(item) || seen.has(item)) return null
+    seen.add(item)
+  }
+  return [...seen].sort()
+}
+
+/** Validate top-level `calendars`: valid keys, valid disjoint date lists. Returns null on any violation. */
+function coerceCalendars(value: unknown): Record<string, CloudCalendar> | null {
+  if (value === undefined) return {}
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const out: Record<string, CloudCalendar> = {}
+  for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!CALENDAR_KEY_RE.test(id)) return null
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+    const entry = raw as Record<string, unknown>
+    if (entry.label !== undefined && (typeof entry.label !== 'string' || entry.label === '')) return null
+    if (entry.timeZone !== undefined && (typeof entry.timeZone !== 'string' || entry.timeZone === '')) return null
+    const offDays = coerceCalendarDateList(entry.offDays)
+    const workDays = coerceCalendarDateList(entry.workDays)
+    if (offDays === null || workDays === null) return null
+    const offSet = new Set(offDays)
+    for (const day of workDays) {
+      if (offSet.has(day)) return null
+    }
+    out[id] = {
+      ...(typeof entry.label === 'string' ? { label: entry.label } : {}),
+      ...(typeof entry.timeZone === 'string' ? { timeZone: entry.timeZone } : {}),
+      ...(offDays.length > 0 ? { offDays } : {}),
+      ...(workDays.length > 0 ? { workDays } : {}),
+    }
+  }
+  return out
+}
+
+/** Verify every `dailySlots[].calendar` reference under one raw model/rule/tier node resolves in `calendars`. */
+function validateNodeCalendarRefs(raw: unknown, calendars: Readonly<Record<string, CloudCalendar>>): boolean {
+  if (typeof raw !== 'object' || raw === null) return true
+  const node = raw as Record<string, unknown>
+  if (Array.isArray(node.dailySlots)) {
+    for (const slot of node.dailySlots as unknown[]) {
+      if (typeof slot !== 'object' || slot === null) continue
+      const cal = (slot as Record<string, unknown>).calendar
+      if (cal !== undefined && (typeof cal !== 'string' || !Object.hasOwn(calendars, cal))) return false
+    }
+  }
+  if (Array.isArray(node.contextTiers)) {
+    for (const tier of node.contextTiers as unknown[]) {
+      if (!validateNodeCalendarRefs(tier, calendars)) return false
+    }
+  }
+  if (Array.isArray(node.timeRules)) {
+    for (const rule of node.timeRules as unknown[]) {
+      if (!validateNodeCalendarRefs(rule, calendars)) return false
+    }
+  }
+  return true
 }
 
 function coerceRates(value: unknown): CloudRates | null {
@@ -220,6 +308,7 @@ function coerceSlot(value: unknown): CloudSlot | null {
     ...(rates.cacheReadCostPerMillion !== undefined ? { cacheReadCostPerMillion: rates.cacheReadCostPerMillion } : {}),
     ...(rates.cacheCreationCostPerMillion !== undefined ? { cacheCreationCostPerMillion: rates.cacheCreationCostPerMillion } : {}),
     ...(days.length > 0 ? { daysOfWeek: days } : {}),
+    ...(typeof slot.calendar === 'string' && slot.calendar !== '' ? { calendar: slot.calendar } : {}),
     ...(typeof slot.label === 'string' ? { label: slot.label } : {}),
   }
 }
@@ -254,10 +343,13 @@ export function coerceCloudPricing(value: unknown): CloudPricingData | null {
   const feed = value as Record<string, unknown>
   if (!Array.isArray(feed.models)) return null
   if (typeof feed.currency !== 'string' || feed.currency !== 'RMB') return null
+  const calendars = coerceCalendars(feed.calendars)
+  if (calendars === null) return null
   const models: CloudPricingModel[] = []
   const identities: CanonicalModelRef[] = []
   for (const raw of feed.models as unknown[]) {
     if (typeof raw !== 'object' || raw === null) continue
+    if (!validateNodeCalendarRefs(raw, calendars)) return null
     const row = raw as Record<string, unknown>
     // Upstream retains deprecated aliases; only aliasPatterns owns alias identity here.
     if (row.aliasPatterns !== undefined && (!Array.isArray(row.aliasPatterns)
@@ -292,6 +384,7 @@ export function coerceCloudPricing(value: unknown): CloudPricingData | null {
     updatedAt: typeof feed.updatedAt === 'number' ? feed.updatedAt : 0,
     currency: feed.currency,
     ...(isExchangeRate(feed.usdExchangeRate) ? { usdExchangeRate: feed.usdExchangeRate } : {}),
+    ...(Object.keys(calendars).length > 0 ? { calendars } : {}),
     models,
   }
 }
@@ -310,41 +403,59 @@ function toPricing(rates: CloudRates): ModelPricing {
   }
 }
 
-function toSlots(slots: CloudSlot[] | undefined): DailySlot[] {
-  return slots?.map(slot => ({
-    windows: slot.windows,
-    ...(slot.daysOfWeek !== undefined ? { daysOfWeek: slot.daysOfWeek } : {}),
-    rates: toPricing(slot),
-    ...(slot.label !== undefined ? { label: slot.label } : {}),
-  })) ?? []
+function toSlots(
+  slots: CloudSlot[] | undefined,
+  calendars?: Readonly<Record<string, CloudCalendar>>,
+): DailySlot[] {
+  return slots?.map(slot => {
+    const cal = slot.calendar !== undefined ? calendars?.[slot.calendar] : undefined
+    return {
+      windows: slot.windows,
+      ...(slot.daysOfWeek !== undefined ? { daysOfWeek: slot.daysOfWeek } : {}),
+      ...(slot.calendar !== undefined ? { calendar: slot.calendar } : {}),
+      ...(cal?.offDays !== undefined && cal.offDays.length > 0 ? { offDays: [...cal.offDays] } : {}),
+      ...(cal?.workDays !== undefined && cal.workDays.length > 0 ? { workDays: [...cal.workDays] } : {}),
+      rates: toPricing(slot),
+      ...(slot.label !== undefined ? { label: slot.label } : {}),
+    }
+  }) ?? []
 }
 
-function toTiers(tiers: CloudTier[] | undefined): ContextTier[] {
+function toTiers(
+  tiers: CloudTier[] | undefined,
+  calendars?: Readonly<Record<string, CloudCalendar>>,
+): ContextTier[] {
   return tiers?.map(tier => ({
     threshold: tier.threshold,
     rates: toPricing(tier),
-    ...(tier.dailySlots !== undefined ? { dailySlots: toSlots(tier.dailySlots) } : {}),
+    ...(tier.dailySlots !== undefined ? { dailySlots: toSlots(tier.dailySlots, calendars) } : {}),
   })) ?? []
 }
 
-function toTimeRules(rules: CloudTimeRule[] | undefined): TimeRule[] {
+function toTimeRules(
+  rules: CloudTimeRule[] | undefined,
+  calendars?: Readonly<Record<string, CloudCalendar>>,
+): TimeRule[] {
   return rules?.map(rule => ({
     startTime: rule.startTime,
     endTime: rule.endTime,
     rates: toPricing(rule),
-    ...(rule.contextTiers !== undefined ? { contextTiers: toTiers(rule.contextTiers) } : {}),
-    ...(rule.dailySlots !== undefined ? { dailySlots: toSlots(rule.dailySlots) } : {}),
+    ...(rule.contextTiers !== undefined ? { contextTiers: toTiers(rule.contextTiers, calendars) } : {}),
+    ...(rule.dailySlots !== undefined ? { dailySlots: toSlots(rule.dailySlots, calendars) } : {}),
     ...(rule.label !== undefined ? { label: rule.label } : {}),
   })) ?? []
 }
 
 /** The full rule set of one raw cloud model row. */
-function cloudModelRates(model: CloudPricingModel): ModelRates {
+function cloudModelRates(
+  model: CloudPricingModel,
+  calendars?: Readonly<Record<string, CloudCalendar>>,
+): ModelRates {
   return {
     base: toPricing(model),
-    contextTiers: toTiers(model.contextTiers),
-    dailySlots: toSlots(model.dailySlots),
-    timeRules: toTimeRules(model.timeRules),
+    contextTiers: toTiers(model.contextTiers, calendars),
+    dailySlots: toSlots(model.dailySlots, calendars),
+    timeRules: toTimeRules(model.timeRules, calendars),
   }
 }
 
@@ -357,7 +468,7 @@ function cloudModelRates(model: CloudPricingModel): ModelRates {
 export function cloudToTable(feed: CloudPricingData): PricingTable {
   const identify = createModelResolver(feed.models)
   const table = resolvedTable(name => identify(name).modelId)
-  for (const model of feed.models) table[model.modelId] = cloudModelRates(model)
+  for (const model of feed.models) table[model.modelId] = cloudModelRates(model, feed.calendars)
   return table
 }
 
@@ -573,7 +684,7 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
   const table = resolvedTable(name => resolveModel(name).modelId)
   const rates = new Map<string, ModelRates>()
   const models = (feed?.models ?? []).map(model => {
-    const rules = cloudModelRates(model)
+    const rules = cloudModelRates(model, feed?.calendars)
     rates.set(model.modelId, rules)
     table[model.modelId] = rules
     return {
@@ -627,7 +738,7 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
   const associationsKey = associations.state === 'ready'
     ? associations.file.associations.map(saved => [modelKey(saved.sourceModel), modelKey(saved.targetModelId)]).sort((a, b) => a[0]!.localeCompare(b[0]!))
     : null
-  const fingerprint = createHash('sha256').update(JSON.stringify({ algorithm: 4, available: feed !== null, models: semantic, associations: associationsKey },
+  const fingerprint = createHash('sha256').update(JSON.stringify({ algorithm: 5, available: feed !== null, models: semantic, associations: associationsKey },
     (key, value: unknown) => key === 'label' ? undefined : value)).digest('hex')
   return {
     ...(feed !== null ? { feedVersion: feed.version } : {}),

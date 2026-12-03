@@ -105,14 +105,39 @@ export function peakMultiplierBadge(slotRates: ModelPricing, baseRates: ModelPri
   return `×${formatMult(min)}–${formatMult(max)}`
 }
 
-/** The when-it-applies text of one peak slot: its label, optional weekday
- * restriction, and its windows. */
+/** True when any daily peak slot on `rules` carries holiday/exception calendar dates. */
+export function hasHolidayCalendarSlots(rules: ModelRates): boolean {
+  const slotHasCal = (slot: DailySlot): boolean =>
+    (slot.offDays?.length ?? 0) > 0 || (slot.workDays?.length ?? 0) > 0
+  if (rules.dailySlots.some(slotHasCal)) return true
+  if (rules.contextTiers.some(tier => tier.dailySlots?.some(slotHasCal) ?? false)) return true
+  return rules.timeRules.some(rule =>
+    (rule.dailySlots?.some(slotHasCal) ?? false)
+    || (rule.contextTiers?.some(tier => tier.dailySlots?.some(slotHasCal) ?? false) ?? false))
+}
+
+/** Short holiday/exception calendar qualifier for one peak slot, if any. */
+function slotCalendarNote(slot: DailySlot, t: TranslateNS<'token-usage'>): string | null {
+  const hasOff = slot.offDays !== undefined && slot.offDays.length > 0
+  const hasWork = slot.workDays !== undefined && slot.workDays.length > 0
+  if (hasOff && hasWork) return t('pricing.exclHolidaysInclWorkdays')
+  if (hasOff) return t('pricing.exclHolidays')
+  if (hasWork) return t('pricing.inclWorkdays')
+  return null
+}
+
+/** The when-it-applies text of one peak slot: its label, optional weekday and
+ * holiday-calendar restriction, and its windows. */
 export function slotCondition(slot: DailySlot, t: TranslateNS<'token-usage'>): string {
   const baseLabel = slot.label ?? t('pricing.peak')
   const daysText = formatDaysOfWeek(slot.daysOfWeek, t)
+  const calNote = slotCalendarNote(slot, t)
+  const dayQualifier = daysText !== null
+    ? (calNote !== null ? t('pricing.calendarSuffix', { base: daysText, note: calNote }) : daysText)
+    : calNote
   const windowsText = slot.windows.map(windowText).join(t('pricing.windowSep'))
-  return daysText !== null
-    ? `${baseLabel} · ${daysText} ${windowsText}`
+  return dayQualifier !== null
+    ? `${baseLabel} · ${dayQualifier} ${windowsText}`
     : `${baseLabel} ${windowsText}`
 }
 
@@ -239,7 +264,7 @@ export function ModelPriceTable({ rules, view, t }: {
         </tbody>
       </table>
       {hasDailySlots(rules)
-        ? <p className={styles['rateNote']}>{t('pricing.tzNote')}</p>
+        ? <p className={styles['rateNote']}>{t(hasHolidayCalendarSlots(rules) ? 'pricing.tzHolidayNote' : 'pricing.tzNote')}</p>
         : null}
       {view.symbol === '$'
         ? <p className={styles['rateNote']}>{t('pricing.exchangeRateNote', { rate: formatRate(view.rate) })}</p>

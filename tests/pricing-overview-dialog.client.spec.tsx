@@ -568,4 +568,43 @@ describe('PricingOverviewDialog', () => {
     ;(dialog as HTMLDialogElement).close()
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('shows off-peak state on weekday public holidays and labels holiday-exempt peak slots', async () => {
+    const holidayModel: PricingOverviewModel = {
+      modelId: 'deepseek-v4.1-flash',
+      family: 'deepseek',
+      aliasPatterns: [],
+      rules: {
+        base: { inputPerMillion: 1, outputPerMillion: 4, cacheReadPerMillion: 0.02, cacheWritePerMillion: 0 },
+        contextTiers: [],
+        dailySlots: [{
+          label: '工作日高峰时段',
+          windows: [{ startMinute: 540, endMinute: 720 }, { startMinute: 840, endMinute: 1080 }],
+          daysOfWeek: [1, 2, 3, 4, 5],
+          calendar: 'cn-holidays',
+          offDays: ['2026-10-05'],
+          rates: { inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.04, cacheWritePerMillion: 0 },
+        }],
+        timeRules: [],
+      },
+    }
+    stubFetch(async () => ({ ok: true, json: async () => ({ ...OVERVIEW, models: [holidayModel] }) }))
+    // Mon 2026-10-05 10:00 BJT (02:00 UTC) is a statutory holiday → off-peak despite Mon 10:00.
+    render(
+      <PricingOverviewDialog
+        usedModels={USED}
+        view={{ symbol: '￥', rate: 1 }}
+        onClose={() => {}}
+        nowMs={Date.UTC(2026, 9, 5, 2, 0)}
+        t={t}
+      />,
+    )
+    const dialog = await screen.findByRole('dialog', { name: '定价表' })
+    expect(await within(dialog).findByText('deepseek-v4.1-flash')).toBeTruthy()
+    expect(within(dialog).getByText('谷时')).toBeTruthy()
+    expect(within(dialog).queryByText('峰时')).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: '展开定价条件' }))
+    expect(within(dialog).getByText(/周一至周五（节假日除外）/)).toBeTruthy()
+    expect(within(dialog).getByText(t('pricing.tzHolidayNote'))).toBeTruthy()
+  })
 })

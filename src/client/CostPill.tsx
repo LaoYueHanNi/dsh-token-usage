@@ -43,7 +43,7 @@ import type {} from '@deepseek-ai/dsh-session-stats/client'
 // Type-only: pulls the `conversation.composer.dock` SlotMap key.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, UsageSummary } from '../wire.ts'
-import { STATS_PATH, encodeStatsQuery, localWeekday, peakScheduleStatus } from '../wire.ts'
+import { STATS_PATH, encodeStatsQuery, localDayKey, localWeekday, peakScheduleStatus } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import { totalTokens } from './day.ts'
 import { currencyViewOf, formatCost, formatTokens, hitRateDisplay } from './format.ts'
@@ -125,6 +125,12 @@ function formatTransitionClock(
   t: TranslateNS<'token-usage'>,
 ): string {
   const clock = formatSlotMinute(transition.minuteOfDay)
+  // Across 6+ day holiday breaks (e.g. National Day / Spring Festival), a bare
+  // weekday label would be ambiguous with this week's same weekday; show MM-DD.
+  if (transition.deltaMs >= 6 * 86_400_000) {
+    const md = localDayKey(Math.floor(transition.atMs / 1000)).slice(5)
+    return `${md} ${clock}`
+  }
   const todayWeekday = localWeekday(Math.floor(nowMs / 1000))
   if (transition.weekday !== todayWeekday || transition.deltaMs >= 20 * 3_600_000) {
     const dayKey = WEEKDAY_KEYS[transition.weekday - 1]

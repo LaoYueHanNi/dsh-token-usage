@@ -502,6 +502,18 @@ export interface RateWindow {
   endMinute: number
 }
 
+/** Named holiday/exception calendar from the cloud pricing feed. */
+export interface PricingCalendar {
+  /** Optional display label. */
+  label?: string
+  /** Optional IANA time zone (defaults to Asia/Shanghai / UTC+8). */
+  timeZone?: string
+  /** Dates (`YYYY-MM-DD`) forced all-day off-peak (highest priority). */
+  offDays?: string[]
+  /** Dates (`YYYY-MM-DD`) that bypass `daysOfWeek` and apply windows. */
+  workDays?: string[]
+}
+
 /** A peak-pricing slot: the rates that apply inside its windows. */
 export interface DailySlot {
   /** Optional display label. */
@@ -510,6 +522,12 @@ export interface DailySlot {
   /** ISO weekdays (1=Monday … 7=Sunday) the slot applies to, as validated at
    * coercion; absent or empty = every day. */
   daysOfWeek?: number[]
+  /** Optional key in top-level `calendars` referenced by this slot. */
+  calendar?: string
+  /** Expanded `YYYY-MM-DD` dates forced all-day off-peak from the referenced calendar. */
+  offDays?: string[]
+  /** Expanded `YYYY-MM-DD` dates bypassing `daysOfWeek` from the referenced calendar. */
+  workDays?: string[]
   rates: ModelPricing
 }
 
@@ -584,12 +602,36 @@ export function localWeekday(epochSeconds: number, tzOffsetHours: number = SLOT_
   return (((localDay + 3) % 7) + 7) % 7 + 1
 }
 
+/** Format a UTC-offset integer day number (days since 1970-01-01) as `YYYY-MM-DD`. */
+export function dayKeyFromLocalDayNumber(localDay: number): string {
+  const dt = new Date(localDay * 86_400_000)
+  const y = dt.getUTCFullYear()
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0')
+  const d = String(dt.getUTCDate()).padStart(2, '0')
+  return `${String(y).padStart(4, '0')}-${m}-${d}`
+}
+
+/** The `YYYY-MM-DD` calendar date of a Unix-seconds timestamp under a fixed UTC
+ * offset in hours (defaults to {@link SLOT_TZ_OFFSET_HOURS}, UTC+8). */
+export function localDayKey(epochSeconds: number, tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS): string {
+  const localDay = Math.floor((epochSeconds + tzOffsetHours * 3600) / 86400)
+  return dayKeyFromLocalDayNumber(localDay)
+}
+
+/** Whether a daily peak slot applies on a calendar date (`offDays` > `workDays` > `daysOfWeek`). */
+function slotAppliesOnDay(slot: DailySlot, dayKey: string, weekday: number): boolean {
+  if (slot.offDays !== undefined && slot.offDays.length > 0 && slot.offDays.includes(dayKey)) return false
+  if (slot.workDays !== undefined && slot.workDays.length > 0 && slot.workDays.includes(dayKey)) return true
+  const days = slot.daysOfWeek
+  return days === undefined || days.length === 0 || days.includes(weekday)
+}
+
 /**
  * The first peak slot that applies to the timestamp — its windows contain the
- * offset-adjusted minute and its `daysOfWeek` (absent = every day) includes
- * the matching ISO weekday; -1 when off-peak. Slots skipped on the weekday
- * check do not stop the search, so a weekend inside a weekday-only window
- * still bills off-peak.
+ * offset-adjusted minute and its date filter (`offDays` > `workDays` > `daysOfWeek`,
+ * absent = every day) allows the matching calendar day; -1 when off-peak. Slots
+ * skipped on the date check do not stop the search, so a weekend or public holiday
+ * inside a weekday-only window still bills off-peak.
  * @param slots - candidate peak slots on the resolved rate node.
  * @param epochSeconds - request or wall-clock Unix seconds.
  * @param tzOffsetHours - UTC offset in hours (defaults to {@link SLOT_TZ_OFFSET_HOURS}).
@@ -603,10 +645,11 @@ export function matchingDailySlot(
   if (slots === undefined || slots.length === 0) return -1
   const minute = localMinuteOfDay(epochSeconds, tzOffsetHours)
   const weekday = localWeekday(epochSeconds, tzOffsetHours)
+  const dayKey = localDayKey(epochSeconds, tzOffsetHours)
   for (let index = 0; index < slots.length; index++) {
-    const days = slots[index]!.daysOfWeek
-    if (days !== undefined && days.length > 0 && !days.includes(weekday)) continue
-    for (const window of slots[index]!.windows) {
+    const slot = slots[index]!
+    if (!slotAppliesOnDay(slot, dayKey, weekday)) continue
+    for (const window of slot.windows) {
       if (window.startMinute <= minute && minute < window.endMinute) return index
     }
   }
@@ -654,7 +697,7 @@ export interface PeakScheduleStatus {
   slotIndex: number
   /** Peak-to-off-peak price ratio (rounded to 1 decimal, > 1) when applicable. */
   multiplier?: number
-  /** Next transition within the next 7 days; omitted for 24/7 peak schedules. */
+  /** Next transition within the next 15 days; omitted for 24/7 peak schedules. */
   nextTransition?: PeakScheduleTransition
 }
 
@@ -733,9 +776,9 @@ export function peakWindowsInEpochSpan(
   const raw: PeakEpochSpan[] = []
   for (let day = startDay; day <= endDay; day++) {
     const weekday = (((day + 3) % 7) + 7) % 7 + 1
+    const dayKey = dayKeyFromLocalDayNumber(day)
     for (const slot of slots) {
-      const days = slot.daysOfWeek
-      if (days !== undefined && days.length > 0 && !days.includes(weekday)) continue
+      if (!slotAppliesOnDay(slot, dayKey, weekday)) continue
       for (const win of slot.windows) {
         if (win.endMinute <= win.startMinute) continue
         const winStartMs = (day * 86400 + win.startMinute * 60 - offsetSec) * 1000
@@ -786,15 +829,15 @@ export function peakWindowsOnLocalDay(
 
 /**
  * Evaluate the live peak/off-peak state and next transition of `schedule` at
- * `nowMs`. Scans up to 8 days ahead so weekend off-peak windows resolve
- * cleanly to Monday morning's peak start.
+ * `nowMs`. Scans up to 15 days ahead so weekend and extended holiday breaks
+ * (e.g. 9-day Spring Festival) resolve cleanly to the next peak start.
  */
 export function peakScheduleStatus(
   schedule: ActivePeakSchedule,
   nowMs: number,
   tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
 ): PeakScheduleStatus {
-  const horizonEnd = nowMs + 8 * 86_400_000
+  const horizonEnd = nowMs + 15 * 86_400_000
   const spans = peakWindowsInEpochSpan(schedule.slots, nowMs - 86_400_000, horizonEnd, tzOffsetHours)
   const activeSpan = spans.find(span => span.startMs <= nowMs && nowMs < span.endMs)
   const slotIndex = matchingDailySlot(schedule.slots, Math.floor(nowMs / 1000), tzOffsetHours)
