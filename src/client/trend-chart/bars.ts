@@ -7,7 +7,7 @@
  */
 
 import type { BucketKey, ChartPoint, ChartSeries } from './points.ts'
-import { hasBucketBreakdown, STACK_BUCKET_ORDER } from './points.ts'
+import { COST_BUCKET_BY_TOKEN, hasBucketBreakdown, hasCostBreakdown, STACK_BUCKET_ORDER } from './points.ts'
 import { scaleToSpan } from './bucket.ts'
 
 /** Pixel breathing gap between stacked segments of one bar. */
@@ -151,12 +151,55 @@ export function roundedBarPath(
   ].join(' ')
 }
 
+/** Stack visible non-zero buckets bottom-to-top using a shared vertical geometry. */
+function buildBucketStackedSegments(input: {
+  x: number
+  width: number
+  yZero: number
+  innerHeight: number
+  top: number
+  topRadius: number
+  hiddenBuckets?: ReadonlySet<BucketKey> | undefined
+  valueOf: (key: BucketKey) => number
+}): StackedSegment[] {
+  const { x, width, yZero, innerHeight, top, topRadius, hiddenBuckets, valueOf } = input
+  const active: { key: BucketKey; value: number }[] = []
+  for (const key of STACK_BUCKET_ORDER) {
+    if (hiddenBuckets?.has(key) === true) continue
+    const value = valueOf(key)
+    if (value > 0) active.push({ key, value })
+  }
+  if (active.length === 0) return []
+
+  const gapTotal = STACK_GAP_PX * (active.length - 1)
+  const rawHeights = active.map(seg => Math.max((seg.value / top) * innerHeight, MIN_SEGMENT_HEIGHT_PX))
+  const totalRaw = rawHeights.reduce((sum, h) => sum + h, 0)
+  const available = Math.max(1, innerHeight - gapTotal)
+  const scale = totalRaw > available ? available / totalRaw : 1
+
+  const out: StackedSegment[] = []
+  let cursorY = yZero
+  for (let i = 0; i < active.length; i += 1) {
+    const seg = active[i]!
+    const drawH = Math.max(1.2, rawHeights[i]! * scale)
+    const segY = cursorY - drawH
+    const isTop = i === active.length - 1
+    out.push({
+      key: seg.key,
+      value: seg.value,
+      path: roundedBarPath(x, segY, width, drawH, isTop ? topRadius : 1, 1),
+    })
+    cursorY = segY - STACK_GAP_PX
+  }
+  return out
+}
+
 /**
  * Compute stacked bar segments for one point in Plan A style.
- * - Cost metric or legacy points without a bucket breakdown emit one `'total'` segment.
- * - Detailed token points stack visible non-zero buckets from bottom to top
- *   (`cacheRead → input → cacheWrite → output`) with `STACK_GAP_PX` gaps and
- *   proportional compression whenever floor heights would push above `yTop`.
+ * - Points carrying a four-bucket breakdown (tokens or costs) stack visible
+ *   non-zero buckets bottom-to-top (`cacheRead → input → cacheWrite → output`).
+ * - Legacy points without a four-bucket breakdown fall back to a single
+ *   `'total'` segment (or peak/off-peak cost split when `splitPeakCost` is on).
  */
 export function stackedBarSegments(input: {
   point: ChartPoint
@@ -167,8 +210,8 @@ export function stackedBarSegments(input: {
   innerHeight: number
   top: number
   hiddenBuckets?: ReadonlySet<BucketKey> | undefined
-  /** When true under `metric === 'cost'`, splits each bar into off-peak (bottom)
-   * and peak (top) segments so peak-rate spend stands out across the series. */
+  /** When true under `metric === 'cost'` without four-bucket costs, splits
+   * each bar into off-peak (bottom) and peak (top) segments. */
   splitPeakCost?: boolean | undefined
 }): StackedSegment[] {
   const { point, metric, x, width, yZero, innerHeight, top, hiddenBuckets, splitPeakCost } = input
@@ -176,6 +219,18 @@ export function stackedBarSegments(input: {
   const topRadius = Math.min(width / 2, 3.5)
 
   if (metric === 'cost') {
+    if (hasCostBreakdown(point)) {
+      return buildBucketStackedSegments({
+        x,
+        width,
+        yZero,
+        innerHeight,
+        top,
+        topRadius,
+        hiddenBuckets,
+        valueOf: key => point[COST_BUCKET_BY_TOKEN[key]] ?? 0,
+      })
+    }
     const value = point.cost ?? 0
     if (value <= 0) return []
     if (splitPeakCost === true) {
@@ -239,33 +294,14 @@ export function stackedBarSegments(input: {
     }]
   }
 
-  const active: { key: BucketKey; value: number }[] = []
-  for (const key of STACK_BUCKET_ORDER) {
-    if (hiddenBuckets?.has(key) === true) continue
-    const value = point[key] ?? 0
-    if (value > 0) active.push({ key, value })
-  }
-  if (active.length === 0) return []
-
-  const gapTotal = STACK_GAP_PX * (active.length - 1)
-  const rawHeights = active.map(seg => Math.max((seg.value / top) * innerHeight, MIN_SEGMENT_HEIGHT_PX))
-  const totalRaw = rawHeights.reduce((sum, h) => sum + h, 0)
-  const available = Math.max(1, innerHeight - gapTotal)
-  const scale = totalRaw > available ? available / totalRaw : 1
-
-  const out: StackedSegment[] = []
-  let cursorY = yZero
-  for (let i = 0; i < active.length; i += 1) {
-    const seg = active[i]!
-    const drawH = Math.max(1.2, rawHeights[i]! * scale)
-    const segY = cursorY - drawH
-    const isTop = i === active.length - 1
-    out.push({
-      key: seg.key,
-      value: seg.value,
-      path: roundedBarPath(x, segY, width, drawH, isTop ? topRadius : 1, 1),
-    })
-    cursorY = segY - STACK_GAP_PX
-  }
-  return out
+  return buildBucketStackedSegments({
+    x,
+    width,
+    yZero,
+    innerHeight,
+    top,
+    topRadius,
+    hiddenBuckets,
+    valueOf: key => point[key] ?? 0,
+  })
 }

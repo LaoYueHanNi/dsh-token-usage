@@ -6,11 +6,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_BAR_WIDTH_PX, MAX_BUCKETS, MAX_SEQUENCE_POINTS, MIN_BAR_WIDTH_PX, MIN_SEQUENCE_BARS,
-  MIN_SEQUENCE_SLOT_PX, activeTokensOf, areaPath, barLayout, bucketSeries, bucketWidth,
-  buildChartPoints, cumulateSeries, effectiveAverage, gapAfter, gapPatchedPoints, labelIndices,
-  maxSequenceBars, monotoneSplinePath, roundedBarPath, scaleSeries, scaleToSpan, sequenceSeries,
-  seriesPath, smoothSeriesPath, smoothStackedBandPath, stackedBarSegments, stackedSplineBandPath,
+  MIN_SEQUENCE_SLOT_PX, activeCostOf, activeTokensOf, areaPath, barLayout, bucketSeries, bucketWidth,
+  buildChartPoints, cumulateSeries, effectiveAverage, gapAfter, gapPatchedPoints, hasCostBreakdown,
+  labelIndices, maxSequenceBars, monotoneSplinePath, roundedBarPath, scaleSeries, scaleToSpan,
+  sequenceSeries, seriesPath, smoothSeriesPath, smoothStackedBandPath, stackedBarSegments,
+  stackedSplineBandPath,
 } from '../src/client/TrendChart.tsx'
+import { pointsOfBuckets } from '../src/trend-bucket.ts'
 
 import type { ChartSeries } from '../src/client/TrendChart.tsx'
 
@@ -545,6 +547,129 @@ describe('Plan A bar geometry & sequence helpers', () => {
     })
     expect(patched.bandPath).toMatch(/^M.*Z$/)
     expect(patched.strokePath).toMatch(/^M44\.0,130\.0 /)
+  })
+
+  it('carries and sums four-bucket costs across bucketSeries, pointsOfBuckets, sequenceSeries, buildChartPoints, and cumulateSeries', () => {
+    const t0 = 1_700_000_000_000
+    const requests: RequestPoint[] = [
+      {
+        time: t0,
+        tokens: 100,
+        inputTokens: 30,
+        outputTokens: 20,
+        cacheReadTokens: 40,
+        cacheWriteTokens: 10,
+        cost: 1.0,
+        inputCost: 0.3,
+        outputCost: 0.4,
+        cacheReadCost: 0.2,
+        cacheWriteCost: 0.1,
+      },
+      {
+        time: t0 + 1_000,
+        tokens: 200,
+        inputTokens: 60,
+        outputTokens: 40,
+        cacheReadTokens: 80,
+        cacheWriteTokens: 20,
+        cost: 2.0,
+        inputCost: 0.6,
+        outputCost: 0.8,
+        cacheReadCost: 0.4,
+        cacheWriteCost: 0.2,
+      },
+    ]
+    const buckets = bucketSeries(requests)
+    expect(buckets).toHaveLength(1)
+    expect(buckets[0]!.inputCost).toBeCloseTo(0.9, 12)
+    expect(buckets[0]!.outputCost).toBeCloseTo(1.2, 12)
+    expect(buckets[0]!.cacheReadCost).toBeCloseTo(0.6, 12)
+    expect(buckets[0]!.cacheWriteCost).toBeCloseTo(0.3, 12)
+
+    const wireBuckets = pointsOfBuckets(buckets)
+    expect(wireBuckets[0]!.inputCost).toBeCloseTo(0.9, 12)
+
+    const seqFolded = sequenceSeries(requests, 1)
+    expect(seqFolded).toHaveLength(1)
+    expect(seqFolded[0]!.inputCost).toBeCloseTo(0.9, 12)
+    expect(seqFolded[0]!.outputCost).toBeCloseTo(1.2, 12)
+
+    const chart = buildChartPoints({ rows: [], sequence: requests })!
+    expect(hasCostBreakdown(chart.points[0]!)).toBe(true)
+    expect(activeCostOf(chart.points[0]!, new Set(['outputTokens']))).toBeCloseTo(0.6, 12)
+
+    const cum = cumulateSeries(chart)
+    expect(cum.points[1]!.inputCost).toBeCloseTo(0.9, 12)
+    expect(cum.points[1]!.outputCost).toBeCloseTo(1.2, 12)
+    expect(cum.points[1]!.cacheReadCost).toBeCloseTo(0.6, 12)
+    expect(cum.points[1]!.cacheWriteCost).toBeCloseTo(0.3, 12)
+
+    const legacy = buildChartPoints({
+      rows: [
+        { day: '2026-03-01', cost: 0.5, totals: { requests: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+        { day: '2026-03-02', cost: 0.3, totals: { requests: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+      ],
+    })!
+    expect(hasCostBreakdown(legacy.points[0]!)).toBe(false)
+    expect(hasCostBreakdown(cumulateSeries(legacy).points[1]!)).toBe(false)
+  })
+
+  it('stacks four-bucket cost bars when breakdown exists and falls back to peak/total otherwise', () => {
+    const withBuckets = {
+      key: 'd1',
+      label: '03-01',
+      full: '2026-03-01',
+      tokens: 360,
+      cost: 1.0,
+      inputCost: 0.2,
+      outputCost: 0.5,
+      cacheReadCost: 0.1,
+      cacheWriteCost: 0.2,
+      peakCost: 0.6,
+    }
+    const segs = stackedBarSegments({
+      point: withBuckets,
+      metric: 'cost',
+      x: 100,
+      width: 20,
+      yZero: 150,
+      innerHeight: 120,
+      top: 1.2,
+      splitPeakCost: true,
+    })
+    expect(segs.map(s => s.key)).toEqual(['cacheReadTokens', 'inputTokens', 'cacheWriteTokens', 'outputTokens'])
+
+    const filtered = stackedBarSegments({
+      point: withBuckets,
+      metric: 'cost',
+      x: 100,
+      width: 20,
+      yZero: 150,
+      innerHeight: 120,
+      top: 1.2,
+      hiddenBuckets: new Set(['outputTokens']),
+    })
+    expect(filtered.map(s => s.key)).toEqual(['cacheReadTokens', 'inputTokens', 'cacheWriteTokens'])
+
+    const legacyPeak = {
+      key: 'd2',
+      label: '03-02',
+      full: '2026-03-02',
+      tokens: 100,
+      cost: 1.0,
+      peakCost: 0.6,
+    }
+    const peakSegs = stackedBarSegments({
+      point: legacyPeak,
+      metric: 'cost',
+      x: 100,
+      width: 20,
+      yZero: 150,
+      innerHeight: 120,
+      top: 1.2,
+      splitPeakCost: true,
+    })
+    expect(peakSegs.map(s => s.key)).toEqual(['costOffPeak', 'costPeak'])
   })
 })
 

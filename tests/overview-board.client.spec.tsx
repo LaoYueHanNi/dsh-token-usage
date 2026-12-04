@@ -7,7 +7,7 @@
  * single-day window plots the day's 24 hours, a wider one the daily rows —
  * no plot pick in either.
  */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { OverviewBoard } from '../src/client/OverviewBoard.tsx'
@@ -235,5 +235,32 @@ describe('OverviewBoard', () => {
       },
     }))
     expect(screen.queryByRole('button', { name: '峰 60%' })).toBeNull()
+  })
+
+  it('shows BucketLegend in cost mode when four-bucket costs are present and hides it for legacy payloads', () => {
+    const bucketCosts = { inputCost: 20, outputCost: 60, cacheReadCost: 15, cacheWriteCost: 12.7 }
+    const withBuckets = render(board({ bucketCosts }))
+    const trend = screen.getByTestId('trend')
+
+    // Legacy vs modern check: with bucketCosts, switching to cost mode keeps BucketLegend interactive.
+    fireEvent.click(screen.getByRole('button', { name: zh['chart.metric.cost'] }))
+    expect(trend.getAttribute('data-chart-metric')).toBe('cost')
+    const legendGroup = screen.getByRole('group', { name: zh['chart.legend.label'] })
+    expect(legendGroup).toBeTruthy()
+
+    const outputChip = within(legendGroup).getByRole('button', { name: zh['stat.output'] })
+    fireEvent.doubleClick(outputChip)
+    expect(trend.getAttribute('data-hidden-count')).toBe('3')
+    expect(screen.getByText(/60\.00￥ · 1086 请求/)).toBeTruthy()
+
+    fireEvent.click(within(legendGroup).getByRole('button', { name: zh['chart.legend.reset'] }))
+    expect(trend.getAttribute('data-hidden-count')).toBe('0')
+    expect(screen.getByText(/107\.70￥ · 1086 请求/)).toBeTruthy()
+    withBuckets.unmount()
+
+    // Legacy payload (no bucketCosts and no per-point cost buckets) hides BucketLegend in cost mode.
+    render(board({ bucketCosts: undefined }))
+    fireEvent.click(screen.getByRole('button', { name: zh['chart.metric.cost'] }))
+    expect(screen.queryByRole('group', { name: zh['chart.legend.label'] })).toBeNull()
   })
 })

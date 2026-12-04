@@ -13,7 +13,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AuxKind, DailySlot, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import type { AuxKind, BucketCosts, DailySlot, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
 import { peakWindowsInEpochSpan, peakWindowsOnLocalDay } from '../wire.ts'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatTokens } from './format.ts'
@@ -22,7 +22,8 @@ import { barLayout, maxSequenceBars, stackedBarSegments } from './trend-chart/ba
 import { areaPath, gapAfter, smoothSeriesPath, smoothStackedBandPath } from './trend-chart/path.ts'
 import type { BucketKey, ChartPoint, ChartSeries } from './trend-chart/points.ts'
 import {
-  STACK_BUCKET_ORDER, activeTokensOf, buildChartPoints, cumulateSeries, effectiveAverage, hasBucketBreakdown,
+  COST_BUCKET_BY_TOKEN, STACK_BUCKET_ORDER, activeCostOf, activeTokensOf, buildChartPoints,
+  cumulateSeries, effectiveAverage, hasBucketBreakdown, hasCostBreakdown,
 } from './trend-chart/points.ts'
 import { dotRadius, labelIndices, scaleSeries } from './trend-chart/scale.ts'
 import { useIsLightMode } from './use-color-scheme.ts'
@@ -30,15 +31,15 @@ import styles from './TrendChart.module.css'
 
 /** Re-export the chart's pure helpers for the test suite. */
 export {
-  MAX_BAR_WIDTH_PX, MAX_BUCKETS, MAX_SEQUENCE_POINTS, MIN_BAR_WIDTH_PX, MIN_SEGMENT_HEIGHT_PX,
-  MIN_SEQUENCE_BARS, MIN_SEQUENCE_SLOT_PX, STACK_BUCKET_ORDER, STACK_GAP_PX,
-  activeTokensOf, areaPath, barLayout, bucketSeries, bucketWidth, buildChartPoints,
+  COST_BUCKET_BY_TOKEN, MAX_BAR_WIDTH_PX, MAX_BUCKETS, MAX_SEQUENCE_POINTS, MIN_BAR_WIDTH_PX,
+  MIN_SEGMENT_HEIGHT_PX, MIN_SEQUENCE_BARS, MIN_SEQUENCE_SLOT_PX, STACK_BUCKET_ORDER, STACK_GAP_PX,
+  activeCostOf, activeTokensOf, areaPath, barLayout, bucketSeries, bucketWidth, buildChartPoints,
   cumulateSeries, dotRadius, effectiveAverage, gapAfter, gapPatchedPoints, hasBucketBreakdown,
-  labelIndices, maxSequenceBars, monotoneSplinePath, niceStep, roundedBarPath, scaleSeries,
-  scaleToSpan, sequenceSeries, seriesPath, smoothSeriesPath, smoothStackedBandPath,
+  hasCostBreakdown, labelIndices, maxSequenceBars, monotoneSplinePath, niceStep, roundedBarPath,
+  scaleSeries, scaleToSpan, sequenceSeries, seriesPath, smoothSeriesPath, smoothStackedBandPath,
   stackedBarSegments, stackedSplineBandPath, tickValues,
 } from './trend-chart/index.ts'
-export type { BarLayoutResult, BucketKey, ChartPoint, ChartSeries, ScaleResult, StackedSegment, TemporalChartPoint, TrendBucket } from './trend-chart/index.ts'
+export type { BarLayoutResult, BucketKey, ChartPoint, ChartSeries, CostBucketKey, ScaleResult, StackedSegment, TemporalChartPoint, TrendBucket } from './trend-chart/index.ts'
 
 /** SVG canvas defaults; viewBox width tracks ResizeObserver 1:1. */
 const WIDTH = 800
@@ -111,11 +112,11 @@ function bucketDotClass(key: BucketKey): string {
 function segmentColorClass(key: BucketKey | 'total' | 'costPeak' | 'costOffPeak', metric: TrendChartMetric): string {
   if (key === 'costPeak') return styles['segCostPeak'] ?? ''
   if (key === 'costOffPeak') return styles['segCostOffPeak'] ?? ''
-  if (metric === 'cost') return styles['segCost'] ?? ''
   if (key === 'inputTokens') return styles['segInput'] ?? ''
   if (key === 'outputTokens') return styles['segOutput'] ?? ''
   if (key === 'cacheReadTokens') return styles['segCacheRead'] ?? ''
   if (key === 'cacheWriteTokens') return styles['segCacheWrite'] ?? ''
+  if (metric === 'cost') return styles['segCost'] ?? ''
   return styles['segTotal'] ?? ''
 }
 
@@ -218,6 +219,9 @@ export function BucketLegend({
   onSolo,
   onReset,
   totals,
+  bucketCosts,
+  metric = 'tokens',
+  view = DEFAULT_VIEW,
   disabled = false,
   t,
 }: {
@@ -226,6 +230,9 @@ export function BucketLegend({
   onSolo: (bucket: BucketKey) => void
   onReset?: (() => void) | undefined
   totals?: UsageTotals | undefined
+  bucketCosts?: BucketCosts | undefined
+  metric?: TrendChartMetric | undefined
+  view?: CurrencyView | undefined
   disabled?: boolean | undefined
   t: TranslateNS<'token-usage'>
 }): ReactNode {
@@ -237,7 +244,9 @@ export function BucketLegend({
     <div className={styles['legend']} role="group" aria-label={t('chart.legend.label')}>
       {BUCKET_DISPLAY_ORDER.map(key => {
         const hidden = !disabled && hiddenBuckets.has(key)
-        const value = totals !== undefined ? totals[key] : undefined
+        const valueText = metric === 'cost'
+          ? (bucketCosts !== undefined ? formatCost(bucketCosts[COST_BUCKET_BY_TOKEN[key]], view) : undefined)
+          : (totals !== undefined ? formatTokens(totals[key]) : undefined)
         return (
           <button
             key={key}
@@ -259,7 +268,7 @@ export function BucketLegend({
           >
             <span className={`${styles['dotBadge']} ${bucketDotClass(key)}`} aria-hidden="true" />
             <span>{t(bucketLabelKey(key))}</span>
-            {value !== undefined ? <b className={styles['legendVal']}>{formatTokens(value)}</b> : null}
+            {valueText !== undefined ? <b className={styles['legendVal']}>{valueText}</b> : null}
           </button>
         )
       })}
@@ -279,7 +288,7 @@ function pointValueOf(
   metric: TrendChartMetric,
   hiddenBuckets?: ReadonlySet<BucketKey>,
 ): number {
-  if (metric === 'cost') return point.cost ?? 0
+  if (metric === 'cost') return activeCostOf(point, hiddenBuckets)
   return activeTokensOf(point, hiddenBuckets)
 }
 
@@ -477,9 +486,11 @@ export function TrendChart({
 
   const temporalGaps = series.mode === 'temporal' ? gapAfter(series.points) : undefined
   const temporalXEnds = series.mode === 'temporal' ? (curveScale.xEnds ?? curveScale.xs) : undefined
+  const seriesHasCostBreakdown = points.some(hasCostBreakdown)
   const useStackedCumulative = mode === 'cumulative'
-    && effectiveMetric === 'tokens'
-    && points.some(hasBucketBreakdown)
+    && (effectiveMetric === 'tokens' ? points.some(hasBucketBreakdown) : seriesHasCostBreakdown)
+  const bandValueOf = (point: ChartPoint, key: BucketKey): number =>
+    effectiveMetric === 'cost' ? (point[COST_BUCKET_BY_TOKEN[key]] ?? 0) : (point[key] ?? 0)
 
   const stackedBands: {
     key: BucketKey
@@ -491,12 +502,12 @@ export function TrendChart({
   }[] = []
   if (useStackedCumulative) {
     const activeKeys = STACK_BUCKET_ORDER.filter(
-      key => hiddenBuckets?.has(key) !== true && points.some(point => (point[key] ?? 0) > 0),
+      key => hiddenBuckets?.has(key) !== true && points.some(point => bandValueOf(point, key) > 0),
     )
     let prevAcc = points.map(() => 0)
     for (let bi = 0; bi < activeKeys.length; bi += 1) {
       const key = activeKeys[bi]!
-      const nextAcc = points.map((point, idx) => prevAcc[idx]! + (point[key] ?? 0))
+      const nextAcc = points.map((point, idx) => prevAcc[idx]! + bandValueOf(point, key))
       const lowerYs = prevAcc.map(y)
       const upperYs = nextAcc.map(y)
       const { bandPath, strokePath } = smoothStackedBandPath({
@@ -544,7 +555,7 @@ export function TrendChart({
   const hasAnyCompactions = points.some(point => (point.compactions ?? 0) > 0)
   const hasAnyAuxMarkers = points.some(point => point.isAux !== true && (point.auxDetails?.length ?? 0) > 0)
   const hasAnyPeakCost = points.some(point => (point.peakCost ?? 0) > 0)
-  const splitPeakCost = effectiveMetric === 'cost' && hasAnyPeakCost
+  const splitPeakCost = effectiveMetric === 'cost' && !seriesHasCostBreakdown && hasAnyPeakCost
   const peakBands = computePeakBandRanges({
     series,
     mode,
@@ -882,7 +893,7 @@ export function TrendChart({
             <g pointerEvents="none" data-cumulative-active-dots="true">
               {useStackedCumulative && stackedBands.length > 0
                 ? (() => {
-                  const visibleDots = stackedBands.filter(band => (activePoint[band.key] ?? 0) > 0)
+                  const visibleDots = stackedBands.filter(band => bandValueOf(activePoint, band.key) > 0)
                   if (visibleDots.length === 0) return null
                   const topDot = visibleDots[visibleDots.length - 1]!
                   return (
@@ -1068,8 +1079,9 @@ export function TrendChart({
       {/* Rich HTML detail tooltip */}
       {activePoint !== null && tooltipStyle !== undefined
         ? (() => {
-          const showBuckets = hasBucketBreakdown(activePoint)
-          const rawTotal = activePoint.tokens
+          const showCostBuckets = effectiveMetric === 'cost' && hasCostBreakdown(activePoint)
+          const showBuckets = showCostBuckets || hasBucketBreakdown(activePoint)
+          const rawTotal = showCostBuckets ? (activePoint.cost ?? 0) : activePoint.tokens
           const hit = hitRatePct(activePoint)
           const showCost = costAvailable && activePoint.cost !== undefined
           const showModels = activePoint.models !== undefined && activePoint.models.length > 0
@@ -1080,6 +1092,7 @@ export function TrendChart({
           const auxBadgeText = activePoint.isAux === true
             ? (activePoint.auxKind !== undefined ? auxKindLabel(activePoint.auxKind, t) : t('chart.aux.badge'))
             : null
+          const activeTokens = activeTokensOf(activePoint, hiddenBuckets)
           return (
             <div className={styles['tooltip']} style={tooltipStyle} role="tooltip" data-trend-tooltip="true">
               <div className={styles['tipHead']}>
@@ -1114,7 +1127,9 @@ export function TrendChart({
                 ? (
                   <div className={styles['tipRows']}>
                     {BUCKET_DISPLAY_ORDER.map(key => {
-                      const val = activePoint[key] ?? 0
+                      const val = showCostBuckets
+                        ? (activePoint[COST_BUCKET_BY_TOKEN[key]] ?? 0)
+                        : (activePoint[key] ?? 0)
                       const hidden = hiddenBuckets?.has(key) === true
                       const pct = rawTotal > 0 ? Math.round((val / rawTotal) * 100) : null
                       return (
@@ -1127,7 +1142,7 @@ export function TrendChart({
                             {t(bucketLabelKey(key))}
                           </span>
                           <span className={styles['tipBucketVal']}>
-                            {formatTokens(val)}
+                            {showCostBuckets ? formatCost(val, view) : formatTokens(val)}
                             {pct !== null && val > 0 ? <span className={styles['tipPct']}>{pct}%</span> : null}
                           </span>
                         </div>
@@ -1142,7 +1157,11 @@ export function TrendChart({
                   <strong>{formatMetricValue(activeValue, effectiveMetric, view)}</strong>
                 </span>
                 <span className={styles['tipMeta']}>
-                  {showCost ? <span className={styles['tipCost']}>{formatCost(activePoint.cost!, view)}</span> : null}
+                  {showCostBuckets
+                    ? (activeTokens > 0 || hasBucketBreakdown(activePoint)
+                      ? <span>{formatTokens(activeTokens)}</span>
+                      : null)
+                    : (showCost ? <span className={styles['tipCost']}>{formatCost(activePoint.cost!, view)}</span> : null)}
                   {hit !== null ? <span className={styles['tipHit']}>{hit}</span> : null}
                 </span>
               </div>

@@ -11,8 +11,11 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中的「费用模式下常态禁用 `TokenMixCard` 并显示费用模式标记」行为已于 2026-12-04 由 [DR: 费用模式下四桶占比与趋势图按费用分桶并保持可筛选](../implemented/2026-12-04-token-mix-cost-mode-bucket-split.md) 部分取代；本决策保留的行高冻结、`tokenMixSlot` 过渡动画及老 payload 缺少 `bucketCosts` 时的禁用回退态继续生效。
+
 - `.tokenMixBarRow` 冻结为 `height: 12px`，标记与「重置」自身 `line-height: 12px`；占比条仍是 6px 垂直居中。卡片内容高度因此恒等于左侧 KPI 卡的 48px，整条总览带不会被撑高。
-- 槽位改为始终挂载的 `.tokenMixSlot`，由 `data-token-mix-slot="open|closed"` 切换：`max-width: 0 → 8em` 加 `opacity: 0 → 1`，`visibility` 延迟到过渡结束再隐藏（收起后不可聚焦、不进无障碍树）。条是 `flex: 1`，随槽位展开平滑让出宽度；段是百分比宽度，等比缩放。
+- 槽位改为始终挂载的 `.tokenMixSlot`，由 `data-token-mix-slot="open|closed"` 切换：`max-width: 0 → 8em` 加 `opacity: 0 → 1`，`visibility` 延迟到过渡结束再隐藏（收起后不可聚焦、不进无障碍树）。目前当有隐藏桶（显示「重置」）或老 payload 缺省 `bucketCosts` 回退禁用态（显示「费用模式」）时槽位展开；条是 `flex: 1`，随槽位展开平滑让出宽度，段按百分比等比缩放。
 - 8px 间距从行 `gap` 移到槽位内元素的 `margin-left`，外加 4px 给「重置」的 `focus-visible` 描边留位；收起时槽位占宽为 0，条仍铺满整行。
 - `prefers-reduced-motion: reduce` 下关闭过渡。
 
@@ -25,5 +28,5 @@ Status: implemented
 
 ## Consequences
 
-- 代价：槽位里的「费用模式」文案常驻 DOM（收起时 `visibility: hidden`，不进无障碍树也不可聚焦）；`max-width: 8em` 是上限值，新增语言文案时须确认不超过它（实测中文 54px、英文约 60px）。
-- 换来：切换费用模式时条宽平滑内缩、下排桶芯片不再位移；两种状态下卡片外框与下方趋势面板完全一致（实测行高、条与芯片的纵向位置均不变）。
+- 代价：槽位里的「费用模式」回退文案常驻 DOM（收起时 `visibility: hidden`，不进无障碍树也不可聚焦）；`max-width: 8em` 是上限值，新增语言文案时须确认不超过它（实测中文 54px、英文约 60px）。
+- 换来：在切换「重置」按钮或老 payload 费用模式回退态时，条宽平滑内缩、下排桶芯片不再位移；卡片外框与下方趋势面板保持高度稳定。

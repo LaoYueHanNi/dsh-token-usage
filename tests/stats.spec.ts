@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { readRollup, writeRollup, ROLLUP_AGGREGATE_FORMAT } from '../src/rollup.ts'
 import { clearRecordCache, readCachedRecords } from '../src/record-cache.ts'
 import { RECENT_LIMIT, attachCosts, buildSummary, filterRecordsBySessions, filterSummary, mergeSummaries, readAllRecords, requestSeriesOf, requestSeriesSplitOf, summarizeRecords, summaryForSessions } from '../src/stats.ts'
+import { coerceCloudPricing, pricingContextOf } from '../src/pricing.ts'
 import type { RateResolver } from '../src/stats.ts'
 import type { PricingTable } from '../src/wire.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
@@ -1507,5 +1508,155 @@ describe('attachCosts peakBreakdown', () => {
 
     const unavailable = attachCosts({ dataDir: '/x', ...summary, costState: 'pricing-unavailable' }, discountPricing)
     expect(unavailable.peakBreakdown).toBeUndefined()
+    expect(unavailable.bucketCosts).toBeUndefined()
+    expect(unavailable.byDay[0]!.inputCost).toBeUndefined()
+    expect(unavailable.byHour[0]!.inputCost).toBeUndefined()
+  })
+})
+
+describe('four-bucket cost split across attachCosts and requestSeriesSplitOf', () => {
+  it('accumulates bucketCosts, byDay, and byHour four-bucket costs and zeroes unpriced models', () => {
+    const pricing: PricingTable = {
+      'deepseek-chat': {
+        base: { inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.5, cacheWritePerMillion: 1 },
+        contextTiers: [],
+        dailySlots: [],
+        timeRules: [],
+      },
+    }
+    const t1 = new Date(2026, 0, 15, 10, 0).getTime()
+    const t2 = new Date(2026, 0, 16, 11, 0).getTime()
+    const records: UsageRecord[] = [
+      record(t1, 'deepseek-chat', { input: 500_000, output: 250_000, cacheRead: 1_000_000, cacheWrite: 100_000 }),
+      record(t2, 'unpriced-model', { input: 1_000_000, output: 500_000, cacheRead: 0, cacheWrite: 0 }),
+    ]
+    const costed = attachCosts({ dataDir: '/x', ...summarizeRecords(records) }, pricing)
+    expect(costed.bucketCosts).toEqual({
+      inputCost: 1,
+      outputCost: 2,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect(
+      costed.bucketCosts!.inputCost
+      + costed.bucketCosts!.outputCost
+      + costed.bucketCosts!.cacheReadCost
+      + costed.bucketCosts!.cacheWriteCost,
+    ).toBeCloseTo(costed.totalCost, 12)
+
+    expect(costed.byDay[0]).toMatchObject({
+      day: '2026-01-15',
+      cost: 3.6,
+      inputCost: 1,
+      outputCost: 2,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect(costed.byDay[1]).toMatchObject({
+      day: '2026-01-16',
+      cost: 0,
+      inputCost: 0,
+      outputCost: 0,
+      cacheReadCost: 0,
+      cacheWriteCost: 0,
+    })
+    expect(costed.byHour[0]).toMatchObject({
+      model: 'deepseek-chat',
+      cost: 3.6,
+      inputCost: 1,
+      outputCost: 2,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect(costed.byHour[1]).toMatchObject({
+      model: 'unpriced-model',
+      cost: 0,
+      inputCost: 0,
+      outputCost: 0,
+      cacheReadCost: 0,
+      cacheWriteCost: 0,
+    })
+
+    const incomplete = attachCosts({ dataDir: '/x', ...summarizeRecords(records), costState: 'history-incomplete' }, pricing)
+    expect(incomplete.bucketCosts).toBeUndefined()
+    expect(incomplete.byDay[0]!.inputCost).toBeUndefined()
+    expect(incomplete.byHour[0]!.inputCost).toBeUndefined()
+  })
+
+  it('writes four-bucket costs onto RequestPoint in requestSeriesSplitOf (all and main) when pricing is ready', () => {
+    const feed = coerceCloudPricing({
+      version: 1,
+      updatedAt: 1,
+      currency: 'RMB',
+      models: [{
+        modelId: 'deepseek-chat',
+        inputCostPerMillion: 2,
+        outputCostPerMillion: 8,
+        cacheReadCostPerMillion: 0.5,
+        cacheCreationCostPerMillion: 1,
+      }],
+    })
+    const ctx = pricingContextOf(feed)
+    const t0 = new Date(2026, 0, 15, 10, 0).getTime()
+    const tAux = new Date(2026, 0, 15, 10, 1).getTime()
+    const tUnpriced = new Date(2026, 0, 15, 10, 2).getTime()
+    const records: UsageRecord[] = [
+      record(t0, 'deepseek-chat', { input: 500_000, output: 250_000, cacheRead: 1_000_000, cacheWrite: 100_000 }),
+      {
+        requestId: 'aux-1',
+        time: tAux,
+        sessionId: 's1',
+        model: 'deepseek-chat',
+        kind: 'aux',
+        auxKind: 'session-title',
+        usage: { inputTokens: 100_000, outputTokens: 50_000 },
+      },
+      record(tUnpriced, 'unpriced-model', { input: 100_000, output: 50_000 }),
+    ]
+
+    const split = requestSeriesSplitOf(records, undefined, undefined, undefined, ctx.canonical, ctx)
+    expect(split.all).toHaveLength(3)
+    expect(split.main).toHaveLength(2)
+    expect(split.all[0]).toMatchObject({
+      cost: 3.6,
+      inputCost: 1,
+      outputCost: 2,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect(split.main[0]).toMatchObject({
+      cost: 3.6,
+      inputCost: 1,
+      outputCost: 2,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect(split.all[1]).toMatchObject({
+      isAux: true,
+      inputCost: 0.2,
+      outputCost: 0.4,
+      cacheReadCost: 0,
+      cacheWriteCost: 0,
+    })
+    expect(split.all[1]!.cost).toBeCloseTo(0.6, 12)
+    expect(split.all[2]).toMatchObject({
+      cost: 0,
+      inputCost: 0,
+      outputCost: 0,
+      cacheReadCost: 0,
+      cacheWriteCost: 0,
+    })
+    expect(split.main[1]).toMatchObject({
+      cost: 0,
+      inputCost: 0,
+      outputCost: 0,
+      cacheReadCost: 0,
+      cacheWriteCost: 0,
+    })
+
+    const unavailableCtx = pricingContextOf(null)
+    const noPricing = requestSeriesSplitOf(records, undefined, undefined, undefined, undefined, unavailableCtx)
+    expect(noPricing.all[0]!.inputCost).toBeUndefined()
+    expect(noPricing.main[0]!.inputCost).toBeUndefined()
   })
 })

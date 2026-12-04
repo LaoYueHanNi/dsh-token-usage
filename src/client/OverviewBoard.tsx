@@ -13,11 +13,11 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AssociationStorageError, AuxSummary, CostState, DailySlot, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import type { AssociationStorageError, AuxSummary, BucketCosts, CostState, DailySlot, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { PricingStatus } from './PricingStatus.tsx'
 import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill, PeakCostPill } from './StatCard.tsx'
-import { BucketLegend, TrendChart, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
+import { BUCKET_DISPLAY_ORDER, BucketLegend, COST_BUCKET_BY_TOKEN, TrendChart, hasCostBreakdown, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { HitRateText } from './HitRateText.tsx'
 import type { CurrencyView } from './format.ts'
@@ -34,6 +34,8 @@ export interface OverviewBoardProps {
   total: UsageTotals
   /** Billed cost (¥) of the window; dashed when the cost layer is out. */
   totalCost: number
+  /** Per-bucket billed costs (¥) of the window when `costState === 'ready'`. */
+  bucketCosts?: BucketCosts | undefined
   /** Peak vs. off-peak split over the active window; absent when no request hit a peak slot. */
   peakBreakdown?: PeakCostBreakdown | undefined
   /** Active models' peak/off-peak daily slots (UTC+8) for single-day 24h peak backdrop bands. */
@@ -77,6 +79,7 @@ export interface OverviewBoardProps {
 export function OverviewBoard({
   total,
   totalCost,
+  bucketCosts,
   peakBreakdown,
   peakSlots,
   costState,
@@ -103,10 +106,20 @@ export function OverviewBoard({
   const singleDay = from !== '' && from === to
   const canPlotCost = costsAvailable(costState)
   const effectiveMetric: TrendChartMetric = chartMetric === 'cost' && canPlotCost ? 'cost' : 'tokens'
+  const hasCostBuckets = bucketCosts !== undefined
+    || byDay.some(hasCostBreakdown)
+    || byHour.some(hasCostBreakdown)
+  const showBucketLegend = effectiveMetric === 'tokens' || hasCostBuckets
   const cardSize = compact ? ('sm' as const) : ('lg' as const)
+  const effectiveTokens = hiddenBuckets.size === 0
+    ? totalTokens(total)
+    : BUCKET_DISPLAY_ORDER.reduce((sum, key) => hiddenBuckets.has(key) ? sum : sum + total[key], 0)
+  const effectiveCost = hiddenBuckets.size === 0 || bucketCosts === undefined
+    ? totalCost
+    : BUCKET_DISPLAY_ORDER.reduce((sum, key) => hiddenBuckets.has(key) ? sum : sum + bucketCosts[COST_BUCKET_BY_TOKEN[key]], 0)
   const defaultScrub = effectiveMetric === 'cost'
-    ? t('chart.scrub.summary', { value: formatCost(totalCost, view), count: String(total.requests) })
-    : t('chart.scrub.summary', { value: formatTokens(totalTokens(total)), count: String(total.requests) })
+    ? t('chart.scrub.summary', { value: formatCost(effectiveCost, view), count: String(total.requests) })
+    : t('chart.scrub.summary', { value: formatTokens(effectiveTokens), count: String(total.requests) })
   const scrubText = scrub !== null
     ? `${scrub.label} · ${scrub.valueText}${scrub.requests !== undefined ? ` · ${t('chart.tooltip.requests', { count: String(scrub.requests) })}` : ''}`
     : defaultScrub
@@ -183,7 +196,7 @@ export function OverviewBoard({
             {!compact ? <span className={styles['trendScrub']}>{scrubText}</span> : null}
           </div>
           <div className={styles['trendHeadRight']}>
-            {effectiveMetric === 'tokens'
+            {showBucketLegend
               ? (
                 <BucketLegend
                   hiddenBuckets={hiddenBuckets}

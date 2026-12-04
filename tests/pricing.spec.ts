@@ -7,6 +7,7 @@ import {
   canonicalName,
   cloudToTable,
   coerceCloudPricing,
+  costBucketsOf,
   costOf,
   DEFAULT_PRICING_URL,
   DEFAULT_PRICING_URL_DOMESTIC,
@@ -66,6 +67,78 @@ describe('costOf', () => {
   it('supports zero and fractional rates', () => {
     const row = totals({ inputTokens: 2_000_000, outputTokens: 4_000_000 })
     expect(costOf(row, { inputPerMillion: 0.5, outputPerMillion: 0.25 })).toBe(1 + 1)
+  })
+})
+
+describe('costBucketsOf', () => {
+  it('splits cost into four buckets whose sum equals costOf', () => {
+    const row = totals({
+      inputTokens: 1_000_000,
+      outputTokens: 500_000,
+      cacheReadTokens: 250_000,
+      cacheWriteTokens: 100_000,
+    })
+    const prices = {
+      inputPerMillion: 2,
+      outputPerMillion: 8,
+      cacheReadPerMillion: 0.5,
+      cacheWritePerMillion: 1.5,
+    }
+    const buckets = costBucketsOf(row, prices)
+    expect(buckets).toEqual({
+      inputCost: 2,
+      outputCost: 4,
+      cacheReadCost: 0.125,
+      cacheWriteCost: 0.15,
+    })
+    expect(buckets.inputCost + buckets.outputCost + buckets.cacheReadCost + buckets.cacheWriteCost)
+      .toBeCloseTo(costOf(row, prices), 12)
+  })
+
+  it('falls missing cache rates back to inputPerMillion identically to costOf', () => {
+    const row = totals({
+      inputTokens: 1_000_000,
+      outputTokens: 250_000,
+      cacheReadTokens: 500_000,
+      cacheWriteTokens: 500_000,
+    })
+    const prices = { inputPerMillion: 2, outputPerMillion: 8 }
+    const buckets = costBucketsOf(row, prices)
+    expect(buckets).toEqual({
+      inputCost: 2,
+      outputCost: 2,
+      cacheReadCost: 1,
+      cacheWriteCost: 1,
+    })
+    expect(buckets.inputCost + buckets.outputCost + buckets.cacheReadCost + buckets.cacheWriteCost)
+      .toBe(costOf(row, prices))
+  })
+
+  it('matches costOf across multi-rule timeRule / contextTier / dailySlot resolutions', () => {
+    const rates: ModelRates = {
+      base: { inputPerMillion: 2, outputPerMillion: 6, cacheReadPerMillion: 0.2, cacheWritePerMillion: 1 },
+      contextTiers: [{ threshold: 100_000, rates: { inputPerMillion: 4, outputPerMillion: 12, cacheReadPerMillion: 0.4, cacheWritePerMillion: 2 } }],
+      dailySlots: [{
+        windows: [{ startMinute: 540, endMinute: 720 }],
+        rates: { inputPerMillion: 5, outputPerMillion: 15, cacheReadPerMillion: 0.5 },
+      }],
+      timeRules: [{
+        startTime: 0,
+        endTime: 1_780_000_000,
+        rates: { inputPerMillion: 1, outputPerMillion: 3 },
+      }],
+    }
+    const row = totals({ inputTokens: 200_000, outputTokens: 50_000, cacheReadTokens: 400_000, cacheWriteTokens: 100_000 })
+    const samples = [
+      resolveRate(rates, 1_700_000_000_000, 10_000, 0),
+      resolveRate(rates, Date.UTC(2026, 7, 15, 10, 0), 10_000, 0),
+      resolveRate(rates, Date.UTC(2026, 7, 15, 20, 0), 150_000, 0),
+    ]
+    for (const resolved of samples) {
+      const buckets = costBucketsOf(row, resolved.prices)
+      expect(buckets.inputCost + buckets.outputCost + buckets.cacheReadCost + buckets.cacheWriteCost)
+        .toBeCloseTo(costOf(row, resolved.prices), 12)
+    }
   })
 })
 

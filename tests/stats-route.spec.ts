@@ -1532,4 +1532,111 @@ describe('createStatsRoute session table', () => {
     const chipFlat = await get(`${STATS_PATH}?root=sess-flat&fields=chip`)
     expect(chipFlat.peakSchedule).toBeUndefined()
   })
+
+  it('ships bucketCosts and per-point bucket costs on fields=session, omits bucketCosts on chip, and omits buckets when pricing is unavailable', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-bucket-costs-'))
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      version: 1,
+      updatedAt: 1,
+      currency: 'RMB',
+      models: [{
+        modelId: 'deepseek-chat',
+        inputCostPerMillion: 2,
+        outputCostPerMillion: 8,
+        cacheReadCostPerMillion: 0.5,
+        cacheCreationCostPerMillion: 1,
+      }],
+    }))
+    const t0 = new Date(2026, 0, 15, 10, 0).getTime()
+    const tAux = t0 + 2_000
+    const records: UsageRecord[] = [
+      {
+        requestId: 'main-1',
+        sessionId: 'sess-bucket',
+        time: t0,
+        model: 'deepseek-chat',
+        usage: { inputTokens: 500_000, outputTokens: 250_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 100_000 },
+      },
+      {
+        requestId: 'aux-1',
+        sessionId: 'sess-bucket',
+        kind: 'aux',
+        auxKind: 'session-title',
+        time: tAux,
+        model: 'deepseek-chat',
+        usage: { inputTokens: 100_000, outputTokens: 50_000 },
+      },
+      {
+        requestId: 'unpriced-1',
+        sessionId: 'sess-unpriced',
+        time: t0,
+        model: 'mystery-model',
+        usage: { inputTokens: 100_000, outputTokens: 50_000 },
+      },
+    ]
+    await writeFile(join(dir, 'usage-2026-01-15.jsonl'), `${records.map(r => JSON.stringify(r)).join('\n')}\n`)
+
+    const route = createStatsRoute(() => dir)
+    const get = async (url: string): Promise<Record<string, unknown>> => {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url }), res)
+      expect(captured.status).toBe(200)
+      return JSON.parse(captured.body) as Record<string, unknown>
+    }
+
+    const chip = await get(`${STATS_PATH}?root=sess-bucket&fields=chip`)
+    expect('bucketCosts' in chip).toBe(false)
+
+    const session = await get(`${STATS_PATH}?root=sess-bucket&fields=session`)
+    expect(session.bucketCosts).toEqual({
+      inputCost: 1.2,
+      outputCost: 2.4,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect((session.byDay as Array<Record<string, unknown>>)[0]).toMatchObject({
+      inputCost: 1.2,
+      outputCost: 2.4,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect((session.requestSeries as Array<Record<string, unknown>>)[0]).toMatchObject({
+      inputCost: 1.2,
+      outputCost: 2.4,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect((session.requestSequence as Array<Record<string, unknown>>)[0]).toMatchObject({
+      inputCost: 1,
+      outputCost: 2,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect((session.mainRequestSeries as Array<Record<string, unknown>>)[0]).toMatchObject({
+      inputCost: 1,
+      outputCost: 2,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+    expect((session.mainRequestSequence as Array<Record<string, unknown>>)[0]).toMatchObject({
+      inputCost: 1,
+      outputCost: 2,
+      cacheReadCost: 0.5,
+      cacheWriteCost: 0.1,
+    })
+
+    const unpricedSession = await get(`${STATS_PATH}?root=sess-unpriced&fields=session`)
+    expect(unpricedSession.bucketCosts).toEqual({
+      inputCost: 0,
+      outputCost: 0,
+      cacheReadCost: 0,
+      cacheWriteCost: 0,
+    })
+
+    await unlink(join(dir, 'pricing.ccsa.json'))
+    const unavailable = await get(`${STATS_PATH}?root=sess-bucket&fields=session`)
+    expect(unavailable.costState).toBe('pricing-unavailable')
+    expect('bucketCosts' in unavailable).toBe(false)
+    expect('inputCost' in ((unavailable.requestSeries as Array<Record<string, unknown>>)[0] ?? {})).toBe(false)
+  })
 })

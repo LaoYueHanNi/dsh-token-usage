@@ -39,12 +39,13 @@ import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 // Type-only: merges the sessionStats key into SessionProjectionMap so
 // useProjection('sessionStats') reads its real type.
 import type {} from '@deepseek-ai/dsh-session-stats/client'
-import type { UsageSummary, UsageTotals } from '../wire.ts'
+import type { BucketCosts, UsageSummary, UsageTotals } from '../wire.ts'
 import { encodeStatsQuery, STATS_PATH } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import type { ContextHealthFeatureSource } from './card-form.ts'
 import { totalTokens } from './day.ts'
 import { currencyViewOf, formatCost, formatSpeed, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
+import type { CurrencyView } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import { ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
@@ -54,7 +55,7 @@ import { RequestPoolSections } from './RequestPool.tsx'
 import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
 import type { SubagentRow } from './session-stats.ts'
 import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
-import { BUCKET_DISPLAY_ORDER, TrendChart, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
+import { BUCKET_DISPLAY_ORDER, COST_BUCKET_BY_TOKEN, TrendChart, activeCostOf, activeTokensOf, hasBucketBreakdown, hasCostBreakdown, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import { clearUsageViewCache, deleteUsageViewCache, getUsageViewCache, setUsageViewCache } from './usage-view-cache.ts'
@@ -207,6 +208,9 @@ function formatBucketShare(value: number, total: number): string {
  */
 function TokenMixCard({
   totals,
+  bucketCosts,
+  metric = 'tokens',
+  view = { symbol: '￥', rate: 1 },
   hiddenBuckets,
   disabled,
   onToggle,
@@ -215,6 +219,9 @@ function TokenMixCard({
   t,
 }: {
   totals: UsageTotals
+  bucketCosts?: BucketCosts | undefined
+  metric?: TrendChartMetric | undefined
+  view?: CurrencyView | undefined
   hiddenBuckets: ReadonlySet<BucketKey>
   disabled: boolean
   onToggle: (bucket: BucketKey) => void
@@ -239,15 +246,21 @@ function TokenMixCard({
     onSolo(bucket)
   }
 
-  const grandTotal = totalTokens(totals)
+  const costMode = metric === 'cost' && !disabled && bucketCosts !== undefined
+  const grandTotal = costMode
+    ? bucketCosts.inputCost + bucketCosts.outputCost + bucketCosts.cacheReadCost + bucketCosts.cacheWriteCost
+    : totalTokens(totals)
+  const formatMixValue = (value: number): string =>
+    costMode ? formatCost(value, view) : formatTokens(value)
   const items = BUCKET_DISPLAY_ORDER.map(key => {
-    const value = totals[key]
+    const value = costMode ? bucketCosts[COST_BUCKET_BY_TOKEN[key]] : totals[key]
     const hidden = !disabled && hiddenBuckets.has(key)
     return {
       key,
       shortLabel: t(tokenMixShortLabelKey(key)),
       fullLabel: t(tokenMixFullLabelKey(key)),
       value,
+      valueText: formatMixValue(value),
       hidden,
       shareText: formatBucketShare(value, grandTotal),
       colorClass: tokenMixColorClass(key),
@@ -266,6 +279,7 @@ function TokenMixCard({
       role="group"
       aria-label={t('chart.legend.label')}
       data-token-mix="true"
+      data-mix-metric={costMode ? 'cost' : 'tokens'}
     >
       <div className={styles['tokenMixBarRow']}>
         <div
@@ -275,8 +289,8 @@ function TokenMixCard({
           {activeSegments.map((item, idx) => {
             const widthPct = widthSum > 0 ? (rawWidths[idx]! / widthSum) * 100 : 0
             const tip = disabled
-              ? `${item.fullLabel} ${formatTokens(item.value)} (${item.shareText})`
-              : `${item.fullLabel} ${formatTokens(item.value)} (${item.shareText}) · ${t('chart.legend.toggleHint')}`
+              ? `${item.fullLabel} ${item.valueText} (${item.shareText})`
+              : `${item.fullLabel} ${item.valueText} (${item.shareText}) · ${t('chart.legend.toggleHint')}`
             return (
               <button
                 key={item.key}
@@ -310,8 +324,8 @@ function TokenMixCard({
       <div className={styles['tokenMixList']}>
         {items.map(item => {
           const tip = disabled
-            ? `${item.fullLabel} ${formatTokens(item.value)} (${item.shareText})`
-            : `${item.fullLabel} ${formatTokens(item.value)} (${item.shareText}) · ${t('chart.legend.toggleHint')}`
+            ? `${item.fullLabel} ${item.valueText} (${item.shareText})`
+            : `${item.fullLabel} ${item.valueText} (${item.shareText}) · ${t('chart.legend.toggleHint')}`
           return (
             <button
               key={item.key}
@@ -327,7 +341,7 @@ function TokenMixCard({
               <span className={`${styles['tokenMixDot']} ${item.colorClass}`} aria-hidden="true" />
               <span className={styles['tokenMixName']}>{item.shortLabel}</span>
               <b className={item.value === 0 ? `${styles['tokenMixVal']} ${styles['tokenMixValZero']}` : styles['tokenMixVal']}>
-                {formatTokens(item.value)}
+                {item.valueText}
               </b>
               <span className={styles['tokenMixPct']}>{item.shareText}</span>
             </button>
@@ -839,8 +853,11 @@ export function UsageView({
               </div>
               <TokenMixCard
                 totals={total}
+                bucketCosts={summary.bucketCosts}
+                metric={chartMetric === 'cost' && costsAvailable(summary.costState) ? 'cost' : 'tokens'}
+                view={view}
                 hiddenBuckets={hiddenBuckets}
-                disabled={chartMetric === 'cost' && costsAvailable(summary.costState)}
+                disabled={chartMetric === 'cost' && costsAvailable(summary.costState) && summary.bucketCosts === undefined}
                 onToggle={bucket => setHiddenBuckets(current => toggleHiddenBucket(current, bucket))}
                 onSolo={bucket => setHiddenBuckets(current => soloBucket(current, bucket))}
                 onReset={() => setHiddenBuckets(new Set())}
@@ -876,15 +893,31 @@ export function UsageView({
               const mainRequests = Math.max(0, total.requests - auxCount)
               const mainTokens = Math.max(0, totalTokens(total) - (summary.auxSummary?.tokens ?? 0))
               const mainCost = Math.max(0, summary.totalCost - (summary.auxSummary?.cost ?? 0))
+              const activeSeriesHasBuckets = activeRequestSeries?.some(hasBucketBreakdown) ?? false
+              const activeSeriesHasCostBuckets = activeRequestSeries?.some(hasCostBreakdown) ?? false
+              const scrubTokens = showMainOnly
+                ? (hiddenBuckets.size > 0 && activeSeriesHasBuckets && activeRequestSeries !== undefined
+                  ? activeRequestSeries.reduce((sum, point) => sum + activeTokensOf(point, hiddenBuckets), 0)
+                  : mainTokens)
+                : (hiddenBuckets.size > 0
+                  ? BUCKET_DISPLAY_ORDER.reduce((sum, key) => hiddenBuckets.has(key) ? sum : sum + total[key], 0)
+                  : totalTokens(total))
+              const scrubCost = showMainOnly
+                ? (hiddenBuckets.size > 0 && activeSeriesHasCostBuckets && activeRequestSeries !== undefined
+                  ? activeRequestSeries.reduce((sum, point) => sum + activeCostOf(point, hiddenBuckets), 0)
+                  : mainCost)
+                : (hiddenBuckets.size > 0 && summary.bucketCosts !== undefined
+                  ? BUCKET_DISPLAY_ORDER.reduce((sum, key) => hiddenBuckets.has(key) ? sum : sum + summary.bucketCosts![COST_BUCKET_BY_TOKEN[key]], 0)
+                  : summary.totalCost)
               const defaultScrub = showMainOnly
                 ? t('chart.scrub.summaryMain', {
-                  value: effectiveMetric === 'cost' ? formatCost(mainCost, view) : formatTokens(mainTokens),
+                  value: effectiveMetric === 'cost' ? formatCost(scrubCost, view) : formatTokens(scrubTokens),
                   count: String(mainRequests),
                   aux: String(auxCount),
                 })
                 : effectiveMetric === 'cost'
-                  ? t('chart.scrub.summary', { value: formatCost(summary.totalCost, view), count: String(total.requests) })
-                  : t('chart.scrub.summary', { value: formatTokens(totalTokens(total)), count: String(total.requests) })
+                  ? t('chart.scrub.summary', { value: formatCost(scrubCost, view), count: String(total.requests) })
+                  : t('chart.scrub.summary', { value: formatTokens(scrubTokens), count: String(total.requests) })
               const scrubText = scrub !== null
                 ? `${scrub.label} · ${scrub.valueText}${scrub.requests !== undefined ? ` · ${t('chart.tooltip.requests', { count: String(scrub.requests) })}` : ''}`
                 : defaultScrub

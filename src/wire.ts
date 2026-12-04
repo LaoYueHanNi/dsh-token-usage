@@ -314,6 +314,14 @@ export interface ModelPerf {
  * it the row still shows its mean speed but annotated 「样本不足」. */
 export const MIN_PERF_SAMPLES = 5
 
+/** Per-bucket billed costs (¥) matching the four token buckets. */
+export interface BucketCosts {
+  inputCost: number
+  outputCost: number
+  cacheReadCost: number
+  cacheWriteCost: number
+}
+
 /** One per-day aggregation row, keyed by local date `YYYY-MM-DD`. */
 export interface UsageDayRow {
   day: string
@@ -322,6 +330,11 @@ export interface UsageDayRow {
    * at the cost layer (`attachCosts`) when pricing is ready, never persisted
    * in the rollup file. */
   cost?: number
+  /** Per-bucket billed costs (¥) when pricing is ready. */
+  inputCost?: number
+  outputCost?: number
+  cacheReadCost?: number
+  cacheWriteCost?: number
   /** Billed cost (¥) of peak-slot requests (`rate.slot >= 0`) on this day;
    * present only when pricing is ready and at least one peak request billed > 0. */
   peakCost?: number
@@ -370,6 +383,11 @@ export interface RequestPoint {
   cacheWriteTokens?: number
   /** Billed cost (¥) of this point/bucket when pricing is ready. */
   cost?: number
+  /** Per-bucket billed costs (¥) when pricing is ready (optional for legacy shapes). */
+  inputCost?: number
+  outputCost?: number
+  cacheReadCost?: number
+  cacheWriteCost?: number
   /** Billed cost (¥) from peak-slot calls in this point/bucket; present only when > 0. */
   peakCost?: number
   /** True when every priced request in this point/bucket hit a peak slot (`rate.slot >= 0`). */
@@ -460,6 +478,11 @@ export interface UsageHourRow {
   /** Estimated billed cost (¥) of this hour × model row under the active
    * pricing table; attached at the cost layer when pricing is ready. */
   cost?: number
+  /** Estimated per-bucket billed costs (¥) when pricing is ready. */
+  inputCost?: number
+  outputCost?: number
+  cacheReadCost?: number
+  cacheWriteCost?: number
   /** Estimated peak-slot billed cost (¥) of this hour × model row when its
    * midpoint falls in a peak slot (`key.slot >= 0`) and billed > 0. */
   peakCost?: number
@@ -1290,6 +1313,8 @@ export interface CostedSummary extends TokenSummary {
   dataDir: string
   /** Billed cost (¥); unpriced models count 0. Trust only when costState is ready. */
   totalCost: number
+  /** Per-bucket billed costs (¥) over the active window when `costState === 'ready'`. */
+  bucketCosts?: BucketCosts
   /** Peak vs. off-peak split over the active window; absent when no request hit a peak slot. */
   peakBreakdown?: PeakCostBreakdown
   /** Models with usage but no entry in the pricing table, byModel order. */

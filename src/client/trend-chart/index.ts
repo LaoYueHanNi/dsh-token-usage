@@ -7,9 +7,10 @@ export { MAX_BUCKETS, MAX_SEQUENCE_POINTS, bucketSeries, bucketWidth, scaleToSpa
 export type { TrendBucket } from './bucket.ts'
 export { niceStep, tickValues } from './axis.ts'
 export {
-  STACK_BUCKET_ORDER, activeTokensOf, buildChartPoints, cumulateSeries, effectiveAverage, hasBucketBreakdown,
+  COST_BUCKET_BY_TOKEN, STACK_BUCKET_ORDER, activeCostOf, activeTokensOf, buildChartPoints,
+  cumulateSeries, effectiveAverage, hasBucketBreakdown, hasCostBreakdown,
 } from './points.ts'
-export type { BucketKey, ChartPoint, ChartSeries, TemporalChartPoint } from './points.ts'
+export type { BucketKey, ChartPoint, ChartSeries, CostBucketKey, TemporalChartPoint } from './points.ts'
 export { dotRadius, labelIndices, scaleSeries } from './scale.ts'
 export type { ScaleResult } from './scale.ts'
 export {

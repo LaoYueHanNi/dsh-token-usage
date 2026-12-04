@@ -1699,6 +1699,141 @@ describe('UsageView request pool', () => {
     expect(document.querySelector('[data-cost-card-with-peak="true"]')).toBeNull()
   })
 
+  it('enables interactive cost-bucket TokenMixCard when bucketCosts is present, handles all-unpriced zero state, and syncs scrub text with main-only filter', async () => {
+    const costedMixSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      costState: 'ready',
+      total: {
+        requests: 5,
+        inputTokens: 500_000,
+        outputTokens: 250_000,
+        cacheReadTokens: 1_000_000,
+        cacheWriteTokens: 100_000,
+      },
+      totalCost: 3.6,
+      bucketCosts: {
+        inputCost: 1.0,
+        outputCost: 2.0,
+        cacheReadCost: 0.5,
+        cacheWriteCost: 0.1,
+      },
+      requestSeries: [
+        {
+          time: 1_700_000_000_000,
+          end: 1_700_000_060_000,
+          count: 3,
+          tokens: 1_450_000,
+          inputTokens: 400_000,
+          outputTokens: 200_000,
+          cacheReadTokens: 750_000,
+          cacheWriteTokens: 100_000,
+          cost: 3.0,
+          inputCost: 0.8,
+          outputCost: 1.6,
+          cacheReadCost: 0.5,
+          cacheWriteCost: 0.1,
+        },
+        {
+          time: 1_700_000_060_000,
+          end: 1_700_000_120_000,
+          count: 2,
+          tokens: 400_000,
+          inputTokens: 100_000,
+          outputTokens: 50_000,
+          cacheReadTokens: 250_000,
+          cacheWriteTokens: 0,
+          cost: 0.6,
+          inputCost: 0.2,
+          outputCost: 0.4,
+          cacheReadCost: 0,
+          cacheWriteCost: 0,
+          isAux: true,
+          auxKind: 'session-title',
+        },
+      ],
+      mainRequestSeries: [
+        {
+          time: 1_700_000_000_000,
+          end: 1_700_000_060_000,
+          count: 3,
+          tokens: 1_450_000,
+          inputTokens: 400_000,
+          outputTokens: 200_000,
+          cacheReadTokens: 750_000,
+          cacheWriteTokens: 100_000,
+          cost: 3.0,
+          inputCost: 0.8,
+          outputCost: 1.6,
+          cacheReadCost: 0.5,
+          cacheWriteCost: 0.1,
+        },
+      ],
+      auxSummary: { count: 2, tokens: 400_000, cost: 0.6 },
+    }
+    stubFetch({ root: costedMixSummary })
+    const first = renderView({ liveStats: LIVE_STATS })
+
+    const band = await waitFor(() => {
+      const el = document.querySelector('[data-kpi-band="true"]')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    const mixCard = within(band).getByRole('group', { name: '按类别筛选趋势' })
+    fireEvent.click(screen.getByRole('button', { name: '费用' }))
+
+    expect(mixCard.getAttribute('data-mix-metric')).toBe('cost')
+    expect(mixCard.querySelector('[data-token-mix-slot]')?.getAttribute('data-token-mix-slot')).toBe('closed')
+    expect(mixCard.querySelector('[data-token-mix-bar]')?.className).not.toContain('tokenMixBarDisabled')
+
+    const inputBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="inputTokens"]')!
+    const outputBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="outputTokens"]')!
+    const cacheReadBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="cacheReadTokens"]')!
+    expect(inputBtn.disabled).toBe(false)
+    expect(inputBtn.textContent).toContain('1.00￥')
+    expect(inputBtn.textContent).toContain('27.8%')
+    expect(outputBtn.textContent).toContain('2.00￥')
+    expect(outputBtn.textContent).toContain('55.6%')
+    expect(cacheReadBtn.textContent).toContain('0.50￥')
+    expect(cacheReadBtn.textContent).toContain('13.9%')
+
+    // Single-click hides output bucket and updates main-only scrub cost from 3.00￥ to 1.40￥.
+    fireEvent.click(outputBtn)
+    await waitFor(() => expect(outputBtn.getAttribute('aria-pressed')).toBe('false'))
+    expect(screen.getByText(/1\.40￥ · 3 主请求（另含 2 次旁路）/)).toBeTruthy()
+    expect(mixCard.querySelector('[data-token-mix-slot]')?.getAttribute('data-token-mix-slot')).toBe('open')
+
+    // Double-click isolates input bucket; Reset restores all four.
+    fireEvent.doubleClick(inputBtn)
+    expect(inputBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(cacheReadBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText(/0\.80￥ · 3 主请求（另含 2 次旁路）/)).toBeTruthy()
+
+    fireEvent.click(within(mixCard).getByRole('button', { name: '重置' }))
+    expect(outputBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText(/3\.00￥ · 3 主请求（另含 2 次旁路）/)).toBeTruthy()
+    first.unmount()
+
+    // All-unpriced range (totalCost === 0, zero bucketCosts): empty bar, 0.00￥ & 0%, no NaN.
+    const unpricedSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      costState: 'ready',
+      totalCost: 0,
+      bucketCosts: { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 },
+      unpricedModels: ['mystery-model'],
+    }
+    stubFetch({ root: unpricedSummary })
+    renderView({ liveStats: LIVE_STATS })
+    await waitFor(() => expect(document.querySelector('[data-kpi-band="true"]')).not.toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: '费用' }))
+    const zeroCard = document.querySelector('[data-token-mix="true"]') as HTMLElement
+    expect(zeroCard.querySelectorAll('[data-mix-seg]')).toHaveLength(0)
+    const zeroInput = zeroCard.querySelector<HTMLButtonElement>('[data-bucket="inputTokens"]')!
+    expect(zeroInput.disabled).toBe(false)
+    expect(zeroInput.textContent).toContain('0.00￥')
+    expect(zeroInput.textContent).toContain('0%')
+    expect(zeroInput.textContent).not.toContain('NaN')
+  })
+
   it('marks the cost card slot when PeakCostPill is present so narrow 6-column bands hide the decorative icon', async () => {
     const peakSummary: UsageSummary = {
       ...ROOT_SUMMARY,

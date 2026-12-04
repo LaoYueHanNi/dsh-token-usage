@@ -29,6 +29,7 @@ import { AssociationError, associationWritesPaused, pricingDirectoryEpoch, readA
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { matchingDailySlot, SLOT_TZ_OFFSET_HOURS } from './wire.ts'
 import type {
+  BucketCosts,
   ContextTier,
   DailySlot,
   ModelPricing,
@@ -43,6 +44,8 @@ import type {
   TimeRule,
   UsageTotals,
 } from './wire.ts'
+
+export type { BucketCosts } from './wire.ts'
 
 /** The cloud-feed mirror written on every startup. */
 export const PRICING_CCSA_FILE = 'pricing.ccsa.json'
@@ -612,22 +615,35 @@ export function ratesForKey(rates: ModelRates, key: RateKey): ModelPricing {
 }
 
 /**
- * Billed cost of one totals row at resolved prices: each bucket billed at
- * its own per-million rate, cache buckets billed at their rate when present
- * and at the plain input rate otherwise (providers that fold cache tokens
- * into input still bill them, just at the same rate).
+ * Per-bucket billed costs (¥) of one totals row at resolved prices: each
+ * bucket billed at its own per-million rate, with cache buckets falling back
+ * to the plain input rate when their own rate is omitted.
+ * @param totals - the aggregated token buckets.
+ * @param prices - the resolved per-million prices.
+ * @returns the four bucket costs in ¥.
+ */
+export function costBucketsOf(totals: UsageTotals, prices: ModelPricing): BucketCosts {
+  const M = 1_000_000
+  const cacheRead = prices.cacheReadPerMillion ?? prices.inputPerMillion
+  const cacheWrite = prices.cacheWritePerMillion ?? prices.inputPerMillion
+  return {
+    inputCost: (totals.inputTokens * prices.inputPerMillion) / M,
+    outputCost: (totals.outputTokens * prices.outputPerMillion) / M,
+    cacheReadCost: (totals.cacheReadTokens * cacheRead) / M,
+    cacheWriteCost: (totals.cacheWriteTokens * cacheWrite) / M,
+  }
+}
+
+/**
+ * Billed cost of one totals row at resolved prices: sum of {@link costBucketsOf}
+ * so scalar totals and four-bucket splits never diverge.
  * @param totals - the aggregated token buckets.
  * @param prices - the resolved per-million prices.
  * @returns the cost in ¥.
  */
 export function costOf(totals: UsageTotals, prices: ModelPricing): number {
-  const M = 1_000_000
-  const cacheRead = prices.cacheReadPerMillion ?? prices.inputPerMillion
-  const cacheWrite = prices.cacheWritePerMillion ?? prices.inputPerMillion
-  return (totals.inputTokens * prices.inputPerMillion
-    + totals.outputTokens * prices.outputPerMillion
-    + totals.cacheReadTokens * cacheRead
-    + totals.cacheWriteTokens * cacheWrite) / M
+  const buckets = costBucketsOf(totals, prices)
+  return buckets.inputCost + buckets.outputCost + buckets.cacheReadCost + buckets.cacheWriteCost
 }
 
 // ---------------------------------------------------------------------------

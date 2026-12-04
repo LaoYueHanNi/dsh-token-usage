@@ -588,6 +588,7 @@ export function TokenUsageSection({
             <OverviewBoard
               total={total}
               totalCost={state.value.totalCost}
+              bucketCosts={state.value.bucketCosts}
               peakBreakdown={state.value.peakBreakdown}
               {...(activePeakSlots.length > 0 ? { peakSlots: activePeakSlots } : {})}
               costState={state.value.costState}

@@ -87,6 +87,10 @@ export interface DayPoint {
   failures: number
   compactions: number
   cost?: number
+  inputCost?: number
+  outputCost?: number
+  cacheReadCost?: number
+  cacheWriteCost?: number
   peakCost?: number
 }
 
@@ -104,6 +108,12 @@ export function daySeries(rows: readonly UsageDayRow[], from?: string, to?: stri
   if (first === undefined || last === undefined || first > last) return []
   const byDay = new Map(rows.map(row => [row.day, row]))
   const hasCost = rows.some(row => row.cost !== undefined)
+  const hasCostBuckets = rows.some(
+    row => row.inputCost !== undefined
+      || row.outputCost !== undefined
+      || row.cacheReadCost !== undefined
+      || row.cacheWriteCost !== undefined,
+  )
   const points: DayPoint[] = []
   const cursor = new Date(`${first}T00:00:00`)
   const end = new Date(`${last}T00:00:00`)
@@ -122,6 +132,14 @@ export function daySeries(rows: readonly UsageDayRow[], from?: string, to?: stri
       failures: totals?.failures ?? 0,
       compactions: totals?.compactions ?? 0,
       ...(hasCost ? { cost: row?.cost ?? 0 } : {}),
+      ...(hasCostBuckets
+        ? {
+            inputCost: row?.inputCost ?? 0,
+            outputCost: row?.outputCost ?? 0,
+            cacheReadCost: row?.cacheReadCost ?? 0,
+            cacheWriteCost: row?.cacheWriteCost ?? 0,
+          }
+        : {}),
       ...(row?.peakCost !== undefined && row.peakCost > 0 ? { peakCost: row.peakCost } : {}),
     })
     cursor.setDate(cursor.getDate() + 1)
@@ -141,6 +159,10 @@ export interface HourPoint {
   failures: number
   compactions: number
   cost?: number
+  inputCost?: number
+  outputCost?: number
+  cacheReadCost?: number
+  cacheWriteCost?: number
   peakCost?: number
   models: string[]
 }
@@ -167,6 +189,12 @@ export function hourSeries(rows: readonly UsageHourRow[], from?: string, to?: st
   const last = to !== undefined ? `${to}T23` : rows.length > 0 ? rows[rows.length - 1]!.hour : undefined
   if (first === undefined || last === undefined || first > last) return []
   const hasCost = rows.some(row => row.cost !== undefined)
+  const hasCostBuckets = rows.some(
+    row => row.inputCost !== undefined
+      || row.outputCost !== undefined
+      || row.cacheReadCost !== undefined
+      || row.cacheWriteCost !== undefined,
+  )
   const folded = new Map<string, HourPoint>()
   for (const row of rows) {
     const existing = folded.get(row.hour)
@@ -183,6 +211,14 @@ export function hourSeries(rows: readonly UsageHourRow[], from?: string, to?: st
         failures: row.totals.failures ?? 0,
         compactions: row.totals.compactions ?? 0,
         ...(hasCost ? { cost: row.cost ?? 0 } : {}),
+        ...(hasCostBuckets
+          ? {
+              inputCost: row.inputCost ?? 0,
+              outputCost: row.outputCost ?? 0,
+              cacheReadCost: row.cacheReadCost ?? 0,
+              cacheWriteCost: row.cacheWriteCost ?? 0,
+            }
+          : {}),
         ...(row.peakCost !== undefined && row.peakCost > 0 ? { peakCost: row.peakCost } : {}),
         models: row.model !== '' ? [row.model] : [],
       })
@@ -196,6 +232,12 @@ export function hourSeries(rows: readonly UsageHourRow[], from?: string, to?: st
       existing.failures += row.totals.failures ?? 0
       existing.compactions += row.totals.compactions ?? 0
       if (hasCost) existing.cost = (existing.cost ?? 0) + (row.cost ?? 0)
+      if (hasCostBuckets) {
+        existing.inputCost = (existing.inputCost ?? 0) + (row.inputCost ?? 0)
+        existing.outputCost = (existing.outputCost ?? 0) + (row.outputCost ?? 0)
+        existing.cacheReadCost = (existing.cacheReadCost ?? 0) + (row.cacheReadCost ?? 0)
+        existing.cacheWriteCost = (existing.cacheWriteCost ?? 0) + (row.cacheWriteCost ?? 0)
+      }
       if (row.peakCost !== undefined && row.peakCost > 0) {
         existing.peakCost = (existing.peakCost ?? 0) + row.peakCost
       }
@@ -219,6 +261,9 @@ export function hourSeries(rows: readonly UsageHourRow[], from?: string, to?: st
       failures: 0,
       compactions: 0,
       ...(hasCost ? { cost: 0 } : {}),
+      ...(hasCostBuckets
+        ? { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
+        : {}),
       models: [],
     })
     cursor.setHours(cursor.getHours() + 1)

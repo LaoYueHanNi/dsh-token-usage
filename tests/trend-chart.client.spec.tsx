@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { TrendChart } from '../src/client/TrendChart.tsx'
 import { zh } from '../src/client/locales.ts'
-import type { RequestPoint, UsageDayRow } from '../src/wire.ts'
+import type { DailySlot, RequestPoint, UsageDayRow } from '../src/wire.ts'
 
 const t = ((key: string, vars?: Record<string, string>): string => {
   let text = (zh as Record<string, string>)[key] ?? key
@@ -431,5 +431,104 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     } finally {
       globalThis.ResizeObserver = originalRO
     }
+  })
+
+  it('renders four-bucket stacked cost bars, cumulative cost bands, hiddenBuckets filtering, and keeps peak bands & tooltip split while dropping costPeak/costOffPeak legends', () => {
+    const weekdaySlots: DailySlot[] = [{
+      label: '工作日高峰时段',
+      windows: [{ startMinute: 540, endMinute: 720 }],
+      daysOfWeek: [1, 2, 3, 4, 5],
+      rates: { inputPerMillion: 2, outputPerMillion: 8 },
+    }]
+    const costHours = [
+      {
+        hour: '2026-01-15T10',
+        model: 'deepseek-v4-flash',
+        cost: 1.0,
+        inputCost: 0.2,
+        outputCost: 0.5,
+        cacheReadCost: 0.2,
+        cacheWriteCost: 0.1,
+        peakCost: 0.6,
+        totals: { requests: 2, inputTokens: 100_000, outputTokens: 60_000, cacheReadTokens: 400_000, cacheWriteTokens: 50_000 },
+      },
+      {
+        hour: '2026-01-15T20',
+        model: 'deepseek-v4-flash',
+        cost: 0.5,
+        inputCost: 0.1,
+        outputCost: 0.3,
+        cacheReadCost: 0.1,
+        cacheWriteCost: 0,
+        totals: { requests: 1, inputTokens: 100_000, outputTokens: 60_000, cacheReadTokens: 400_000, cacheWriteTokens: 0 },
+      },
+    ]
+    const onActiveChange = vi.fn()
+    const { container, rerender } = render(
+      <TrendChart
+        rows={[]}
+        hours={costHours}
+        from="2026-01-15"
+        to="2026-01-15"
+        metric="cost"
+        peakSlots={weekdaySlots}
+        onActiveChange={onActiveChange}
+        t={t}
+      />,
+    )
+
+    // Four-bucket cost bars render and peak/off-peak bar legend retires while peak backdrop bands stay.
+    expect(container.querySelectorAll('[data-bucket-seg="inputTokens"]').length).toBeGreaterThanOrEqual(2)
+    expect(container.querySelectorAll('[data-bucket-seg="outputTokens"]').length).toBeGreaterThanOrEqual(2)
+    expect(container.querySelectorAll('[data-bucket-seg="cacheReadTokens"]').length).toBeGreaterThanOrEqual(2)
+    expect(container.querySelectorAll('[data-bucket-seg="cacheWriteTokens"]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-bucket-seg="costPeak"]')).toHaveLength(0)
+    expect(container.querySelector('[data-legend-cost-peak="true"]')).toBeNull()
+    expect(container.querySelector('[data-legend-cost-offpeak="true"]')).toBeNull()
+    expect(container.querySelectorAll('[data-peak-band="true"]').length).toBeGreaterThanOrEqual(1)
+    expect(container.querySelector('[data-legend-peak-band="true"]')).not.toBeNull()
+
+    // Filtering out outputTokens removes its segment and updates tooltip breakdown, total, and peak split.
+    rerender(
+      <TrendChart
+        rows={[]}
+        hours={costHours}
+        from="2026-01-15"
+        to="2026-01-15"
+        metric="cost"
+        hiddenBuckets={new Set(['outputTokens'])}
+        peakSlots={weekdaySlots}
+        onActiveChange={onActiveChange}
+        t={t}
+      />,
+    )
+    expect(container.querySelectorAll('[data-bucket-seg="outputTokens"]')).toHaveLength(0)
+    const hits = container.querySelectorAll('rect[role="button"]')
+    fireEvent.mouseEnter(hits[10]!) // 10:00 hour
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toContain('0.20￥')
+    expect(tip.textContent).toContain('20%')
+    expect(tip.textContent).toContain('0.50￥') // effective filtered total (1.0 - 0.5)
+    expect(tip.querySelectorAll('[class*="tipRowHidden"]')).toHaveLength(1)
+    expect(container.querySelector('[data-peak-tooltip="true"]')?.textContent).toContain('峰时')
+
+    // Cumulative cost mode renders stacked four-bucket bands and active layer dots.
+    fireEvent.mouseLeave(container.querySelector('svg')!)
+    rerender(
+      <TrendChart
+        rows={[]}
+        hours={costHours}
+        from="2026-01-15"
+        to="2026-01-15"
+        mode="cumulative"
+        metric="cost"
+        hiddenBuckets={new Set(['cacheWriteTokens'])}
+        t={t}
+      />,
+    )
+    expect(container.querySelectorAll('[data-cumulative-band]')).toHaveLength(3)
+    expect(container.querySelectorAll('[data-cumulative-stroke]')).toHaveLength(3)
+    fireEvent.mouseEnter(container.querySelectorAll('rect[role="button"]')[10]!)
+    expect(container.querySelectorAll('[data-cumulative-dot]')).toHaveLength(3)
   })
 })

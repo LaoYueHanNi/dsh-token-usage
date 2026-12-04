@@ -557,6 +557,7 @@ function slimSessionPayload(input: {
   if (fields === 'chip') return chip
   return {
     ...chip,
+    ...(summary.bucketCosts !== undefined ? { bucketCosts: summary.bucketCosts } : {}),
     ...(summary.peakBreakdown !== undefined ? { peakBreakdown: summary.peakBreakdown } : {}),
     byModel: summary.byModel,
     modelResolutions: summary.modelResolutions,
@@ -827,7 +828,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           })
           : undefined
         const splitSeries = scoped !== undefined
-          ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, context)
+          ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, summary.costState === 'ready' ? context : undefined)
           : undefined
         // Active peak/off-peak schedule for session-scoped surfaces (CostPill &
         // TrendChart peak bands): prefer the latest main-conversation model so

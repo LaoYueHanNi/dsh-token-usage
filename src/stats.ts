@@ -11,7 +11,7 @@
  * @module token-usage/stats
  */
 
-import { canonicalName, costOf, ratesForKey, resolveRate } from './pricing.ts'
+import { canonicalName, costBucketsOf, costOf, ratesForKey, resolveRate } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
 import { modelKey } from './model-resolution.ts'
 import { unlink } from 'node:fs/promises'
@@ -25,6 +25,7 @@ import type { RollupFile } from './rollup.ts'
 import type { SessionMeta } from './session-meta.ts'
 import type {
   AuxSummary,
+  BucketCosts,
   ChildGroup,
   ChildTiming,
   ContextHealthRollupSummary,
@@ -696,6 +697,7 @@ export function requestSeriesSplitOf(
     const rawModel = effectiveModelOf(record)
     const resolvedModel = rawModel !== '' ? canonicalName(rawModel, canonical ?? new Map()) : ''
     let cost: number | undefined
+    let costBuckets: BucketCosts | undefined
     let isPeak = false
     if (pricing !== undefined && pricing.available) {
       const rules = rawModel !== '' ? pricing.ratesForModel(rawModel) : undefined
@@ -703,15 +705,17 @@ export function requestSeriesSplitOf(
         const contextTokens = inputTokens + cacheReadTokens + cacheWriteTokens
         const resolved = resolveRate(rules, record.time, contextTokens)
         isPeak = resolved.key.slot >= 0
-        cost = costOf({
+        costBuckets = costBucketsOf({
           requests: 1,
           inputTokens,
           outputTokens,
           cacheReadTokens,
           cacheWriteTokens,
         }, resolved.prices)
+        cost = costBuckets.inputCost + costBuckets.outputCost + costBuckets.cacheReadCost + costBuckets.cacheWriteCost
       } else {
         cost = 0
+        costBuckets = { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
       }
     }
     const basePoint: RequestPoint = {
@@ -721,6 +725,7 @@ export function requestSeriesSplitOf(
         ? { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }
         : {}),
       ...(cost !== undefined ? { cost } : {}),
+      ...(costBuckets !== undefined ? costBuckets : {}),
       ...(isPeak && cost !== undefined && cost > 0 ? { peakCost: cost } : {}),
       ...(isPeak ? { peak: true as const } : {}),
       ...(isFailure ? { failures: 1 } : {}),
@@ -1084,8 +1089,10 @@ export function attachCosts(
     : context !== undefined ? context.ratesForModel(name) : pricing[name]
   const costs = new Map<string, number>()
   const dayCosts = new Map<string, number>()
+  const dayBucketCosts = new Map<string, BucketCosts>()
   const dayPeakCosts = new Map<string, number>()
   const providerCosts = new Map<string, number>()
+  const bucketCosts: BucketCosts = { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
   let totalCost = 0
   let peakCost = 0
   let offPeakCost = 0
@@ -1095,9 +1102,20 @@ export function attachCosts(
   for (const row of summary.rateRows) {
     const rules = rulesOf(row.model)
     if (rules === undefined) continue
-    const cost = costOf(row.totals, ratesForKey(rules, row.rate))
+    const rowBuckets = costBucketsOf(row.totals, ratesForKey(rules, row.rate))
+    const cost = rowBuckets.inputCost + rowBuckets.outputCost + rowBuckets.cacheReadCost + rowBuckets.cacheWriteCost
+    bucketCosts.inputCost += rowBuckets.inputCost
+    bucketCosts.outputCost += rowBuckets.outputCost
+    bucketCosts.cacheReadCost += rowBuckets.cacheReadCost
+    bucketCosts.cacheWriteCost += rowBuckets.cacheWriteCost
     costs.set(row.model, (costs.get(row.model) ?? 0) + cost)
     dayCosts.set(row.day, (dayCosts.get(row.day) ?? 0) + cost)
+    const dayBuckets = dayBucketCosts.get(row.day) ?? { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
+    dayBuckets.inputCost += rowBuckets.inputCost
+    dayBuckets.outputCost += rowBuckets.outputCost
+    dayBuckets.cacheReadCost += rowBuckets.cacheReadCost
+    dayBuckets.cacheWriteCost += rowBuckets.cacheWriteCost
+    dayBucketCosts.set(row.day, dayBuckets)
     const provider = row.provider ?? ''
     providerCosts.set(provider, (providerCosts.get(provider) ?? 0) + cost)
     totalCost += cost
@@ -1230,9 +1248,14 @@ export function attachCosts(
   const byDay: UsageDayRow[] = costState === 'ready'
     ? summary.byDay.map(row => {
       const peak = dayPeakCosts.get(row.day) ?? 0
+      const dayBuckets = dayBucketCosts.get(row.day)
       return {
         ...row,
         cost: dayCosts.get(row.day) ?? 0,
+        inputCost: dayBuckets?.inputCost ?? 0,
+        outputCost: dayBuckets?.outputCost ?? 0,
+        cacheReadCost: dayBuckets?.cacheReadCost ?? 0,
+        cacheWriteCost: dayBuckets?.cacheWriteCost ?? 0,
         ...(peak > 0 ? { peakCost: peak } : {}),
       }
     })
@@ -1240,16 +1263,27 @@ export function attachCosts(
   const byHour: UsageHourRow[] = costState === 'ready'
     ? summary.byHour.map(row => {
       const rules = rulesOf(row.model)
-      if (rules === undefined) return { ...row, cost: 0 }
+      if (rules === undefined) {
+        return {
+          ...row,
+          cost: 0,
+          inputCost: 0,
+          outputCost: 0,
+          cacheReadCost: 0,
+          cacheWriteCost: 0,
+        }
+      }
       const midpoint = new Date(`${row.hour.slice(0, 10)}T${row.hour.slice(11)}:30:00`).getTime()
       const avgContext = row.totals.requests > 0
         ? (row.totals.inputTokens + row.totals.cacheReadTokens + row.totals.cacheWriteTokens) / row.totals.requests
         : 0
       const resolved = resolveRate(rules, Number.isFinite(midpoint) ? midpoint : 0, avgContext)
-      const cost = costOf(row.totals, resolved.prices)
+      const hourBuckets = costBucketsOf(row.totals, resolved.prices)
+      const cost = hourBuckets.inputCost + hourBuckets.outputCost + hourBuckets.cacheReadCost + hourBuckets.cacheWriteCost
       return {
         ...row,
         cost,
+        ...hourBuckets,
         ...(resolved.key.slot >= 0 && cost > 0 ? { peakCost: cost } : {}),
       }
     })
@@ -1258,6 +1292,7 @@ export function attachCosts(
     dataDir: summary.dataDir,
     total: summary.total,
     totalCost,
+    ...(costState === 'ready' ? { bucketCosts } : {}),
     ...(peakBreakdown !== undefined ? { peakBreakdown } : {}),
     costState,
     ...(context?.feedVersion !== undefined ? { feedVersion: context.feedVersion } : {}),

@@ -16,6 +16,17 @@ import type { TrendBucket } from './bucket.ts'
 /** The four token bucket field names carried on detailed trend points. */
 export type BucketKey = 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'
 
+/** The four cost bucket field names matching {@link BucketKey}. */
+export type CostBucketKey = 'inputCost' | 'outputCost' | 'cacheReadCost' | 'cacheWriteCost'
+
+/** Map each token bucket key to its corresponding cost bucket key. */
+export const COST_BUCKET_BY_TOKEN: Record<BucketKey, CostBucketKey> = {
+  inputTokens: 'inputCost',
+  outputTokens: 'outputCost',
+  cacheReadTokens: 'cacheReadCost',
+  cacheWriteTokens: 'cacheWriteCost',
+}
+
 /** Bottom-to-top stacking order for Plan A stacked bars: cacheRead forms the
  * stable base, followed by uncached input, cacheWrite, and output at the tip. */
 export const STACK_BUCKET_ORDER: readonly BucketKey[] = [
@@ -36,6 +47,10 @@ export interface ChartPoint {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   cost?: number
+  inputCost?: number
+  outputCost?: number
+  cacheReadCost?: number
+  cacheWriteCost?: number
   peakCost?: number
   peak?: true
   requests?: number
@@ -82,19 +97,31 @@ interface BuildPointsInput {
   to?: string | undefined
 }
 
-/** Whether a point carries an explicit four-bucket breakdown. */
-export function hasBucketBreakdown(point: ChartPoint): boolean {
+/** Whether a point carries an explicit four-bucket token breakdown. */
+export function hasBucketBreakdown(
+  point: Pick<ChartPoint, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>,
+): boolean {
   return point.inputTokens !== undefined
     || point.outputTokens !== undefined
     || point.cacheReadTokens !== undefined
     || point.cacheWriteTokens !== undefined
 }
 
+/** Whether a point carries an explicit four-bucket cost breakdown. */
+export function hasCostBreakdown(
+  point: Pick<ChartPoint, 'inputCost' | 'outputCost' | 'cacheReadCost' | 'cacheWriteCost'>,
+): boolean {
+  return point.inputCost !== undefined
+    || point.outputCost !== undefined
+    || point.cacheReadCost !== undefined
+    || point.cacheWriteCost !== undefined
+}
+
 /** Visible token total of one point after excluding any user-hidden buckets.
  * Falls back to `point.tokens` when the point carries no bucket breakdown or
  * nothing is hidden. */
 export function activeTokensOf(
-  point: ChartPoint,
+  point: Pick<ChartPoint, 'tokens' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>,
   hiddenBuckets?: ReadonlySet<BucketKey>,
 ): number {
   if (hiddenBuckets === undefined || hiddenBuckets.size === 0 || !hasBucketBreakdown(point)) {
@@ -103,6 +130,23 @@ export function activeTokensOf(
   let sum = 0
   for (const key of STACK_BUCKET_ORDER) {
     if (!hiddenBuckets.has(key)) sum += point[key] ?? 0
+  }
+  return sum
+}
+
+/** Visible cost total of one point after excluding any user-hidden buckets.
+ * Falls back to `point.cost ?? 0` when the point carries no cost breakdown or
+ * nothing is hidden. */
+export function activeCostOf(
+  point: Pick<ChartPoint, 'cost' | 'inputCost' | 'outputCost' | 'cacheReadCost' | 'cacheWriteCost'>,
+  hiddenBuckets?: ReadonlySet<BucketKey>,
+): number {
+  if (hiddenBuckets === undefined || hiddenBuckets.size === 0 || !hasCostBreakdown(point)) {
+    return point.cost ?? 0
+  }
+  let sum = 0
+  for (const key of STACK_BUCKET_ORDER) {
+    if (!hiddenBuckets.has(key)) sum += point[COST_BUCKET_BY_TOKEN[key]] ?? 0
   }
   return sum
 }
@@ -150,6 +194,10 @@ export function buildChartPoints(input: BuildPointsInput): ChartSeries | null {
         ...(point.cacheReadTokens !== undefined ? { cacheReadTokens: point.cacheReadTokens } : {}),
         ...(point.cacheWriteTokens !== undefined ? { cacheWriteTokens: point.cacheWriteTokens } : {}),
         ...(point.cost !== undefined ? { cost: point.cost } : {}),
+        ...(point.inputCost !== undefined ? { inputCost: point.inputCost } : {}),
+        ...(point.outputCost !== undefined ? { outputCost: point.outputCost } : {}),
+        ...(point.cacheReadCost !== undefined ? { cacheReadCost: point.cacheReadCost } : {}),
+        ...(point.cacheWriteCost !== undefined ? { cacheWriteCost: point.cacheWriteCost } : {}),
         ...(point.peakCost !== undefined && point.peakCost > 0 ? { peakCost: point.peakCost } : {}),
         ...(point.peak === true ? { peak: true } : {}),
         ...(point.failures !== undefined && point.failures > 0 ? { failures: point.failures } : {}),
@@ -185,6 +233,10 @@ export function buildChartPoints(input: BuildPointsInput): ChartSeries | null {
           ...(bucket.cacheReadTokens !== undefined ? { cacheReadTokens: bucket.cacheReadTokens } : {}),
           ...(bucket.cacheWriteTokens !== undefined ? { cacheWriteTokens: bucket.cacheWriteTokens } : {}),
           ...(bucket.cost !== undefined ? { cost: bucket.cost } : {}),
+          ...(bucket.inputCost !== undefined ? { inputCost: bucket.inputCost } : {}),
+          ...(bucket.outputCost !== undefined ? { outputCost: bucket.outputCost } : {}),
+          ...(bucket.cacheReadCost !== undefined ? { cacheReadCost: bucket.cacheReadCost } : {}),
+          ...(bucket.cacheWriteCost !== undefined ? { cacheWriteCost: bucket.cacheWriteCost } : {}),
           ...(bucket.peakCost !== undefined && bucket.peakCost > 0 ? { peakCost: bucket.peakCost } : {}),
           ...(bucket.peak === true ? { peak: true } : {}),
           ...(bucket.failures !== undefined && bucket.failures > 0 ? { failures: bucket.failures } : {}),
@@ -225,9 +277,14 @@ export function cumulateSeries(series: ChartSeries): ChartSeries {
   let runningCacheRead = 0
   let runningCacheWrite = 0
   let runningCost = 0
+  let runningInputCost = 0
+  let runningOutputCost = 0
+  let runningCacheReadCost = 0
+  let runningCacheWriteCost = 0
   let runningPeakCost = 0
   const hasBuckets = series.points.some(hasBucketBreakdown)
   const hasCost = series.points.some(point => point.cost !== undefined)
+  const hasCostBuckets = series.points.some(hasCostBreakdown)
   const hasPeakCost = series.points.some(point => (point.peakCost ?? 0) > 0)
   const fold = <T extends ChartPoint>(points: readonly T[]): T[] =>
     points.map(point => {
@@ -237,6 +294,10 @@ export function cumulateSeries(series: ChartSeries): ChartSeries {
       runningCacheRead += point.cacheReadTokens ?? 0
       runningCacheWrite += point.cacheWriteTokens ?? 0
       runningCost += point.cost ?? 0
+      runningInputCost += point.inputCost ?? 0
+      runningOutputCost += point.outputCost ?? 0
+      runningCacheReadCost += point.cacheReadCost ?? 0
+      runningCacheWriteCost += point.cacheWriteCost ?? 0
       runningPeakCost += point.peakCost ?? 0
       return {
         ...point,
@@ -250,6 +311,14 @@ export function cumulateSeries(series: ChartSeries): ChartSeries {
             }
           : {}),
         ...(hasCost ? { cost: runningCost } : {}),
+        ...(hasCostBuckets
+          ? {
+              inputCost: runningInputCost,
+              outputCost: runningOutputCost,
+              cacheReadCost: runningCacheReadCost,
+              cacheWriteCost: runningCacheWriteCost,
+            }
+          : {}),
         ...(hasPeakCost && runningPeakCost > 0 ? { peakCost: runningPeakCost } : {}),
       }
     })
@@ -273,6 +342,10 @@ function bucketsOf(requests: readonly RequestPoint[]): TrendBucket[] {
       ...(point.cacheReadTokens !== undefined ? { cacheReadTokens: point.cacheReadTokens } : {}),
       ...(point.cacheWriteTokens !== undefined ? { cacheWriteTokens: point.cacheWriteTokens } : {}),
       ...(point.cost !== undefined ? { cost: point.cost } : {}),
+      ...(point.inputCost !== undefined ? { inputCost: point.inputCost } : {}),
+      ...(point.outputCost !== undefined ? { outputCost: point.outputCost } : {}),
+      ...(point.cacheReadCost !== undefined ? { cacheReadCost: point.cacheReadCost } : {}),
+      ...(point.cacheWriteCost !== undefined ? { cacheWriteCost: point.cacheWriteCost } : {}),
       ...(point.peakCost !== undefined && point.peakCost > 0 ? { peakCost: point.peakCost } : {}),
       ...(point.peak === true ? { peak: true } : {}),
       ...(point.failures !== undefined && point.failures > 0 ? { failures: point.failures } : {}),
@@ -300,6 +373,10 @@ function dayToPoint(point: DayPoint): ChartPoint {
     ...(point.failures > 0 ? { failures: point.failures } : {}),
     ...(point.compactions > 0 ? { compactions: point.compactions } : {}),
     ...(point.cost !== undefined ? { cost: point.cost } : {}),
+    ...(point.inputCost !== undefined ? { inputCost: point.inputCost } : {}),
+    ...(point.outputCost !== undefined ? { outputCost: point.outputCost } : {}),
+    ...(point.cacheReadCost !== undefined ? { cacheReadCost: point.cacheReadCost } : {}),
+    ...(point.cacheWriteCost !== undefined ? { cacheWriteCost: point.cacheWriteCost } : {}),
     ...(point.peakCost !== undefined && point.peakCost > 0 ? { peakCost: point.peakCost } : {}),
     drillDay: point.day,
   }
@@ -319,6 +396,10 @@ function hourToPoint(point: HourPoint): ChartPoint {
     ...(point.failures > 0 ? { failures: point.failures } : {}),
     ...(point.compactions > 0 ? { compactions: point.compactions } : {}),
     ...(point.cost !== undefined ? { cost: point.cost } : {}),
+    ...(point.inputCost !== undefined ? { inputCost: point.inputCost } : {}),
+    ...(point.outputCost !== undefined ? { outputCost: point.outputCost } : {}),
+    ...(point.cacheReadCost !== undefined ? { cacheReadCost: point.cacheReadCost } : {}),
+    ...(point.cacheWriteCost !== undefined ? { cacheWriteCost: point.cacheWriteCost } : {}),
     ...(point.peakCost !== undefined && point.peakCost > 0 ? { peakCost: point.peakCost } : {}),
     ...(point.models.length > 0 ? { models: point.models } : {}),
   }

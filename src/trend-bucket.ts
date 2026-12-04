@@ -23,6 +23,10 @@ export interface TrendBucket {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   cost?: number
+  inputCost?: number
+  outputCost?: number
+  cacheReadCost?: number
+  cacheWriteCost?: number
   peakCost?: number
   peak?: true
   failures?: number
@@ -94,6 +98,10 @@ function mergeDetails(target: {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   cost?: number
+  inputCost?: number
+  outputCost?: number
+  cacheReadCost?: number
+  cacheWriteCost?: number
   peakCost?: number
   peak?: true
   failures?: number
@@ -116,6 +124,17 @@ function mergeDetails(target: {
   }
   if (source.cost !== undefined) {
     target.cost = (target.cost ?? 0) + source.cost
+  }
+  if (
+    source.inputCost !== undefined
+    || source.outputCost !== undefined
+    || source.cacheReadCost !== undefined
+    || source.cacheWriteCost !== undefined
+  ) {
+    target.inputCost = (target.inputCost ?? 0) + (source.inputCost ?? 0)
+    target.outputCost = (target.outputCost ?? 0) + (source.outputCost ?? 0)
+    target.cacheReadCost = (target.cacheReadCost ?? 0) + (source.cacheReadCost ?? 0)
+    target.cacheWriteCost = (target.cacheWriteCost ?? 0) + (source.cacheWriteCost ?? 0)
   }
   if (source.peakCost !== undefined && source.peakCost > 0) {
     target.peakCost = (target.peakCost ?? 0) + source.peakCost
@@ -230,6 +249,10 @@ export function sequenceSeries(
       cacheReadTokens?: number
       cacheWriteTokens?: number
       cost?: number
+      inputCost?: number
+      outputCost?: number
+      cacheReadCost?: number
+      cacheWriteCost?: number
       peakCost?: number
       peak?: true
       failures?: number
@@ -252,6 +275,10 @@ export function sequenceSeries(
       ...(details.cacheReadTokens !== undefined ? { cacheReadTokens: details.cacheReadTokens } : {}),
       ...(details.cacheWriteTokens !== undefined ? { cacheWriteTokens: details.cacheWriteTokens } : {}),
       ...(details.cost !== undefined ? { cost: details.cost } : {}),
+      ...(details.inputCost !== undefined ? { inputCost: details.inputCost } : {}),
+      ...(details.outputCost !== undefined ? { outputCost: details.outputCost } : {}),
+      ...(details.cacheReadCost !== undefined ? { cacheReadCost: details.cacheReadCost } : {}),
+      ...(details.cacheWriteCost !== undefined ? { cacheWriteCost: details.cacheWriteCost } : {}),
       ...(details.peakCost !== undefined && details.peakCost > 0 ? { peakCost: details.peakCost } : {}),
       ...(details.peak === true ? { peak: true } : {}),
       ...(details.failures !== undefined && details.failures > 0 ? { failures: details.failures } : {}),
@@ -281,6 +308,10 @@ export function pointsOfBuckets(buckets: readonly TrendBucket[]): RequestPoint[]
     ...(bucket.cacheReadTokens !== undefined ? { cacheReadTokens: bucket.cacheReadTokens } : {}),
     ...(bucket.cacheWriteTokens !== undefined ? { cacheWriteTokens: bucket.cacheWriteTokens } : {}),
     ...(bucket.cost !== undefined ? { cost: bucket.cost } : {}),
+    ...(bucket.inputCost !== undefined ? { inputCost: bucket.inputCost } : {}),
+    ...(bucket.outputCost !== undefined ? { outputCost: bucket.outputCost } : {}),
+    ...(bucket.cacheReadCost !== undefined ? { cacheReadCost: bucket.cacheReadCost } : {}),
+    ...(bucket.cacheWriteCost !== undefined ? { cacheWriteCost: bucket.cacheWriteCost } : {}),
     ...(bucket.peakCost !== undefined && bucket.peakCost > 0 ? { peakCost: bucket.peakCost } : {}),
     ...(bucket.peak === true ? { peak: true } : {}),
     ...(bucket.failures !== undefined && bucket.failures > 0 ? { failures: bucket.failures } : {}),
