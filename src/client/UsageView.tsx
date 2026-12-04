@@ -292,15 +292,18 @@ function TokenMixCard({
             )
           })}
         </div>
-        {hasHidden
-          ? (
-            <button type="button" className={styles['tokenMixReset']} onClick={onReset}>
-              {t('chart.legend.reset')}
-            </button>
-          )
-          : disabled
-            ? <span className={styles['tokenMixHint']}>{t('view.tokenMix.costModeHint')}</span>
-            : null}
+        <div
+          className={hasHidden || disabled ? `${styles['tokenMixSlot']} ${styles['tokenMixSlotOpen']}` : styles['tokenMixSlot']}
+          data-token-mix-slot={hasHidden || disabled ? 'open' : 'closed'}
+        >
+          {hasHidden
+            ? (
+              <button type="button" className={styles['tokenMixReset']} onClick={onReset}>
+                {t('chart.legend.reset')}
+              </button>
+            )
+            : <span className={styles['tokenMixHint']}>{t('view.tokenMix.costModeHint')}</span>}
+        </div>
       </div>
 
       <div className={styles['tokenMixList']}>

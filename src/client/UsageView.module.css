@@ -221,12 +221,46 @@
 .tokenMixBarRow {
   display: flex;
   align-items: center;
-  gap: 8px;
   min-width: 0;
+  /* Frozen at the hint's own line box: mounting 「费用模式」/「重置」 must not
+   * grow the row and shove the bucket chips below off the pointer. */
+  height: 12px;
+}
+
+/* Always mounted so both the reveal and the collapse animate. The gap rides on
+ * the inner element's margin, so a closed slot costs the bar no width at all.
+ * `8em` only caps the growth — it must stay above the longest locale string. */
+.tokenMixSlot {
+  display: flex;
+  align-items: center;
+  flex: none;
+  overflow: hidden;
+  max-width: 0;
+  padding: 4px 0;
+  font-size: 10.5px;
+  opacity: 0;
+  visibility: hidden;
+  transition: max-width 0.2s ease, opacity 0.2s ease, visibility 0s linear 0.2s;
+}
+
+.tokenMixSlotOpen {
+  max-width: 8em;
+  opacity: 1;
+  visibility: visible;
+  transition: max-width 0.2s ease, opacity 0.2s ease, visibility 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tokenMixSlot,
+  .tokenMixSlotOpen {
+    transition: none;
+  }
 }
 
 .tokenMixHint {
   font-size: 10.5px;
+  line-height: 12px;
+  margin: 0 4px 0 8px;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
   white-space: nowrap;
   flex-shrink: 0;
@@ -236,8 +270,10 @@
   border: none;
   background: transparent;
   padding: 0;
+  margin: 0 4px 0 8px;
   font-family: inherit;
   font-size: 10.5px;
+  line-height: 12px;
   font-weight: 500;
   color: var(--dsw-alias-link-primary, var(--dsw-alias-label-primary));
   white-space: nowrap;

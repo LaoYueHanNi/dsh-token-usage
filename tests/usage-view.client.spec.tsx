@@ -1680,10 +1680,14 @@ describe('UsageView request pool', () => {
     expect(inputBtn.getAttribute('aria-pressed')).toBe('true')
     expect(cacheReadBtn.getAttribute('aria-pressed')).toBe('true')
 
+    // The hint slot stays mounted and only opens, so the bar retracts instead of jumping.
+    expect(mixCard.querySelector('[data-token-mix-slot]')?.getAttribute('data-token-mix-slot')).toBe('closed')
+
     // Switching trend metric to Cost disables bucket filtering and marks the bar paused.
     fireEvent.click(screen.getByRole('button', { name: '费用' }))
     expect(inputBtn.disabled).toBe(true)
     expect(within(mixCard).getByText('费用模式')).toBeTruthy()
+    expect(mixCard.querySelector('[data-token-mix-slot]')?.getAttribute('data-token-mix-slot')).toBe('open')
     // Without peakBreakdown, the cost card stays unflagged for narrow-band icon hiding.
     expect(document.querySelector('[data-cost-card-with-peak="true"]')).toBeNull()
   })
