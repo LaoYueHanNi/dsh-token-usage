@@ -47,6 +47,9 @@ export interface RequestPoolProps {
   compactionRois?: readonly CompactionRoiRecord[]
   /** Snapshot currency for ROI figures; null when unpriced. */
   compactionCurrency?: 'CNY' | 'USD' | null
+  /** True when the pool mounts from an empty first-paint placeholder so the
+   * outer reveal fade runs once without stacking `.latestPanel`'s arrival motion. */
+  revealFade?: boolean
   t: TranslateNS<'token-usage'>
 }
 
@@ -435,7 +438,7 @@ function latestGlowClassOf(detail: RequestDetailView): string {
  * zero completed requests but one waiting must still show the area, with
  * the waiting row in it.
  */
-export function RequestPoolSections({ details, focusId, view, staleAt, compactionRois, compactionCurrency = null, t }: RequestPoolProps): ReactNode {
+export function RequestPoolSections({ details, focusId, view, staleAt, compactionRois, compactionCurrency = null, revealFade = false, t }: RequestPoolProps): ReactNode {
   const { items, limit, activeCount } = details
   const latest = items[0]
   const history = items.slice(1)
@@ -504,8 +507,9 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
     }, 800)
   }
 
+  const sectionClass = revealFade ? `${styles['poolSection']} ${styles['revealFade']}` : styles['poolSection']
   const latestPanel = (
-    <section className={styles['poolSection']} aria-label={t('pool.latest.title')}>
+    <section className={sectionClass} aria-label={t('pool.latest.title')}>
       <div className={styles['poolHead']}>
         <h3 className={styles['subtitle']}>{t('pool.latest.title')}</h3>
         <span className={styles['poolContext']}>{t('pool.latest.context')}</span>
@@ -531,6 +535,7 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
               const latestClass = [
                 surface['surface'],
                 styles['latestPanel'],
+                revealFade && latestArriveSlot === 0 ? styles['latestPanelStatic'] : '',
                 latestGlowClassOf(latest),
                 latestArriveSlot === 1 ? styles['latestArriveA'] : latestArriveSlot === 2 ? styles['latestArriveB'] : '',
               ].filter(Boolean).join(' ')
@@ -622,7 +627,7 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
   )
 
   const poolTable = (
-    <section className={styles['poolSection']} aria-label={t('pool.title')}>
+    <section className={sectionClass} aria-label={t('pool.title')}>
       <div className={styles['poolHead']}>
         <h3 className={styles['subtitle']}>
           {t('pool.title')}

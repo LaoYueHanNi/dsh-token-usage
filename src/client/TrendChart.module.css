@@ -11,7 +11,6 @@
 .chart {
   display: block;
   width: 100%;
-  height: auto;
   user-select: none;
   --dtu-bar-alpha: 0.78;
   --dtu-bar-dim: 0.28;

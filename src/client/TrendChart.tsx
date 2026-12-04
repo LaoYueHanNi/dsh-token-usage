@@ -10,7 +10,7 @@
  * @module token-usage/client/TrendChart
  */
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AuxKind, DailySlot, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
@@ -390,17 +390,6 @@ export function TrendChart({
   const svgRef = useRef<SVGSVGElement | null>(null)
   const [width, setWidth] = useState(WIDTH)
 
-  useEffect(() => {
-    const el = svgRef.current
-    if (el === null || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(entries => {
-      const next = Math.round(entries[0]?.contentRect.width ?? 0)
-      setWidth(current => (next > 0 && Math.abs(next - current) > 1 ? next : current))
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
-
   const effectiveMetric: TrendChartMetric = metric === 'cost' && costAvailable ? 'cost' : 'tokens'
   const leftMargin = effectiveMetric === 'cost' ? LEFT_COST : LEFT_TOKENS
   // Viewport-adaptive folding for interval request-sequence bars: keep each bar
@@ -412,6 +401,26 @@ export function TrendChart({
 
   const series = base === null ? null : (mode === 'cumulative' ? cumulateSeries(base) : base)
   const points: readonly ChartPoint[] = series?.points ?? []
+  const hasSeries = series !== null && points.length > 0
+
+  useLayoutEffect(() => {
+    if (!hasSeries) return
+    const el = svgRef.current
+    if (el === null) return
+    // Measure synchronously before paint so the initial viewBox matches the container width 1:1
+    // whenever layout dimensions are available, falling back to WIDTH (800) in jsdom or hidden hosts.
+    const measured = Math.round(el.getBoundingClientRect().width)
+    if (measured > 0) {
+      setWidth(current => (Math.abs(measured - current) > 1 ? measured : current))
+    }
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(entries => {
+      const next = Math.round(entries[0]?.contentRect.width ?? 0)
+      setWidth(current => (next > 0 && Math.abs(next - current) > 1 ? next : current))
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [hasSeries])
   const values = points.map(point => pointValueOf(point, effectiveMetric, hiddenBuckets))
 
   const activePointForEffect = active !== null && active < points.length ? points[active] ?? null : null
@@ -669,6 +678,8 @@ export function TrendChart({
       <svg
         role="img"
         aria-label={chartAria}
+        height={height}
+        style={{ height: `${height}px` }}
         viewBox={`0 0 ${width} ${height}`}
         ref={svgRef}
         className={`${styles['chart']} ${isLight ? styles['chartLight'] : ''}`.trim()}

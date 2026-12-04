@@ -5,13 +5,15 @@
  * throughput), the root + scope query for the range switch and the
  * subagent drill-in, and the empty-session em-dash degradation.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { UsageView } from '../src/client/UsageView.tsx'
 import { bandClassOf } from '../src/client/HitRateText.tsx'
+import { pricingAssociationsChanged, pricingTableChanged } from '../src/client/pricing-associations.ts'
+import { USAGE_VIEW_CACHE_MAX_ENTRIES, clearUsageViewCache, getUsageViewCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
 import { buildSessionRequestDetails } from '../src/session-request-details.ts'
 import { zh } from '../src/client/locales.ts'
 import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
@@ -244,8 +246,13 @@ function expectText(text: string): void {
   expect(screen.getAllByText(text).length).toBeGreaterThan(0)
 }
 
+beforeEach(() => {
+  clearUsageViewCache()
+})
+
 afterEach(() => {
   cleanup()
+  clearUsageViewCache()
   vi.unstubAllGlobals()
 })
 
@@ -1716,5 +1723,234 @@ describe('UsageView request pool', () => {
     expect(within(slot).getByText('费用')).toBeTruthy()
     expect(within(slot).getByRole('button', { name: '峰 100%' })).toBeTruthy()
     expect(slot.querySelector('[data-kpi-label-icon="true"]')).not.toBeNull()
+  })
+})
+
+describe('UsageView first-paint placeholder & session snapshot cache', () => {
+  const POOL_DETAIL = {
+    id: 'msg-cache-1',
+    durableRequestId: 'msg-cache-1',
+    sessionId: 'root',
+    state: 'completed' as const,
+    kind: 'request' as const,
+    requestedModel: 'deepseek-chat',
+    startedAt: 1_760_000_000_000,
+    settledAt: 1_760_000_001_000,
+    recordTime: 1_760_000_001_000,
+    orderAt: 1_760_000_001_000,
+    orderBasis: 'record' as const,
+    inputTokens: 1_000,
+    outputTokens: 200,
+    cacheReadTokens: 800,
+    cacheWriteTokens: 0,
+    latencyMs: 1_000,
+    firstTokenLatencyMs: 250,
+    speed: 200,
+    cost: 0.02,
+    pricingStatus: 'priced' as const,
+    cache: { rate: 0.444, eligibility: 'eligible' as const, band: 'loss' as const },
+  }
+
+  const SUMMARY_WITH_POOL: UsageSummary = {
+    ...ROOT_SUMMARY,
+    requestDetails: {
+      items: [POOL_DETAIL],
+      limit: 20,
+      asOf: 1_760_000_002_000,
+      activeCount: 0,
+      liveCapability: 'lifecycle',
+    },
+  }
+
+  it('renders structural-continuity placeholder while uncached initial fetch is pending, keeps scope toggle interactive, and reveals data cleanly', async () => {
+    let resolveFetch!: (value: unknown) => void
+    const mock = vi.fn(async () => await new Promise(resolve => { resolveFetch = resolve }))
+    vi.stubGlobal('fetch', mock)
+
+    renderView({ liveStats: LIVE_STATS })
+
+    // Never falls back to a bare "加载中…" line.
+    expect(screen.queryByText('加载中…')).toBeNull()
+    // Header scope toggle is interactive right away.
+    const treeBtn = screen.getByRole('button', { name: '含子会话' })
+    expect(treeBtn.getAttribute('aria-pressed')).toBe('false')
+    // First-viewport placeholders are in place with locked 172px chart stage.
+    const kpiPlaceholder = document.querySelector('[data-kpi-placeholder="true"]')!
+    expect(kpiPlaceholder).not.toBeNull()
+    expect(kpiPlaceholder.querySelectorAll('[class*="cards"] > div')).toHaveLength(6)
+    expect(kpiPlaceholder.querySelector('[class*="skelMixCard"]')).not.toBeNull()
+    const stagePlaceholder = document.querySelector<HTMLElement>('[data-trend-stage-placeholder="true"]')!
+    expect(stagePlaceholder).not.toBeNull()
+    expect(stagePlaceholder.style.height).toBe('172px')
+    // Folded below-the-fold placeholders stay restrained (1 pool card, 1 subagent line).
+    expect(document.querySelector('[data-pool-placeholder="true"]')).not.toBeNull()
+    expect(document.querySelector('[data-subagents-placeholder="true"]')).not.toBeNull()
+
+    // Data arrives: placeholders unmount and real dashboard reveals once without stacking pool-arrive.
+    resolveFetch({ ok: true, status: 200, json: async () => SUMMARY_WITH_POOL })
+    await waitFor(() => expect(document.querySelector('[data-kpi-band="true"]')).not.toBeNull())
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).toBeNull()
+    expectText('12.34￥')
+    expect(document.querySelector('[data-kpi-band="true"]')?.className).toContain('revealFade')
+    const latestPanel = screen.getByRole('region', { name: '最新请求' }).querySelector('[class*="latestPanel"]')!
+    expect(latestPanel.className).toContain('latestPanelStatic')
+    // Reveal flag clears itself after the ~180ms animation window so subsequent renders stay static.
+    await waitFor(() => {
+      expect(document.querySelector('[data-kpi-band="true"]')?.className).not.toContain('revealFade')
+    })
+  })
+
+  it('transitions smoothly from structural placeholder to .empty for zero-request sessions', async () => {
+    let resolveFetch!: (value: unknown) => void
+    vi.stubGlobal('fetch', vi.fn(async () => await new Promise(resolve => { resolveFetch = resolve })))
+
+    renderView({ byId: { root: SESSION_STATE.byId.root! } })
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).not.toBeNull()
+
+    resolveFetch({ ok: true, status: 200, json: async () => EMPTY_SUMMARY })
+    const emptyHint = await screen.findByText('该会话暂无用量记录。')
+    expect(emptyHint.className).toContain('revealFade')
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).toBeNull()
+    expect(screen.getByText('无子会话')).toBeTruthy()
+  })
+
+  it('hydrates immediately from module cache on remount without placeholder flash and refreshes silently in the background', async () => {
+    const firstFetch = stubFetch({ root: ROOT_SUMMARY })
+    const first = renderView({ liveStats: LIVE_STATS })
+    await waitFor(() => expectText('12.34￥'))
+    expect(firstFetch).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    let resolveSecond!: (value: unknown) => void
+    const secondFetch = vi.fn(async () => await new Promise(resolve => { resolveSecond = resolve }))
+    vi.stubGlobal('fetch', secondFetch)
+
+    renderView({ liveStats: LIVE_STATS })
+    // Frame 1 renders cached summary directly with zero placeholder and no reveal fade.
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).toBeNull()
+    expectText('12.34￥')
+    expect(document.querySelector('[data-kpi-band="true"]')?.className).not.toContain('revealFade')
+    // Background refresh still fires on mount.
+    await waitFor(() => expect(secondFetch).toHaveBeenCalledTimes(1))
+
+    resolveSecond({ ok: true, status: 200, json: async () => ({ ...ROOT_SUMMARY, totalCost: 88.88 }) })
+    await waitFor(() => expectText('88.88￥'))
+  })
+
+  it('retains the cached snapshot with staleAt notice when background refresh fails after remount', async () => {
+    stubFetch({ root: SUMMARY_WITH_POOL })
+    const first = renderView({ liveStats: LIVE_STATS })
+    await waitFor(() => expectText('12.34￥'))
+    first.unmount()
+
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
+    renderView({ liveStats: LIVE_STATS })
+
+    // Keeps cached snapshot on screen and honestly shows stale notice with cached fetchedAt.
+    expectText('12.34￥')
+    await waitFor(() => expect(screen.getByText(/刷新失败 · 保留截至/)).toBeTruthy())
+    expect(screen.queryByText(/加载失败/)).toBeNull()
+  })
+
+  it('invalidates module cache on pricing association / table change so remount does not show stale pricing', async () => {
+    stubFetch({ root: ROOT_SUMMARY })
+    const first = renderView({ liveStats: LIVE_STATS })
+    await waitFor(() => expectText('12.34￥'))
+    expect(getUsageViewCache('root', 'session')).toBeDefined()
+
+    act(() => {
+      pricingAssociationsChanged()
+    })
+    expect(getUsageViewCache('root', 'session')).toBeUndefined()
+    first.unmount()
+
+    // Repopulate and verify pricingTableChanged also clears cache.
+    setUsageViewCache('root', 'session', ROOT_SUMMARY, Date.now())
+    renderView({ liveStats: LIVE_STATS })
+    act(() => {
+      pricingTableChanged()
+    })
+    expect(getUsageViewCache('root', 'session')).toBeUndefined()
+  })
+
+  it('evicts the least-recently-used entries when exceeding cache capacity', () => {
+    const total = USAGE_VIEW_CACHE_MAX_ENTRIES + 4
+    for (let i = 0; i < total; i += 1) {
+      setUsageViewCache(`s-${i}`, 'session', ROOT_SUMMARY, 1_000 + i)
+    }
+    // Touch s-4 to promote it so s-5 becomes the next entry evicted.
+    expect(getUsageViewCache('s-0', 'session')).toBeUndefined()
+    expect(getUsageViewCache('s-3', 'session')).toBeUndefined()
+    // Promote s-4 and insert one more entry -> s-5 gets evicted while s-4 stays.
+    expect(getUsageViewCache('s-4', 'session')).toBeDefined()
+    setUsageViewCache('s-extra', 'session', ROOT_SUMMARY, 2_000)
+    expect(getUsageViewCache('s-4', 'session')).toBeDefined()
+    expect(getUsageViewCache('s-5', 'session')).toBeUndefined()
+  })
+
+  it('never leaks a cached-scope refresh error into an uncached scope switch while the new request is pending', async () => {
+    let failRootRefresh = false
+    let resolveChild!: (value: unknown) => void
+    const mock = vi.fn(async (input: unknown): Promise<unknown> => {
+      const params = new URL(String(input), 'http://localhost').searchParams
+      const root = params.get('root') ?? ''
+      const scope = params.get('scope') ?? 'self'
+      if (root === 'root' && scope === 'subtree') {
+        return { ok: true, status: 200, json: async () => TREE_SUMMARY }
+      }
+      if (root === 'root' && scope === 'self') {
+        if (failRootRefresh) throw new Error('root refresh failed')
+        return { ok: true, status: 200, json: async () => SUMMARY_WITH_POOL }
+      }
+      if (root === 'child') {
+        return await new Promise(resolve => { resolveChild = resolve })
+      }
+      return { ok: true, status: 200, json: async () => EMPTY_SUMMARY }
+    })
+    vi.stubGlobal('fetch', mock)
+
+    renderView({ liveStats: LIVE_STATS })
+    // 1. Load root|session (caches root|session).
+    await waitFor(() => expectText('12.34￥'))
+    // 2. Switch to root|tree (valueScopeRef becomes root\ttree).
+    fireEvent.click(screen.getByRole('button', { name: '含子会话' }))
+    await waitFor(() => expectText('15.55￥'))
+    // 3. Switch back to cached root|session while background refresh fails -> stays on cache + staleAt.
+    failRootRefresh = true
+    fireEvent.click(screen.getByRole('button', { name: '本会话' }))
+    await waitFor(() => expect(screen.getByText(/刷新失败 · 保留截至/)).toBeTruthy())
+    expectText('12.34￥')
+    // 4. Drill into uncached child|session while pending -> must show placeholder, NEVER root's error page.
+    fireEvent.click(screen.getByRole('button', { name: 'Child Agent' }))
+    await waitFor(() => expect(document.querySelector('[data-kpi-placeholder="true"]')).not.toBeNull())
+    expect(screen.queryByText(/统计加载失败/)).toBeNull()
+
+    resolveChild({ ok: true, status: 200, json: async () => CHILD_SUMMARY })
+    await waitFor(() => expectText('3.21￥'))
+  })
+
+  it('drops the invalidated in-memory cache reference on pricing association change within the same mounted instance', async () => {
+    stubFetch({ root: SUMMARY_WITH_POOL })
+    const first = renderView({ liveStats: LIVE_STATS })
+    await waitFor(() => expectText('12.34￥'))
+    first.unmount()
+
+    // Remount hits cache while background refresh fails -> screen keeps cached summary + staleAt.
+    let fail = true
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      if (fail) throw new Error('offline')
+      return { ok: true, status: 200, json: async () => SUMMARY_WITH_POOL }
+    }))
+    renderView({ liveStats: LIVE_STATS })
+    expectText('12.34￥')
+    await waitFor(() => expect(screen.getByText(/刷新失败 · 保留截至/)).toBeTruthy())
+
+    // Pricing association changes -> clears cache & retries; if the new fetch also fails,
+    // the instance must drop the obsolete cached pricing and land in error instead of holding stale prices.
+    act(() => {
+      pricingAssociationsChanged()
+    })
+    await waitFor(() => expect(screen.getByText(/统计加载失败/)).toBeTruthy())
+    expect(screen.queryByText('12.34￥')).toBeNull()
   })
 })

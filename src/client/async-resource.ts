@@ -8,7 +8,7 @@
  * @module token-usage/client/async-resource
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 /** The discriminated union a fetch-driven component exposes to its renderer. */
 export type AsyncResource<T> =
@@ -48,45 +48,81 @@ export function useAsyncResource<T>(
   options: { silentAfterFirst?: boolean; retryToken: number; scopeKey?: string },
 ): [AsyncResource<T>, () => void] {
   const silent = options.silentAfterFirst === true
-  const [state, setState] = useState<AsyncResource<T>>({ status: 'loading' })
-  // Tracking whether the first fetch has ever completed keeps silent mode
-  // from blanking the UI on a transient refresh failure.
-  const loadedRef = useRef(false)
-  // The kept snapshot belongs to the range captured by its own request.
-  const valueScopeRef = useRef(options.scopeKey)
   // Internal retry counter — kept in state so a stable callback can bump
   // it via React's setter and trigger a re-run through the effect's deps.
   const [retryTick, setRetryTick] = useState(0)
   const retry = useCallback(() => {
     setRetryTick(tick => tick + 1)
   }, [])
+  // Single source of truth for the resource state and the request identity
+  // that produced it (preventing ref/state desync across scope error transitions).
+  const [entry, setEntry] = useState<{
+    resource: AsyncResource<T>
+    scopeKey: string | undefined
+    retryToken: number
+    retryTick: number
+  }>({
+    resource: { status: 'loading' },
+    scopeKey: options.scopeKey,
+    retryToken: options.retryToken,
+    retryTick,
+  })
 
   useEffect(() => {
     const controller = new AbortController()
-    // Capture the range for this request. A later render may switch scope
-    // while the fetch is pending; its result must never be attributed to the
-    // newer range through a mutable ref.
+    // Capture the range and retry identity for this request. A later render
+    // may switch scope while the fetch is pending; its result must never be
+    // attributed to the newer range.
     const requestScope = options.scopeKey
-    // Silent mode: keep the prior value on screen while refetching. The
-    // very first attempt still flashes loading so the user sees that the
-    // fetch is in flight. A range switch keeps the old figures visible
-    // while the new range's fetch runs — and silently drops them if that
-    // fetch fails (see the catch below).
-    if (!silent || !loadedRef.current) setState({ status: 'loading' })
+    const requestRetryToken = options.retryToken
+    const requestRetryTick = retryTick
+    // Silent mode: keep the prior `ready` value on screen (with its original
+    // `scopeKey`) while refetching. The very first attempt and any retry or
+    // scope switch leaving a non-`ready` state reset to `loading`.
+    setEntry(prev => {
+      if (!silent || prev.resource.status !== 'ready') {
+        if (
+          prev.resource.status === 'loading'
+          && prev.scopeKey === requestScope
+          && prev.retryToken === requestRetryToken
+          && prev.retryTick === requestRetryTick
+        ) {
+          return prev
+        }
+        return {
+          resource: { status: 'loading' },
+          scopeKey: requestScope,
+          retryToken: requestRetryToken,
+          retryTick: requestRetryTick,
+        }
+      }
+      return prev
+    })
     fetcher(controller.signal)
       .then(value => {
         if (controller.signal.aborted) return
-        loadedRef.current = true
-        valueScopeRef.current = requestScope
-        setState({ status: 'ready', value })
+        setEntry({
+          resource: { status: 'ready', value },
+          scopeKey: requestScope,
+          retryToken: requestRetryToken,
+          retryTick: requestRetryTick,
+        })
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
-        // Silent mode: don't blank the dashboard if we ever had data — but
-        // only data of the range on screen. Another range's snapshot would
-        // misattribute its rows (and its stale stamp) to the new range.
-        if (silent && loadedRef.current && valueScopeRef.current === requestScope) return
-        setState({ status: 'error', message: error instanceof Error ? error.message : String(error) })
+        // Silent mode: preserve the kept `ready` snapshot only when the screen
+        // actually still holds a `ready` snapshot for this exact requestScope.
+        setEntry(prev => {
+          if (silent && prev.resource.status === 'ready' && prev.scopeKey === requestScope) {
+            return prev
+          }
+          return {
+            resource: { status: 'error', message: error instanceof Error ? error.message : String(error) },
+            scopeKey: requestScope,
+            retryToken: requestRetryToken,
+            retryTick: requestRetryTick,
+          }
+        })
       })
     return () => { controller.abort() }
     // The fetcher itself is intentionally not in the dep list — every
@@ -95,7 +131,18 @@ export function useAsyncResource<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, options.retryToken, retryTick, silent, options.scopeKey])
 
-  return [state, retry]
+  // Never project a previous scope/retry attempt's `error` into a newly
+  // switched scope or retry cycle even on the synchronous render before effect runs.
+  const effectiveState: AsyncResource<T> = entry.resource.status === 'error'
+    && (
+      entry.scopeKey !== options.scopeKey
+      || entry.retryToken !== options.retryToken
+      || entry.retryTick !== retryTick
+    )
+    ? { status: 'loading' }
+    : entry.resource
+
+  return [effectiveState, retry]
 }
 
 /**

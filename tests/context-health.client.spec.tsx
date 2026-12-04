@@ -8,11 +8,12 @@
  * 5. Handles unpriced degradation, cold/empty session state, and tree-scope main-session note.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { UsageView } from '../src/client/UsageView.tsx'
+import { clearUsageViewCache } from '../src/client/usage-view-cache.ts'
 import { CONTEXT_HEALTH_SECTION_ID } from '../src/client/ContextHealthCard.tsx'
 import { zh } from '../src/client/locales.ts'
 import type { SessionContextHealthSnapshot, SessionRequestDetails, UsageSummary } from '../src/wire.ts'
@@ -232,8 +233,13 @@ function makeSummary(overrides: Partial<UsageSummary> = {}): UsageSummary {
   }
 }
 
+beforeEach(() => {
+  clearUsageViewCache()
+})
+
 afterEach(() => {
   cleanup()
+  clearUsageViewCache()
   vi.unstubAllGlobals()
 })
 

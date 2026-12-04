@@ -34,3 +34,85 @@ it('only retains a failed refresh snapshot for the scope that produced it', asyn
   rerender({ scope: 'B', tick: 2 })
   await waitFor(() => expect(result.current[0]).toEqual({ status: 'error', message: 'unavailable' }))
 })
+
+it('resets back to loading immediately when switching scope or bumping retryToken out of an error state', async () => {
+  let resolvePending!: (value: string) => void
+  const { result, rerender } = renderHook(({ scope, retryToken }) => useAsyncResource(
+    () => {
+      if (scope === 'A' && retryToken === 0) return Promise.reject(new Error('boom'))
+      return new Promise<string>(resolve => { resolvePending = resolve })
+    },
+    [],
+    { scopeKey: scope, silentAfterFirst: true, retryToken },
+  ), { initialProps: { scope: 'A', retryToken: 0 } })
+
+  await waitFor(() => expect(result.current[0]).toEqual({ status: 'error', message: 'boom' }))
+
+  // Switching to scope B must leave error immediately on the synchronous render before B settles.
+  rerender({ scope: 'B', retryToken: 0 })
+  expect(result.current[0]).toEqual({ status: 'loading' })
+
+  await act(async () => { resolvePending('ok B') })
+  expect(result.current[0]).toEqual({ status: 'ready', value: 'ok B' })
+})
+
+it('clears an error state back to loading on retryToken bump while refetch is pending', async () => {
+  let resolveRetry!: (value: string) => void
+  const { result, rerender } = renderHook(({ retryToken }) => useAsyncResource(
+    () => retryToken === 0
+      ? Promise.reject(new Error('offline'))
+      : new Promise<string>(resolve => { resolveRetry = resolve }),
+    [],
+    { scopeKey: 'A', silentAfterFirst: true, retryToken },
+  ), { initialProps: { retryToken: 0 } })
+
+  await waitFor(() => expect(result.current[0]).toEqual({ status: 'error', message: 'offline' }))
+  rerender({ retryToken: 1 })
+  expect(result.current[0]).toEqual({ status: 'loading' })
+
+  await act(async () => { resolveRetry('recovered') })
+  expect(result.current[0]).toEqual({ status: 'ready', value: 'recovered' })
+})
+
+it('lands in error when returning to a previously ready scope fails after another scope errored (A ready -> B error -> A error)', async () => {
+  let fail = false
+  const { result, rerender } = renderHook(({ scope }) => useAsyncResource(
+    () => fail ? Promise.reject(new Error(`failed ${scope}`)) : Promise.resolve(`data ${scope}`),
+    [],
+    { scopeKey: scope, silentAfterFirst: true, retryToken: 0 },
+  ), { initialProps: { scope: 'A' } })
+
+  await waitFor(() => expect(result.current[0]).toEqual({ status: 'ready', value: 'data A' }))
+
+  fail = true
+  rerender({ scope: 'B' })
+  await waitFor(() => expect(result.current[0]).toEqual({ status: 'error', message: 'failed B' }))
+
+  // Returning to A must NOT get stuck in loading due to stale valueScopeRef='A'.
+  rerender({ scope: 'A' })
+  await waitFor(() => expect(result.current[0]).toEqual({ status: 'error', message: 'failed A' }))
+})
+
+it('returns immediately to loading when calling internal retry() from an error state', async () => {
+  let attempt = 0
+  let resolveRetry!: (value: string) => void
+  const { result } = renderHook(() => useAsyncResource(
+    () => {
+      attempt += 1
+      if (attempt === 1) return Promise.reject(new Error('first failed'))
+      return new Promise<string>(resolve => { resolveRetry = resolve })
+    },
+    [],
+    { scopeKey: 'A', silentAfterFirst: true, retryToken: 0 },
+  ))
+
+  await waitFor(() => expect(result.current[0]).toEqual({ status: 'error', message: 'first failed' }))
+
+  act(() => {
+    result.current[1]()
+  })
+  expect(result.current[0]).toEqual({ status: 'loading' })
+
+  await act(async () => { resolveRetry('recovered via retry()') })
+  expect(result.current[0]).toEqual({ status: 'ready', value: 'recovered via retry()' })
+})

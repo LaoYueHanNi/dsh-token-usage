@@ -31,7 +31,7 @@
  * @module token-usage/client/UsageView
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { SnapshotSelectorHook, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState, UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -44,7 +44,7 @@ import { encodeStatsQuery, STATS_PATH } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import type { ContextHealthFeatureSource } from './card-form.ts'
 import { totalTokens } from './day.ts'
-import { currencyViewOf, formatCost, formatSpeed, formatTokens, formatTtft } from './format.ts'
+import { currencyViewOf, formatCost, formatSpeed, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import { ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
@@ -57,6 +57,7 @@ import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } fro
 import { BUCKET_DISPLAY_ORDER, TrendChart, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
+import { clearUsageViewCache, deleteUsageViewCache, getUsageViewCache, setUsageViewCache } from './usage-view-cache.ts'
 import styles from './UsageView.module.css'
 import surface from './surface.module.css'
 
@@ -394,8 +395,14 @@ export function UsageView({
     setSelectedModel(null)
   }, [focusId, scope])
   const [retryToken, setRetryToken] = useState(0)
-  const retry = (): void => { setRetryToken(token => token + 1) }
-  usePricingAssociationRefresh(retry)
+  const retry = (): void => {
+    deleteUsageViewCache(focusId, scope)
+    setRetryToken(token => token + 1)
+  }
+  usePricingAssociationRefresh(() => {
+    clearUsageViewCache()
+    setRetryToken(token => token + 1)
+  })
   const [healthExpandSignal, setHealthExpandSignal] = useState(0)
   const inspectTokenRef = useRef(0)
   const jumpToContextHealth = (): void => {
@@ -458,6 +465,7 @@ export function UsageView({
   // instead of letting a stale timer fire a second fetch 250ms later.
   const scopeKey = `${focusId}\t${scope}`
   const debouncedFreshnessKey = useDebouncedValue(freshnessKey, REFRESH_DEBOUNCE_MS, scopeKey)
+  const initialCache = useMemo(() => getUsageViewCache(focusId, scope), [focusId, scope, retryToken])
 
   // Visibility fallback polling for the request pool: the event-driven
   // freshness key already refreshes on settled requests, but a WAITING or
@@ -487,12 +495,15 @@ export function UsageView({
     value: UsageSummary
     coalesced: boolean
   } | undefined>(undefined)
-  const [summaryState] = useAsyncResource<UsageSummary>(
+  const [summaryState] = useAsyncResource<{ scopeKey: string; summary: UsageSummary }>(
     signal => {
       clearTimeout(pollTimerRef.current)
       fetchingRef.current = true
       const version = ++fetchVersionRef.current
       const recent = recentRef.current
+      const requestFocusId = focusId
+      const requestScope = scope
+      const requestScopeKey = scopeKey
       // Only a mirror delivery coalesces: the id SET changed while the
       // scope / retry / poll intent stayed the same. A projection or
       // updatedAt churn (a real settled request) keeps the same ids and must
@@ -501,27 +512,29 @@ export function UsageView({
       const canReuse = recent !== undefined
         && !recent.coalesced
         && recent.idsKey !== scopeIdsKey
-        && recent.scopeKey === scopeKey
+        && recent.scopeKey === requestScopeKey
         && recent.retryToken === retryToken
         && recent.pollTick === pollTick
         && recent.contextHealthEnabled === effectiveContextHealthEnabled
         && Date.now() - recent.at < REFRESH_DEBOUNCE_MS * 2
-      const settle = (value: UsageSummary): UsageSummary => {
+      const settle = (value: UsageSummary): { scopeKey: string; summary: UsageSummary } => {
+        const now = Date.now()
         recentRef.current = {
-          scopeKey,
+          scopeKey: requestScopeKey,
           idsKey: scopeIdsKey,
           retryToken,
           pollTick,
           contextHealthEnabled: effectiveContextHealthEnabled,
-          at: Date.now(),
+          at: now,
           value,
           coalesced: canReuse,
         }
         if (!signal.aborted) {
-          lastOkAtRef.current = Date.now()
+          setUsageViewCache(requestFocusId, requestScope, value, now)
+          lastOkAtRef.current = now
           setStaleAt(undefined)
         }
-        return value
+        return { scopeKey: requestScopeKey, summary: value }
       }
       // Stale-snapshot honesty: a failed refresh keeps the previous
       // snapshot on screen (silentAfterFirst) and stamps the failure so the
@@ -530,7 +543,7 @@ export function UsageView({
       // the scopeKey switch resets both the kept value and this stamp).
       const request: Promise<UsageSummary> = canReuse && recent !== undefined
         ? Promise.resolve(recent.value)
-        : fetchSessionSummary(focusId, scope, signal)
+        : fetchSessionSummary(requestFocusId, requestScope, signal)
       return request
         .then(settle)
         .catch((error: unknown) => {
@@ -549,22 +562,52 @@ export function UsageView({
     [debouncedFreshnessKey, retryToken, pollTick, effectiveContextHealthEnabled],
     { silentAfterFirst: true, retryToken, scopeKey },
   )
-  // A range switch also drops the freshness stamp — it belonged to the
-  // previous range's last successful fetch, not to what is on screen now.
+  // A range switch or cache invalidation seeds freshness from any valid cached
+  // snapshot of the target range (so a failed background refresh stamps
+  // `cached.fetchedAt`) or clears it when uncached.
   useEffect(() => {
-    lastOkAtRef.current = undefined
+    lastOkAtRef.current = initialCache?.fetchedAt
     setStaleAt(undefined)
-  }, [scopeKey])
+  }, [scopeKey, initialCache])
 
-  const activeCount = summaryState.status === 'ready' ? summaryState.value.requestDetails?.activeCount ?? 0 : 0
+  const liveReadySummary = summaryState.status === 'ready' ? summaryState.value.summary : undefined
+  const hasLiveForScope = summaryState.status === 'ready' && summaryState.value.scopeKey === scopeKey
+  const displaySummary: UsageSummary | undefined = hasLiveForScope
+    ? summaryState.value.summary
+    : initialCache !== undefined
+      ? initialCache.summary
+      : liveReadySummary
+  const hasDisplaySummary = displaySummary !== undefined
+  const isPlaceholder = !hasDisplaySummary && summaryState.status === 'loading'
+  const [revealScope, setRevealScope] = useState<string | null>(null)
+  const shouldAnimateReveal = !isPlaceholder && hasDisplaySummary && revealScope === scopeKey
+  useLayoutEffect(() => {
+    if (isPlaceholder) {
+      if (revealScope !== scopeKey) setRevealScope(scopeKey)
+      return
+    }
+    if (revealScope !== scopeKey) {
+      if (revealScope !== null) setRevealScope(null)
+      return
+    }
+    if (!hasDisplaySummary) {
+      setRevealScope(null)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setRevealScope(current => (current === scopeKey ? null : current))
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [isPlaceholder, hasDisplaySummary, scopeKey, revealScope])
+
+  const activeCount = liveReadySummary?.requestDetails?.activeCount ?? 0
   const hasActive = activeCount > 0
-  const hasStreaming = summaryState.status === 'ready'
-    && (summaryState.value.requestDetails?.items.some(item => item.state === 'streaming') ?? false)
+  const hasStreaming = liveReadySummary?.requestDetails?.items.some(item => item.state === 'streaming') ?? false
   // The subagent table's rows: the mirror's local children (drillable) with
   // the host roster's names / labels merged in, then the roster's external
   // children. The roster rides the same read as the figures, so a settled
   // refresh repaints names and numbers together.
-  const roster = summaryState.status === 'ready' ? summaryState.value.subagents : undefined
+  const roster = displaySummary?.subagents
   const subagentRows = useMemo(() => buildSubagentRows(children, byId, roster), [children, byId, roster])
   useEffect(() => {
     if (document.visibilityState !== 'visible' || fetchingRef.current) return
@@ -588,7 +631,7 @@ export function UsageView({
     [scopeIds, byId, sessionId, liveStats],
   )
 
-  const readySummary = summaryState.status === 'ready' ? summaryState.value : undefined
+  const readySummary = displaySummary
   const hasAnyRequests = readySummary !== undefined
     && (readySummary.total.requests > 0 || (readySummary.total.failures ?? 0) > 0)
   const showContextHealthPill = effectiveContextHealthEnabled
@@ -633,29 +676,107 @@ export function UsageView({
     </header>
   )
 
-  if (summaryState.status === 'loading') {
+  if (displaySummary === undefined) {
+    if (summaryState.status === 'error') {
+      return (
+        <div ref={rootRef} className={styles['root']} {...COMPOSER_OVERLAY}>
+          <PricingAssociationProvider view={{ symbol: '￥', rate: 1 }} t={t}>
+          {header}
+          <p className={styles['error']}>{t('loadFailed', { message: summaryState.message })}</p>
+          <button type="button" className={styles['button']} onClick={retry}>{t('retry')}</button>
+          </PricingAssociationProvider>
+        </div>
+      )
+    }
     return (
       <div ref={rootRef} className={styles['root']} {...COMPOSER_OVERLAY}>
         <PricingAssociationProvider view={{ symbol: '￥', rate: 1 }} t={t}>
         {header}
-        <p className={styles['muted']}>{t('loading')}</p>
-        </PricingAssociationProvider>
-      </div>
-    )
-  }
-  if (summaryState.status === 'error') {
-    return (
-      <div ref={rootRef} className={styles['root']} {...COMPOSER_OVERLAY}>
-        <PricingAssociationProvider view={{ symbol: '￥', rate: 1 }} t={t}>
-        {header}
-        <p className={styles['error']}>{t('loadFailed', { message: summaryState.message })}</p>
-        <button type="button" className={styles['button']} onClick={retry}>{t('retry')}</button>
+        <div className={styles['kpiBand']} data-kpi-placeholder="true" aria-busy="true">
+          <div className={styles['cards']}>
+            {Array.from({ length: 6 }, (_, idx) => (
+              <div key={idx} className={`${surface['surface']} ${styles['skelCard']}`} aria-hidden="true">
+                <span className={styles['skelCardLabel']}>
+                  <span className={`${styles['skelBar']} ${styles['skelBarLabel']}`} />
+                </span>
+                <span className={styles['skelCardValue']}>
+                  <span className={`${styles['skelBar']} ${styles['skelBarValue']}`} />
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className={`${surface['surface']} ${styles['tokenMixCard']} ${styles['skelMixCard']}`} aria-hidden="true">
+            <div className={styles['tokenMixBarRow']}>
+              <div className={`${styles['skelBar']} ${styles['skelMixBar']}`} />
+            </div>
+            <div className={styles['tokenMixList']}>
+              {Array.from({ length: 4 }, (_, idx) => (
+                <span key={idx} className={`${styles['skelBar']} ${styles['skelMixChip']}`} />
+              ))}
+            </div>
+          </div>
+        </div>
+        <section className={`${surface['surface']} ${styles['trendPanel']}`} data-trend-placeholder="true" aria-busy="true">
+          <div className={styles['chartHead']}>
+            <div className={styles['chartHeadLeft']}>
+              <span className={`${styles['skelBar']} ${styles['skelChartTitle']}`} />
+              <span className={`${styles['skelBar']} ${styles['skelChartSub']}`} />
+            </div>
+            <div className={styles['chartHeadRight']}>
+              <span className={`${styles['skelBar']} ${styles['skelChartCtrl']}`} />
+            </div>
+          </div>
+          <div
+            className={styles['skelChartStage']}
+            style={{ height: '172px' }}
+            data-trend-stage-placeholder="true"
+            aria-hidden="true"
+          >
+            <span className={styles['skelChartGridLine']} />
+            <span className={styles['skelChartGridLine']} />
+            <span className={styles['skelChartGridLine']} />
+          </div>
+          <div className={styles['modelBand']} aria-hidden="true">
+            <div className={styles['modelSingleRow']}>
+              <span className={styles['modelSingleLeft']}>
+                <span className={`${styles['skelBar']} ${styles['skelModelName']}`} />
+              </span>
+              <span className={styles['modelSingleRight']}>
+                <span className={`${styles['skelBar']} ${styles['skelModelMeta']}`} />
+              </span>
+            </div>
+          </div>
+        </section>
+        <section className={styles['poolSection']} data-pool-placeholder="true" aria-hidden="true">
+          <div className={styles['poolHead']}>
+            <span className={`${styles['skelBar']} ${styles['skelPoolTitle']}`} />
+            <span className={`${styles['skelBar']} ${styles['skelPoolMeta']}`} />
+          </div>
+          <div className={`${surface['surface']} ${styles['latestPanel']} ${styles['latestPanelStatic']} ${styles['skelLatestPanel']}`}>
+            <div className={styles['skelLatestTop']}>
+              <span className={`${styles['skelBar']} ${styles['skelPoolBadge']}`} />
+              <span className={`${styles['skelBar']} ${styles['skelPoolModel']}`} />
+            </div>
+            <div className={styles['skelLatestMetrics']}>
+              {Array.from({ length: 6 }, (_, idx) => (
+                <span key={idx} className={`${styles['skelBar']} ${styles['skelLatestMetric']}`} />
+              ))}
+            </div>
+          </div>
+        </section>
+        <section className={styles['subagents']} data-subagents-placeholder="true" aria-hidden="true">
+          <div className={styles['subagentsHead']}>
+            <span className={`${styles['skelBar']} ${styles['skelPoolTitle']}`} />
+          </div>
+          <span className={`${styles['skelBar']} ${styles['skelSubagentRow']}`} />
+        </section>
         </PricingAssociationProvider>
       </div>
     )
   }
 
-  const summary = summaryState.value
+  const summary = displaySummary
+  const revealClass = shouldAnimateReveal ? styles['revealFade'] : undefined
   const headerTiming = resolveHeaderTiming({
     isSoloActive: scope === 'session' && focusId === sessionId,
     liveStats,
@@ -675,15 +796,20 @@ export function UsageView({
     <div ref={rootRef} className={styles['root']} {...COMPOSER_OVERLAY}>
     <PricingAssociationProvider resolutions={summary.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
       {header}
+      {summary.requestDetails === undefined && staleAt !== undefined && (
+        <div className={styles['poolNotice']} role="status">
+          {t('pool.stale', { time: formatTimeOfDay(staleAt) })}
+        </div>
+      )}
       {total.requests === 0 && (total.failures ?? 0) === 0
         // The session has no recorded requests (successful or failed); the
         // stat band is skipped but the subagent table below still renders
         // (children may hold usage even when this session's scoped summary
         // is empty).
-        ? <p className={styles['empty']}>{t('view.empty')}</p>
+        ? <p className={revealClass ? `${styles['empty']} ${revealClass}` : styles['empty']}>{t('view.empty')}</p>
         : (
           <>
-            <div className={styles['kpiBand']} data-kpi-band="true">
+            <div className={revealClass ? `${styles['kpiBand']} ${revealClass}` : styles['kpiBand']} data-kpi-band="true">
               <div className={styles['cards']}>
                 <RequestsStatCard
                   requests={total.requests}
@@ -775,7 +901,7 @@ export function UsageView({
                 setSelectedModel(current => (current === model ? null : model))
               }
               return (
-                <section className={`${surface['surface']} ${styles['trendPanel']}`}>
+                <section className={revealClass ? `${surface['surface']} ${styles['trendPanel']} ${revealClass}` : `${surface['surface']} ${styles['trendPanel']}`}>
                   <div className={styles['chartHead']}>
                     <div className={styles['chartHeadLeft']}>
                       <h3 className={styles['subtitle']}>{t('view.chart.title')}</h3>
@@ -1022,6 +1148,7 @@ export function UsageView({
           details={summary.requestDetails}
           focusId={focusId}
           view={view}
+          {...shouldAnimateReveal ? { revealFade: true } : {}}
           {...staleAt !== undefined ? { staleAt } : {}}
           {...effectiveContextHealthEnabled && summary.contextHealth !== undefined ? {
             compactionRois: summary.contextHealth.compactionRois,
@@ -1056,7 +1183,7 @@ export function UsageView({
           t={t}
         />
       )}
-      <section className={styles['subagents']}>
+      <section className={revealClass ? `${styles['subagents']} ${revealClass}` : styles['subagents']}>
         <div className={styles['subagentsHead']}>
           <h3 className={styles['subtitle']}>
             {/* The count is the number of rows below: local children AND

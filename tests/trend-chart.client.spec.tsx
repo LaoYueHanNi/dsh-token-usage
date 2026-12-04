@@ -6,7 +6,7 @@
  * reference line, baseline failure/compaction markers, bucket filtering,
  * model highlight dimming, and multi-day bar click drill-down.
  */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { TrendChart } from '../src/client/TrendChart.tsx'
@@ -103,9 +103,10 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
 
     // Shell triggers theme switch to light: stacked band wash softens from 0.34 to 0.25.
     document.documentElement.style.colorScheme = 'light'
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(svg?.getAttribute('data-theme')).toBe('light')
-    expect(firstBandStop()?.getAttribute('stop-opacity')).toBe('0.25')
+    await waitFor(() => {
+      expect(svg?.getAttribute('data-theme')).toBe('light')
+      expect(firstBandStop()?.getAttribute('stop-opacity')).toBe('0.25')
+    })
   })
 
   it('folds interval request-sequence bars on narrow containers while keeping cumulative mode un-folded', async () => {
@@ -132,11 +133,14 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
       expect(container.querySelectorAll('[data-bar-index]')).toHaveLength(60)
 
       // Shrink container to 340px -> interval mode re-folds into <= 24 comfortable bars.
-      observerCallback?.([{ contentRect: { width: 340 } } as ResizeObserverEntry], {} as ResizeObserver)
-      await new Promise(resolve => setTimeout(resolve, 0))
-      const narrowBars = container.querySelectorAll('[data-bar-index]')
-      expect(narrowBars.length).toBeGreaterThanOrEqual(8)
-      expect(narrowBars.length).toBeLessThanOrEqual(24)
+      act(() => {
+        observerCallback?.([{ contentRect: { width: 340 } } as ResizeObserverEntry], {} as ResizeObserver)
+      })
+      await waitFor(() => {
+        const narrowBars = container.querySelectorAll('[data-bar-index]')
+        expect(narrowBars.length).toBeGreaterThanOrEqual(8)
+        expect(narrowBars.length).toBeLessThanOrEqual(24)
+      })
 
       // Cumulative mode at the same narrow width retains full 60-point resolution.
       rerender(<TrendChart rows={[]} sequence={seq} mode="cumulative" t={t} />)
@@ -385,5 +389,47 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     ]
     rerender(<TrendChart rows={[]} requests={regularThuReqs} peakSlots={holidaySlots} t={t} />)
     expect(container.querySelectorAll('[data-peak-band="true"]')).toHaveLength(2)
+  })
+
+  it('locks the rendered svg height to the target height prop across default (190) and session (172) sizes and keeps hover hit-mapping intact', () => {
+    const originalRO = globalThis.ResizeObserver
+    // Simulate an environment without ResizeObserver and zero jsdom layout width.
+    // The chart must fall back to WIDTH=800 while locking svg height to `height`.
+    // @ts-expect-error test override for missing ResizeObserver
+    globalThis.ResizeObserver = undefined
+    try {
+      const { container, rerender } = render(<TrendChart rows={SAMPLE_ROWS} t={t} />)
+      let svg = container.querySelector('svg')!
+      expect(svg.getAttribute('height')).toBe('190')
+      expect(svg.style.height).toBe('190px')
+      expect(svg.getAttribute('viewBox')).toBe('0 0 800 190')
+      expect(container.querySelectorAll('[data-bar-index]')).toHaveLength(2)
+
+      rerender(<TrendChart rows={SAMPLE_ROWS} height={172} t={t} />)
+      svg = container.querySelector('svg')!
+      expect(svg.getAttribute('height')).toBe('172')
+      expect(svg.style.height).toBe('172px')
+      expect(svg.getAttribute('viewBox')).toBe('0 0 800 172')
+
+      // Mock real bounding box width (1200px) for mousemove coordinate mapping and tooltip placement.
+      vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 1200,
+        bottom: 172,
+        width: 1200,
+        height: 172,
+        toJSON: () => ({}),
+      })
+      fireEvent.mouseMove(svg, { clientX: 900, clientY: 80 })
+      const tip = screen.getByRole('tooltip')
+      expect(tip.textContent).toContain('2026-03-02')
+      expect(tip.style.left).toMatch(/px$/)
+      expect(tip.style.top).toMatch(/px$/)
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
   })
 })
