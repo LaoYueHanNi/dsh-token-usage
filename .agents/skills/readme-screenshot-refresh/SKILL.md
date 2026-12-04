@@ -1,15 +1,15 @@
 ---
 name: readme-screenshot-refresh
 description: >-
-  当 dsh-token-usage 新增界面功能或 UI 改版后，协同更新中英文 README、screenshots.json、决策记录，并通过仓库自带的单脚本批量采集工具（Kimi WebBridge + 网络层 JSON 脱敏 + 元素级 CDP 精准截图）快速生成并验收双语截图。
+  当 dsh-token-usage 新增界面功能或 UI 改版后，协同更新中英文 README、screenshots.json、决策记录，并通过仓库自带的单脚本批量采集工具（Kimi WebBridge + 黄金 Demo 数据集 / 网络层脱敏 + 1:1 CSS 像素 CDP 截图）快速生成并验收双语截图。
   触发: 更新README, 刷新截图, 重拍截图, 文档截图同步, README图片
 ---
 
 # README 说明与双语脱敏截图刷新流程
 
-面向 `dsh-token-usage` 维护者的快速刷新流程：用 **1 条确定性脚本（~30 秒出齐 6 张 / ~9 秒单图重拍）+ 1 轮并行读图验收** 取代多轮手工点击与易反弹的 DOM 脱敏。
+面向 `dsh-token-usage` 维护者的快速刷新流程：用 **1 条确定性脚本（`--demo` 默认 ~60 秒出齐 12 张 / ~15 秒单组双语重拍）+ 1 轮并行读图验收** 取代多轮手工点击与易反弹的 DOM 脱敏。
 
-核心原则：**真实 `dsh web` 渲染 + 网络层 `fetch` JSON 脱敏（永不反弹）+ 元素级 CDP 精准截图（零侧栏、零发光边、免裁图）+ 逐张视觉验收**。
+核心原则：**真实 `dsh web` 渲染 + 确定性黄金 Demo 数据源（支持 `--real` 网络层脱敏）+ 1:1 CSS 像素 CDP 裁切（零侧栏、零发光边、免后置裁图）+ 逐张视觉验收**。
 
 ---
 
@@ -20,56 +20,63 @@ description: >-
    git log <上次截图commit>..HEAD --stat
    ```
 2. 核对一手来源：`CHANGELOG.md`、`docs/decisions/implemented/*.md`、`src/client/locales.ts` 与改版组件。
-3. 明确本轮需要刷新的截图范围（默认 3 组双语共 6 张：`token-usage`、`settings-usage`、`usage-tab`；支持 `--only` 局部重拍）。
+3. 明确本轮需要刷新的截图范围（当前全量 6 组双语共 12 张，支持 `--only` 局部重拍）：
+   - `token-usage`（主列全宽大屏）
+   - `settings-usage`（设置页 Token 用量页）
+   - `usage-tab`（单会话用量页签）
+   - `pricing-table`（实时定价表与别名弹窗）
+   - `peak-pricing`（费用卡峰谷拆解浮窗 + 北京时间阴影趋势图）
+   - `composer-pill`（输入栏实时峰谷药丸与用量明细浮窗特写）
 
 ---
 
 ## 二、一键批量采集双语脱敏截图
 
 ### 前置条件
-- 本地 `dsh web` 正在运行（默认自动检测已打开的 `http://127.0.0.1:3080/`，也可通过 `--url` 指定）；
+- 本地 `dsh web` 正在运行（默认自动检测已打开的 `http://127.0.0.1:3080/`，也可通过 `--url` 指定；如需截上下文体检卡片请确认设置中已开启 Beta 开关）；
 - 本机浏览器已连接 Kimi WebBridge 扩展（`http://127.0.0.1:10086`）；
-- 若目标功能受默认关闭开关控制（如 Beta 开关），先确认其已在设置中启用，采完后按需还原。
+- **Windows 保活注意**：在 Windows 下运行 `kimi-webbridge.exe start` 时，普通短命命令退出后 Job Object 会随带关闭刚启动的守护进程。自动化场景需先用常驻守护任务拉起扩展服务保持 `127.0.0.1:10086` 在线，全部采图完成后再结束守护任务。
 
 ### 执行采集脚本（1 轮出图）
 
 ```sh
-# 全量刷新 6 张双语图（约 30–35 秒）
-node scripts/capture-readme-shots.mjs
+# 默认 --demo 模式：冻结周五北京时间峰时并注入黄金账本，全量刷新 6 组 12 张双语图
+node scripts/capture-readme-shots.mjs --url "http://127.0.0.1:3080/?token=<TOKEN>"
 
-# 仅重拍单张或指定语言（约 9 秒）
-node scripts/capture-readme-shots.mjs --only usage-tab --lang en
+# 仅重拍单个或指定镜头/语言（约 15–30 秒）
+node scripts/capture-readme-shots.mjs --only peak-pricing,composer-pill --lang zh
 
-# 手动指定黄金会话或 dsh web 地址
-node scripts/capture-readme-shots.mjs --url http://127.0.0.1:3080/ --session-id <sessionId>
+# 切回 --real 模式采集本机真实数据（自动启用白名单与标题脱敏）
+node scripts/capture-readme-shots.mjs --real --only usage-tab --session-id <sessionId>
 ```
 
 ### 脚本内置保障（无需手工重复）
-- **网络层脱敏**：通过 `window.fetch` 拦截 `/token-usage/stats` 响应 JSON，按白名单（`PUBLIC_PROJECTS`）统一替换私人项目名、会话标题、`cwd`、`dataDir`、`staleTools[].targetSummary` 与 `compactionEvents[].faultFiles`，React 轮询/切 Tab/切语言均不会反弹；仅对宿主顶栏会话标题与子会话表做定向标题掩码。
-- **消除扩展视觉干扰**：每次 CDP `Page.captureScreenshot` 前自动隐藏 `#kimi-webbridge-agent-visuals`，截完立即恢复，杜绝接管发光边框污染画面。
-- **固定视口 + 元素级裁剪**：通过 CDP `Emulation.setDeviceMetricsOverride` 锁定统一桌面宽度与 DPR，并直接按主内容列 / 设置弹窗容器边界截取 PNG，天然避开左侧边栏与账号菜单，无需额外运行裁图脚本。
-- **黄金会话自动选择**：自动筛选含上下文体检、多模型构成带与旁路调用的会话，切换到请求序视图并固定自动压缩阈值公式浮层。
-- **自动现场还原**：采集完毕自动恢复 `Emulation`、切回原始界面语言，并仅关闭脚本自建的临时页签（保留用户原有页签）。
+- **确定性黄金 Demo 数据 + 时钟冻结（默认 `--demo`）**：由 `scripts/demo-fixture.mjs` 提供可对账账本并将客户端 `Date` 冻结于 `2026-10-30T10:42:00+08:00`（周五上午峰时，确保稳定呈现峰/谷双色柱、北京时间阴影带、错峰省钱、旁路 `aux.cost`、工作集缺页审计与转谷倒计时），拦截 `/token-usage/stats`、`/token-usage/context-health` 与 `/token-usage/config`，彻底杜绝非峰时缺样本与私人项目泄露。
+- **`--real` 网络层脱敏**：切换 `--real` 时，通过 `window.fetch` 拦截 `/token-usage/stats` JSON 并按 `PUBLIC_PROJECTS` 白名单替换私人项目名、会话标题、`cwd`、`dataDir`、`staleTools[].targetSummary` 与 `compactionEvents[].faultFiles`，React 重渲染不反弹。
+- **消除扩展视觉干扰**：每次 CDP `Page.captureScreenshot` 前自动隐藏 `#kimi-webbridge-agent-visuals`，截完立即恢复。
+- **1:1 CSS 像素 CDP 裁切 + 侧边栏稳态**：锁定 `1660px` 视口、`DPR 1.5` 并传 raw 1:1 CSS 像素坐标给 `Page.captureScreenshot`（**切勿乘以 `cssW / dipW` 等 DPI 缩放比**，否则高缩放屏幕会裁切右缘约 20%）。采集期间保持左侧边栏稳态展开，直接按 `[data-sidebar-scrollport]` 右缘锚定右侧主列，避免展开/折叠动画抖动。
+- **对话框与特写背景隔离**：`composer-pill` 等浮层特写只保留目标弹窗（`aria-label="用量明细"` / `"Usage details"`）与 `height <= 72px` 的底部状态条，按侧边栏右缘递归隐藏右侧其余节点（兼容 `display: contents`），并在 `finally` 块无损恢复 DOM，杜绝私人聊天记录从背景透出。
+- **自动现场还原**：采集完毕恢复 `Emulation`、切回原始界面语言并关闭临时工作页签。
 
-> **扩展新镜头**：如果新增了脚本尚未覆盖的页面或弹窗（如全新视图、配额面板等），优先把新镜头封装进 `scripts/capture-readme-shots.mjs`，切勿退回多轮 Agent 手工点点点或 `TreeWalker` 全页扫改。
+> **扩展新镜头**：新增独立视图或弹窗时，优先在 `scripts/demo-fixture.mjs` 补充配套展示数据并在 `scripts/capture-readme-shots.mjs` 封装对应镜头，切勿退回多轮 Agent 手工点击或仅靠图片裁剪。
 
 ---
 
 ## 三、逐张视觉验收（1 轮并行读图）
 
 用 `read_file` **一次性并行读取** 本轮更新的全部 PNG，逐项核对：
-- 零隐私泄露：无真实盘符/用户名路径、无非白名单私人项目名、无真实会话/子会话标题、无侧边栏或账号信息露出；
-- 视觉与交互态准确：无发光边框、无裁切截断、中英文构图与模式完全对称（例如 `usage-tab` 中英双方均处于「请求序 / Order」且公式浮层完整）。
+- **零隐私泄露**：无真实盘符/用户名路径、无非白名单私人项目名、无真实会话/子会话标题、无左侧边栏露出；浮层特写（`composer-pill`、`peak-pricing`）背景无宿主私密对话文本残留。
+- **视觉与数据完整**：无右缘裁切截断、无扩展发光边框、旁路 `aux.cost` 等字段无 `NaN`/占位符、中英文构图与关键数字严格对称；`peak-pricing` 与 `usage-tab` 清晰呈现峰/谷双色柱与北京时间峰时阴影带，`composer-pill` 正确显示当前倍率与转谷倒计时。
 
-如发现某张图状态或构图有偏差，修复参数或脚本后用 `--only <name> --lang <zh|en>` 单独重拍该张并复验。
+如某张图构图或局部元素异常，修复脚本后使用 `--only <name>` 单独重拍并复验即可。
 
 ---
 
 ## 四、同步双语文档、清单与决策记录
 
-1. **双语对齐**：同步更新 `README.zh.md` 与 `README.md`（Hero、核心特性表、功能正文、配图路径与 `alt`）。
-2. **市场截图清单**：如新增或替换核心 showcase 图，同步更新根目录 `screenshots.json`。
-3. **决策记录**：非平凡文档或截图/工具链变更，须在 `docs/decisions/implemented/` 新增或更新决策记录并校验：
+1. **双语对齐**：同步更新 `README.zh.md` 与 `README.md`（Hero、核心亮点、功能正文、配图路径与 `alt`；小尺寸特写如 `composer-pill` 使用原宽度 `width="348"` 居中避免拉伸糊化）。
+2. **市场截图清单**：如新增或调整核心 showcase 图，同步更新根目录 `screenshots.json`。
+3. **决策记录与校验**：非平凡文档或截图/工具链变更，须在 `docs/decisions/implemented/` 新增或更新决策记录并执行：
    ```sh
    node docs/decisions/check.mjs
    git diff --check

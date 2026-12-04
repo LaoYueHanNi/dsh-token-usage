@@ -105,7 +105,7 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 
 The conversation pane gains a **Usage** view tab beside **Chat** and **Trajectory**:
 
-- **Session dashboard & live composer peak pill**: six metric cards (successful requests with a hoverable per-class failure pill, cost with a hoverable **Peak XX%** split & off-peak savings popover, cache hit rate, mean TTFT, throughput, total tokens), an interactive 4-bucket token strip, and a full-width trend card. When the active model uses peak/off-peak pricing, the composer-dock cost pill displays a live **Peak / Off-peak** badge and countdown to the next switch (e.g. `Off-peak 12:00 · 30m left`, switching to `MM-DD HH:mm` across multi-day public holidays), with an expandable banner showing the active multiplier and session peak share.
+- **Compact overview band & live composer peak pill**: a slim single-row overview band pairs six compact metric cards (successful requests with a hoverable per-class failure pill, cost with a hoverable **Peak XX%** split & off-peak savings popover, total tokens, cache hit rate, mean TTFT, and token speed) alongside a standalone **Token mix** interactive 4-bucket filter card (click to toggle, double-click to isolate; drops to a flat bar on narrow viewports), while the header anchors the scope switch on the left and the health pill on the right so toggling **Session / With subagents** keeps the buttons fixed in place. When the active model uses peak/off-peak pricing, the composer-dock cost pill displays a live **Peak / Off-peak** badge and countdown to the next switch (e.g. `Off-peak 12:00 · 30m left`, switching to `MM-DD HH:mm` across multi-day public holidays), with an expandable banner showing the active multiplier and session peak share.
 - **Full-width trend, model band & auxiliary layering**: the trend chart spans full width with an embedded model breakdown band beneath its divider — single-model sessions collapse into one compact row (preserving unpriced badges and alias-mapping affordances), while multi-model sessions expand a proportional color bar where clicking a model row highlights matching bars in the trend chart. In **Time** mode (spans ≤ 7 days), peak-scheduled models automatically overlay **Beijing-time peak shading** (skipping weekends and statutory public holidays). Switch the X-axis between **Time | Order** (interval Order bars adaptively fold to fit container width when narrowing and expand 1:1 as space allows). By default, the chart tracks the clean main-conversation context trajectory and folds system bypass calls (such as title generation and auto review) into cyan baseline diamond markers with hover details; when auxiliary calls exist, a **With aux** pill toggle in the trend header lets you expand them as visually dimmed bars.
 - **Streaming estimates**: while a request is generating, both the **Latest request** card and every streaming row in the **Live requests** table show output tokens and instantaneous throughput estimated from the stream via a 3-second sliding window, prefixed with `~`. Token density is calibrated online with a per-`(provider, model)` EMA; polling speeds up to 500 ms while any request is streaming, then switches back to exact provider usage on completion.
 - **Subagent & Team drill-down**: toggle **Session / With subagents** and drill into any child session. Recognizes subagent **semantic names** (DSH 0.2.2+, e.g. `researcher`, `agent-1`), shows a **Team mode** badge when agent-team collaboration is active, and marks remote **external subagents** as dimmed non-local rows.
@@ -113,7 +113,7 @@ The conversation pane gains a **Usage** view tab beside **Chat** and **Trajector
 - **Context health (Beta)**: an anchor health pill in the session header, an expandable **net savings + working-set page-fault audit** badge on compaction rows, and a standalone **Context usage & health** card below the pool (cache stability, stale tool-output drag, compaction progress and break-even). The card explains every axis in plain language, never stores or shows tool output content, and degrades gracefully to structural diagnostics for unpriced models.
 
 <p align="center">
-  <img src="docs/images/usage-tab.png" alt="Session Usage tab with full-width trend chart, embedded model breakdown band, live request pool, and context health card" width="100%" />
+  <img src="docs/images/usage-tab.png" alt="Session Usage tab with slim overview band, interactive token-mix card, full-width trend chart, embedded model breakdown band, live request pool, and context health card" width="100%" />
 </p>
 
 ---
@@ -164,7 +164,15 @@ Per-request cost is calculated live at each record's own timestamp (`¥` or `$` 
 - **Live pricing overview & alias mapping**: click a priced model name to view its full rate table (showing weekday restrictions, **excl. holidays**, and `×2` peak multipliers), or open the **Pricing table** dialog in the filter bar to browse/search all cloud models with live active peak/off-peak rates, run simulated billing, and manage local **Model alias associations** (with revocation).
 
 <p align="center">
-  <img src="docs/images/pricing-table.png" alt="Pricing table" width="100%" />
+  <img src="docs/images/peak-pricing.png" alt="DeepSeek V4 peak/off-peak cost breakdown popover (47% peak share, save ¥2.42 off-peak) over Beijing-time peak-shaded dual-color trend bars" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/composer-pill.png" alt="Live composer peak-rate cost pill and Usage details popover showing active ×2 peak multiplier, off-peak countdown, peak share, and off-peak savings" width="348" />
+</p>
+
+<p align="center">
+  <img src="docs/images/pricing-table.png" alt="Live pricing overview dialog with model search, active DeepSeek V4 peak/off-peak schedule and ×2 rules, simulated billing, and alias associations" width="100%" />
 </p>
 
 <details>
