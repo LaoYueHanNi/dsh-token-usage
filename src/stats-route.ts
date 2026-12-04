@@ -9,6 +9,7 @@
 
 import type { IncomingMessage } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
+import type { RouteAdmission } from './route-admission.ts'
 import type { MigrationProgress } from './migrate.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { readPricingContext, resolveRate } from './pricing.ts'
@@ -118,10 +119,64 @@ export function isSameOriginFetch(req: IncomingMessage): boolean {
   return site === 'same-origin' || site === 'none'
 }
 
+/** Host admission handed to a route factory; see {@link routeRejection}. */
+export interface RouteGuardOptions {
+  /**
+   * The composition's admission check (`connection.admit`, adapted by
+   * `connectionAdmissionOf`). Omitted by unit callers, which leaves the
+   * same-origin guard alone.
+   */
+  admission?: RouteAdmission
+}
+
+/**
+ * Whether a request may reach a route handler: the host's admission verdict
+ * first, then this plugin's own same-origin guard as the second fence.
+ * @param req - the incoming request.
+ * @param admission - the host admission check, when the composition has one.
+ * @returns the status refusing the request, or `undefined` when it may proceed.
+ */
+export function routeRejection(req: IncomingMessage, admission?: RouteAdmission): number | undefined {
+  const host = admission?.(req)
+  if (host !== undefined) return host
+  return isSameOriginFetch(req) ? undefined : 403
+}
+
+/** Plain-text headers of a refused request; a refusal is never cacheable. */
+export const REFUSAL_HEADERS = {
+  'content-type': 'text/plain; charset=utf-8',
+  'cache-control': 'no-store',
+} as const
+
+/**
+ * The plain-text body answering a refusal status, mirroring the connection
+ * package's own `/api` answers.
+ * @param status - the refusal status the route is answering with.
+ * @returns `unauthorized` for 401, `service unavailable` for 503, `forbidden` otherwise.
+ */
+export function refusalText(status: number): string {
+  if (status === 401) return 'unauthorized'
+  if (status === 503) return 'service unavailable'
+  return 'forbidden'
+}
+
+/**
+ * The machine error code a JSON route answers a refusal with.
+ * @param status - the refusal status the route is answering with.
+ * @returns the `error` code naming that refusal.
+ */
+export function refusalCode(status: number): string {
+  if (status === 401) return 'unauthorized'
+  if (status === 503) return 'admission-unavailable'
+  return 'forbidden'
+}
+
 /** How the route resolves the display currency per request; a thunk so a
  * live settings change (the region pick) lands without rebuilding the route. */
 export interface StatsRouteOptions {
   currency?: () => DisplayCurrency
+  /** Host admission check; omitted leaves the same-origin guard alone. */
+  admission?: RouteAdmission
   /** Reads the data directory's provider-name registry (route key → latest
    * display name) for the payload's `providerNames`; omitted serves the
    * payload without it and the client falls back to the raw keys. */
@@ -161,21 +216,23 @@ export type MigrationStatus = MigrationProgress | undefined
  * runs. Read-only by construction: it answers the shared status object and
  * nothing else.
  * @param status - reads the live migration state.
+ * @param options - the host admission check; omitted leaves the same-origin guard alone.
  * @returns the exact GET route answering the progress JSON.
  */
-export function createMigrationRoute(status: () => MigrationStatus): WebRoute {
+export function createMigrationRoute(status: () => MigrationStatus, options: RouteGuardOptions = {}): WebRoute {
   return {
     kind: 'exact',
     path: MIGRATION_PATH,
     handler: (req, res) => {
+      const rejection = routeRejection(req, options.admission)
+      if (rejection !== undefined) {
+        res.writeHead(rejection, REFUSAL_HEADERS)
+        res.end(refusalText(rejection))
+        return
+      }
       if (req.method !== 'GET') {
         res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
         res.end('method not allowed')
-        return
-      }
-      if (!isSameOriginFetch(req)) {
-        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
-        res.end('forbidden')
         return
       }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -192,21 +249,23 @@ export function createMigrationRoute(status: () => MigrationStatus): WebRoute {
  * caller's judge verdict and writes nothing.
  * @param judge - answers the verdict for one proposed stored path
  * (`undefined` when the save would clear the override).
+ * @param options - the host admission check; omitted leaves the same-origin guard alone.
  * @returns the exact GET route answering the verdict JSON.
  */
-export function createDirectoryGuardRoute(judge: (proposed: string | undefined) => DirectoryGuardView): WebRoute {
+export function createDirectoryGuardRoute(judge: (proposed: string | undefined) => DirectoryGuardView, options: RouteGuardOptions = {}): WebRoute {
   return {
     kind: 'exact',
     path: DIR_GUARD_PATH,
     handler: (req, res) => {
+      const rejection = routeRejection(req, options.admission)
+      if (rejection !== undefined) {
+        res.writeHead(rejection, REFUSAL_HEADERS)
+        res.end(refusalText(rejection))
+        return
+      }
       if (req.method !== 'GET') {
         res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
         res.end('method not allowed')
-        return
-      }
-      if (!isSameOriginFetch(req)) {
-        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
-        res.end('forbidden')
         return
       }
       const params = new URL(req.url ?? '/', 'http://localhost').searchParams
@@ -226,23 +285,31 @@ export interface PricingRouteOptions {
   currency?: () => DisplayCurrency
   /** Diagnostic sink for data reads; defaults to console. */
   logger?: LoggerLike
+  /** Host admission check; omitted leaves the same-origin guard alone. */
+  admission?: RouteAdmission
 }
 
-/** Manual refresh uses the host's saved source, never a client-supplied URL. */
-export function createPricingSyncRoute(sync: () => Promise<PricingSyncResult>): WebRoute {
+/**
+ * Manual refresh uses the host's saved source, never a client-supplied URL.
+ * @param sync - runs one mirror refresh for the host's saved source.
+ * @param options - the host admission check; omitted leaves the same-origin guard alone.
+ * @returns the exact POST route answering the sync result JSON.
+ */
+export function createPricingSyncRoute(sync: () => Promise<PricingSyncResult>, options: RouteGuardOptions = {}): WebRoute {
   return {
     kind: 'exact',
     path: PRICING_SYNC_PATH,
     handler: async (req, res) => {
       const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
+      const rejection = routeRejection(req, options.admission)
+      if (rejection !== undefined) {
+        res.writeHead(rejection, headers)
+        res.end(JSON.stringify({ error: refusalCode(rejection) }))
+        return
+      }
       if (req.method !== 'POST') {
         res.writeHead(405, { ...headers, allow: 'POST' })
         res.end(JSON.stringify({ error: 'method-not-allowed' }))
-        return
-      }
-      if (!isSameOriginFetch(req)) {
-        res.writeHead(403, headers)
-        res.end(JSON.stringify({ error: 'forbidden' }))
         return
       }
       try {
@@ -274,14 +341,15 @@ export function createPricingRoute(dir: () => string, options: PricingRouteOptio
     kind: 'exact',
     path: PRICING_PATH,
     handler: async (req, res) => {
+      const rejection = routeRejection(req, options.admission)
+      if (rejection !== undefined) {
+        res.writeHead(rejection, REFUSAL_HEADERS)
+        res.end(refusalText(rejection))
+        return
+      }
       if (req.method !== 'GET') {
         res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
         res.end('method not allowed')
-        return
-      }
-      if (!isSameOriginFetch(req)) {
-        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
-        res.end('forbidden')
         return
       }
       try {
@@ -324,19 +392,22 @@ export type FullSyncTrigger =
  * behind a long walk; the card polls until the status leaves `running`.
  * @param status - reads the shared status (the same view the card renders).
  * @param trigger - kicks off a new run when the host is idle.
+ * @param options - the host admission check; omitted leaves the same-origin guard alone.
  * @returns the exact route serving both methods.
  */
 export function createFullSyncRoute(
   status: () => FullSyncView,
   trigger: () => FullSyncTrigger,
+  options: RouteGuardOptions = {},
 ): WebRoute {
   return {
     kind: 'exact',
     path: FULL_SYNC_PATH,
     handler: (req, res) => {
-      if (!isSameOriginFetch(req)) {
-        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
-        res.end('forbidden')
+      const rejection = routeRejection(req, options.admission)
+      if (rejection !== undefined) {
+        res.writeHead(rejection, REFUSAL_HEADERS)
+        res.end(refusalText(rejection))
         return
       }
       if (req.method === 'GET') {
@@ -532,14 +603,15 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
     kind: 'exact',
     path: STATS_PATH,
     handler: async (req, res) => {
+      const rejection = routeRejection(req, options.admission)
+      if (rejection !== undefined) {
+        res.writeHead(rejection, REFUSAL_HEADERS)
+        res.end(refusalText(rejection))
+        return
+      }
       if (req.method !== 'GET') {
         res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
         res.end('method not allowed')
-        return
-      }
-      if (!isSameOriginFetch(req)) {
-        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
-        res.end('forbidden')
         return
       }
       let filter = readFilters(req)

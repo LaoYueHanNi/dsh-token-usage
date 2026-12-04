@@ -14,7 +14,7 @@ Status: implemented
 
 **自动结果优先、目标仅为当前 feed 的 ID。** `PricingContext` 同时读取 feed 与关联，完整自动链失败或歧义才应用完整来源的人工选择，返回 method `manual`、保存条目和原自动结果。目标只按忽略大小写的真实 modelId 校验，不能是历史 alias、正则名称或另一条关联。状态为 active / automatic-takeover / target-missing / pricing-unavailable；自动接管保留条目、自动目标及是否与原选择不同。自动失败后有效关联重新生效；目标删除或改名不追踪 alias，同 ID 只改大小写仍有效。保存不能覆盖唯一自动识别；撤销允许没有有效 feed，撤销后重新执行自动链。
 
-**专用本机接口。** `/token-usage/pricing-associations` 支持 GET 读取全部条目及可选 `sourceModel` 的解析，POST 保存，DELETE 撤销。列表不受用量筛选影响。写请求仅接受 JSON，流式读取上限 64 KiB；只提交完整来源、保存时的目标、revision 与 opaque `directoryToken`，不接受路径或价格。沿用现有 `sec-fetch-site` same-origin 校验（兼容未提供该头的本机调用），限制方法，所有响应 `no-store`。冲突 409 和存储不可用 503 返回机器错误码及可读的当前状态；其他校验错误 400/413/415，磁盘操作失败 500 不返回成功。
+**专用本机接口。** `/token-usage/pricing-associations` 支持 GET 读取全部条目及可选 `sourceModel` 的解析，POST 保存，DELETE 撤销。列表不受用量筛选影响。写请求仅接受 JSON，流式读取上限 64 KiB；只提交完整来源、保存时的目标、revision 与 opaque `directoryToken`，不接受路径或价格。准入现为宿主 `connection.admit` 优先、`sec-fetch-site` 同源判断居次（见 [DR: 自有 HTTP 路由接入 DSH 宿主准入](2026-12-04-route-host-admission.md)，不再兼容未提供该头的无凭据本机调用），限制方法，所有响应 `no-store`。冲突 409 和存储不可用 503 返回机器错误码及可读的当前状态；其他校验错误 400/413/415，磁盘操作失败 500 不返回成功。
 
 **读改写并发保护。** `src/pricing-associations.ts` 的进程内按绝对目录队列串行化上下文读取、关联写入与定价镜像提交。锁内重读、检查修订号、目录、当前 feed、目标及自动状态；同一修订号的并发变更仅一项成功。临时文件加 rename 原子替换，替换前再检查目录 epoch 与原文件内容，失败清理临时文件并保留旧文件。成功增加 revision，幂等保存／删除不增加 revision，但必须通过所有适用的守卫。目录切换和重启更新随机 token，即使 A → B → A，旧表单也不被接受。
 

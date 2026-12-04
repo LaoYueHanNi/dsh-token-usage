@@ -1,8 +1,27 @@
+import { Context, Service } from '@deepseek-ai/cordis'
 import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 // Type-only: pulls the merged `compaction/*` payload types into the program.
 import type {} from '@deepseek-ai/dsh-compaction/types'
 // Type-only: pulls the merged `llm/retry` payload types into the program.
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
+
+/**
+ * The composition's `connection` service, reduced to its admission member:
+ * the host a route asks before it answers. Reassign `verdict` before
+ * mounting (or before a request) to refuse every request.
+ */
+export class MockConnection extends Service {
+  /** The verdict every `admit` answers with; `undefined` is not a valid answer. */
+  static verdict: () => unknown = () => ({ peer: { principal: 'owner' } })
+
+  constructor(ctx: Context) {
+    super(ctx, 'connection')
+  }
+
+  admit(): unknown {
+    return MockConnection.verdict()
+  }
+}
 
 /** Minimal but shape-true assistant/message event for unit tests. */
 export function messageEvent(overrides: {

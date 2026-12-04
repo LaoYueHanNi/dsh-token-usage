@@ -9,7 +9,7 @@
 
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { QUOTA_PATH, type QuotaPayload } from '../wire.ts'
-import { isSameOriginFetch } from '../stats-route.ts'
+import { REFUSAL_HEADERS, refusalText, routeRejection, type RouteGuardOptions } from '../stats-route.ts'
 
 /** The quota endpoint path, exported for tests and the client half. */
 export { QUOTA_PATH } from '../wire.ts'
@@ -20,21 +20,23 @@ export { QUOTA_PATH } from '../wire.ts'
  * `session` query parameter, undefined when absent) and its model chip's
  * current selection (`provider` + `model`, undefined when the browser
  * could not read them).
+ * @param options - the host admission check; omitted leaves the same-origin guard alone.
  * @returns the exact GET route answering the quota JSON.
  */
-export function createQuotaRoute(snapshot: (sessionId: string | undefined, providerHint: string | undefined, modelHint: string | undefined) => Promise<QuotaPayload>): WebRoute {
+export function createQuotaRoute(snapshot: (sessionId: string | undefined, providerHint: string | undefined, modelHint: string | undefined) => Promise<QuotaPayload>, options: RouteGuardOptions = {}): WebRoute {
   return {
     kind: 'exact',
     path: QUOTA_PATH,
     handler: async (req, res) => {
+      const rejection = routeRejection(req, options.admission)
+      if (rejection !== undefined) {
+        res.writeHead(rejection, REFUSAL_HEADERS)
+        res.end(refusalText(rejection))
+        return
+      }
       if (req.method !== 'GET') {
         res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
         res.end('method not allowed')
-        return
-      }
-      if (!isSameOriginFetch(req)) {
-        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
-        res.end('forbidden')
         return
       }
       const params = new URL(req.url ?? '/', 'http://localhost').searchParams

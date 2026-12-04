@@ -58,6 +58,7 @@ import { autoSyncIfNeeded, isOwnSessionEvent, subagentCatalogOfEvent, subagentDe
 import { clearRecordCache, readCachedRecords, warmRecordCache } from './record-cache.ts'
 import { invalidateSummary } from './stats.ts'
 import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, createPricingRoute, createPricingSyncRoute, createStatsRoute, type FullSyncTrigger } from './stats-route.ts'
+import { connectionAdmissionOf } from './route-admission.ts'
 import { ContextHealthService, type SessionEventLike } from './context-health-service.ts'
 import { WORKING_SET_GRACE_MAX, WORKING_SET_GRACE_MIN } from './context-health.ts'
 import {
@@ -1389,12 +1390,21 @@ export function apply(ctx: Context, config: Config = {}) {
     // shows the page only when the host half serves the route. Both routes
     // read the running state per request, so a relocation serves from the
     // new location and reports its own progress without re-registering.
-    ctx.inject(['webServer'], (webCtx) => {
+    //
+    // The routes mount only on a fiber that has BOTH the webserver and the
+    // host's admission service: `client-connection` mounts asynchronously
+    // (its `apply` awaits `BrowserAuth.create`), and a route registered
+    // before that would answer with no admission available. A composition
+    // without `connection` therefore serves none of these routes (404)
+    // rather than unguarded ones.
+    ctx.inject(['webServer', 'connection'], (webCtx) => {
+      const admission = connectionAdmissionOf(webCtx)
       // The display currency follows the region pick live: the thunk reads the
       // settings-resolved section at request time, so a saved region switch
       // re-prices the page's currency on the next fetch without a restart.
       webCtx.effect(() => webCtx.webServer.register(
         createStatsRoute(currentDir, {
+          admission,
           currency: () => currencyOfRegion(effectiveInput().pricingRegion),
           requestPoolLimit: () => resolveRequestPoolLimit(readVolatile(currentConfig().requestPoolLimit)),
           // The provider dimension's display names: the running directory's
@@ -1413,7 +1423,7 @@ export function apply(ctx: Context, config: Config = {}) {
         }),
       ), 'token-usage: stats route')
       webCtx.effect(() => webCtx.webServer.register(
-        createMigrationRoute(() => migration),
+        createMigrationRoute(() => migration, { admission }),
       ), 'token-usage: migration route')
       // The card's pre-save check for a staged directory edit: the settings
       // wire never delivers a refused write's reason (the bound scope recovers
@@ -1423,25 +1433,25 @@ export function apply(ctx: Context, config: Config = {}) {
         createDirectoryGuardRoute((proposed): DirectoryGuardView => directoryGuard(proposed, {
           runningDir: current?.dir,
           interactingSessions: countLiveInteractingSessions(),
-        })),
+        }), { admission }),
       ), 'token-usage: directory guard route')
       // The card's manual "scan again" affordance: `POST` kicks off a run,
       // `GET` returns the live progress. The route is read-only over the
       // shared status; the actual scan runs as the closure above.
       webCtx.effect(() => webCtx.webServer.register(
-        createFullSyncRoute(() => fullSyncStatus, triggerFullSync),
+        createFullSyncRoute(() => fullSyncStatus, triggerFullSync, { admission }),
       ), 'token-usage: full sync route')
       // The settings page's pricing-overview dialog: the full cloud-mirror
       // model list in model-row shape, filter-free by design (the overview is
       // not a filtered usage view, so it never rides the stats response).
       webCtx.effect(() => webCtx.webServer.register(
-        createPricingRoute(currentDir, { currency: () => currencyOfRegion(effectiveInput().pricingRegion), logger }),
+        createPricingRoute(currentDir, { admission, currency: () => currencyOfRegion(effectiveInput().pricingRegion), logger }),
       ), 'token-usage: pricing route')
       webCtx.effect(() => webCtx.webServer.register(
-        createPricingSyncRoute(runPricingSync),
+        createPricingSyncRoute(runPricingSync, { admission }),
       ), 'token-usage: pricing sync route')
       webCtx.effect(() => webCtx.webServer.register(
-        createPricingAssociationsRoute(associations, logger),
+        createPricingAssociationsRoute(associations, logger, { admission }),
       ), 'token-usage: pricing associations route')
     })
 

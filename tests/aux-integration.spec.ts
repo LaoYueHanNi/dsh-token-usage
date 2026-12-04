@@ -18,7 +18,7 @@ import * as plugin from '../src/index.ts'
 import { STATS_PATH } from '../src/stats-route.ts'
 import { syncHistory } from '../src/sync.ts'
 import { UsageLog } from '../src/usage-log.ts'
-import { messageEvent, retryEvent } from './helpers.ts'
+import { messageEvent, MockConnection, retryEvent } from './helpers.ts'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 
 /** Minimal host service stubs: the plugin only needs their presence. */
@@ -382,6 +382,7 @@ describe('auxiliary request recording', () => {
     await next.plugin(MockPersistence)
     await next.plugin(MockLlm)
     await next.plugin(MockWebServer)
+    await next.plugin(MockConnection)
     await next.plugin(plugin, {})
     ctx = next
     const dir = join(home, 'token-usage')

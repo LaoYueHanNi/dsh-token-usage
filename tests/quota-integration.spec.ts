@@ -17,6 +17,7 @@ import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import * as plugin from '../src/index.ts'
 import * as quotaPlugin from '../src/quota/plugin.ts'
 import type { QuotaPayload } from '../src/wire.ts'
+import { MockConnection } from './helpers.ts'
 
 /** Returns persisted sessions from a shared mutable list. */
 function persistenceService(sessions: Array<{ id: string; events: unknown[] }>) {
@@ -245,6 +246,7 @@ describe('quota integration', () => {
     await next.plugin(FakeDeepSeekAccount)
     account = next.get('deepseekAccount') as FakeDeepSeekAccount
     await next.plugin(MockWebServer)
+    await next.plugin(MockConnection)
     webServer = next.get('webServer') as MockWebServer
     const fetchMock = vi.fn(async () => new Response(ZHIPU_BODY, { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
@@ -385,6 +387,7 @@ describe('quota integration', () => {
     const resolveSpy = vi.spyOn(isolatedCreds, 'resolve')
     const readRecordSpy = vi.spyOn(isolatedCreds, 'readRecord')
     await isolated.plugin(MockWebServer)
+    await isolated.plugin(MockConnection)
     const isolatedWeb = isolated.get('webServer') as MockWebServer
 
     await isolated.plugin(plugin, {})

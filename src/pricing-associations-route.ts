@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { AssociationError } from './pricing-associations.ts'
 import { PricingAssociationService } from './pricing-association-service.ts'
-import { isSameOriginFetch } from './stats-route.ts'
+import { refusalCode, routeRejection, type RouteGuardOptions } from './stats-route.ts'
 import { ASSOCIATIONS_PATH } from './wire.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 
@@ -30,11 +30,12 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 /** One local endpoint: list/inspect, save, revoke. No GET mutations. */
-export function createPricingAssociationsRoute(service: PricingAssociationService, logger: LoggerLike = consoleLogger): WebRoute {
+export function createPricingAssociationsRoute(service: PricingAssociationService, logger: LoggerLike = consoleLogger, options: RouteGuardOptions = {}): WebRoute {
   return {
     kind: 'exact', path: ASSOCIATIONS_PATH,
     handler: async (req, res) => {
-      if (!isSameOriginFetch(req)) { reply(res, 403, { error: 'forbidden' }); return }
+      const rejection = routeRejection(req, options.admission)
+      if (rejection !== undefined) { reply(res, rejection, { error: refusalCode(rejection) }); return }
       if (!['GET', 'POST', 'DELETE'].includes(req.method ?? '')) { reply(res, 405, { error: 'method-not-allowed' }); return }
       let sourceModel: string | undefined
       try {

@@ -13,7 +13,7 @@ import { createPricingSyncRoute } from '../src/stats-route.ts'
 import { AssociationError } from '../src/pricing-associations.ts'
 import { DEFAULT_PRICING_URL_OVERSEAS } from '../src/pricing.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
-import { messageEvent } from './helpers.ts'
+import { messageEvent, MockConnection } from './helpers.ts'
 import { SESSION_ROW_LIMIT } from '../src/stats.ts'
 import type { ProjectUsageRow, SessionRequestDetails, SessionUsageRow } from '../src/wire.ts'
 
@@ -1120,6 +1120,7 @@ describe('plugin webServer wiring', () => {
     vi.stubGlobal('fetch', fetch)
     const next = new Context()
     await next.plugin(MockWebServer)
+    await next.plugin(MockConnection)
     await next.plugin(class extends Service {
       constructor(context: Context) { super(context, 'sessions') }
       list() { return [] }
@@ -1160,6 +1161,7 @@ describe('plugin webServer wiring', () => {
   it('registers the stats route when a webServer exists and serves live rows', async () => {
     const next = new Context()
     await next.plugin(MockWebServer)
+    await next.plugin(MockConnection)
     await next.plugin(class extends Service {
       constructor(context: Context) { super(context, 'sessions') }
       list(): Array<{ id: string; snapshotEvents(): unknown[] }> {

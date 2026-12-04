@@ -17,6 +17,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-settings'
 import { isOwnSessionEvent } from '../sync.ts'
+import { connectionAdmissionOf } from '../route-admission.ts'
 import type { QuotaPayload } from '../wire.ts'
 import {
   resolveQuotaCredentials, withCatalogBaseUrl,
@@ -64,9 +65,12 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
   const { enabled, intervalSec } = validateQuotaConfig(config)
 
   if (!enabled) {
-    ctx.inject(['webServer'], (webCtx) => {
+    // Mounted only with both services, like the main entry's routes: a route
+    // that answers before `connection` exists would have no admission.
+    ctx.inject(['webServer', 'connection'], (webCtx) => {
+      const admission = connectionAdmissionOf(webCtx)
       webCtx.effect(() => webCtx.webServer.register(
-        createQuotaRoute(() => Promise.resolve({ status: 'disabled', intervalSec } satisfies QuotaPayload)),
+        createQuotaRoute(() => Promise.resolve({ status: 'disabled', intervalSec } satisfies QuotaPayload), { admission }),
       ), 'token-usage-quota: disabled route')
     })
     return
@@ -185,9 +189,10 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     intervalSec,
   })
 
-  ctx.inject(['webServer'], (webCtx) => {
+  ctx.inject(['webServer', 'connection'], (webCtx) => {
+    const admission = connectionAdmissionOf(webCtx)
     webCtx.effect(() => webCtx.webServer.register(
-      createQuotaRoute((sessionId, providerHint, modelHint) => quotaService.snapshot(sessionId, providerHint, modelHint)),
+      createQuotaRoute((sessionId, providerHint, modelHint) => quotaService.snapshot(sessionId, providerHint, modelHint), { admission }),
     ), 'token-usage-quota: route')
   })
 }
