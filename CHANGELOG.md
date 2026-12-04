@@ -4,9 +4,28 @@
 
 ## [Unreleased]
 
+## [0.4.24] - 2026-12-04
+
+### 新增功能
+
+- **费用模式下四桶占比与趋势图按费用分桶并保持可筛选**：
+  - 计价与统计链路新增四桶费用拆解（`bucketCosts`：输入 / 输出 / 缓存读 / 缓存写），总费用直接由四桶求和保证零偏差；`fields=session` 接口白名单同步透传。
+  - 趋势图的时间 / 序列分桶、累计平滑堆叠面积与分时堆叠柱全面支持四桶费用着色渲染与图例显隐筛选；历史老快照安全回退单色 / 峰谷双色柱并保留时间轴峰谷带与 Tooltip 峰谷拆解。
+  - 会话「用量」页「Token 构成」四桶过滤卡与全局「用量分析」图例在费用模式下解锁点击显隐与双击隔离，并同步更新悬停刷选口径。
+
+### 问题修复
+
+- **消除会话用量页切页闪屏、图表高度跳变与费用模式切换抖动**：
+  - 为趋势图 `<svg>` 显式锁定高度并在首绘前同步量取容器宽度，消除宽面板首帧等比拉高后塌回的跳变。
+  - 引入模块级会话快照 LRU 缓存（上限 32 条），切回已访问会话时首帧直出并后台静默刷新；无快照冷加载时渲染首视口稳高轻占位（110ms 延迟显现与 150ms 淡入），并收敛异步加载状态机以杜绝切范围或重试时的跨范围错误渗漏。
+  - 冻结「Token 构成」四桶占比条行高，并通过常驻槽位平滑内缩 / 展开右端「费用模式」与「重置」控件，同时固定总览带右侧四桶卡列宽（`clamp(312px, 28%, 344px)`）并统一趋势图左侧纵坐标边距（`52px`），彻底消除切换至费用模式时的行高撑开、芯片偏移、总览带跳动与趋势图绘图区横移。
+- **修复输入栏费用药丸（CostPill）重开闪烁与重复拉取**：为费用明细弹窗引入模块级快照缓存并保留已结算快照，仅首次冷展开时按需懒加载，后续重开弹窗或切页均首帧直出并在有新请求时静默刷新。
+
 ### 变更与维护
 
 - **自有 HTTP 路由接入 DSH 宿主准入**：8 条 `/token-usage/*` 路由改为只在 `webServer` 与宿主 `connection` 同时就绪时注册，处理请求前先向 `connection.admit` 询问准入（Host/Origin 栅栏 + 浏览器/API 凭据，且仅放行活跃的 `owner` 主体，非 `owner` 返回 403），`sec-fetch-site` 同源判断降为第二道栅栏；服务缺少 `admit`、无法裁决或返回非法形状时 fail closed 返回 503，拒绝响应统一 `no-store` 并按状态码区分文案。**行为变化**：没有有效凭据的请求（curl、脚本、局域网直连）现在会被 401/403 拒绝；没有 `connection` 服务的组合不再注册这些路由（404）。
+- **完善确定性 Demo 数据集与 README 双语截图采集管线**：新增 `scripts/demo-fixture.mjs` 并修复 `scripts/capture-readme-shots.mjs` 的 CDP 1:1 CSS 像素裁切逻辑，全量刷新 6 组共 12 张中英文高密度截图与 `screenshots.json`。
+- 账本数据格式与历史统计保持向后兼容，升级无需迁移。
 
 ## [0.4.23] - 2026-12-03
 
@@ -535,7 +554,8 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.23...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.24...HEAD
+[0.4.24]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.23...v0.4.24
 [0.4.23]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.22...v0.4.23
 [0.4.22]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.21...v0.4.22
 [0.4.21]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.20...v0.4.21
