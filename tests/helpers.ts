@@ -5,21 +5,30 @@ import type {} from '@deepseek-ai/dsh-compaction/types'
 // Type-only: pulls the merged `llm/retry` payload types into the program.
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
 
+/** Default owner-peer verdict matching DSH's `PeerScope` shape (`principal: { kind: 'owner' }`). */
+export const OWNER_PEER_VERDICT = { peer: { principal: { kind: 'owner' } } } as const
+
 /**
  * The composition's `connection` service, reduced to its admission member:
- * the host a route asks before it answers. Reassign `verdict` before
- * mounting (or before a request) to refuse every request.
+ * the host a route asks before it answers. Prefer per-instance `verdict`
+ * (via `ctx.plugin(MockConnection, { verdict })` or instance assignment) so
+ * tests cannot leak verdicts across suites; `MockConnection.verdict` stays as
+ * the default for existing callers.
  */
 export class MockConnection extends Service {
-  /** The verdict every `admit` answers with; `undefined` is not a valid answer. */
-  static verdict: () => unknown = () => ({ peer: { principal: 'owner' } })
+  /** Fallback verdict when an instance does not set its own `verdict`. */
+  static verdict: () => unknown = () => OWNER_PEER_VERDICT
 
-  constructor(ctx: Context) {
+  /** Per-instance verdict override; takes precedence over `MockConnection.verdict`. */
+  verdict: (() => unknown) | undefined
+
+  constructor(ctx: Context, config?: { verdict?: () => unknown }) {
     super(ctx, 'connection')
+    this.verdict = config?.verdict
   }
 
   admit(): unknown {
-    return MockConnection.verdict()
+    return (this.verdict ?? MockConnection.verdict)()
   }
 }
 

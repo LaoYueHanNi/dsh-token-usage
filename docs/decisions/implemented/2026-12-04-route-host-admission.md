@@ -12,14 +12,14 @@ Status: implemented
 
 ## Decision
 
-1. **路由只在 `webServer` 与 `connection` 同时就绪的 fiber 上注册**（[index.ts](../../../src/index.ts)、[quota/plugin.ts](../../../src/quota/plugin.ts) 均改为 `ctx.inject(['webServer', 'connection'], …)`，与官方 `dsh-host-open-in-app` 一致）。`client-connection` 的 `apply` 是 async（`await BrowserAuth.create(...)` 之后才构造服务），只 inject `webServer` 会让路由在宿主准入尚不可用的窗口里裸奔；双 inject 下窗口期内请求拿到 404，`connection` 卸载时路由随 fiber 一起注销。`connectionAdmissionOf(webCtx)` 因此在 effect 之外调用一次，不再嵌套注册 inject。
+1. **路由只在 `webServer` 与 `connection` 同时就绪的 fiber 上注册**（[index.ts](../../../src/index.ts)、[quota/plugin.ts](../../../src/quota/plugin.ts) 均改为 `ctx.inject(['webServer', 'connection'], …)`，与官方 `dsh-host-open-in-app` 一致）。0.2.2 上 `client-connection` 的 `apply` 是 async（`await BrowserAuth.create(...)` 之后才构造服务），只 inject `webServer` 会让路由在宿主准入尚不可用的窗口里裸奔；0.2.3 将 `BrowserAuth.create` 迁至异步插件 `host-authentication-token`，在此插件完成注册前 `connection.admit` 也会因无 provider 而返回 401。双 inject 下无 `connection` 时请求拿到 404，`connection` 卸载时路由随 fiber 一起注销。`connectionAdmissionOf(webCtx)` 因此在 effect 之外调用一次，不再嵌套注册 inject。
 2. **新增 [route-admission.ts](../../../src/route-admission.ts)。**
-   - `connectionAdmissionOf(ctx)` 读取已 inject 的 `connection` 服务，把 `connection.admit(request)` 的裁决适配成"拒绝状态码或 `undefined`"的每请求判定 `RouteAdmission`；读不到服务时返回 503（这样的路由本不该挂出，不许退回较弱的同源判断）。
-   - 选 `admit` 而不是 `requestRejection`：`admit` 在 0.2.2 与 0.2.3 都在，`requestRejection` 已被 0.2.3 删除。
-   - 裁决严格判定：只有带非空 `peer` 的对象算放行，`rejection` 为数字才算拒绝，其余（空对象、`rejection: undefined`、字符串状态、原始值、`admit` 抛错）一律 fail closed 返回 503。
+   - `connectionAdmissionOf(ctx)` 读取已 inject 的 `connection` 服务，把 `connection.admit(request)` 的裁决适配成"拒绝状态码或 `undefined`"的每请求判定 `RouteAdmission`；读不到服务或服务缺少 `admit` 方法时一律 fail closed 返回 503（不许退回较弱的同源判断）。
+   - 选 `admit` 而不是 `requestRejection`：`admit` 在 0.2.2 与 0.2.3 都在，`requestRejection` 已被 0.2.3 删除。调用时透传 `{ headers, method, url, socket }`，0.2.2 仅读 `headers` 向后兼容，0.2.3 完整满足 `ConnectionTrustRequest`。
+   - 裁决严格判定：`rejection` 仅接受 `400–599` 的整数状态码；放行分支要求 `peer` 为对象、未中止（`signal.aborted === true` 返回 401）且 `principal.kind === 'owner'`（非 `owner` 主体返回 403，与官方 `connection.fetch` 及 `dsh-host-open-in-app` 的 owner-only 约束一致）；其余（空对象、`rejection: undefined`/越界或非整数、字符串状态、畸形 `peer`/`principal`、原始值、`admit` 抛错）一律 fail closed 返回 503。
 3. **[stats-route.ts](../../../src/stats-route.ts) 新增 `routeRejection(req, admission?)`**：宿主准入优先，其后才是 `sec-fetch-site` 同源判断（第二道栅栏）。8 条路由的 handler 首行统一改为 `routeRejection`，并排在方法判断之前；各工厂通过 `RouteGuardOptions` / `PricingRouteOptions` / `StatsRouteOptions` 接收可选的 `admission`，缺省行为与改动前完全一致。拒绝响应统一 `cache-control: no-store`，文案按状态码区分（401 `unauthorized` / 503 `service unavailable` / 其余 `forbidden`，JSON 路由用对应的 `error` 码），与 connection 包自己的 `/api` 路由对齐。
 4. **`engines.dsh` 保持 `>=0.2.1-rc.3` 不变**，0.2.2 宿主继续受支持。
-5. **新增 [tests/route-admission.spec.ts](../../../tests/route-admission.spec.ts)**：适配层（无服务 / 无 `admit` / 放行 / 401·403·503 / 各种畸形裁决 / 每请求读取）、8 条路由在宿主拒绝时不触达下游且拒绝响应带 `no-store` 与对应文案、宿主放行时同源栅栏仍然生效，以及 `apply()` 级接线：两个入口共 8 条路由全部注册、无 `connection` 时一条都不注册、宿主拒绝时 8 条全部被拒、`connection` 卸载后路由全部注销。`tests/helpers.ts` 提供共享的 `MockConnection`。
+5. **新增 [tests/route-admission.spec.ts](../../../tests/route-admission.spec.ts)**：适配层（无服务 / 无 `admit` / 字段透传 / owner 放行 / 已中止 peer 401 / 非 owner 403 / 401·403·503 / 越界或非整数 rejection 与各类畸形裁决 / 每请求读取）、8 条路由在宿主拒绝时不触达下游且拒绝响应带 `no-store` 与对应文案、宿主放行时同源栅栏仍然生效，以及 `apply()` 级接线（覆盖 `quotaPlugin` 启用与禁用两条分支）：两个入口共 8 条路由全部注册、无 `connection` 时一条都不注册、宿主拒绝或非 owner 时 8 条全部被拒、`connection` 卸载后路由全部注销。`tests/helpers.ts` 提供共享的 `MockConnection`（默认返回真实 DSH 形态 `{ peer: { principal: { kind: 'owner' } } }`，支持实例级 `verdict` 覆盖）。
 
 ## Alternatives considered
 
@@ -34,4 +34,4 @@ Status: implemented
 
 - 代价：行为变化——没有有效浏览器/API 凭据的请求现在被 401/403 拒绝（原先靠 curl 或脚本直接读 `/token-usage/*` 的用法失效）；准入无法裁决时 fail closed 返回 503；**没有 `connection` 服务的组合（headless、自定义宿主）不再注册任何 `/token-usage/*` 路由**（404，前端页面自然不出现）；0.2.3 上宿主已默认 `required`，本检查成为重复的第二道栅栏。
 - 换来：8 条路由只在宿主能准入时挂出，启动窗口与卸载期间不再有裸奔路由；获得 DSH 宿主的 Host/Origin 与凭据准入，满足市场提示的移除条件；客户端路径不变，无需改动。
-- 未验证：0.2.3 alpha 上 `admit` 重复校验是否会误拒已准入请求、桌面端与 Web 组合下 `connection` 服务在路由注册时是否始终就绪——需要在本机真实宿主上实测确认（浏览器带 cookie 应 200、curl 应 401）。
+- 源码已核实与待实测：对照 DSH 0.2.2 / 0.2.3-alpha.3 源码，内置 `host-authentication-token` 与 `host-authentication-desktop` 的校验均为无副作用纯 header 检查，重复调用 `admit` 不会误拒；Web 与 Desktop 均基于 `web-app` bundle 同时提供 `webServer` 与 `connection`，Desktop 转发会剥离 `sec-fetch-site` 并附带宿主 cookie 发往 `127.0.0.1`。仍建议发版前在本机真实宿主上做一次端到端冒烟确认（浏览器带 cookie 应 200、curl 应 401）。

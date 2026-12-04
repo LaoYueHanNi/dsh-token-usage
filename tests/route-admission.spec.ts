@@ -27,7 +27,7 @@ import {
   PRICING_PATH, PRICING_SYNC_PATH, STATS_PATH,
 } from '../src/wire.ts'
 import { QUOTA_PATH } from '../src/quota/quota-route.ts'
-import { MockConnection } from './helpers.ts'
+import { MockConnection, OWNER_PEER_VERDICT } from './helpers.ts'
 
 /** One captured response for assertion. */
 interface Captured {
@@ -77,12 +77,39 @@ describe('admissionOf', () => {
     expect(admissionOf(() => ({}))(fakeRequest())).toBeUndefined()
   })
 
-  it('forwards the request headers and answers undefined for an admitted peer', () => {
-    const admit = vi.fn(() => ({ peer: { principal: 'owner' } }))
+  it('forwards request headers, method, url, and socket and answers undefined for an admitted owner peer', () => {
+    const admit = vi.fn(() => OWNER_PEER_VERDICT)
     const admission = admissionOf(() => ({ admit }))
-    const req = fakeRequest({ headers: { cookie: 'session=1' } })
+    const socket = { destroyed: false } as IncomingMessage['socket']
+    const req = fakeRequest({ method: 'POST', url: '/token-usage/stats', headers: { cookie: 'session=1' }, socket })
     expect(admission(req)).toBeUndefined()
-    expect(admit).toHaveBeenCalledWith({ headers: req.headers })
+    expect(admit).toHaveBeenCalledWith({
+      headers: req.headers,
+      method: 'POST',
+      url: '/token-usage/stats',
+      socket,
+    })
+  })
+
+  it('allows an owner peer whose signal is not aborted', () => {
+    const admission = admissionOf(() => ({
+      admit: () => ({ peer: { principal: { kind: 'owner' }, signal: { aborted: false } } }),
+    }))
+    expect(admission(fakeRequest())).toBeUndefined()
+  })
+
+  it('refuses an aborted peer with 401', () => {
+    const admission = admissionOf(() => ({
+      admit: () => ({ peer: { principal: { kind: 'owner' }, signal: { aborted: true } } }),
+    }))
+    expect(admission(fakeRequest())).toBe(401)
+  })
+
+  it.each(['guest', 'connector', 'readonly'])('refuses a non-owner principal (%s) with 403', kind => {
+    const admission = admissionOf(() => ({
+      admit: () => ({ peer: { principal: { kind } } }),
+    }))
+    expect(admission(fakeRequest())).toBe(403)
   })
 
   it.each([401, 403, 503])('answers %i when the host refuses the request', status => {
@@ -102,8 +129,23 @@ describe('admissionOf', () => {
     ['an empty verdict', {}],
     ['a rejection without a status', { rejection: undefined }],
     ['a rejection that is not a number', { rejection: '401' }],
+    ['a NaN rejection', { rejection: Number.NaN }],
+    ['an infinite rejection', { rejection: Number.POSITIVE_INFINITY }],
+    ['a zero rejection', { rejection: 0 }],
+    ['a 200 rejection', { rejection: 200 }],
+    ['a 399 rejection', { rejection: 399 }],
+    ['a fractional rejection', { rejection: 401.5 }],
+    ['an out-of-range 600 rejection', { rejection: 600 }],
+    ['a negative rejection', { rejection: -401 }],
     ['a peer-less verdict', { peer: undefined }],
     ['a null peer', { peer: null }],
+    ['a primitive peer', { peer: 'owner' }],
+    ['a peer without principal', { peer: {} }],
+    ['a string principal', { peer: { principal: 'owner' } }],
+    ['a null principal', { peer: { principal: null } }],
+    ['a principal without kind', { peer: { principal: {} } }],
+    ['an empty principal kind', { peer: { principal: { kind: '' } } }],
+    ['a non-string principal kind', { peer: { principal: { kind: 42 } } }],
     ['no verdict at all', undefined],
     ['a null verdict', null],
     ['a primitive verdict', 401],
@@ -113,8 +155,8 @@ describe('admissionOf', () => {
     expect(admission(fakeRequest())).toBe(503)
   })
 
-  it('honors a refusal even when the verdict also names a peer', () => {
-    const admission = admissionOf(() => ({ admit: () => ({ rejection: 403, peer: { principal: 'owner' } }) }))
+  it('honors a refusal even when the verdict also names an owner peer', () => {
+    const admission = admissionOf(() => ({ admit: () => ({ rejection: 403, peer: OWNER_PEER_VERDICT.peer }) }))
     expect(admission(fakeRequest())).toBe(403)
   })
 
@@ -125,23 +167,30 @@ describe('admissionOf', () => {
 })
 
 describe('connectionAdmissionOf', () => {
-  afterEach(() => {
-    MockConnection.verdict = () => ({ peer: { principal: 'owner' } })
-  })
-
   it('fails closed with 503 on a context that never injected connection', () => {
     const ctx = new Context()
+    expect(connectionAdmissionOf(ctx)(fakeRequest())).toBe(503)
+  })
+
+  it('fails closed with 503 when the injected connection service exposes no admit method', async () => {
+    const ctx = new Context()
+    await ctx.plugin(class extends Service {
+      constructor(context: Context) { super(context, 'connection') }
+    })
     expect(connectionAdmissionOf(ctx)(fakeRequest())).toBe(503)
   })
 
   it('reads the verdict of the injected connection service', async () => {
     const ctx = new Context()
     await ctx.plugin(MockConnection)
+    const connection = ctx.get('connection') as MockConnection
     const admission = connectionAdmissionOf(ctx)
     expect(admission(fakeRequest())).toBeUndefined()
-    MockConnection.verdict = () => ({ rejection: 401 })
+    connection.verdict = () => ({ rejection: 401 })
     expect(admission(fakeRequest())).toBe(401)
-    MockConnection.verdict = () => ({ rejection: 503 })
+    connection.verdict = () => ({ peer: { principal: { kind: 'guest' } } })
+    expect(admission(fakeRequest())).toBe(403)
+    connection.verdict = () => ({ rejection: 503 })
     expect(admission(fakeRequest())).toBe(503)
   })
 })
@@ -299,9 +348,10 @@ describe('plugin wiring: every route rides on the host admission', () => {
 
   let ctx: Context | undefined
   let web: LiveWebServer | undefined
+  let connection: MockConnection | undefined
 
   /** Mount both entries over a webserver and (optionally) a connection service. */
-  async function mount(withConnection: boolean): Promise<void> {
+  async function mount(withConnection: boolean, quotaEnabled = false): Promise<void> {
     const next = new Context()
     await next.plugin(LiveWebServer)
     web = next.get('webServer') as LiveWebServer
@@ -317,9 +367,13 @@ describe('plugin wiring: every route rides on the host admission', () => {
       constructor(context: Context) { super(context, 'commands') }
       register() { return () => {} }
     })
-    if (withConnection) await next.plugin(MockConnection)
+    connection = undefined
+    if (withConnection) {
+      await next.plugin(MockConnection)
+      connection = next.get('connection') as MockConnection
+    }
     await next.plugin(plugin, {})
-    await next.plugin(quotaPlugin, { enabled: false })
+    await next.plugin(quotaPlugin, { enabled: quotaEnabled })
     ctx = next
   }
 
@@ -335,7 +389,6 @@ describe('plugin wiring: every route rides on the host admission', () => {
 
   beforeEach(async () => {
     vi.stubEnv('DSH_HOME', await mkdtemp(join(tmpdir(), 'token-usage-admission-')))
-    MockConnection.verdict = () => ({ peer: { principal: 'owner' } })
   })
 
   afterEach(() => {
@@ -344,27 +397,28 @@ describe('plugin wiring: every route rides on the host admission', () => {
       ctx.registry.delete(quotaPlugin)
       ctx = undefined
     }
+    connection = undefined
     vi.unstubAllEnvs()
   })
 
-  it('registers all eight routes once webServer and connection are both present', async () => {
-    await mount(true)
+  it.each([false, true])('registers all eight routes once webServer and connection are both present (quota enabled=%s)', async quotaEnabled => {
+    await mount(true, quotaEnabled)
     const routes = await settle(ALL_PATHS.length)
     expect(routes.map(route => route.path).sort()).toEqual([...ALL_PATHS].sort())
     expect(routes.every(route => route.kind === 'exact')).toBe(true)
   })
 
-  it('registers no route while the composition has no connection service', async () => {
-    await mount(false)
+  it.each([false, true])('registers no route while the composition has no connection service (quota enabled=%s)', async quotaEnabled => {
+    await mount(false, quotaEnabled)
     await settle(0)
     await new Promise(resolve => { setTimeout(resolve, 100) })
     expect(web!.routes).toEqual([])
   })
 
-  it.each([401, 403, 503])('answers %i on all eight routes when the host refuses', async status => {
-    await mount(true)
+  it.each([401, 403, 503])('answers %i on all eight routes when the host refuses (quota enabled)', async status => {
+    await mount(true, true)
     await settle(ALL_PATHS.length)
-    MockConnection.verdict = () => ({ rejection: status })
+    connection!.verdict = () => ({ rejection: status })
     for (const route of web!.routes) {
       const { res, captured } = fakeResponse()
       await route.handler(fakeRequest({ method: 'GET', url: route.path }), res)
@@ -372,8 +426,19 @@ describe('plugin wiring: every route rides on the host admission', () => {
     }
   })
 
-  it('drops every route when the connection service unmounts', async () => {
-    await mount(true)
+  it('answers 403 on all eight routes for a non-owner principal', async () => {
+    await mount(true, true)
+    await settle(ALL_PATHS.length)
+    connection!.verdict = () => ({ peer: { principal: { kind: 'guest' } } })
+    for (const route of web!.routes) {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ method: 'GET', url: route.path }), res)
+      expect(captured.status, route.path).toBe(403)
+    }
+  })
+
+  it.each([false, true])('drops every route when the connection service unmounts (quota enabled=%s)', async quotaEnabled => {
+    await mount(true, quotaEnabled)
     await settle(ALL_PATHS.length)
     ctx!.registry.delete(MockConnection)
     expect(await settle(0)).toEqual([])

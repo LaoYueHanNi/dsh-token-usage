@@ -6,7 +6,7 @@
 
 ### 变更与维护
 
-- **自有 HTTP 路由接入 DSH 宿主准入**：8 条 `/token-usage/*` 路由改为只在 `webServer` 与宿主 `connection` 同时就绪时注册，处理请求前先向 `connection.admit` 询问准入（Host/Origin 栅栏 + 浏览器/API 凭据），`sec-fetch-site` 同源判断降为第二道栅栏；准入无法裁决或返回无法识别的形状时 fail closed 返回 503，拒绝响应统一 `no-store` 并按状态码区分文案。**行为变化**：没有有效凭据的请求（curl、脚本、局域网直连）现在会被 401/403 拒绝；没有 `connection` 服务的组合不再注册这些路由（404）。
+- **自有 HTTP 路由接入 DSH 宿主准入**：8 条 `/token-usage/*` 路由改为只在 `webServer` 与宿主 `connection` 同时就绪时注册，处理请求前先向 `connection.admit` 询问准入（Host/Origin 栅栏 + 浏览器/API 凭据，且仅放行活跃的 `owner` 主体，非 `owner` 返回 403），`sec-fetch-site` 同源判断降为第二道栅栏；服务缺少 `admit`、无法裁决或返回非法形状时 fail closed 返回 503，拒绝响应统一 `no-store` 并按状态码区分文案。**行为变化**：没有有效凭据的请求（curl、脚本、局域网直连）现在会被 401/403 拒绝；没有 `connection` 服务的组合不再注册这些路由（404）。
 
 ## [0.4.23] - 2026-12-03
 

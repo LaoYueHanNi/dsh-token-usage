@@ -13,9 +13,9 @@
  * second, harmless fence there.
  *
  * The routes are registered on a fiber that injects BOTH `webServer` and
- * `connection`, the shape DSH's own `dsh-host-open-in-app` uses: the client
- * connection plugin's `apply` is async (it awaits `BrowserAuth.create`), so
- * a webServer-only fiber would expose the routes during that window with no
+ * `connection`, the shape DSH's own `dsh-host-open-in-app` uses: on 0.2.2 the
+ * client connection plugin's `apply` is async (it awaits `BrowserAuth.create`),
+ * so a webServer-only fiber would expose the routes during that window with no
  * admission available at all. Injecting both means the routes mount only
  * while the host can admit them, and a composition without `connection`
  * (headless runs, custom hosts) serves no route instead of an unguarded one.
@@ -35,33 +35,56 @@ export type RouteAdmission = (req: IncomingMessage) => number | undefined
  */
 export interface ConnectionAdmission {
   admit?(
-    request: { readonly headers: IncomingMessage['headers'] },
+    request: {
+      readonly headers: IncomingMessage['headers']
+      readonly method?: string | undefined
+      readonly url?: string | undefined
+      readonly socket?: { readonly destroyed: boolean } | undefined
+    },
   ): unknown
 }
 
 /** Status answering a request whose admission could not be decided at all. */
 const UNDECIDED = 503
 
-/** Stand-in for a connection service the route fiber cannot read. */
+/** Stand-in for a connection service the route fiber cannot read or ask. */
 const UNREADABLE: ConnectionAdmission = { admit: () => ({ rejection: UNDECIDED }) }
+
+/** Whether a verdict rejection value is a valid 4xx/5xx HTTP error status. */
+function isRejectionStatus(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 400 && value <= 599
+}
 
 /**
  * Read one `connection.admit` verdict.
  * @param admission - whatever `admit` returned.
- * @returns `undefined` for an admitted Peer, the status for a refusal, or
- * `UNDECIDED` for anything that is neither — a host that cannot answer must
- * not hand the route a request it never admitted.
+ * @returns `undefined` for an admitted live owner Peer, the status for a
+ * refusal (including 401 for an aborted Peer and 403 for a non-owner
+ * principal), or `UNDECIDED` for anything malformed — a host that cannot
+ * answer must not hand the route a request it never admitted.
  */
 function statusOf(admission: unknown): number | undefined {
   if (typeof admission !== 'object' || admission === null) return UNDECIDED
   if ('rejection' in admission) {
-    const rejection: unknown = admission.rejection
-    return typeof rejection === 'number' ? rejection : UNDECIDED
+    return isRejectionStatus(admission.rejection) ? admission.rejection : UNDECIDED
   }
-  // Only a verdict that names a live Peer counts as admitted.
-  return 'peer' in admission && admission.peer !== undefined && admission.peer !== null
-    ? undefined
-    : UNDECIDED
+  if (!('peer' in admission)) return UNDECIDED
+  const peer: unknown = admission.peer
+  if (typeof peer !== 'object' || peer === null) return UNDECIDED
+  if ('signal' in peer) {
+    const signal: unknown = peer.signal
+    if (typeof signal === 'object' && signal !== null && 'aborted' in signal && signal.aborted === true) {
+      return 401
+    }
+  }
+  if (!('principal' in peer)) return UNDECIDED
+  const principal: unknown = peer.principal
+  if (typeof principal !== 'object' || principal === null || !('kind' in principal)) return UNDECIDED
+  const kind: unknown = principal.kind
+  if (typeof kind !== 'string' || kind.length === 0) return UNDECIDED
+  // Mirror DSH's own exact/independent routes (`connection.fetch`, `open-in-app`):
+  // routes bypassing Gateway access checks admit only the owner principal.
+  return kind === 'owner' ? undefined : 403
 }
 
 /**
@@ -77,7 +100,12 @@ export function admissionOf(read: () => ConnectionAdmission | undefined): RouteA
     const admit = connection?.admit
     if (typeof admit !== 'function') return undefined
     try {
-      return statusOf(admit.call(connection, { headers: req.headers }))
+      return statusOf(admit.call(connection, {
+        headers: req.headers,
+        method: req.method,
+        url: req.url,
+        socket: req.socket,
+      }))
     } catch {
       return UNDECIDED
     }
@@ -90,9 +118,8 @@ export function admissionOf(read: () => ConnectionAdmission | undefined): RouteA
  * so the service is readable without Cordis' uninjected-service refusal.
  * @param ctx - the context the routes are registered on.
  * @returns the admission check for those routes. A context whose
- * `connection` cannot be read at all is answered with `UNDECIDED`: such a
- * route should never have mounted, and it must not fall back to the weaker
- * same-origin guard.
+ * `connection` cannot be read or exposes no `admit` method is answered with
+ * `UNDECIDED`: such a route must not fall back to the weaker same-origin guard.
  */
 export function connectionAdmissionOf(ctx: Context): RouteAdmission {
   return admissionOf(() => {
@@ -102,6 +129,6 @@ export function connectionAdmissionOf(ctx: Context): RouteAdmission {
     } catch {
       return UNREADABLE
     }
-    return connection ?? UNREADABLE
+    return typeof connection?.admit === 'function' ? connection : UNREADABLE
   })
 }
