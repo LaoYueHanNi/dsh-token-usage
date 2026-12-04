@@ -17,11 +17,12 @@
  * Debounce waits use `waitFor` with a timeout past the 250 ms window.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { CostPill, FETCH_FAILURE_RETRY_MS, type CostPillProps } from '../src/client/CostPill.tsx'
+import { clearUsageViewCache, setCostPillSelfCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
 import { zh } from '../src/client/locales.ts'
 import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
 import type { ModelResolution, UsageSummary } from '../src/wire.ts'
@@ -204,8 +205,13 @@ async function openPanel(): Promise<void> {
   fireEvent.click(await screen.findByRole('button'))
 }
 
+beforeEach(() => {
+  clearUsageViewCache()
+})
+
 afterEach(() => {
   cleanup()
+  clearUsageViewCache()
   vi.unstubAllGlobals()
 })
 
@@ -648,5 +654,122 @@ describe('CostPill', () => {
     fireEvent.click(pill)
     const banner = (await screen.findByRole('dialog', { name: t('panel.title') })).querySelector('[data-peak-banner="off-peak"]')
     expect(banner?.textContent).toContain('02-24 09:00 转峰')
+  })
+
+  it('reopens immediately from snapshot without flashing ellipsis or refetching when freshness is unchanged', async () => {
+    const fetchMock = stubFetchRouted()
+    render(<CostPill {...propsOf('session-a', TREE_BY_ID)} />)
+    const pill = await screen.findByRole('button')
+
+    // First open loads detail + self.
+    fireEvent.click(pill)
+    const firstDialog = await screen.findByRole('dialog', { name: t('panel.title') })
+    await waitFor(() => { expect(firstDialog.textContent).toContain('glm-5.3-flash') })
+    expect(firstDialog.textContent).toContain('7.00￥')
+    const callsAfterFirstOpen = fetchMock.mock.calls.length
+
+    // Close panel.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+
+    // Reopen with unchanged freshness: frame 1 already shows full models & split
+    // (never falls back to `…`), and no extra fetches fire.
+    fireEvent.click(pill)
+    const reopened = screen.getByRole('dialog', { name: t('panel.title') })
+    expect(reopened.textContent).toContain('glm-5.3-flash')
+    expect(reopened.textContent).toContain('deepseek-v4-pro')
+    expect(reopened.textContent).toContain('7.00￥')
+    expect(reopened.textContent).not.toContain('…')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(fetchMock).toHaveBeenCalledTimes(callsAfterFirstOpen)
+  })
+
+  it('keeps prior panel snapshot on reopen after new requests while silently refreshing in background', async () => {
+    let secondDetailServed = false
+    let releaseSecondDetail!: () => void
+    const secondDetailGate = new Promise<void>(resolve => { releaseSecondDetail = resolve })
+    const updatedDetail: UsageSummary = {
+      ...TREE_DETAIL,
+      totalCost: 20,
+      byModel: [
+        ...TREE_DETAIL.byModel,
+        { model: 'kimi-k2', totals: { requests: 1, inputTokens: 10_000, outputTokens: 2_000, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+      ],
+    }
+    let detailCallCount = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const fields = url.searchParams.get('fields') ?? 'full'
+      const tree = url.searchParams.get('scope') === 'subtree'
+      if (fields === 'session') {
+        detailCallCount += 1
+        if (detailCallCount === 1) return new Response(JSON.stringify(TREE_DETAIL), { status: 200 })
+        await secondDetailGate
+        secondDetailServed = true
+        return new Response(JSON.stringify(updatedDetail), { status: 200 })
+      }
+      return new Response(JSON.stringify(tree ? TREE_SUMMARY : SELF_SUMMARY), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { rerender } = render(<CostPill {...propsOf('session-a', TREE_BY_ID)} />)
+    const pill = await screen.findByRole('button')
+    fireEvent.click(pill)
+    await waitFor(() => { expect(screen.getByRole('dialog').textContent).toContain('glm-5.3-flash') })
+
+    // Close panel, then bump liveStats while closed so freshness debounces through.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    rerender(<CostPill {...propsOf('session-a', TREE_BY_ID, { ...LIVE_STATS, steps: LIVE_STATS.steps + 1 })} />)
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter(c => String(c[0]).includes('scope=subtree&fields=chip')).length).toBeGreaterThanOrEqual(2)
+    })
+
+    // Reopen while the new detail fetch is still pending: frame 1 renders prior
+    // model rows (no `…`), then silently updates once the refresh resolves.
+    fireEvent.click(pill)
+    const reopened = screen.getByRole('dialog', { name: t('panel.title') })
+    expect(reopened.textContent).toContain('glm-5.3-flash')
+    expect(reopened.textContent).not.toContain('…')
+    expect(secondDetailServed).toBe(false)
+
+    releaseSecondDetail()
+    await waitFor(() => { expect(screen.getByRole('dialog').textContent).toContain('kimi-k2') })
+  })
+
+  it('paints cached models on first open after remount or prior UsageView visit while refreshing silently', async () => {
+    setUsageViewCache('session-a', 'tree', TREE_DETAIL)
+    setCostPillSelfCache('session-a', SELF_SUMMARY)
+
+    let releaseDetail!: () => void
+    const detailGate = new Promise<void>(resolve => { releaseDetail = resolve })
+    const refreshedDetail: UsageSummary = {
+      ...TREE_DETAIL,
+      byModel: [
+        ...TREE_DETAIL.byModel,
+        { model: 'new-model-after-remount', totals: { requests: 1, inputTokens: 1_000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+      ],
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.searchParams.get('fields') === 'session') {
+        await detailGate
+        return new Response(JSON.stringify(refreshedDetail), { status: 200 })
+      }
+      return new Response(JSON.stringify(url.searchParams.get('scope') === 'subtree' ? TREE_SUMMARY : SELF_SUMMARY), { status: 200 })
+    }))
+
+    render(<CostPill {...propsOf('session-a', TREE_BY_ID)} />)
+    const pill = await screen.findByRole('button')
+    fireEvent.click(pill)
+
+    // First frame already shows cached models and split without `…`.
+    const dialog = screen.getByRole('dialog', { name: t('panel.title') })
+    expect(dialog.textContent).toContain('glm-5.3-flash')
+    expect(dialog.textContent).toContain('7.00￥')
+    expect(dialog.textContent).not.toContain('…')
+
+    releaseDetail()
+    await waitFor(() => { expect(screen.getByRole('dialog').textContent).toContain('new-model-after-remount') })
   })
 })

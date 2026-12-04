@@ -53,6 +53,7 @@ import { KPI_ICONS } from './StatCard.tsx'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
 import { buildChildIndex, buildStatsFreshnessKey, subtreeIds } from './session-stats.ts'
+import { clearUsageViewCache, getCostPillSelfCache, getUsageViewCache, setCostPillSelfCache, setUsageViewCache } from './usage-view-cache.ts'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
 import { useCostInflate } from './use-cost-inflate.ts'
@@ -199,7 +200,10 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
   const [open, setOpen] = useState(false)
   const [associationTick, setAssociationTick] = useState(0)
   const [clockMs, setClockMs] = useState<number>(() => nowMs ?? Date.now())
-  usePricingAssociationRefresh(() => setAssociationTick(tick => tick + 1))
+  usePricingAssociationRefresh(() => {
+    clearUsageViewCache()
+    setAssociationTick(tick => tick + 1)
+  })
 
   // Same membership as the Usage tab's "with subagents" scope: the active
   // session plus every origin=subagent descendant. An ordinary fork is not
@@ -277,19 +281,28 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     return () => { window.clearTimeout(timer) }
   }, [treeRes, retryTree])
 
-  // Panel reads, LAZY: nothing flies while the panel is closed. The detail
-  // read (`fields=session`) carries byModel; the solo read splits the fold.
-  // Both re-fire when request churn debounces through while open.
-  const [detailRes] = useAsyncResource<UsageSummary | null>(
-    signal => open ? fetchSummary(sessionId, 'subtree', 'session', signal) : Promise.resolve(null),
-    [open, debouncedFreshnessKey, associationTick],
-    { silentAfterFirst: true, retryToken: 0, scopeKey: sessionId },
-  )
-  const [selfRes] = useAsyncResource<UsageSummary | null>(
-    signal => open && sessionId !== '' ? fetchSummary(sessionId, 'self', 'chip', signal) : Promise.resolve(null),
-    [open, sessionId, debouncedFreshnessKey, associationTick],
-    { silentAfterFirst: true, retryToken: 0, scopeKey: sessionId },
-  )
+  // Panel reads, LAZY on first open and CACHED across close/reopen & remounts:
+  // nothing flies while the panel is closed, and closing never overwrites the
+  // settled snapshot with null. Reopening with unchanged freshness reuses the
+  // existing snapshot with zero extra requests; reopening after new requests or
+  // remounting paints the cached snapshot on frame 1 and refreshes silently.
+  const panelFetchKey = `${sessionId}\t${debouncedFreshnessKey}\t${String(associationTick)}`
+  const detail = useLazyCachedSummary({
+    open,
+    sessionId,
+    fetchKey: panelFetchKey,
+    readCache: readDetailCache,
+    writeCache: writeDetailCache,
+    fetcher: fetchDetailSummary,
+  })
+  const selfSummary = useLazyCachedSummary({
+    open,
+    sessionId,
+    fetchKey: panelFetchKey,
+    readCache: readSelfCache,
+    writeCache: writeSelfCache,
+    fetcher: fetchSelfSummary,
+  })
 
   // Session switches close the panel — the split it explains no longer holds.
   useEffect(() => {
@@ -348,9 +361,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     : undefined
 
   // Panel shares: the split waits on the solo read; per-model waits on the
-  // detail read. While either is in flight its block shows a quiet ellipsis.
-  const selfSummary = selfRes.status === 'ready' ? selfRes.value : null
-  const detail = detailRes.status === 'ready' ? detailRes.value : null
+  // detail read. Only the very first uncached open shows a quiet ellipsis.
   const split = selfSummary !== null ? splitUsage(summary, selfSummary) : null
   const subCount = scopeIds.length - 1
   const detailPeak = detail?.peakBreakdown
@@ -522,6 +533,82 @@ function looksLikeUsageSummary(value: unknown): value is UsageSummary {
   return typeof value === 'object' && value !== null
     && typeof (value as { total?: unknown }).total === 'object'
     && (value as { total?: unknown }).total !== null
+}
+
+function readDetailCache(sessionId: string): UsageSummary | undefined {
+  return getUsageViewCache(sessionId, 'tree')?.summary
+}
+
+function writeDetailCache(sessionId: string, summary: UsageSummary): void {
+  setUsageViewCache(sessionId, 'tree', summary)
+}
+
+function readSelfCache(sessionId: string): UsageSummary | undefined {
+  return (getCostPillSelfCache(sessionId) ?? getUsageViewCache(sessionId, 'session'))?.summary
+}
+
+function writeSelfCache(sessionId: string, summary: UsageSummary): void {
+  setCostPillSelfCache(sessionId, summary)
+}
+
+function fetchDetailSummary(sessionId: string, signal: AbortSignal): Promise<UsageSummary | null> {
+  return fetchSummary(sessionId, 'subtree', 'session', signal)
+}
+
+function fetchSelfSummary(sessionId: string, signal: AbortSignal): Promise<UsageSummary | null> {
+  return fetchSummary(sessionId, 'self', 'chip', signal)
+}
+
+/**
+ * Manage one lazy-loaded, module-cached summary for the CostPill detail panel.
+ * Closing the panel preserves the last resolved snapshot instead of resetting to
+ * `null`, and reopening with an unchanged `fetchKey` skips redundant fetches.
+ */
+function useLazyCachedSummary(options: {
+  open: boolean
+  sessionId: string
+  fetchKey: string
+  readCache: (sessionId: string) => UsageSummary | undefined
+  writeCache: (sessionId: string, summary: UsageSummary) => void
+  fetcher: (sessionId: string, signal: AbortSignal) => Promise<UsageSummary | null>
+}): UsageSummary | null {
+  const { open, sessionId, fetchKey, readCache, writeCache, fetcher } = options
+  const [entry, setEntry] = useState<{ sessionId: string; value: UsageSummary | null }>(() => ({
+    sessionId,
+    value: sessionId === '' ? null : (readCache(sessionId) ?? null),
+  }))
+  const settledRef = useRef<{ sessionId: string; key: string | null }>({ sessionId, key: null })
+
+  useEffect(() => {
+    if (settledRef.current.sessionId !== sessionId) {
+      settledRef.current = { sessionId, key: null }
+      setEntry({ sessionId, value: sessionId === '' ? null : (readCache(sessionId) ?? null) })
+    }
+    if (!open || sessionId === '') return
+    if (settledRef.current.key === fetchKey) return
+    const controller = new AbortController()
+    const requestSessionId = sessionId
+    const requestKey = fetchKey
+    fetcher(requestSessionId, controller.signal)
+      .then(value => {
+        if (controller.signal.aborted || value === null) return
+        settledRef.current = { sessionId: requestSessionId, key: requestKey }
+        writeCache(requestSessionId, value)
+        setEntry({ sessionId: requestSessionId, value })
+      })
+      .catch(() => {
+        // Keep the prior snapshot on screen (or `null` before the first load)
+        // and leave `settledRef.current.key` unchanged so reopening retries.
+      })
+    return () => { controller.abort() }
+  }, [open, sessionId, fetchKey, readCache, writeCache, fetcher])
+
+  const cachedForSession = useMemo(
+    () => (sessionId === '' ? null : (readCache(sessionId) ?? null)),
+    [sessionId, open, readCache],
+  )
+  if (sessionId === '') return null
+  return entry.sessionId === sessionId ? (entry.value ?? cachedForSession) : cachedForSession
 }
 
 /**

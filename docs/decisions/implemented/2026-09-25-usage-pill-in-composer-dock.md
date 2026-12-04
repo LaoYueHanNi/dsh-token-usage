@@ -11,6 +11,9 @@ Status: implemented
 ## Decision
 
 > [!NOTE]
+> 本决策中的面板关闭重开与跨挂载缓存机制已于 2026-12-04 由 [DR: 用量明细弹窗（CostPill）重开保留快照并复用模块缓存](./2026-12-04-cost-pill-panel-snapshot-cache.md) 补充取代：关闭面板保留最近快照且同指纹重开不再重发请求，并接入模块级 LRU 缓存。
+
+> [!NOTE]
 > 本决策中的统计范围查询形式已于 2026-11-06 由 [DR: 会话用量范围改由服务端按血缘展开](./2026-11-06-server-side-subtree-scope.md) 部分取代：三路读取改用 `root` + `scope` 范围规则，懒加载分层与字段语义保持不变。
 
 > [!NOTE]
