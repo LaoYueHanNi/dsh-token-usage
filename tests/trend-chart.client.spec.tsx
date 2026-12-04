@@ -531,4 +531,50 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     fireEvent.mouseEnter(container.querySelectorAll('rect[role="button"]')[10]!)
     expect(container.querySelectorAll('[data-cumulative-dot]')).toHaveLength(3)
   })
+
+  it('keeps y-axis left margin, grid x-bounds, and bar x-positions fixed when toggling tokens and cost', () => {
+    const hours = [
+      {
+        hour: '2026-01-15T10',
+        model: 'deepseek-v4-flash',
+        cost: 0.3,
+        inputCost: 0.05,
+        outputCost: 0.15,
+        cacheReadCost: 0.1,
+        cacheWriteCost: 0,
+        totals: { requests: 2, inputTokens: 100_000, outputTokens: 60_000, cacheReadTokens: 400_000, cacheWriteTokens: 0 },
+      },
+      {
+        hour: '2026-01-15T11',
+        model: 'deepseek-v4-flash',
+        cost: 0.2,
+        inputCost: 0.05,
+        outputCost: 0.1,
+        cacheReadCost: 0.05,
+        cacheWriteCost: 0,
+        totals: { requests: 1, inputTokens: 50_000, outputTokens: 30_000, cacheReadTokens: 200_000, cacheWriteTokens: 0 },
+      },
+    ]
+    const { container, rerender } = render(
+      <TrendChart rows={[]} hours={hours} from="2026-01-15" to="2026-01-15" metric="tokens" t={t} />,
+    )
+    const snapshotXGeometry = () => {
+      const axis = container.querySelector('[class*="axis"]')
+      const firstTick = Array.from(container.querySelectorAll('text[text-anchor="end"]'))[0]
+      const firstBar = container.querySelector('[data-bucket-seg]')
+      return {
+        axisX1: axis?.getAttribute('x1'),
+        axisX2: axis?.getAttribute('x2'),
+        tickX: firstTick?.getAttribute('x'),
+        barX: firstBar?.getAttribute('x'),
+      }
+    }
+    const tokenGeo = snapshotXGeometry()
+    expect(tokenGeo.axisX1).toBe('52')
+    expect(tokenGeo.tickX).toBe('46')
+
+    rerender(<TrendChart rows={[]} hours={hours} from="2026-01-15" to="2026-01-15" metric="cost" t={t} />)
+    const costGeo = snapshotXGeometry()
+    expect(costGeo).toEqual(tokenGeo)
+  })
 })

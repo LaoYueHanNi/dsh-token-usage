@@ -12,6 +12,33 @@ describe('dashboard layout contracts', () => {
     expect(css).toMatch(/\.poolTable th\s*\{[^}]*position: sticky;/)
     expect(css).not.toContain('prefers-color-scheme: dark')
   })
+  it('keeps the kpiBand TokenMixCard column width independent of content across token/cost toggles', () => {
+    const css = readFileSync(new URL('../src/client/UsageView.module.css', import.meta.url), 'utf8')
+    let baseKpiBandGridColumns = ''
+    transform({
+      filename: 'UsageView.module.css',
+      code: Buffer.from(css),
+      visitor: {
+        Rule: {
+          style(rule) {
+            const targetsKpiBand = rule.value.selectors.some(
+              (sel) => sel.length === 1 && sel[0]?.type === 'class' && sel[0].name === 'kpiBand',
+            )
+            if (targetsKpiBand && baseKpiBandGridColumns === '') {
+              const prop = rule.value.declarations.declarations.find(
+                (decl) => decl.property === 'grid-template-columns',
+              )
+              if (prop !== undefined) baseKpiBandGridColumns = JSON.stringify(prop)
+            }
+          },
+        },
+      },
+    })
+    expect(baseKpiBandGridColumns).not.toBe('')
+    expect(baseKpiBandGridColumns).not.toContain('"auto"')
+    expect(baseKpiBandGridColumns).not.toContain('max-content')
+    expect(baseKpiBandGridColumns).not.toContain('fit-content')
+  })
   it('keeps settings metrics four-across at every container breakpoint', () => {
     let compactGrid = ''
     let containerRules = 0

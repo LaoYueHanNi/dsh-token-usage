@@ -46,8 +46,9 @@ const WIDTH = 800
 const HEIGHT = 190
 const TOP = 14
 const BOTTOM = 20
-const LEFT_TOKENS = 44
-const LEFT_COST = 52
+// Keep one fixed left margin across token and cost metrics so toggling the
+// metric switch never shifts the y-axis, plot area, or bar x-positions.
+const LEFT = 52
 const RIGHT_DEFAULT = 16
 const RIGHT_AVG = 56
 const X_LABELS = 22
@@ -400,7 +401,7 @@ export function TrendChart({
   const [width, setWidth] = useState(WIDTH)
 
   const effectiveMetric: TrendChartMetric = metric === 'cost' && costAvailable ? 'cost' : 'tokens'
-  const leftMargin = effectiveMetric === 'cost' ? LEFT_COST : LEFT_TOKENS
+  const leftMargin = LEFT
   // Viewport-adaptive folding for interval request-sequence bars: keep each bar
   // within [MIN_BAR_WIDTH_PX, MAX_BAR_WIDTH_PX] while cumulative curves keep full resolution.
   const maxSequencePoints = mode === 'interval'

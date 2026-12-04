@@ -13,7 +13,7 @@ Status: implemented
 
 保留顶部工具栏简洁形态（左侧不附加额外状态，仅保留右侧范围切换与上下文健康胶囊），将 `UsageView` 顶部 Band 1 重构为**超薄单行总览带**（`src/client/UsageView.tsx`、`src/client/UsageView.module.css`、`src/client/StatCard.module.css`、`src/client/locales.ts`）：
 
-1. **宽屏单行并排（`> 1060px`）**：`.kpiBand` 采用 `grid-template-columns: minmax(0, 1fr) minmax(272px, auto)`，左侧维持 6 张独立紧凑小卡单行排布，右侧紧跟同高（`~50px`）的 `TokenMixCard`，去掉中间孤立的 `.tokenStrip`，顶部总高度压缩约一半。
+1. **宽屏单行并排（`> 1060px`）**：`.kpiBand` 采用 `grid-template-columns: minmax(0, 1fr) clamp(312px, 28%, 344px)`（不随内容宽度伸缩的固定比例轨道，避免在 token 与较宽金额字符串间切换时挤动左侧 6 张卡片），左侧维持 6 张独立紧凑小卡单行排布，右侧紧跟同高（`~50px`）的 `TokenMixCard`，去掉中间孤立的 `.tokenStrip`，顶部总高度压缩约一半。
 2. **紧凑卡片比例与峰时胶囊防截断（无卡内增密）**：不向 6 张卡内塞入额外副指标行；将仅用于 `UsageView` 的 `StatCard` 默认尺寸收敛为 `padding: 6px 9px`、`10.5px` 标签、`15px/20px` 主数值与紧凑胶囊（`OverviewBoard` 显式传 `'lg'` / `'sm'`，不受影响）。当费用卡携带 `PeakCostPill` 时，复用 `OverviewBoard` 的 `.costCardWithPeak [data-kpi-label-icon]` 机制，在两段最紧的 6 列区间（`1061–1260px` 与 `721–880px`）隐藏装饰图标以保证中英文「费用 / Cost」不被 `峰 100% / Peak 100%` 挤成省略号。
 3. **右侧 `TokenMixCard` 构成与交互过滤**：
    - 上行：四色堆叠占比条（为极小非零桶保留 `MIN_MIX_SEGMENT_PCT = 4` 的最小视觉占比保底，防止 98.6% 缓存读旁的 0.3% 输出不可见），有隐藏桶时右侧出现「重置」按钮，切至费用模式时显示「费用模式」静音标记并禁用交互。

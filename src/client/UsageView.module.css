@@ -163,10 +163,12 @@
 }
 
 /* Band 1: ultra-compact single-row overview band — 6 slim KPI cards on the left
- * paired with a compact four-bucket share & filter tile on the right (~50px tall). */
+ * paired with a compact four-bucket share & filter tile on the right (~50px tall).
+ * The second track avoids content-sized `auto` so switching between token counts
+ * and wider currency amounts (e.g. `12.34¥` / `0.00$`) keeps the whole row steady. */
 .kpiBand {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(272px, auto);
+  grid-template-columns: minmax(0, 1fr) clamp(312px, 28%, 344px);
   gap: 8px;
   align-items: stretch;
   min-width: 0;
@@ -326,9 +328,10 @@
 
 .tokenMixList {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 10px;
+  gap: 4px 6px;
   min-width: 0;
 }
 
