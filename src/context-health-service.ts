@@ -28,6 +28,25 @@ import {
   type ContextHealthTurnSample,
   type ContextHealthUnitRates,
 } from './context-health.ts'
+import {
+  allocateSurfaceNode,
+  analyzeSystemNode,
+  buildContextComposition,
+  classifySurfaceNode,
+  detectCompactionShift,
+  detectInjectedSkillShift,
+  detectSystemShift,
+  detectToolsShift,
+  estimateHeuristicTokens,
+  observeHeaderTools,
+  parseHeaderToolDefs,
+  selectLastStaticShift,
+  type CompositionDynamicFacts,
+  type CompositionHeuristicBuckets,
+  type CompositionSystemFacts,
+  type HeaderToolsObservation,
+  type RawToolDefItem,
+} from './context-composition.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { costOf, readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
 import { patchRollupContextHealth } from './rollup.ts'
@@ -37,12 +56,17 @@ import type {
   ContextCompositionSnapshot,
   ContextHealthConfig,
   ContextHealthRollupSummary,
+  ContextStaticShift,
   CostState,
   DisplayCurrency,
+  InjectedContextCategory,
   ModelSwitchSegment,
   SessionContextHealthSnapshot,
 } from './wire.ts'
 import { MAX_PERSISTED_MODEL_TRAIL_SEGMENTS } from './wire.ts'
+
+/** Re-exported for callers that estimated surface tokens before the composition engine existed. */
+export { estimateHeuristicTokens } from './context-composition.ts'
 
 /** Maximum number of sessions held in the in-memory LRU snapshot cache. */
 export const CONTEXT_HEALTH_LRU_CAPACITY = 50
@@ -134,6 +158,8 @@ export interface ExtractedSessionContextFacts {
   /** Message ids of the first `assistant/message` following a committed compaction or tool-result prune. */
   postRewriteRequestIds: ReadonlySet<string>
   heuristicBuckets: ContextCompositionSnapshot['buckets']
+  /** Second-level composition facts: integer metadata and sanitized tool names only. */
+  compositionFacts: ExtractedCompositionFacts
   latestPromptTokens: number
   latestModel?: string
   latestProvider?: string
@@ -142,26 +168,21 @@ export interface ExtractedSessionContextFacts {
   latestContextWindow?: number
 }
 
+/** Second-level composition facts of one session's live surface. */
+export interface ExtractedCompositionFacts {
+  heuristic: CompositionHeuristicBuckets
+  dynamic: CompositionDynamicFacts
+  system: CompositionSystemFacts
+  /** Sanitized per-tool definition weights of the latest `request/header.tools`. */
+  toolDefs: readonly RawToolDefItem[]
+  /** Latest significant static base / large injection change; absent when none. */
+  lastStaticShift?: ContextStaticShift
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined
-}
-
-/** Script-aware heuristic token estimate (~4 ASCII chars/tok, ~1.5 non-ASCII chars/tok). */
-export function estimateHeuristicTokens(value: unknown): number {
-  if (value === null || value === undefined) return 0
-  const text = typeof value === 'string' ? value : (() => {
-    try { return JSON.stringify(value) } catch { return '' }
-  })()
-  if (text.length === 0) return 0
-  let ascii = 0
-  let nonAscii = 0
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) < 128) ascii += 1
-    else nonAscii += 1
-  }
-  return Math.max(1, Math.ceil(ascii / 4 + nonAscii / 1.5))
 }
 
 function extractStringArg(args: unknown, keys: readonly string[]): string | undefined {
@@ -219,26 +240,6 @@ function isRealUserMessage(event: SessionEventLike): boolean {
   return true
 }
 
-interface NodeBucketSplit {
-  system: number
-  conversation: number
-  reasoning: number
-  tool: number
-}
-
-function scaleBucketSplit(split: NodeBucketSplit, targetTokens: number): NodeBucketSplit {
-  const sum = split.system + split.conversation + split.reasoning + split.tool
-  if (targetTokens <= 0) return { system: 0, conversation: 0, reasoning: 0, tool: 0 }
-  if (sum <= 0) return { system: 0, conversation: targetTokens, reasoning: 0, tool: 0 }
-  if (sum === targetTokens) return split
-  const scale = targetTokens / sum
-  const system = Math.round(split.system * scale)
-  const reasoning = Math.round(split.reasoning * scale)
-  const tool = Math.round(split.tool * scale)
-  const conversation = Math.max(0, targetTokens - system - reasoning - tool)
-  return { system, conversation, reasoning, tool }
-}
-
 function extractToolResultIdentity(event: SessionEventLike): {
   toolCallId?: string
   toolName?: string
@@ -266,86 +267,6 @@ function extractToolResultIdentity(event: SessionEventLike): {
   return {
     ...(callId !== undefined ? { toolCallId: callId } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
-  }
-}
-
-function classifySurfaceEvent(event: SessionEventLike): {
-  category: 'system' | 'conversation' | 'reasoning' | 'tool'
-  toolCallId?: string
-  toolName?: string
-  tokens: number
-  buckets: NodeBucketSplit
-} {
-  const data = asRecord(event.data)
-  if (event.type === 'system/message') {
-    const tokens = estimateHeuristicTokens(data?.message ?? data)
-    return {
-      category: 'system',
-      tokens,
-      buckets: { system: tokens, conversation: 0, reasoning: 0, tool: 0 },
-    }
-  }
-  if (event.type === 'tool/result') {
-    const identity = extractToolResultIdentity(event)
-    const tokens = estimateHeuristicTokens(data?.message ?? data?.result ?? data?.content ?? data)
-    return {
-      category: 'tool',
-      ...identity,
-      tokens,
-      buckets: { system: 0, conversation: 0, reasoning: 0, tool: tokens },
-    }
-  }
-  if (event.type === 'tool/call') {
-    const tokens = estimateHeuristicTokens(data)
-    return {
-      category: 'tool',
-      tokens,
-      buckets: { system: 0, conversation: 0, reasoning: 0, tool: tokens },
-    }
-  }
-  if (event.type === 'assistant/message') {
-    const message = asRecord(data?.message)
-    const content = Array.isArray(message?.content) ? message.content : undefined
-    if (content !== undefined) {
-      let reasoningTokens = 0
-      let toolCallTokens = 0
-      let textTokens = 0
-      for (const block of content) {
-        const b = asRecord(block)
-        if (b === undefined) continue
-        if (b.type === 'thinking' || b.type === 'reasoning') reasoningTokens += estimateHeuristicTokens(b)
-        else if (b.type === 'tool-call' || b.type === 'tool_use') toolCallTokens += estimateHeuristicTokens(b)
-        else textTokens += estimateHeuristicTokens(b)
-      }
-      const tokens = reasoningTokens + textTokens + toolCallTokens
-      const category: 'conversation' | 'reasoning' | 'tool' = reasoningTokens > textTokens && reasoningTokens >= toolCallTokens
-        ? 'reasoning'
-        : toolCallTokens > textTokens
-          ? 'tool'
-          : 'conversation'
-      return {
-        category,
-        tokens,
-        buckets: {
-          system: 0,
-          conversation: textTokens,
-          reasoning: reasoningTokens,
-          tool: toolCallTokens,
-        },
-      }
-    }
-    const tokens = estimateHeuristicTokens(message ?? data)
-    return {
-      category: 'conversation',
-      tokens,
-      buckets: { system: 0, conversation: tokens, reasoning: 0, tool: 0 },
-    }
-  }
-  const tokens = estimateHeuristicTokens(data)
-  return {
-    category: 'conversation',
-    tokens,
-    buckets: { system: 0, conversation: tokens, reasoning: 0, tool: 0 },
   }
 }
 
@@ -385,6 +306,9 @@ export function extractSessionContextFacts(
   let latestContextWindow: number | undefined
   let latestHeaderTools: unknown
   let hasHeaderTools = false
+  let previousHeaderTools: HeaderToolsObservation | undefined
+  let previousSystemTokens: number | undefined
+  const staticShiftCandidates: ContextStaticShift[] = []
   let latestCompactionEndSeq = -1
   let pendingPostRewrite = false
 
@@ -432,6 +356,10 @@ export function extractSessionContextFacts(
       if (header?.tools !== undefined) {
         latestHeaderTools = header.tools
         hasHeaderTools = true
+        const observation = observeHeaderTools(header.tools)
+        const shift = detectToolsShift(previousHeaderTools, observation, event.seq)
+        if (shift !== undefined) staticShiftCandidates.push(shift)
+        previousHeaderTools = observation
       }
     } else if (event.type === 'request/context') {
       if (typeof data?.model === 'string' && data.model !== '') latestModel = data.model
@@ -439,6 +367,14 @@ export function extractSessionContextFacts(
       if (typeof data?.contextWindow === 'number' && Number.isFinite(data.contextWindow) && data.contextWindow > 0) {
         latestContextWindow = Math.round(data.contextWindow)
       }
+    } else if (event.type === 'system/message') {
+      const systemTokens = estimateHeuristicTokens(data?.message ?? data)
+      const shift = detectSystemShift(previousSystemTokens, systemTokens, event.seq)
+      if (shift !== undefined) staticShiftCandidates.push(shift)
+      if (systemTokens > 0) previousSystemTokens = systemTokens
+    } else if (event.type === 'user/message') {
+      const shift = detectInjectedSkillShift(event, event.seq)
+      if (shift !== undefined) staticShiftCandidates.push(shift)
     } else if (event.type === 'tool/call') {
       const toolName = typeof data?.name === 'string'
         ? data.name
@@ -515,6 +451,8 @@ export function extractSessionContextFacts(
         latestCompactionEndSeq = event.seq
         pendingPostRewrite = true
         if (pendingCompaction !== undefined) {
+          const compactionShift = detectCompactionShift(event.seq, pendingCompaction.shadowedTokenCount)
+          if (compactionShift !== undefined) staticShiftCandidates.push(compactionShift)
           compactions.push({
             attemptId: `compaction:${sessionId}:${String(pendingCompaction.summarySeq)}`,
             summarySeq: pendingCompaction.summarySeq,
@@ -538,6 +476,7 @@ export function extractSessionContextFacts(
     const isImplicitSurface = op === undefined && (
       event.type === 'system/message'
       || event.type === 'user/message'
+      || event.type === 'developer/message'
       || event.type === 'assistant/message'
       || event.type === 'tool/result'
     )
@@ -621,25 +560,56 @@ export function extractSessionContextFacts(
   let toolTokens = 0
   const activeToolItems: ActiveToolResultItem[] = []
 
+  // Second-level composition facts: dynamic sub-buckets and system-prompt detail.
+  let dynamicConversationTokens = 0
+  let dynamicSummaryTokens = 0
+  let dynamicSummaryCount = 0
+  const injectedByCategory = new Map<InjectedContextCategory, { count: number; tokens: number }>()
+  let systemRawTokens = 0
+  let systemSkillCatalogTokens = 0
+  let systemSectionCount: number | undefined
+
   for (const node of surface) {
     // Classify & estimate tokens only on nodes that survived compaction splicing.
-    const classified = classifySurfaceEvent(node.event)
+    const classified = classifySurfaceNode(node.event)
     const officialNodeTokens = nodeTokensBySeq?.get(node.seq)
     const nodeTokens = officialNodeTokens ?? classified.tokens
-    const nodeBuckets = officialNodeTokens !== undefined
-      ? scaleBucketSplit(classified.buckets, officialNodeTokens)
-      : classified.buckets
+    const allocated = allocateSurfaceNode(classified, officialNodeTokens)
+    const nodeBuckets = allocated.buckets
+    const nodeDynamic = allocated.dynamic
 
     systemTokens += nodeBuckets.system
     conversationTokens += nodeBuckets.conversation
     reasoningTokens += nodeBuckets.reasoning
     toolTokens += nodeBuckets.tool
 
+    dynamicConversationTokens += nodeDynamic.conversation
+    dynamicSummaryTokens += nodeDynamic.summary
+    if (nodeDynamic.isSummary) dynamicSummaryCount += 1
+    if (nodeDynamic.injectedCategory !== undefined) {
+      const category = injectedByCategory.get(nodeDynamic.injectedCategory)
+      if (category === undefined) injectedByCategory.set(nodeDynamic.injectedCategory, { count: 1, tokens: nodeDynamic.injected })
+      else {
+        category.count += 1
+        category.tokens += nodeDynamic.injected
+      }
+    }
+
+    if (node.event.type === 'system/message') {
+      const analysis = analyzeSystemNode(node.event.data)
+      systemRawTokens += analysis.tokens
+      systemSkillCatalogTokens += analysis.skillCatalogTokens
+      if (analysis.sectionCount !== undefined) {
+        systemSectionCount = (systemSectionCount ?? 0) + analysis.sectionCount
+      }
+    }
+
     // ADR-0001 §3.2: only scan tool results surviving AFTER the latest compaction/end.
     if (node.event.type === 'tool/result' && node.seq > latestCompactionEndSeq) {
-      const toolCallId = classified.toolCallId ?? node.fallbackToolCallId
+      const identity = extractToolResultIdentity(node.event)
+      const toolCallId = identity.toolCallId ?? node.fallbackToolCallId
       const callMeta = toolCallId !== undefined ? callRegistry.get(toolCallId) : undefined
-      const toolName = callMeta?.toolName ?? classified.toolName ?? node.fallbackToolName ?? 'tool'
+      const toolName = callMeta?.toolName ?? identity.toolName ?? node.fallbackToolName ?? 'tool'
       const targetSummary = callMeta?.targetSummary ?? truncateTargetSummary(toolName, 180)
       const stayedTurns = Math.max(0, mainTurnCount - node.enteredMainTurn)
       const anchorSeq = callMeta?.callSeq !== undefined ? Math.min(callMeta.callSeq, node.seq) : node.seq
@@ -666,6 +636,9 @@ export function extractSessionContextFacts(
     }
   }
 
+  const lastStaticShift = selectLastStaticShift(staticShiftCandidates, latestCompactionEndSeq)
+  const toolDefs = hasHeaderTools ? parseHeaderToolDefs(latestHeaderTools) : []
+
   return {
     lastSeq,
     activeToolItems,
@@ -676,6 +649,32 @@ export function extractSessionContextFacts(
       conversationAndInjectedTokens: conversationTokens,
       activeReasoningTokens: reasoningTokens,
       toolCallsAndResultsTokens: toolTokens,
+    },
+    compositionFacts: {
+      heuristic: {
+        systemTokens,
+        toolsDefTokens,
+        conversationTokens,
+        reasoningTokens,
+        toolTokens,
+      },
+      dynamic: {
+        conversationTokens: dynamicConversationTokens,
+        summaryTokens: dynamicSummaryTokens,
+        summaryCount: dynamicSummaryCount,
+        injectedByCategory: [...injectedByCategory.entries()].map(([category, fact]) => ({
+          category,
+          count: fact.count,
+          tokens: fact.tokens,
+        })),
+      },
+      system: {
+        rawTokens: systemRawTokens,
+        rawSkillCatalogTokens: systemSkillCatalogTokens,
+        ...(systemSectionCount !== undefined ? { sectionCount: systemSectionCount } : {}),
+      },
+      toolDefs,
+      ...(lastStaticShift !== undefined ? { lastStaticShift } : {}),
     },
     latestPromptTokens,
     ...(latestModel !== undefined ? { latestModel } : {}),
@@ -1659,9 +1658,12 @@ export class ContextHealthService {
         + (lastMainRecord.usage.cacheWriteTokens ?? 0)
       : 0
 
-    const activeTokens = hostProj.activeTokens
+    const rawActiveTokens = hostProj.activeTokens
       ?? (facts.latestPromptTokens > 0 ? facts.latestPromptTokens : latestRecordPrompt)
       ?? 0
+    // The composition engine reconciles every bucket against an integer token
+    // total, so normalize the host / record figure once here.
+    const activeTokens = Math.max(0, Math.round(Number.isFinite(rawActiveTokens) ? rawActiveTokens : 0))
 
     const activeRates = resolveUnitRates(
       activeModel,
@@ -1736,58 +1738,22 @@ export class ContextHealthService {
       pendingFallbackCompaction = false
     }
 
-    // Build composition buckets aligned with activeTokens.
-    const heuristic = facts.heuristicBuckets
-    const heuristicSum = heuristic.systemAndToolsDefTokens
-      + heuristic.conversationAndInjectedTokens
-      + heuristic.activeReasoningTokens
-      + heuristic.toolCallsAndResultsTokens
-
-    let buckets: ContextCompositionSnapshot['buckets']
-    if (hostProj.systemTokens !== undefined && hostProj.toolsTokens !== undefined && hostProj.messageTokens !== undefined) {
-      const sysDef = hostProj.systemTokens + hostProj.toolsTokens
-      const msgHeuristic = heuristic.conversationAndInjectedTokens
-        + heuristic.activeReasoningTokens
-        + heuristic.toolCallsAndResultsTokens
-      const msgBudget = Math.max(0, activeTokens - sysDef)
-      if (msgHeuristic > 0 && msgBudget > 0) {
-        const conv = Math.round(msgBudget * (heuristic.conversationAndInjectedTokens / msgHeuristic))
-        const reas = Math.round(msgBudget * (heuristic.activeReasoningTokens / msgHeuristic))
-        const tools = Math.max(0, msgBudget - conv - reas)
-        buckets = {
-          systemAndToolsDefTokens: Math.min(activeTokens, sysDef),
-          conversationAndInjectedTokens: conv,
-          activeReasoningTokens: reas,
-          toolCallsAndResultsTokens: tools,
-        }
-      } else {
-        buckets = {
-          systemAndToolsDefTokens: Math.min(activeTokens, sysDef),
-          conversationAndInjectedTokens: msgBudget,
-          activeReasoningTokens: 0,
-          toolCallsAndResultsTokens: 0,
-        }
-      }
-    } else if (heuristicSum > 0 && activeTokens > 0) {
-      const scale = activeTokens / heuristicSum
-      const sysDef = Math.round(heuristic.systemAndToolsDefTokens * scale)
-      const conv = Math.round(heuristic.conversationAndInjectedTokens * scale)
-      const reas = Math.round(heuristic.activeReasoningTokens * scale)
-      const tools = Math.max(0, activeTokens - sysDef - conv - reas)
-      buckets = {
-        systemAndToolsDefTokens: sysDef,
-        conversationAndInjectedTokens: conv,
-        activeReasoningTokens: reas,
-        toolCallsAndResultsTokens: tools,
-      }
-    } else {
-      buckets = {
-        systemAndToolsDefTokens: 0,
-        conversationAndInjectedTokens: activeTokens,
-        activeReasoningTokens: 0,
-        toolCallsAndResultsTokens: 0,
-      }
-    }
+    // Build the first-level buckets and the second-level breakdown, both
+    // reconciled against activeTokens by the composition engine.
+    const composition = buildContextComposition({
+      activeTokens,
+      hostProjection: {
+        systemTokens: hostProj.systemTokens,
+        toolsTokens: hostProj.toolsTokens,
+        messageTokens: hostProj.messageTokens,
+      },
+      heuristic: facts.compositionFacts.heuristic,
+      dynamic: facts.compositionFacts.dynamic,
+      system: facts.compositionFacts.system,
+      toolDefs: facts.compositionFacts.toolDefs,
+      lastStaticShift: facts.compositionFacts.lastStaticShift,
+    })
+    const buckets = composition.buckets
 
     const fallbackWindow = activeTokens > 200_000
       ? 1_048_576
@@ -1850,6 +1816,7 @@ export class ContextHealthService {
         compactionHeadroomTokens,
         outputReserveTokens,
         buckets,
+        breakdown: composition.breakdown,
       },
       compactionRetainRatio: hostProj.compactionRetainRatio ?? DEFAULT_COMPACTION_RETAIN_RATIO,
       ...(hostProj.compactionRetainTokens !== undefined ? { compactionRetainTokens: hostProj.compactionRetainTokens } : {}),

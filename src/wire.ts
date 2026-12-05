@@ -1475,6 +1475,129 @@ export interface CompactionRoiRecord {
   cacheReadUnitPricePerM: number | null
 }
 
+/** Tool definition origin group: built-in core tools / one MCP server (folded by
+ * `serverName`) / any other plugin-provided tool. */
+export type ToolDefGroupKind = 'builtin' | 'mcp' | 'plugin'
+
+/** One origin group of tool definition schemas (metadata only, never schema text). */
+export interface ToolDefGroupItem {
+  /** Stable group key: `builtin`, `mcp:<serverName>` or `plugin`. */
+  id: string
+  kind: ToolDefGroupKind
+  /** Carried only when `kind === 'mcp'`; sanitized to one line and truncated to <= 64 chars. */
+  serverName?: string
+  /** Number of tool definitions folded into this group. */
+  count: number
+  /** Estimated tokens normalized against `buckets.toolsDefTokens`. */
+  tokens: number
+}
+
+/** One of the heaviest tool definitions (tool name and estimated tokens only —
+ * never a description, parameters or any other schema body). */
+export interface HeavyToolDefItem {
+  /** Tool name, sanitized to one line and truncated to <= 80 chars. */
+  name: string
+  groupKind: ToolDefGroupKind
+  /** Carried only when `groupKind === 'mcp'`. */
+  serverName?: string
+  /** Estimated tokens normalized against `buckets.toolsDefTokens`. */
+  tokens: number
+}
+
+/** Fixed base — system prompt detail. */
+export interface SystemPromptBreakdown {
+  /** Strictly equal to `buckets.systemPromptTokens`. */
+  tokens: number
+  /** Estimated share of an in-prompt skill index (a `skill-catalog` section or an
+   * `<available_skills>` block) inside the system prompt; always `<= tokens`. */
+  skillCatalogTokens?: number
+  /** Active section count of the live `system/message` nodes; carried only when
+   * structured `source.sections` exist. */
+  sectionCount?: number
+}
+
+/** Fixed base — tool definition schema detail. */
+export interface ToolsDefBreakdown {
+  /** Strictly equal to `buckets.toolsDefTokens`. */
+  tokens: number
+  /** Number of tools in the latest `request/header.tools`. */
+  totalCount: number
+  /** Non-empty groups ordered by `tokens` descending (ties by `id`); their
+   * `tokens` sum strictly equals `tokens` whenever `totalCount > 0`. */
+  groups: readonly ToolDefGroupItem[]
+  /** Heaviest tools ordered by `tokens` descending (ties by `name`), at most 5. */
+  topTools: readonly HeavyToolDefItem[]
+}
+
+/** Stable semantic category of host-injected context inside the dynamic window. */
+export type InjectedContextCategory =
+  | 'agent-instructions'
+  | 'skill-catalog'
+  | 'skill-invocation'
+  | 'runtime-snapshot'
+  | 'developer'
+  | 'notice-and-other'
+
+/** Node count and estimated tokens of one injected-context category. */
+export interface InjectedContextCategoryItem {
+  category: InjectedContextCategory
+  /** Number of live surface nodes of this category. */
+  count: number
+  /** Estimated tokens after normalization. */
+  tokens: number
+}
+
+/** Dynamic window detail; its three parts sum strictly to
+ * `buckets.conversationAndInjectedTokens`. */
+export interface DynamicContextBreakdown {
+  /** Real human input plus assistant reply text. */
+  conversationTokens: number
+  /** Total of host-injected context and developer messages. */
+  injectedTokens: number
+  /** Non-empty injected categories ordered by `tokens` descending (ties by
+   * category order); their `tokens` sum strictly equals `injectedTokens`. */
+  injectedByCategory: readonly InjectedContextCategoryItem[]
+  /** Tokens held by compaction summary checkpoints in the live surface. */
+  summaryTokens: number
+  /** Number of compaction summary checkpoints in the live surface. */
+  summaryCount: number
+}
+
+/** Why the static base (or a large injected block) last jumped significantly. */
+export type ContextStaticShiftReason =
+  | 'tools-changed'
+  | 'system-changed'
+  | 'skill-injected'
+  | 'compaction'
+
+/** The latest significant base change — the explanation for a sudden input jump
+ * or a broken prefix cache. */
+export interface ContextStaticShift {
+  reason: ContextStaticShiftReason
+  /** Session event seq the change belongs to. */
+  seq: number
+  /** Estimated token delta (may be negative). */
+  deltaTokens: number
+  /** Tool count delta (e.g. +14 / -6); carried only for `tools-changed`. */
+  toolCountDelta?: number
+}
+
+/** Second-level context composition detail. Pure statistical metadata: it never
+ * carries prompt text, tool schema bodies or file content. */
+export interface ContextCompositionBreakdown {
+  /** Measurement basis of the first-level `systemPromptTokens` / `toolsDefTokens`. */
+  staticBasis: 'official-projection' | 'heuristic-fallback'
+  /** Fixed startup overhead paid by every request. */
+  fixed: {
+    system: SystemPromptBreakdown
+    tools: ToolsDefBreakdown
+  }
+  /** Conversation / injected / summary detail of the dynamic window. */
+  dynamic: DynamicContextBreakdown
+  /** Latest significant base or large-injection change; omitted when none. */
+  lastStaticShift?: ContextStaticShift
+}
+
 /** Active context occupancy and composition aligned with host projection / compaction trigger. */
 export interface ContextCompositionSnapshot {
   /** Measurement source: host official tokenMeter projection or fallback heuristic over session surface. */
@@ -1490,11 +1613,21 @@ export interface ContextCompositionSnapshot {
   /** Reserved completion output window (maxOutputTokens). */
   outputReserveTokens: number
   buckets: {
+    /** Kept for compatibility: strictly equal to `(systemPromptTokens ?? 0) + (toolsDefTokens ?? 0)`. */
     systemAndToolsDefTokens: number
+    /** Detail: system prompt (`system/message`) tokens; produced since R2-a. */
+    systemPromptTokens?: number
+    /** Detail: tool definition schema (`request/header.tools`) tokens; produced since R2-a. */
+    toolsDefTokens?: number
+    /** Kept for compatibility: conversation + injected context + compaction
+     * summary; the three dynamic parts sum strictly to this value. */
     conversationAndInjectedTokens: number
     activeReasoningTokens: number
     toolCallsAndResultsTokens: number
   }
+  /** R2 second-level composition detail (statistical metadata only, never any
+   * prompt / schema / file body); absent on snapshots that predate R2-a. */
+  breakdown?: ContextCompositionBreakdown
 }
 
 /** Trigger attribution code for the session's overall context health verdict. */

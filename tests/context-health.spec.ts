@@ -1490,3 +1490,397 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
     })
   })
 })
+
+describe('R2-a: second-level context composition breakdown', () => {
+  const SECRET_SYSTEM = 'SECRET_SYSTEM_PROMPT_BODY'
+  const SECRET_TOOL = 'SECRET_TOOL_SCHEMA_DESC'
+  const SECRET_AGENTS = 'SECRET_AGENTS_MD_BODY'
+  const SECRET_SKILL = 'SECRET_SKILL_BODY'
+  const SECRETS = [SECRET_SYSTEM, SECRET_TOOL, SECRET_AGENTS, SECRET_SKILL]
+
+  /** The five conservation invariants, asserted on a served snapshot. */
+  function expectSnapshotConservation(snapshot: SessionContextHealthSnapshot): void {
+    const { activeTokens, buckets, breakdown } = snapshot.composition
+    expect(breakdown).toBeDefined()
+    const detail = breakdown!
+    expect(buckets.systemAndToolsDefTokens)
+      .toBe((buckets.systemPromptTokens ?? 0) + (buckets.toolsDefTokens ?? 0))
+    expect(
+      buckets.systemAndToolsDefTokens
+      + buckets.conversationAndInjectedTokens
+      + buckets.activeReasoningTokens
+      + buckets.toolCallsAndResultsTokens,
+    ).toBe(activeTokens)
+    expect(detail.fixed.system.tokens).toBe(buckets.systemPromptTokens)
+    if (detail.fixed.system.skillCatalogTokens !== undefined) {
+      expect(detail.fixed.system.skillCatalogTokens).toBeGreaterThan(0)
+      expect(detail.fixed.system.skillCatalogTokens).toBeLessThanOrEqual(detail.fixed.system.tokens)
+    }
+    expect(detail.fixed.tools.tokens).toBe(buckets.toolsDefTokens)
+    if (detail.fixed.tools.totalCount > 0) {
+      expect(detail.fixed.tools.groups.reduce((sum, group) => sum + group.tokens, 0))
+        .toBe(detail.fixed.tools.tokens)
+    }
+    expect(detail.fixed.tools.topTools.length).toBeLessThanOrEqual(5)
+    for (const tool of detail.fixed.tools.topTools) {
+      expect(tool.tokens).toBeLessThanOrEqual(detail.fixed.tools.tokens)
+    }
+    expect(detail.dynamic.conversationTokens + detail.dynamic.injectedTokens + detail.dynamic.summaryTokens)
+      .toBe(buckets.conversationAndInjectedTokens)
+    expect(detail.dynamic.injectedByCategory.reduce((sum, item) => sum + item.tokens, 0))
+      .toBe(detail.dynamic.injectedTokens)
+  }
+
+  function categoryOf(
+    facts: ReturnType<typeof extractSessionContextFacts>,
+    category: string,
+  ): { count: number; tokens: number } | undefined {
+    return facts.compositionFacts.dynamic.injectedByCategory.find(item => item.category === category)
+  }
+
+  it('classifies every dynamic category, keeps developer/message on implicit and explicit surfaces, and drops compacted nodes', () => {
+    const events: SessionEventLike[] = [
+      {
+        seq: 0,
+        type: 'request/header',
+        data: {
+          header: {
+            config: { provider: 'deepseek', model: 'deepseek-chat', maxTokens: 8_192 },
+            tools: [
+              { name: 'read', description: 'read a file' },
+              { name: 'mcp__github__list_issues', description: 'list issues' },
+            ],
+          },
+        },
+      },
+      {
+        seq: 1,
+        type: 'system/message',
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'system',
+            source: {
+              kind: 'system-prompt',
+              sections: [
+                { name: 'base', state: 'active', order: 0, contentIndex: 0 },
+                { name: 'skill-catalog', state: 'active', order: 1, contentIndex: 1 },
+              ],
+            },
+            content: [
+              { type: 'text', text: 'base instructions' },
+              { type: 'text', text: '<available_skills>catalog entries</available_skills>' },
+            ],
+          },
+        },
+      },
+      { seq: 2, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } },
+      { seq: 3, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'agent-instructions', form: 'instructions' }, content: [{ type: 'text', text: 'AGENTS.md body' }] } },
+      { seq: 4, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'skill-catalog', form: 'catalog' }, content: [{ type: 'text', text: 'catalog' }] } },
+      { seq: 5, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'skill-invocation', form: 'instructions' }, content: [{ type: 'text', text: 'skill body' }] } },
+      { seq: 6, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'snapshot' }] } },
+      { seq: 7, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'goal' }, content: [{ type: 'text', text: 'goal continuation' }] } },
+      // Explicit surface op.
+      { seq: 8, type: 'developer/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: { role: 'developer', content: [{ type: 'text', text: 'tool registry update' }] } } },
+      // Implicit surface op (no `surfaceOp` at all) must still reach the surface.
+      { seq: 9, type: 'developer/message', data: { turn: 1, step: 1, message: { role: 'developer', content: [{ type: 'text', text: 'implicit developer note' }] } } },
+      {
+        seq: 10,
+        type: 'assistant/message',
+        surfaceOp: 'append',
+        data: {
+          message: {
+            id: 'm1',
+            source: { kind: 'model', provider: 'deepseek', model: 'deepseek-chat' },
+            content: [{ type: 'thinking', text: 't'.repeat(400) }, { type: 'text', text: 'reply' }],
+          },
+          usage: { inputTokens: 20_000, outputTokens: 200 },
+        },
+      },
+    ]
+
+    const facts = extractSessionContextFacts('sess-r2a', events)
+    // Backward-compatible first-level facts stay in place.
+    expect(facts.heuristicBuckets.conversationAndInjectedTokens).toBeGreaterThan(0)
+    expect(facts.heuristicBuckets.activeReasoningTokens).toBeGreaterThan(0)
+
+    const dynamic = facts.compositionFacts.dynamic
+    expect(dynamic.summaryCount).toBe(0)
+    expect(dynamic.summaryTokens).toBe(0)
+    expect(dynamic.conversationTokens).toBeGreaterThan(0)
+    for (const category of ['agent-instructions', 'skill-catalog', 'skill-invocation', 'runtime-snapshot', 'notice-and-other']) {
+      expect(categoryOf(facts, category)?.count).toBe(1)
+      expect(categoryOf(facts, category)?.tokens).toBeGreaterThan(0)
+    }
+    expect(categoryOf(facts, 'developer')?.count).toBe(2)
+
+    // System prompt detail: structured sections plus the in-prompt skill index.
+    expect(facts.compositionFacts.system.sectionCount).toBe(2)
+    expect(facts.compositionFacts.system.rawSkillCatalogTokens).toBeGreaterThan(0)
+    expect(facts.compositionFacts.system.rawTokens).toBeGreaterThan(0)
+
+    // Tool definitions: sanitized weights only, grouped by origin.
+    expect(facts.compositionFacts.toolDefs).toHaveLength(2)
+    expect(facts.compositionFacts.toolDefs.map(item => item.groupId).sort()).toEqual(['builtin', 'mcp:github'])
+
+    // Compaction replaces the whole conversation window with one checkpoint node.
+    const compacted = extractSessionContextFacts('sess-r2a', [
+      ...events,
+      { seq: 11, type: 'compaction/summary', data: { shadowedTokenCount: 12_000, usage: { inputTokens: 20_000, outputTokens: 900 } } },
+      {
+        seq: 12,
+        type: 'user/message',
+        surfaceOp: { startSeq: 2, endSeq: 7 },
+        data: {
+          role: 'user',
+          source: { kind: 'compact-checkpoint', compactionId: 'cmp-1' },
+          content: [{ type: 'text', text: 'compacted summary' }],
+        },
+      },
+      { seq: 13, type: 'compaction/end', data: { compactionId: 'cmp-1' } },
+    ])
+    expect(compacted.compositionFacts.dynamic.summaryCount).toBe(1)
+    expect(compacted.compositionFacts.dynamic.summaryTokens).toBeGreaterThan(0)
+    // Every replaced injected node is gone; only the two developer messages survive.
+    expect(compacted.compositionFacts.dynamic.injectedByCategory).toHaveLength(1)
+    expect(categoryOf(compacted, 'developer')?.count).toBe(2)
+    expect(compacted.compositionFacts.lastStaticShift).toEqual({
+      reason: 'compaction',
+      seq: 13,
+      deltaTokens: -12_000,
+    })
+  })
+
+  it('tracks tools-changed, system-changed and skill-injected shifts without cold-start noise', () => {
+    const base: SessionEventLike[] = [
+      { seq: 0, type: 'request/header', data: { header: { tools: [{ name: 'read' }] } } },
+      { seq: 1, type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [{ type: 'text', text: 'a'.repeat(4_000) }] } } },
+      { seq: 2, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: 'hi' } },
+      { seq: 3, type: 'request/header', data: { header: { tools: [{ name: 'read' }, { name: 'bash' }, { name: 'mcp__github__search' }] } } },
+      { seq: 4, type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [{ type: 'text', text: 'b'.repeat(8_000) }] } } },
+      { seq: 5, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'skill-invocation' }, content: [{ type: 'text', text: 's'.repeat(8_000) }] } },
+    ]
+
+    // Cold start: the first header and the first system message only set the baseline.
+    expect(extractSessionContextFacts('s-shift', base.slice(0, 3)).compositionFacts.lastStaticShift).toBeUndefined()
+    expect(extractSessionContextFacts('s-shift', base.slice(0, 4)).compositionFacts.lastStaticShift).toMatchObject({
+      reason: 'tools-changed',
+      seq: 3,
+      toolCountDelta: 2,
+    })
+    expect(extractSessionContextFacts('s-shift', base.slice(0, 5)).compositionFacts.lastStaticShift).toMatchObject({
+      reason: 'system-changed',
+      seq: 4,
+    })
+    const latest = extractSessionContextFacts('s-shift', base).compositionFacts.lastStaticShift
+    expect(latest).toMatchObject({ reason: 'skill-injected', seq: 5 })
+    expect(latest!.deltaTokens).toBeGreaterThanOrEqual(500)
+  })
+
+  it('serves the breakdown on fields=session, keeps the persisted rollup untouched, and leaks no prompt / schema / file body', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-context-health-r2a-'))
+    await writeFile(join(dir, PRICING_CCSA_FILE), JSON.stringify({
+      version: 1,
+      updatedAt: 1_700_000_000,
+      currency: 'RMB',
+      usdExchangeRate: 7,
+      models: [{
+        modelId: 'deepseek-chat',
+        inputCostPerMillion: 2,
+        outputCostPerMillion: 8,
+        cacheReadCostPerMillion: 0.2,
+        cacheCreationCostPerMillion: 2,
+      }],
+    }), 'utf8')
+    await writeRollup(dir, { upto: '2026-01-01', ...summarizeRecords([]) })
+
+    const time = 1_700_000_000_000
+    const events: SessionEventLike[] = [
+      {
+        seq: 0,
+        type: 'request/header',
+        time,
+        data: {
+          header: {
+            config: { provider: 'deepseek', model: 'deepseek-chat', maxTokens: 8_192 },
+            tools: [
+              { name: 'read', description: SECRET_TOOL, parameters: { type: 'object', properties: { path: { type: 'string' } } } },
+              { name: 'bash', description: SECRET_TOOL, parameters: { type: 'object' } },
+              { name: 'glob', description: SECRET_TOOL, parameters: { type: 'object' } },
+              { name: 'grep', description: SECRET_TOOL, parameters: { type: 'object' } },
+              { name: 'skill', description: SECRET_TOOL, parameters: { type: 'object' } },
+              { name: 'todo_write', description: SECRET_TOOL, parameters: { type: 'object' } },
+              { name: 'mcp__github__list_issues', description: SECRET_TOOL, parameters: { type: 'object' } },
+              { name: 'mcp__github__create_pr', description: SECRET_TOOL, parameters: { type: 'object' } },
+              { name: 'mcp__linear__search', description: SECRET_TOOL, parameters: { type: 'object' } },
+              { name: 'my_custom_tool', description: SECRET_TOOL, parameters: { type: 'object' } },
+            ],
+          },
+        },
+      },
+      {
+        seq: 1,
+        type: 'system/message',
+        time: time + 1_000,
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'system',
+            source: {
+              kind: 'system-prompt',
+              sections: [
+                { name: 'base', state: 'active', order: 0, contentIndex: 0 },
+                { name: 'skill-catalog', state: 'active', order: 1, contentIndex: 1 },
+              ],
+            },
+            content: [
+              { type: 'text', text: SECRET_SYSTEM.repeat(40) },
+              { type: 'text', text: `<available_skills>${SECRET_SKILL.repeat(40)}</available_skills>` },
+            ],
+          },
+        },
+      },
+      { seq: 2, type: 'user/message', time: time + 2_000, surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } },
+      { seq: 3, type: 'user/message', time: time + 3_000, surfaceOp: 'append', data: { role: 'user', source: { kind: 'agent-instructions', form: 'instructions' }, content: [{ type: 'text', text: SECRET_AGENTS.repeat(40) }] } },
+      { seq: 4, type: 'user/message', time: time + 4_000, surfaceOp: 'append', data: { role: 'user', source: { kind: 'skill-catalog', form: 'catalog' }, content: [{ type: 'text', text: 'catalog entries' }] } },
+      { seq: 5, type: 'user/message', time: time + 5_000, surfaceOp: 'append', data: { role: 'user', source: { kind: 'skill-invocation', form: 'instructions' }, content: [{ type: 'text', text: SECRET_SKILL.repeat(400) }] } },
+      { seq: 6, type: 'user/message', time: time + 6_000, surfaceOp: 'append', data: { role: 'user', source: { kind: 'time-context', form: 'snapshot' }, content: [{ type: 'text', text: 'current time' }] } },
+      { seq: 7, type: 'user/message', time: time + 7_000, surfaceOp: 'append', data: { role: 'user', source: { kind: 'im' }, content: [{ type: 'text', text: 'notice' }] } },
+      { seq: 8, type: 'developer/message', time: time + 8_000, surfaceOp: 'append', data: { turn: 1, step: 1, message: { role: 'developer', content: [{ type: 'text', text: 'tool registry update' }] } } },
+      { seq: 9, type: 'tool/call', time: time + 9_000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'src/a.ts' } } },
+      { seq: 10, type: 'tool/result', time: time + 10_000, surfaceOp: 'append', data: { callId: 'c1', name: 'read_file', content: 'x'.repeat(2_000) } },
+      {
+        seq: 11,
+        type: 'assistant/message',
+        time: time + 11_000,
+        surfaceOp: 'append',
+        data: {
+          message: {
+            id: 'm1',
+            source: { kind: 'model', provider: 'deepseek', model: 'deepseek-chat' },
+            content: [{ type: 'thinking', text: 't'.repeat(400) }, { type: 'text', text: 'done' }],
+          },
+          usage: { inputTokens: 60_000, outputTokens: 500, cacheReadTokens: 0 },
+        },
+      },
+    ]
+
+    const fakeSession = {
+      id: 'sess-r2a',
+      seq: events.length,
+      eventAt: (i: number) => events[i],
+      requestHeader: () => ({ config: { maxTokens: 8_192 } }),
+    } as unknown as Session
+
+    const fakeCtx = {
+      sessions: { list: () => [fakeSession] },
+      get: (name: string) => {
+        if (name === 'tokenMeter') {
+          return { contextPressure: () => ({ pressureTokens: 60_000, contextWindow: 200_000 }) }
+        }
+        if (name === 'sessionProjections') {
+          return {
+            snapshot: () => ({
+              asOfSeq: events.length - 1,
+              values: {
+                contextPressure: { pressureTokens: 60_000, projectedTokens: 60_000, contextWindow: 200_000 },
+                contextBreakdown: { systemTokens: 9_000, toolsTokens: 5_000, messageTokens: 46_000 },
+              },
+            }),
+          }
+        }
+        return undefined
+      },
+    } as unknown as Context
+
+    const meta = new SessionMetaStore(dir)
+    const service = new ContextHealthService({
+      ctx: fakeCtx,
+      currentDir: () => dir,
+      currentMeta: () => meta,
+      currency: () => 'CNY',
+      config: () => undefined,
+      isSessionStreaming: () => false,
+    })
+    const records: UsageRecord[] = [
+      {
+        requestId: 'm1',
+        time: time + 11_000,
+        sessionId: 'sess-r2a',
+        model: 'deepseek-chat',
+        provider: 'deepseek',
+        usage: { inputTokens: 60_000, outputTokens: 500, cacheReadTokens: 0 },
+      },
+    ]
+
+    const snapshot = await service.onSessionSettled(fakeSession, records)
+    expect(snapshot).toBeDefined()
+    const composition = snapshot!.composition
+    expect(composition.activeTokens).toBe(60_000)
+    expect(composition.breakdown?.staticBasis).toBe('official-projection')
+    expect(composition.buckets.systemPromptTokens).toBe(9_000)
+    expect(composition.buckets.toolsDefTokens).toBe(5_000)
+    expect(composition.buckets.systemAndToolsDefTokens).toBe(14_000)
+    expectSnapshotConservation(snapshot!)
+
+    const tools = composition.breakdown!.fixed.tools
+    expect(tools.totalCount).toBe(10)
+    const groupById = new Map(tools.groups.map(group => [group.id, group]))
+    expect(groupById.get('builtin')?.count).toBe(6)
+    expect(groupById.get('mcp:github')?.count).toBe(2)
+    expect(groupById.get('mcp:linear')?.count).toBe(1)
+    expect(groupById.get('plugin')?.count).toBe(1)
+    expect(tools.topTools).toHaveLength(5)
+
+    expect(composition.breakdown!.fixed.system.sectionCount).toBe(2)
+    expect(composition.breakdown!.fixed.system.skillCatalogTokens).toBeGreaterThan(0)
+    expect(composition.breakdown!.dynamic.injectedByCategory.map(item => item.category).sort()).toEqual([
+      'agent-instructions',
+      'developer',
+      'notice-and-other',
+      'runtime-snapshot',
+      'skill-catalog',
+      'skill-invocation',
+    ])
+    expect(composition.breakdown!.dynamic.summaryCount).toBe(0)
+    expect(composition.breakdown!.lastStaticShift).toMatchObject({ reason: 'skill-injected', seq: 5 })
+
+    // Privacy red line: the whole served snapshot carries no prompt / schema / file body.
+    const serialized = JSON.stringify(snapshot)
+    for (const secret of SECRETS) expect(serialized).not.toContain(secret)
+
+    // Persistence boundary: the rollup summary stays the untouched scalar shape.
+    const savedHealth = (await meta.read())['sess-r2a']?.contextHealth
+    expect(savedHealth).toBeDefined()
+    expect(Object.keys(savedHealth!)).not.toContain('breakdown')
+    expect(Object.keys(savedHealth!)).not.toContain('systemPromptTokens')
+    const sessionsRaw = await readFile(join(dir, 'sessions.json'), 'utf8')
+    const rollupRaw = await readFile(join(dir, 'rollup.json'), 'utf8')
+    for (const secret of SECRETS) {
+      expect(sessionsRaw).not.toContain(secret)
+      expect(rollupRaw).not.toContain(secret)
+    }
+
+    // `fields=session` carries the breakdown; chip / whole reads still omit contextHealth.
+    const route = createStatsRoute(() => dir, { contextHealth: async () => snapshot! })
+    const invoke = async (url: string): Promise<Record<string, unknown>> => {
+      let body = ''
+      const res = {
+        writeHead: () => res,
+        end: (chunk?: string) => { if (chunk !== undefined) body += chunk },
+      } as unknown as ServerResponse
+      await route.handler({ method: 'GET', url, headers: {} } as unknown as IncomingMessage, res)
+      return JSON.parse(body) as Record<string, unknown>
+    }
+    const sessionPayload = await invoke('/token-usage/stats?root=sess-r2a&fields=session')
+    const served = sessionPayload.contextHealth as SessionContextHealthSnapshot
+    expect(served.composition.breakdown).toEqual(composition.breakdown)
+    expectSnapshotConservation(served)
+    const chipPayload = await invoke('/token-usage/stats?root=sess-r2a&fields=chip')
+    expect(chipPayload.contextHealth).toBeUndefined()
+  })
+})
