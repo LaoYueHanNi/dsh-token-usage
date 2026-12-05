@@ -13,7 +13,8 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AssociationStorageError, AuxSummary, BucketCosts, CostState, DailySlot, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import type { AssociationStorageError, AuxSummary, BucketCosts, BudgetSnapshot, CostState, DailySlot, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import { BudgetBar } from './BudgetBar.tsx'
 import { costsAvailable } from './PricingStatus.tsx'
 import { PricingStatus } from './PricingStatus.tsx'
 import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill, PeakCostPill } from './StatCard.tsx'
@@ -69,6 +70,10 @@ export interface OverviewBoardProps {
   compact?: boolean | undefined
   /** Currency display view (symbol + rate). */
   view: CurrencyView
+  /** Global spending budget snapshot; omitted when unconfigured for the active currency. */
+  budget?: BudgetSnapshot | undefined
+  /** Open the plugin settings card to adjust budget limits. */
+  onOpenSettings?: (() => void) | undefined
   t: TranslateNS<'token-usage'>
 }
 
@@ -96,6 +101,8 @@ export function OverviewBoard({
   onExitDrill,
   compact = false,
   view,
+  budget,
+  onOpenSettings,
   t,
 }: OverviewBoardProps): ReactNode {
   const [chartMode, setChartMode] = useState<TrendChartMode>('interval')
@@ -181,6 +188,7 @@ export function OverviewBoard({
         <StatCard size={cardSize} icon={BUCKET_DOTS.cacheRead} label={t('stat.cacheRead')} value={formatTokens(total.cacheReadTokens)} />
         <StatCard size={cardSize} icon={BUCKET_DOTS.cacheWrite} label={t('stat.cacheWrite')} value={formatTokens(total.cacheWriteTokens)} />
       </div>
+      <BudgetBar budget={budget} onOpenSettings={onOpenSettings} t={t} />
       <PricingStatus costState={costState} pricingUnavailableReason={pricingUnavailableReason} associationStorageError={associationStorageError} t={t} />
       <div className={`${surface['surface']} ${styles['trendCard']}`}>
         <div className={styles['trendHead']}>

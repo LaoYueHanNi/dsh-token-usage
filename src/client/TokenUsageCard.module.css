@@ -432,3 +432,68 @@
   line-height: 1.5;
   color: var(--dsw-alias-label-error);
 }
+
+/* Spending budget configuration group separated by a top hairline rule. */
+.budgetSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.budgetHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.budgetTitle {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-primary);
+}
+
+.budgetUnlimited {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.budgetGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.budgetInputWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.budgetPrefix {
+  position: absolute;
+  left: 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.budgetInput {
+  padding-left: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.budgetWarnRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.budgetWarnInput {
+  width: 68px;
+  font-variant-numeric: tabular-nums;
+}

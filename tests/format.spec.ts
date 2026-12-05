@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { currencyViewOf, failuresTooltip, formatCost, formatRate, formatRateWithSymbol, overheadTooltip, providerLabel } from '../src/client/format.ts'
+import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCost, formatRate, formatRateWithSymbol, overheadTooltip, providerLabel } from '../src/client/format.ts'
 import { en, zh } from '../src/client/locales.ts'
 
 const t = ((key: string): string => (zh as Record<string, string>)[key] ?? key) as TranslateNS<'token-usage'>
@@ -152,5 +152,37 @@ describe('overheadTooltip', () => {
     ]
     expect(overheadTooltip(byKind, t)).toBe('时间线报告 ×3\n自动审查 ×2')
     expect(overheadTooltip(byKind, tEn)).toBe('Timeline reports ×3\nAuto review ×2')
+  })
+})
+
+describe('budget formatting', () => {
+  it('formats numbers with precision tiers and thousand separators', () => {
+    expect(formatBudgetNumber(Number.NaN)).toBe('0')
+    expect(formatBudgetNumber(Number.POSITIVE_INFINITY)).toBe('0')
+    expect(formatBudgetNumber(-5)).toBe('0')
+    expect(formatBudgetNumber(0)).toBe('0')
+    expect(formatBudgetNumber(200)).toBe('200')
+    expect(formatBudgetNumber(6000)).toBe('6,000')
+    expect(formatBudgetNumber(55.6)).toBe('55.6')
+    expect(formatBudgetNumber(16.4)).toBe('16.4')
+    expect(formatBudgetNumber(20)).toBe('20')
+    expect(formatBudgetNumber(3.84)).toBe('3.84')
+    expect(formatBudgetNumber(5)).toBe('5')
+  })
+
+  it('suffixes fullwidth ￥ for CNY and $ for USD in formatBudgetAmount', () => {
+    expect(formatBudgetAmount(200, 'CNY')).toBe('200￥')
+    expect(formatBudgetAmount(6000, 'CNY')).toBe('6,000￥')
+    expect(formatBudgetAmount(55.6, 'CNY')).toBe('55.6￥')
+    expect(formatBudgetAmount(5, 'USD')).toBe('5$')
+  })
+
+  it('formats standard and compact spent/limit pairs with a single trailing symbol', () => {
+    expect(formatBudgetPair(55.6, 6000, 'CNY')).toBe('55.6 / 6,000￥')
+    expect(formatBudgetPair(null, 200, 'CNY')).toBe('— / 200￥')
+    expect(formatBudgetPair(0, 200, 'CNY', true)).toBe('0/200￥')
+    expect(formatBudgetPair(55.6, 6000, 'CNY', true)).toBe('55.6/6,000￥')
+    expect(formatBudgetPair(0.25, 100, 'USD')).toBe('0.25 / 100$')
+    expect(formatBudgetPair(null, 50, 'USD', true)).toBe('—/50$')
   })
 })

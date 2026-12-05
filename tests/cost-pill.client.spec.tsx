@@ -264,7 +264,9 @@ describe('CostPill', () => {
     expect(screen.getByRole('dialog', { name: t('panel.title') }).textContent).toContain('8.00￥')
     expect(screen.getByRole('dialog', { name: t('panel.title') })).toBeTruthy()
     const statsCalls = fetch.mock.calls.filter(call => String(call[0]).startsWith('/token-usage/stats'))
-    expect(statsCalls.filter(call => String(call[0]).includes('fields=chip')).length).toBeGreaterThanOrEqual(4)
+    // Solo session skips the `scope=self` split read entirely.
+    expect(statsCalls.filter(call => String(call[0]).includes('scope=self'))).toHaveLength(0)
+    expect(statsCalls.filter(call => String(call[0]).includes('fields=chip'))).toHaveLength(2)
     expect(statsCalls.filter(call => String(call[0]).includes('fields=session'))).toHaveLength(2)
   })
   it('shows association storage failure in the cost detail panel', async () => {
@@ -366,20 +368,102 @@ describe('CostPill', () => {
     openPanel()
     const dialog = await screen.findByRole('dialog')
     // Headline total + folded usage (the official pills cannot show these).
+    expect(dialog.textContent).toContain('本会话')
+    expect(dialog.textContent).toContain('含子会话')
     expect(dialog.textContent).toContain('12.34￥')
     expect(dialog.textContent).toContain('1.5M tok')
     expect(dialog.textContent).toContain('缓存命中 80%')
     // The split: self from the solo read, subagents by subtraction.
-    expect(dialog.textContent).toContain('本会话')
+    expect(dialog.textContent).toContain('主会话')
     expect(dialog.textContent).toContain('7.00￥')
     expect(dialog.textContent).toContain('子会话 ×1')
     expect(dialog.textContent).toContain('5.34￥')
     // Per-model rows + the unpriced footnote.
+    expect(dialog.textContent).toContain('按模型')
     expect(dialog.textContent).toContain('glm-5.3-flash')
     expect(dialog.textContent).toContain('× 8')
     expect(dialog.textContent).toContain('deepseek-v4-pro')
     expect(dialog.textContent).toContain('未定价模型 ×1')
     expect(dialog.textContent).toContain('仅计 token')
+  })
+
+  it('hides split and by-model sections for a solo session with a single priced model and skips self fetch', async () => {
+    const singleModelDetail: UsageSummary = {
+      ...TREE_SUMMARY,
+      byModel: [
+        { model: 'deepseek-chat', totals: TREE_SUMMARY.total, cost: 12.34 },
+      ],
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const body = url.searchParams.get('fields') === 'session' ? singleModelDetail : TREE_SUMMARY
+      return new Response(JSON.stringify(body), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} />)
+    openPanel()
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(c => String(c[0]).includes('fields=session'))).toBe(true)
+    })
+    expect(dialog.textContent).toContain('本会话')
+    expect(dialog.textContent).toContain('12.34￥')
+    expect(dialog.textContent).toContain('1.5M tok')
+    expect(dialog.textContent).toContain('缓存命中 80%')
+    expect(dialog.textContent).not.toContain('含子会话')
+    expect(dialog.textContent).not.toContain('主会话')
+    expect(dialog.textContent).not.toContain('子会话')
+    expect(dialog.textContent).not.toContain('按模型')
+    expect(dialog.textContent).not.toContain('deepseek-chat')
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('scope=self'))).toBe(false)
+  })
+
+  it('keeps by-model section for a solo session when its single model is unpriced', async () => {
+    const singleUnpricedDetail: UsageSummary = {
+      ...TREE_SUMMARY,
+      totalCost: 0,
+      unpricedModels: ['unknown-model'],
+      byModel: [
+        { model: 'unknown-model', totals: TREE_SUMMARY.total, cost: 0 },
+      ],
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const body = url.searchParams.get('fields') === 'session' ? singleUnpricedDetail : { ...TREE_SUMMARY, totalCost: 0 }
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+
+    render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} />)
+    openPanel()
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => { expect(dialog.textContent).toContain('unknown-model') })
+    expect(dialog.textContent).toContain('按模型')
+    expect(dialog.textContent).toContain('未定价模型 ×1')
+    expect(dialog.textContent).not.toContain('主会话')
+  })
+
+  it('does not flash an empty by-model section while detail is loading', async () => {
+    let releaseDetail!: () => void
+    const detailGate = new Promise<void>(resolve => { releaseDetail = resolve })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.searchParams.get('fields') === 'session') {
+        await detailGate
+        return new Response(JSON.stringify({ ...TREE_SUMMARY, byModel: [{ model: 'deepseek-chat', totals: TREE_SUMMARY.total, cost: 12.34 }] }), { status: 200 })
+      }
+      return new Response(JSON.stringify(TREE_SUMMARY), { status: 200 })
+    }))
+
+    render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} />)
+    openPanel()
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).not.toContain('按模型')
+    expect(dialog.textContent).not.toContain('…')
+
+    releaseDetail()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(dialog.textContent).not.toContain('按模型')
   })
 
   it('refetches the panel reads when request churn debounces through while open', async () => {
@@ -456,8 +540,8 @@ describe('CostPill', () => {
     const panel = await screen.findByRole('dialog') as HTMLElement
     expect(panel.parentElement).toBe(document.body)
     expect(panel.style.colorScheme).toBe('dark')
-    // Centered on the 80px pill: 600 + (80 - 300) / 2 = 490px; placed above: 720 - 640 + 8 = 88px.
-    expect(panel.style.left).toBe('490px')
+    // Centered on the 80px pill: 600 + (80 - 248) / 2 = 516px; placed above: 720 - 640 + 8 = 88px.
+    expect(panel.style.left).toBe('516px')
     expect(panel.style.bottom).toBe('88px')
     expect(panel.style.maxHeight).toBe('576px')
 
@@ -469,8 +553,8 @@ describe('CostPill', () => {
     // Moving the trigger near the top flips the panel below with updated headroom.
     rect.mockReturnValue({ left: 950, width: 80, top: 70, bottom: 94 } as DOMRect)
     act(() => { window.dispatchEvent(new Event('resize')) })
-    // Clamped to viewport right margin: 1024 - 16 - 300 = 708px.
-    expect(panel.style.left).toBe('708px')
+    // Clamped to viewport right margin: 1024 - 16 - 248 = 760px.
+    expect(panel.style.left).toBe('760px')
     expect(panel.style.top).toBe('102px')
     expect(panel.style.bottom).toBe('')
     expect(panel.style.maxHeight).toBe('582px')

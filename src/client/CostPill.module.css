@@ -61,27 +61,33 @@ button.pill[aria-expanded='true'] {
   position: fixed;
   z-index: 1100;
   box-sizing: border-box;
-  width: 300px;
+  width: 248px;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   overscroll-behavior: contain;
   background: var(--dsw-specific-menu);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   border: 1px solid var(--dsw-alias-border-inverted);
   border-radius: 12px;
   box-shadow: var(--dsw-shadow-lv3);
-  padding: 12px 14px;
+  padding: 0;
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
   color: var(--dsw-alias-label-primary);
+}
+
+.panelBody {
+  padding: 10px 12px;
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .panelHead {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1);
 }
 
 .panelTitle {
@@ -107,11 +113,18 @@ button.pill[aria-expanded='true'] {
 }
 
 .usageLine {
-  margin-top: 8px;
+  margin-top: 4px;
   display: flex;
   align-items: center;
   gap: 6px;
   font-variant-numeric: tabular-nums;
+}
+
+.pricingStatus p {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .dot {
@@ -140,16 +153,23 @@ button.pill[aria-expanded='true'] {
   height: 12px;
 }
 
-.rows {
+.sectionSep {
   margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.rows {
   display: flex;
   flex-direction: column;
 }
 
 .row {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
-  padding: 4px 0;
+  gap: 8px;
+  padding: 2.5px 0;
   font-variant-numeric: tabular-nums;
 }
 
@@ -158,10 +178,16 @@ button.pill[aria-expanded='true'] {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .rowValue {
   color: var(--dsw-alias-label-primary);
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .rowSub .rowValue {
@@ -169,13 +195,16 @@ button.pill[aria-expanded='true'] {
 }
 
 .tok {
+  display: inline-block;
+  min-width: 46px;
+  text-align: right;
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
   margin-left: 6px;
 }
 
 .groupLabel {
-  margin-top: 10px;
+  margin-bottom: 4px;
   font-size: 10px;
   color: var(--dsw-alias-label-tertiary);
   letter-spacing: 0.06em;
@@ -299,4 +328,122 @@ button.pill[aria-expanded='true'] {
 .peakBannerSaving {
   color: light-dark(#15803d, #4ade80);
   font-weight: 500;
+}
+
+/* Trigger pill budget micro-indicator and exceeded tint (omitted when ok or unconfigured). */
+.pillExceeded {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+}
+
+button.pill.pillExceeded:hover,
+button.pill.pillExceeded[aria-expanded='true'] {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+}
+
+.budgetDot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.budgetDotOk {
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.budgetDotUnavailable {
+  background: var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary));
+  opacity: 0.5;
+}
+
+.budgetDotWarn {
+  background: light-dark(#d97706, #fbbf24);
+}
+
+.budgetDotExceeded {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+/* Flush compact global budget footer docked to the bottom of the panel
+ * (one row per configured period, right-aligned amount + percentage). */
+.budgetFooter {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.budgetFooterOk {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
+}
+
+.budgetFooterWarn {
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 9%, transparent);
+  border-top-color: color-mix(in srgb, light-dark(#d97706, #f59e0b) 24%, transparent);
+}
+
+.budgetFooterExceeded {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  border-top-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 26%, transparent);
+}
+
+.budgetFooterRow {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.budgetFooterLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.budgetFooterVal {
+  color: var(--dsw-alias-label-primary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.budgetFooterValWarn {
+  color: light-dark(#b45309, #fbbf24);
+  font-weight: 600;
+}
+
+.budgetFooterValExceeded {
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 600;
+}
+
+.budgetFooterPct {
+  min-width: 30px;
+  text-align: right;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.budgetFooterPctWarn {
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.budgetFooterPctExceeded {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.budgetBlockedNote {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dsw-alias-state-error-primary);
 }

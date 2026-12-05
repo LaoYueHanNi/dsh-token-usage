@@ -1,0 +1,189 @@
+/* Compact single-line global budget strip shared by OverviewBoard and empty
+ * filter views. Uses DSH semantic CSS tokens (--dsw-alias-*) and light-dark()
+ * only so light/dark themes maintain contrast without literal black/white. */
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.barWarn {
+  --dtu-surface-border: color-mix(in srgb, light-dark(#d97706, #f59e0b) 35%, var(--dsw-alias-border-l1));
+  --dtu-surface-border-hover: color-mix(in srgb, light-dark(#d97706, #f59e0b) 50%, var(--dsw-alias-border-l2));
+  --dtu-surface-fill: color-mix(in srgb, light-dark(#d97706, #f59e0b) 6%, var(--dsw-alias-fill-container, transparent));
+}
+
+.barExceeded {
+  --dtu-surface-border: color-mix(in srgb, var(--dsw-alias-state-error-primary) 38%, var(--dsw-alias-border-l1));
+  --dtu-surface-border-hover: color-mix(in srgb, var(--dsw-alias-state-error-primary) 54%, var(--dsw-alias-border-l2));
+  --dtu-surface-fill: color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, var(--dsw-alias-fill-container, transparent));
+}
+
+.title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.periods {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.divider {
+  width: 1px;
+  height: 14px;
+  background: var(--dsw-alias-border-l1);
+  flex: none;
+}
+
+.periodItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dotOk {
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.dotWarn {
+  background: light-dark(#d97706, #fbbf24);
+}
+
+.dotExceeded {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+.dotUnavailable {
+  background: var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary));
+  opacity: 0.5;
+}
+
+.periodLabel {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.periodLabelExceeded {
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 600;
+}
+
+.track {
+  width: 64px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  overflow: hidden;
+  flex: none;
+}
+
+.fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.fillOk {
+  background: var(--dsw-alias-label-secondary);
+}
+
+.fillWarn {
+  background: light-dark(#d97706, #fbbf24);
+}
+
+.fillExceeded {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+.fillUnavailable {
+  background: transparent;
+}
+
+.amounts {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.pct {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pctOk {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.pctWarn {
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.pctExceeded {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.pausedPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent);
+}
+
+.adjustBtn {
+  appearance: none;
+  margin-left: auto;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-link-primary, var(--dsw-alias-label-secondary));
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.adjustBtn:hover {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+
+.adjustBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, var(--dsw-alias-border-l2));
+  outline-offset: 1px;
+}

@@ -10,7 +10,7 @@
  */
 
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { UsageAuxKindRow, UsageSummary, UsageTotals } from '../wire.ts'
+import type { DisplayCurrency, UsageAuxKindRow, UsageSummary, UsageTotals } from '../wire.ts'
 import type { TokenUsageKey } from './locales.ts'
 
 /** Known `LlmFailure.code`s that have a `fail.*` locale label. An unknown
@@ -21,6 +21,7 @@ const FAILURE_CODE_LABEL_KEYS = {
   ACCOUNT_SIGN_IN_REQUIRED: 'fail.ACCOUNT_SIGN_IN_REQUIRED',
   ACCOUNT_TOKEN_INVALID: 'fail.ACCOUNT_TOKEN_INVALID',
   AUTH: 'fail.AUTH',
+  BUDGET_EXCEEDED: 'fail.BUDGET_EXCEEDED',
   CLIENT_UPGRADE_REQUIRED: 'fail.CLIENT_UPGRADE_REQUIRED',
   CONTENT_REFUSED: 'fail.CONTENT_REFUSED',
   CONTEXT_WINDOW_EXCEEDED: 'fail.CONTEXT_WINDOW_EXCEEDED',
@@ -327,6 +328,48 @@ function failureCodeLabel(code: string, t: TranslateNS<'token-usage'>): string {
  */
 export function auxCallCount(totals: Pick<UsageTotals, 'requests' | 'failures'>): number {
   return totals.requests + (totals.failures ?? 0)
+}
+
+/**
+ * Format a compact budget number with thousand separators: non-finite or `<= 0`
+ * yields `'0'`, `>= 100` rounds to integer, `>= 10` keeps at most 1 decimal,
+ * and `< 10` keeps up to 2 decimals.
+ * @param amount - budget spent or limit value.
+ */
+export function formatBudgetNumber(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return '0'
+  if (amount >= 100) return Math.round(amount).toLocaleString('en-US')
+  if (amount >= 10) return Number(amount.toFixed(1)).toLocaleString('en-US', { maximumFractionDigits: 1 })
+  return Number(amount.toFixed(2)).toLocaleString('en-US', { maximumFractionDigits: 2 })
+}
+
+/**
+ * Format a compact budget figure for the given display currency with a suffixed
+ * symbol matching {@link formatCost} (`200￥`, `6,000￥`, `55.6￥`, `5$`).
+ * @param amount - non-negative amount in `currency`.
+ * @param currency - active display currency (`'CNY'` or `'USD'`).
+ */
+export function formatBudgetAmount(amount: number, currency: DisplayCurrency): string {
+  return `${formatBudgetNumber(amount)}${currency === 'USD' ? '$' : '￥'}`
+}
+
+/**
+ * Format a budget `spent / limit` pair with a single trailing currency symbol.
+ * @param spent - spent amount in `currency`, or `null` when pricing is unavailable.
+ * @param limit - positive budget limit in `currency`.
+ * @param currency - active display currency (`'CNY'` or `'USD'`).
+ * @param compact - omit spaces around `/` when true (e.g. `0/200￥` vs `0 / 200￥`).
+ */
+export function formatBudgetPair(
+  spent: number | null,
+  limit: number,
+  currency: DisplayCurrency,
+  compact = false,
+): string {
+  const sym = currency === 'USD' ? '$' : '￥'
+  const sep = compact ? '/' : ' / '
+  const left = spent === null ? '—' : formatBudgetNumber(spent)
+  return `${left}${sep}${formatBudgetNumber(limit)}${sym}`
 }
 
 /**

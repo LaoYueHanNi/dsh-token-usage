@@ -25,6 +25,7 @@ import type { ContextHealthFeatureSource } from './card-form.ts'
 import { DateRangePicker } from './DateRangePicker.tsx'
 import { shiftedDayKey } from './day.ts'
 import { auxCallCount, currencyViewOf } from './format.ts'
+import { BudgetBar } from './BudgetBar.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
 import { DashboardCards } from './DashboardCards.tsx'
 import { GlobalContextHealthPanel, type ContextReasonFilter } from './GlobalContextHealthPanel.tsx'
@@ -579,9 +580,14 @@ export function TokenUsageSection({
           // the page opens on today (1d), so the two are indistinguishable
           // from the filtered response alone. The pricing block follows the
           // filter selection, so an empty selection renders none of it.
-          <p className={styles['empty']}>
-            {t('empty')}
-          </p>
+          <>
+            {state.value.budget !== undefined
+              ? <BudgetBar budget={state.value.budget} onOpenSettings={openPluginSettings} t={t} />
+              : null}
+            <p className={styles['empty']}>
+              {t('empty')}
+            </p>
+          </>
         )
         : (
           <>
@@ -605,6 +611,8 @@ export function TokenUsageSection({
               onExitDrill={handleExitDrill}
               {...variant === 'page' ? {} : { compact: true }}
               view={view}
+              budget={state.value.budget}
+              onOpenSettings={openPluginSettings}
               t={t}
             />
             {variant === 'page'

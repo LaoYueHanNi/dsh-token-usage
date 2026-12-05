@@ -19,8 +19,10 @@
  */
 
 import {
+  BUDGET_WARN_RATIO_DEFAULT, BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
   DIR_GUARD_PATH, MIGRATION_PATH, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
-  type DirectoryGuardView,
+  type BudgetAmountByCurrency, type BudgetConfig, type BudgetPeriodKind,
+  type DirectoryGuardView, type DisplayCurrency,
 } from '../wire.ts'
 
 /**
@@ -88,6 +90,94 @@ export interface SectionValue {
   settingsSectionEnabled?: boolean
   contextHealthEnabled?: boolean
   requestPoolLimit?: number
+  budget?: BudgetConfig
+}
+
+const BUDGET_WARN_PCT_MIN = Math.round(BUDGET_WARN_RATIO_MIN * 100)
+const BUDGET_WARN_PCT_MAX = Math.round(BUDGET_WARN_RATIO_MAX * 100)
+
+interface BudgetDrafts {
+  dailyCny?: string
+  dailyUsd?: string
+  monthlyCny?: string
+  monthlyUsd?: string
+  warnPct?: string
+  hardBlock?: boolean
+}
+
+type ParsedBudgetLimit =
+  | { kind: 'clear' }
+  | { kind: 'invalid' }
+  | { kind: 'value'; value: number }
+
+function parseBudgetLimitInput(raw: string): ParsedBudgetLimit {
+  const trimmed = raw.trim()
+  if (trimmed === '') return { kind: 'clear' }
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) return { kind: 'invalid' }
+  const value = Number(trimmed)
+  if (!Number.isFinite(value) || value < 0) return { kind: 'invalid' }
+  return value === 0 ? { kind: 'clear' } : { kind: 'value', value }
+}
+
+type ParsedBudgetWarnPct =
+  | { kind: 'default' }
+  | { kind: 'invalid' }
+  | { kind: 'value'; value: number }
+
+function parseBudgetWarnPctInput(raw: string): ParsedBudgetWarnPct {
+  const trimmed = raw.trim()
+  if (trimmed === '') return { kind: 'default' }
+  if (!/^\d+$/.test(trimmed)) return { kind: 'invalid' }
+  const value = Number(trimmed)
+  if (!Number.isSafeInteger(value) || value < BUDGET_WARN_PCT_MIN || value > BUDGET_WARN_PCT_MAX) {
+    return { kind: 'invalid' }
+  }
+  return { kind: 'value', value }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function budgetAmountsEqual(a: unknown, b: unknown): boolean {
+  if (a === undefined && b === undefined) return true
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return false
+  for (const key of Object.keys(a)) {
+    if (key !== 'cny' && key !== 'usd') return false
+  }
+  for (const key of Object.keys(b)) {
+    if (key !== 'cny' && key !== 'usd') return false
+  }
+  return a['cny'] === b['cny'] && a['usd'] === b['usd']
+}
+
+/**
+ * Deep field-by-field comparison of two {@link BudgetConfig} objects (used
+ * for settings write read-back verification instead of reference equality).
+ * @param a - stored budget object.
+ * @param b - expected budget object.
+ */
+export function budgetEquals(a: unknown, b: unknown): boolean {
+  if (a === undefined && b === undefined) return true
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return false
+  for (const key of Object.keys(a)) {
+    if (key !== 'daily' && key !== 'monthly' && key !== 'warnRatio' && key !== 'hardBlock') return false
+  }
+  for (const key of Object.keys(b)) {
+    if (key !== 'daily' && key !== 'monthly' && key !== 'warnRatio' && key !== 'hardBlock') return false
+  }
+  return budgetAmountsEqual(a['daily'], b['daily'])
+    && budgetAmountsEqual(a['monthly'], b['monthly'])
+    && a['warnRatio'] === b['warnRatio']
+    && a['hardBlock'] === b['hardBlock']
+}
+
+function budgetLimitSlotKey(period: BudgetPeriodKind, currency: DisplayCurrency): keyof Pick<
+  BudgetDrafts,
+  'dailyCny' | 'dailyUsd' | 'monthlyCny' | 'monthlyUsd'
+> {
+  if (period === 'daily') return currency === 'USD' ? 'dailyUsd' : 'dailyCny'
+  return currency === 'USD' ? 'monthlyUsd' : 'monthlyCny'
 }
 
 type ParsedPoolLimit =
@@ -145,6 +235,20 @@ export interface SaveRefusal {
   interactingSessions: number
 }
 
+/** Budget section projection for the active display currency. */
+export interface BudgetFormState {
+  currency: DisplayCurrency
+  dailyText: string
+  monthlyText: string
+  warnPctText: string
+  hardBlock: boolean
+  dailyInvalid: boolean
+  monthlyInvalid: boolean
+  warnPctInvalid: boolean
+  invalid: boolean
+  overridden: boolean
+}
+
 /** What the token-usage settings card renders. */
 export interface CardState {
   /** False while the namespace is not served to this client; the card renders nothing. */
@@ -175,6 +279,8 @@ export interface CardState {
   requestPoolLimitInvalid: boolean
   /** Draft text per field ('' marks the inherited/default option). */
   fields: Record<CardField, string>
+  /** Spending budget projection synchronized with the active pricing region. */
+  budget: BudgetFormState
   /** Whether saving each field would leave a user-layer entry. */
   overridden: Record<CardField, boolean>
   /** Whether the form holds an edit that a save would write. */
@@ -206,6 +312,12 @@ export interface CardActions {
   editContextHealth: (value: boolean) => void
   /** Stage draft text for the request-pool display cap ('' restores default). */
   editRequestPoolLimit: (text: string) => void
+  /** Stage draft limit text for one period and currency ('' clears limit). */
+  editBudgetLimit: (period: 'daily' | 'monthly', currency: DisplayCurrency, text: string) => void
+  /** Stage draft warning percentage text ('' restores default 80). */
+  editBudgetWarnPct: (text: string) => void
+  /** Stage the over-budget pause toggle; commits only on save. */
+  editBudgetHardBlock: (value: boolean) => void
   /** Stage a clear for one field, so saving lets it re-inherit the composition layer. */
   clearField: (field: CardField) => void
   /** Write every staged edit, then re-seed from what the Host accepted. */
@@ -235,6 +347,8 @@ export class CardForm {
   private draftContextHealth: boolean | undefined
   /** Staged request-pool cap text; undefined while untouched. */
   private draftPoolLimit: string | undefined
+  /** Staged budget fields tracked independently across CNY and USD. */
+  private budgetDrafts: BudgetDrafts = {}
   private saving = false
   private failed = false
   private refusal: SaveRefusal | undefined
@@ -297,6 +411,24 @@ export class CardForm {
         this.refusal = undefined
         this.publish()
       },
+      editBudgetLimit: (period, currency, text) => {
+        this.budgetDrafts[budgetLimitSlotKey(period, currency)] = text
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
+      editBudgetWarnPct: (text) => {
+        this.budgetDrafts.warnPct = text
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
+      editBudgetHardBlock: (value) => {
+        this.budgetDrafts.hardBlock = value
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
       clearField: (field) => {
         this.drafts[field] = ''
         this.failed = false
@@ -310,12 +442,14 @@ export class CardForm {
           && this.draftSettingsSection === undefined
           && this.draftContextHealth === undefined
           && this.draftPoolLimit === undefined
+          && Object.keys(this.budgetDrafts).length === 0
           && !this.failed) return
         this.drafts = {}
         this.draftPinned = undefined
         this.draftSettingsSection = undefined
         this.draftContextHealth = undefined
         this.draftPoolLimit = undefined
+        this.budgetDrafts = {}
         this.failed = false
         this.refusal = undefined
         this.publish()
@@ -351,13 +485,21 @@ export class CardForm {
     const poolEffective = this.effectivePoolLimit()
     const poolChanged = this.draftPoolLimit !== undefined && this.draftPoolLimit.trim() !== poolEffective
     const poolEdit = poolChanged ? parseRequestPoolLimitInput(this.draftPoolLimit!) : undefined
-    if ((edited.length === 0 && pinEdit === undefined && sectionEdit === undefined && contextHealthEdit === undefined && poolEdit === undefined) || this.saving) return
-    if (poolEdit?.kind === 'invalid') {
+    const budgetState = this.evaluateBudgetDrafts()
+    if ((edited.length === 0
+        && pinEdit === undefined
+        && sectionEdit === undefined
+        && contextHealthEdit === undefined
+        && poolEdit === undefined
+        && !budgetState.dirty)
+      || this.saving) return
+    if (poolEdit?.kind === 'invalid' || budgetState.anyInvalid) {
       this.failed = true
       this.refusal = undefined
       this.publish()
       return
     }
+    const nextBudget = budgetState.dirty ? this.buildNextBudget() : undefined
     // Snapshot the intended writes: a keystroke mid-await must not change what
     // this save commits.
     const intended = edited.map(field => [field, this.drafts[field]!.trim()] as const)
@@ -389,6 +531,10 @@ export class CardForm {
       if (contextHealthEdit !== undefined) await this.target.set('contextHealthEnabled', contextHealthEdit)
       if (poolEdit?.kind === 'unset') await this.target.unset('requestPoolLimit')
       else if (poolEdit?.kind === 'value') await this.target.set('requestPoolLimit', poolEdit.value)
+      if (budgetState.dirty) {
+        if (nextBudget === undefined) await this.target.unset('budget')
+        else await this.target.set('budget', nextBudget)
+      }
       // Read back: the Host's validators own the constraints no schema
       // expresses, so acceptance is judged from the stored layers.
       for (const [field, text] of intended) {
@@ -402,6 +548,11 @@ export class CardForm {
       if (contextHealthEdit !== undefined && this.storedValue('contextHealthEnabled') !== contextHealthEdit) landed = false
       if (poolEdit?.kind === 'unset' && this.stored('requestPoolLimit')) landed = false
       if (poolEdit?.kind === 'value' && this.storedValue('requestPoolLimit') !== poolEdit.value) landed = false
+      if (budgetState.dirty) {
+        if (nextBudget === undefined ? this.stored('budget') : !budgetEquals(this.storedValue('budget'), nextBudget)) {
+          landed = false
+        }
+      }
     } catch (_settingsWriteFailure) {
       landed = false
     }
@@ -418,6 +569,7 @@ export class CardForm {
       this.draftSettingsSection = undefined
       this.draftContextHealth = undefined
       if (poolChanged) this.draftPoolLimit = undefined
+      if (budgetState.dirty) this.budgetDrafts = {}
     }
     this.saving = false
     this.failed = !landed
@@ -526,6 +678,171 @@ export class CardForm {
     return this.drafts[field] ?? this.effectiveOf(field)
   }
 
+  private effectiveBudgetConfig(): BudgetConfig | undefined {
+    const raw = this.snapshot().value?.budget
+    return isPlainRecord(raw) ? raw : undefined
+  }
+
+  private userBudgetConfig(): BudgetConfig | undefined {
+    const raw = this.storedValue('budget')
+    return isPlainRecord(raw) ? raw as BudgetConfig : undefined
+  }
+
+  private baseBudgetConfig(): BudgetConfig | undefined {
+    const raw = (this.snapshot() as { base?: SectionValue }).base?.budget
+    return isPlainRecord(raw) ? raw : undefined
+  }
+
+  private effectiveBudgetLimitText(period: BudgetPeriodKind, currency: DisplayCurrency): string {
+    const key = currency === 'USD' ? 'usd' : 'cny'
+    const raw = this.effectiveBudgetConfig()?.[period]?.[key]
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? String(raw) : ''
+  }
+
+  private effectiveBudgetWarnPctText(): string {
+    const raw = this.effectiveBudgetConfig()?.warnRatio
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return ''
+    if (raw < BUDGET_WARN_RATIO_MIN || raw > BUDGET_WARN_RATIO_MAX) return ''
+    return String(Math.round(raw * 100))
+  }
+
+  private effectiveBudgetHardBlock(): boolean {
+    return this.effectiveBudgetConfig()?.hardBlock === true
+  }
+
+  private evaluateBudgetDrafts(): {
+    dirty: boolean
+    anyInvalid: boolean
+    dailyCnyInvalid: boolean
+    dailyUsdInvalid: boolean
+    monthlyCnyInvalid: boolean
+    monthlyUsdInvalid: boolean
+    warnPctInvalid: boolean
+  } {
+    const effDailyCny = this.effectiveBudgetLimitText('daily', 'CNY')
+    const effDailyUsd = this.effectiveBudgetLimitText('daily', 'USD')
+    const effMonthlyCny = this.effectiveBudgetLimitText('monthly', 'CNY')
+    const effMonthlyUsd = this.effectiveBudgetLimitText('monthly', 'USD')
+    const effWarnPct = this.effectiveBudgetWarnPctText()
+    const effHardBlock = this.effectiveBudgetHardBlock()
+
+    const { dailyCny, dailyUsd, monthlyCny, monthlyUsd, warnPct, hardBlock } = this.budgetDrafts
+    const dailyCnyInvalid = dailyCny !== undefined && parseBudgetLimitInput(dailyCny).kind === 'invalid'
+    const dailyUsdInvalid = dailyUsd !== undefined && parseBudgetLimitInput(dailyUsd).kind === 'invalid'
+    const monthlyCnyInvalid = monthlyCny !== undefined && parseBudgetLimitInput(monthlyCny).kind === 'invalid'
+    const monthlyUsdInvalid = monthlyUsd !== undefined && parseBudgetLimitInput(monthlyUsd).kind === 'invalid'
+    const warnPctInvalid = warnPct !== undefined && parseBudgetWarnPctInput(warnPct).kind === 'invalid'
+
+    const dirty = (dailyCny !== undefined && dailyCny.trim() !== effDailyCny)
+      || (dailyUsd !== undefined && dailyUsd.trim() !== effDailyUsd)
+      || (monthlyCny !== undefined && monthlyCny.trim() !== effMonthlyCny)
+      || (monthlyUsd !== undefined && monthlyUsd.trim() !== effMonthlyUsd)
+      || (warnPct !== undefined && warnPct.trim() !== effWarnPct)
+      || (hardBlock !== undefined && hardBlock !== effHardBlock)
+
+    return {
+      dirty,
+      anyInvalid: dailyCnyInvalid || dailyUsdInvalid || monthlyCnyInvalid || monthlyUsdInvalid || warnPctInvalid,
+      dailyCnyInvalid,
+      dailyUsdInvalid,
+      monthlyCnyInvalid,
+      monthlyUsdInvalid,
+      warnPctInvalid,
+    }
+  }
+
+  private hasInheritedPositiveLimit(period: BudgetPeriodKind, currency: DisplayCurrency): boolean {
+    const key = currency === 'USD' ? 'usd' : 'cny'
+    const base = this.baseBudgetConfig()
+    if (base !== undefined) {
+      const baseVal = base[period]?.[key]
+      return typeof baseVal === 'number' && Number.isFinite(baseVal) && baseVal > 0
+    }
+    const userVal = this.userBudgetConfig()?.[period]?.[key]
+    const effVal = this.effectiveBudgetConfig()?.[period]?.[key]
+    if (userVal === undefined && typeof effVal === 'number' && Number.isFinite(effVal) && effVal > 0) {
+      return true
+    }
+    // Preserve an existing explicit 0 override in user layer when base layer is omitted on the snapshot.
+    return userVal === 0 && effVal === 0
+  }
+
+  private resolvePeriodForSave(period: BudgetPeriodKind): BudgetAmountByCurrency | undefined {
+    const userAmounts = this.userBudgetConfig()?.[period]
+    const out: BudgetAmountByCurrency = {}
+    for (const currency of ['CNY', 'USD'] as const) {
+      const key = currency === 'USD' ? 'usd' : 'cny'
+      const draft = this.budgetDrafts[budgetLimitSlotKey(period, currency)]
+      if (draft === undefined) {
+        const prev = userAmounts?.[key]
+        if (typeof prev === 'number' && Number.isFinite(prev) && prev >= 0) {
+          out[key] = prev
+        }
+        continue
+      }
+      const parsed = parseBudgetLimitInput(draft)
+      if (parsed.kind === 'value') {
+        out[key] = parsed.value
+      } else if (parsed.kind === 'clear' && this.hasInheritedPositiveLimit(period, currency)) {
+        out[key] = 0
+      }
+    }
+    return out.cny !== undefined || out.usd !== undefined ? out : undefined
+  }
+
+  private buildNextBudget(): BudgetConfig | undefined {
+    const next: BudgetConfig = {}
+    const daily = this.resolvePeriodForSave('daily')
+    const monthly = this.resolvePeriodForSave('monthly')
+    if (daily !== undefined) next.daily = daily
+    if (monthly !== undefined) next.monthly = monthly
+
+    const userBudget = this.userBudgetConfig()
+    const baseBudget = this.baseBudgetConfig()
+    const effBudget = this.effectiveBudgetConfig()
+
+    if (this.budgetDrafts.warnPct === undefined) {
+      const prevWarn = userBudget?.warnRatio
+      if (typeof prevWarn === 'number' && Number.isFinite(prevWarn)) {
+        next.warnRatio = prevWarn
+      }
+    } else {
+      const parsed = parseBudgetWarnPctInput(this.budgetDrafts.warnPct)
+      if (parsed.kind === 'value') {
+        next.warnRatio = Number((parsed.value / 100).toFixed(2))
+      } else if (parsed.kind === 'default') {
+        const inheritedWarn = baseBudget !== undefined
+          ? baseBudget.warnRatio
+          : (userBudget?.warnRatio === undefined ? effBudget?.warnRatio : undefined)
+        if (typeof inheritedWarn === 'number' && inheritedWarn !== BUDGET_WARN_RATIO_DEFAULT) {
+          next.warnRatio = BUDGET_WARN_RATIO_DEFAULT
+        }
+      }
+    }
+
+    if (this.budgetDrafts.hardBlock === undefined) {
+      if (typeof userBudget?.hardBlock === 'boolean') {
+        next.hardBlock = userBudget.hardBlock
+      }
+    } else if (this.budgetDrafts.hardBlock) {
+      next.hardBlock = true
+    } else {
+      const inheritedHardBlock = baseBudget !== undefined
+        ? baseBudget.hardBlock === true
+        : (userBudget?.hardBlock === undefined && effBudget?.hardBlock === true)
+      if (inheritedHardBlock) {
+        next.hardBlock = false
+      }
+    }
+
+    return next.daily !== undefined
+      || next.monthly !== undefined
+      || next.warnRatio !== undefined
+      || next.hardBlock !== undefined
+      ? next
+      : undefined
+  }
+
   private project(): CardState {
     const snapshot = this.snapshot()
     const pinnedEffective = snapshot.value?.sidebarPinned === true
@@ -552,6 +869,27 @@ export class CardForm {
         textDirty = true
       }
     }
+    const activeCurrency: DisplayCurrency = fields.pricingRegion === 'overseas' ? 'USD' : 'CNY'
+    const budgetEval = this.evaluateBudgetDrafts()
+    const dailyDraft = this.budgetDrafts[budgetLimitSlotKey('daily', activeCurrency)]
+    const monthlyDraft = this.budgetDrafts[budgetLimitSlotKey('monthly', activeCurrency)]
+    const dailyInvalid = activeCurrency === 'USD' ? budgetEval.dailyUsdInvalid : budgetEval.dailyCnyInvalid
+    const monthlyInvalid = activeCurrency === 'USD' ? budgetEval.monthlyUsdInvalid : budgetEval.monthlyCnyInvalid
+    const budgetOverridden = budgetEval.dirty
+      ? (!budgetEval.anyInvalid && this.buildNextBudget() !== undefined)
+      : this.stored('budget')
+    const budgetState: BudgetFormState = {
+      currency: activeCurrency,
+      dailyText: dailyDraft ?? this.effectiveBudgetLimitText('daily', activeCurrency),
+      monthlyText: monthlyDraft ?? this.effectiveBudgetLimitText('monthly', activeCurrency),
+      warnPctText: this.budgetDrafts.warnPct ?? this.effectiveBudgetWarnPctText(),
+      hardBlock: this.budgetDrafts.hardBlock ?? this.effectiveBudgetHardBlock(),
+      dailyInvalid,
+      monthlyInvalid,
+      warnPctInvalid: budgetEval.warnPctInvalid,
+      invalid: budgetEval.anyInvalid,
+      overridden: budgetOverridden,
+    }
     return {
       available: snapshot.status === 'ready',
       writable: snapshot.writable,
@@ -565,12 +903,14 @@ export class CardForm {
       requestPoolLimitOverridden: poolOverridden,
       requestPoolLimitInvalid: poolInvalid,
       fields,
+      budget: budgetState,
       overridden,
       dirty: textDirty
         || (this.draftPinned !== undefined && this.draftPinned !== pinnedEffective)
         || (this.draftSettingsSection !== undefined && this.draftSettingsSection !== sectionEffective)
         || (this.draftContextHealth !== undefined && this.draftContextHealth !== contextHealthEffective)
-        || poolDirty,
+        || poolDirty
+        || budgetEval.dirty,
       textDirty,
       saving: this.saving,
       failed: this.failed,

@@ -23,8 +23,9 @@ import { SessionMetaStore } from './session-meta.ts'
 import { readSyncState } from './sync-state.ts'
 import { belongedCwdOf, dirTailOf, projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets, sequenceSeries } from './trend-bucket.ts'
+import { evaluateBudgetSnapshot, hasConfiguredBudget, localDayAndMonthKeys } from './budget.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH, UNPRICED_KEY } from './wire.ts'
-import type { ActivePeakSchedule, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
+import type { ActivePeakSchedule, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -206,6 +207,8 @@ export interface StatsRouteOptions {
     currency: DisplayCurrency
     costState: CostedSummary['costState']
   }) => Promise<SessionContextHealthSnapshot | undefined>
+  /** Reads the live spending-budget config per request so updates take effect without rebuilding the route. */
+  budgetConfig?: () => BudgetConfig | undefined
 }
 
 /** Live progress of a data-directory relocation; undefined when none runs. */
@@ -514,8 +517,9 @@ function slimSessionPayload(input: {
   subagents: SubagentRoster | undefined
   contextHealth: SessionContextHealthSnapshot | undefined
   peakSchedule: ActivePeakSchedule | undefined
+  budget: BudgetSnapshot | undefined
 }): unknown {
-  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth, peakSchedule } = input
+  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth, peakSchedule, budget } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
@@ -537,6 +541,7 @@ function slimSessionPayload(input: {
     ...children !== undefined ? { children } : {},
     ...timing !== undefined ? { timing } : {},
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
+    ...(budget !== undefined ? { budget } : {}),
   }
   if (fields === 'full') return full
   const chip = {
@@ -553,6 +558,7 @@ function slimSessionPayload(input: {
     usdExchangeRate,
     ...children !== undefined ? { children } : {},
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
+    ...(budget !== undefined ? { budget } : {}),
   }
   if (fields === 'chip') return chip
   return {
@@ -781,6 +787,29 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // capped at `settled-only` (persisted records alone).
         const liveObserver = scoped !== undefined && filter.fields === 'session' ? options.live?.() : undefined
         const asOf = Date.now()
+        const budgetCfg = options.budgetConfig?.()
+        const budget = hasConfiguredBudget(budgetCfg, currency)
+          ? (() => {
+            const { day, month } = localDayAndMonthKeys(asOf)
+            const monthSummary = attachCosts(
+              {
+                ...filterSummary(whole, `${month}-01`, day, undefined, canonical),
+                ...(whole.costState !== undefined ? { costState: whole.costState } : {}),
+              },
+              pricing,
+              canonical,
+              context,
+            )
+            return evaluateBudgetSnapshot({
+              config: budgetCfg,
+              currency,
+              costState: monthSummary.costState,
+              usdExchangeRate,
+              byDay: monthSummary.byDay,
+              nowMs: asOf,
+            })
+          })()
+          : undefined
         const requestDetails = scoped !== undefined && filter.fields === 'session'
           ? buildSessionRequestDetails({
             records: scoped,
@@ -875,6 +904,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             subagents,
             contextHealth,
             peakSchedule,
+            budget,
           })
           : {
             ...summaryRest,
@@ -885,6 +915,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             usdExchangeRate,
             ...(providerNames !== undefined ? { providerNames } : {}),
             ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
+            ...(budget !== undefined ? { budget } : {}),
           } satisfies StatsPayload
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',

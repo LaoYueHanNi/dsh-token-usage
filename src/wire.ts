@@ -1268,6 +1268,71 @@ export interface ProjectUsageRow {
 export type DisplayCurrency = 'CNY' | 'USD'
 
 /**
+ * The RMB-per-USD rate used for display conversion when the cloud feed's
+ * envelope does not carry a usable `usdExchangeRate` (older mirrors). The
+ * feed owns the number; this is only the stand-in until it lands.
+ */
+export const DEFAULT_USD_EXCHANGE_RATE = 7
+
+/** Default ratio (`spent / limit`) at which a budget period enters `warn`. */
+export const BUDGET_WARN_RATIO_DEFAULT = 0.8
+
+/** Lower bound (inclusive) of configurable budget warning ratios. */
+export const BUDGET_WARN_RATIO_MIN = 0.5
+
+/** Upper bound (inclusive) of configurable budget warning ratios. */
+export const BUDGET_WARN_RATIO_MAX = 0.99
+
+/** Machine-routable LlmFailure code emitted when the budget hard block trips. */
+export const BUDGET_EXCEEDED_CODE = 'BUDGET_EXCEEDED'
+
+/** Per-currency spending limit amounts (`0` explicitly disables the cap). */
+export interface BudgetAmountByCurrency {
+  cny?: number
+  usd?: number
+}
+
+/** User-configurable spending budget limits and hard-block policy. */
+export interface BudgetConfig {
+  daily?: BudgetAmountByCurrency
+  monthly?: BudgetAmountByCurrency
+  warnRatio?: number
+  hardBlock?: boolean
+}
+
+/** Budget evaluation period kind (`daily` always precedes `monthly`). */
+export type BudgetPeriodKind = 'daily' | 'monthly'
+
+/** Budget consumption severity level for one period or the overall snapshot. */
+export type BudgetLevel = 'ok' | 'warn' | 'exceeded'
+
+/** Evaluation status of one configured budget period. */
+export interface BudgetPeriodStatus {
+  period: BudgetPeriodKind
+  /** Local natural key: `YYYY-MM-DD` for `daily`, `YYYY-MM` for `monthly`. */
+  key: string
+  /** Positive configured limit in `BudgetSnapshot.currency`. */
+  limit: number
+  /** Spent amount in `BudgetSnapshot.currency`, or `null` when pricing is unavailable. */
+  spent: number | null
+  /** Utilization ratio (`spent / limit`), or `null` when pricing is unavailable. */
+  ratio: number | null
+  /** Period status level, or `null` when pricing is unavailable. */
+  level: BudgetLevel | null
+}
+
+/** Global spending budget evaluation snapshot attached to stats payloads. */
+export interface BudgetSnapshot {
+  currency: DisplayCurrency
+  warnRatio: number
+  hardBlock: boolean
+  costReady: boolean
+  periods: readonly BudgetPeriodStatus[]
+  overall: BudgetLevel | null
+  blocked: boolean
+}
+
+/**
  * The display currency a mirror region implies: `overseas` (GitHub) shows
  * USD, `domestic` (Gitee) and the unset default show CNY. Only the region
  * pick decides — an explicit `pricingUrl` never changes the display.
@@ -1379,6 +1444,9 @@ export type StatsPayload = (CostedSummaryWire & {
   /** Global context health aggregation computed over every root session in
    * the active filter window before `sessionRows` top-N truncation. */
   contextHealthOverview?: GlobalContextHealthOverview
+  /** Global spending budget evaluation snapshot; omitted when no positive
+   * limit is configured for the active display currency. */
+  budget?: BudgetSnapshot
 }) | (CostedSummaryWire & {
   scope: 'session'
   /** The session ids aggregated to produce this payload, in URL order. */
@@ -1421,6 +1489,9 @@ export type StatsPayload = (CostedSummaryWire & {
   /** Active model's daily peak/off-peak schedule on session-scoped reads (`chip` / `session` / `full`);
    * omitted when the active model is flat-rate or pricing is unavailable. */
   peakSchedule?: ActivePeakSchedule
+  /** Global spending budget evaluation snapshot; omitted when no positive
+   * limit is configured for the active display currency. */
+  budget?: BudgetSnapshot
 })
 
 /** Runtime context health severity level. */
@@ -2155,6 +2226,9 @@ export interface UsageSummary extends Omit<CostedSummary, 'bySession'> {
   /** Session-scoped reads only: active model's daily peak/off-peak schedule
    * (omitted for flat-rate models or when pricing is unavailable). */
   peakSchedule?: ActivePeakSchedule
+  /** Global spending budget evaluation snapshot; omitted when no positive
+   * limit is configured for the active display currency. */
+  budget?: BudgetSnapshot
 }
 
 /** One normalized quota window tier, mirroring the tier vocabulary the

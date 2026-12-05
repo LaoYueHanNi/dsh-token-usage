@@ -21,6 +21,7 @@ import { IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primiti
 import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CardActions, CardStore } from './card-form.ts'
 import {
+  BUDGET_WARN_RATIO_DEFAULT, BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
   FULL_SYNC_PATH, PRICING_SYNC_PATH, REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   type FullSyncView, type PricingSyncResult,
 } from '../wire.ts'
@@ -76,7 +77,12 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const migrating = state.migration !== undefined
   const lockInput = !state.writable || migrating
   const lockDiscard = !state.dirty || state.saving || migrating
-  const lockSave = lockDiscard || state.requestPoolLimitInvalid
+  const lockSave = lockDiscard || state.requestPoolLimitInvalid || state.budget.invalid
+  const budgetCurrency = state.budget.currency
+  const budgetSymbol = budgetCurrency === 'USD' ? '$' : '￥'
+  const warnPctDefault = Math.round(BUDGET_WARN_RATIO_DEFAULT * 100)
+  const warnPctMin = Math.round(BUDGET_WARN_RATIO_MIN * 100)
+  const warnPctMax = Math.round(BUDGET_WARN_RATIO_MAX * 100)
 
   /**
    * Open the shell's native folder dialog and stage the chosen path — the
@@ -326,6 +332,92 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                   {state.requestPoolLimitOverridden ? ` ${t('card.overridden')}` : ''}
                 </p>
               )}
+            <div className={css.budgetSection}>
+              <div className={css.budgetHead}>
+                <span className={css.budgetTitle}>{t('card.budget.title')}</span>
+                <span className={css.budgetUnlimited}>{t('card.budget.unlimitedHint')}</span>
+              </div>
+              <p className={css.hint}>
+                {t(budgetCurrency === 'USD' ? 'card.budget.currencyUsd' : 'card.budget.currencyCny')}
+              </p>
+              <div className={css.budgetGrid}>
+                <label className={css.field} htmlFor="token-usage-card-budget-daily">
+                  <span className={css.fieldLabel}>{t('card.budget.dailyLabel', { symbol: budgetSymbol })}</span>
+                  <span className={css.budgetInputWrap}>
+                    <span className={css.budgetPrefix} aria-hidden="true">{budgetSymbol}</span>
+                    <input
+                      id="token-usage-card-budget-daily"
+                      className={`${css.input} ${css.budgetInput}`}
+                      type="text"
+                      inputMode="decimal"
+                      placeholder={t('card.budget.placeholder')}
+                      value={state.budget.dailyText}
+                      disabled={lockInput}
+                      aria-invalid={state.budget.dailyInvalid || undefined}
+                      onChange={event => { props.editBudgetLimit('daily', budgetCurrency, event.target.value) }}
+                    />
+                  </span>
+                </label>
+                <label className={css.field} htmlFor="token-usage-card-budget-monthly">
+                  <span className={css.fieldLabel}>{t('card.budget.monthlyLabel', { symbol: budgetSymbol })}</span>
+                  <span className={css.budgetInputWrap}>
+                    <span className={css.budgetPrefix} aria-hidden="true">{budgetSymbol}</span>
+                    <input
+                      id="token-usage-card-budget-monthly"
+                      className={`${css.input} ${css.budgetInput}`}
+                      type="text"
+                      inputMode="decimal"
+                      placeholder={t('card.budget.placeholder')}
+                      value={state.budget.monthlyText}
+                      disabled={lockInput}
+                      aria-invalid={state.budget.monthlyInvalid || undefined}
+                      onChange={event => { props.editBudgetLimit('monthly', budgetCurrency, event.target.value) }}
+                    />
+                  </span>
+                </label>
+              </div>
+              {state.budget.dailyInvalid || state.budget.monthlyInvalid
+                ? <p className={css.failed} role="alert">{t('card.budget.limitInvalid')}</p>
+                : null}
+              <div className={css.field}>
+                <label className={css.fieldLabel} htmlFor="token-usage-card-budget-warn">{t('card.budget.warnLabel')}</label>
+                <div className={css.budgetWarnRow}>
+                  <input
+                    id="token-usage-card-budget-warn"
+                    className={`${css.input} ${css.budgetWarnInput}`}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder={String(warnPctDefault)}
+                    value={state.budget.warnPctText}
+                    disabled={lockInput}
+                    aria-invalid={state.budget.warnPctInvalid || undefined}
+                    onChange={event => { props.editBudgetWarnPct(event.target.value) }}
+                  />
+                  <span className={css.hint}>{t('card.budget.warnSuffix', { default: String(warnPctDefault) })}</span>
+                </div>
+                {state.budget.warnPctInvalid
+                  ? (
+                    <p className={css.failed} role="alert">
+                      {t('card.budget.warnInvalid', { min: String(warnPctMin), max: String(warnPctMax) })}
+                    </p>
+                  )
+                  : null}
+              </div>
+              <div className={css.field}>
+                <label className={css.pinRow} htmlFor="token-usage-card-budget-hard-block">
+                  <input
+                    id="token-usage-card-budget-hard-block"
+                    type="checkbox"
+                    className={css.pinCheck}
+                    checked={state.budget.hardBlock}
+                    disabled={lockInput}
+                    onChange={event => { props.editBudgetHardBlock(event.target.checked) }}
+                  />
+                  <span className={css.fieldLabel}>{t('card.budget.hardBlockLabel')}</span>
+                </label>
+                <p className={css.hint}>{t('card.budget.hardBlockHint')}</p>
+              </div>
+            </div>
             {state.migration !== undefined
               ? (
                 <div className={css.migration} role="status">

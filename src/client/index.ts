@@ -439,7 +439,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
           order: 50,
           label: () => t('nav.label'),
           locale: NS,
-          inject: () => ({ sessionListed, openSession }),
+          inject: () => ({ sessionListed, openSession, openPluginSettings }),
         }, TokenUsageSection)
       } catch {
         settingsSectionDisposer = undefined

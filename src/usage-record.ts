@@ -13,6 +13,7 @@
 
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { BUDGET_EXCEEDED_CODE } from './wire.ts'
 import type { CompactionAttributionItem } from './compaction-attribution.ts'
 // Type-only: pulls the declaration-merged `compaction/*` event payloads into
 // this program, so `SessionEvent<'compaction/summary'>` below is nameable.
@@ -561,6 +562,7 @@ export function recordFromTurnEnd(
   usage?: UsageFields,
 ): UsageRecord | null {
   if (event.data.reason.kind !== 'error') return null
+  if (event.data.reason.error.code === BUDGET_EXCEEDED_CODE) return null
   return failureRow(event, sessionId, model, event.data.reason.error.code, provider, usage)
 }
 

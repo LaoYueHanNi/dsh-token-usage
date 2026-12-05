@@ -42,13 +42,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-session-stats/client'
 // Type-only: pulls the `conversation.composer.dock` SlotMap key.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, UsageSummary } from '../wire.ts'
+import type { BudgetLevel, CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, UsageSummary } from '../wire.ts'
 import { STATS_PATH, encodeStatsQuery, localDayKey, localWeekday, peakScheduleStatus } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import { totalTokens } from './day.ts'
-import { currencyViewOf, formatCost, formatTokens, hitRateDisplay } from './format.ts'
+import { currencyViewOf, formatBudgetPair, formatCost, formatTokens, hitRateDisplay } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
-import { ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
+import { hasModelAssociation, ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
 import { KPI_ICONS } from './StatCard.tsx'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
@@ -69,7 +69,7 @@ const REFRESH_DEBOUNCE_MS = 250
 export const FETCH_FAILURE_RETRY_MS = 3_000
 
 /** Detail panel width (px); the viewport-clamped centering uses it. */
-const PANEL_WIDTH = 300
+const PANEL_WIDTH = 248
 const PANEL_VIEWPORT_MARGIN = 16
 
 /** Live clock tick interval (ms) while a peak-scheduled model is active. */
@@ -296,7 +296,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     fetcher: fetchDetailSummary,
   })
   const selfSummary = useLazyCachedSummary({
-    open,
+    open: open && hasSubs,
     sessionId,
     fetchKey: panelFetchKey,
     readCache: readSelfCache,
@@ -349,16 +349,32 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
   const baseAriaLabel = hasSubs
     ? t('pill.costWithSubs', { value: costText })
     : t('pill.cost', { value: costText })
-  const ariaLabel = peakStatus !== undefined
-    ? `${baseAriaLabel} · ${t(peakStatus.isPeak ? 'pill.peak.ariaPeak' : 'pill.peak.ariaOffPeak')}`
-    : baseAriaLabel
-  const pillTitle = peakStatus !== undefined
+  const budget = summary.budget
+  const budgetAlertState: 'warn' | 'exceeded' | null =
+    budget !== undefined && (budget.overall === 'warn' || budget.overall === 'exceeded')
+      ? budget.overall
+      : null
+  const budgetStateLabel = budgetAlertState === 'exceeded'
+    ? t('pill.budget.exceeded')
+    : budgetAlertState === 'warn'
+      ? t('pill.budget.warn')
+      : null
+  const ariaLabelParts = [
+    baseAriaLabel,
+    peakStatus !== undefined ? t(peakStatus.isPeak ? 'pill.peak.ariaPeak' : 'pill.peak.ariaOffPeak') : null,
+    budgetStateLabel,
+  ].filter((part): part is string => part !== null && part !== '')
+  const ariaLabel = ariaLabelParts.join(' · ')
+  const peakTitleParts = peakStatus !== undefined
     ? [
         `${t(peakStatus.isPeak ? 'panel.peak.activePeak' : 'panel.peak.activeOffPeak')}${peakStatus.isPeak && peakStatus.multiplier !== undefined ? ` ×${peakStatus.multiplier}` : ''}`,
         peakTransitionText,
         t('panel.peak.tzHint'),
-      ].filter((part): part is string => part !== null && part !== '').join(' · ')
-    : undefined
+      ]
+    : []
+  const pillTitleParts = [...peakTitleParts, budgetStateLabel]
+    .filter((part): part is string => part !== null && part !== '')
+  const pillTitle = pillTitleParts.length > 0 ? pillTitleParts.join(' · ') : undefined
 
   // Panel shares: the split waits on the solo read; per-model waits on the
   // detail read. Only the very first uncached open shows a quiet ellipsis.
@@ -373,100 +389,145 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     ? Math.max(1, Math.min(100, Math.round((detailPeak.peakCost / summary.totalCost) * 100)))
     : null
 
+  const detailByModel = detail?.byModel ?? []
+  const unpricedSet = new Set(detail?.unpricedModels ?? [])
+  const showModelSection = detail !== null && (
+    detailByModel.length > 1
+    || (detailByModel.length === 1 && (
+      unpricedSet.has(detailByModel[0]!.model)
+      || hasModelAssociation(detailByModel[0]!.model, detail.modelResolutions)
+    ))
+    || (costsAvailable(detail.costState) && detail.unpricedModels.length > 0)
+  )
+
   const panel = open
     ? (
         <div ref={panelRef} className={styles.panel} role="dialog" aria-label={t('panel.title')} style={panelStyle}>
-          <span className={styles.panelHead}>
-            <span className={styles.panelTitle}>
-              {t('panel.title')}
-              {hasSubs && <span className={styles.scopeTag}>{t('pill.scopeTag')}</span>}
+          <div className={styles.panelBody}>
+            <span className={styles.panelHead}>
+              <span className={styles.panelTitle}>
+                {t('panel.self')}
+                {hasSubs && <span className={styles.scopeTag}>{t('pill.scopeTag')}</span>}
+              </span>
+              <span className={styles.panelTotal}>{costText}</span>
             </span>
-            <span className={styles.panelTotal}>{costText}</span>
-          </span>
-          <span className={styles.usageLine}>
-            <span className={styles.usageItem}>
-              <span className={styles.lineIcon} aria-hidden="true">{KPI_ICONS.tokens}</span>
-              {t('panel.tokens', { value: tokensValue })}
+            <span className={styles.usageLine}>
+              <span className={styles.usageItem}>
+                <span className={styles.lineIcon} aria-hidden="true">{KPI_ICONS.tokens}</span>
+                {t('panel.tokens', { value: tokensValue })}
+              </span>
+              <span className={styles.dot}>·</span>
+              <span className={styles.usageItem}>
+                <span className={styles.lineIcon} aria-hidden="true">{KPI_ICONS.hit}</span>
+                {t('panel.hitRate', { value: hit.text })}
+              </span>
             </span>
-            <span className={styles.dot}>·</span>
-            <span className={styles.usageItem}>
-              <span className={styles.lineIcon} aria-hidden="true">{KPI_ICONS.hit}</span>
-              {t('panel.hitRate', { value: hit.text })}
-            </span>
-          </span>
-          {peakStatus !== undefined && (
-            <div
-              className={`${styles.peakBanner} ${peakStatus.isPeak ? styles.peakBannerPeak : styles.peakBannerOffPeak}`}
-              title={t('panel.peak.tzHint')}
-              data-peak-banner={peakStatus.isPeak ? 'peak' : 'off-peak'}
-            >
-              <div className={styles.peakBannerMain}>
-                <span className={styles.peakBannerState}>
-                  <span className={styles.peakDot} aria-hidden="true" />
-                  <span>{t(peakStatus.isPeak ? 'panel.peak.activePeak' : 'panel.peak.activeOffPeak')}</span>
-                  {peakStatus.isPeak && peakStatus.multiplier !== undefined && (
-                    <span className={styles.peakMult}>×{peakStatus.multiplier}</span>
+            {(summary.associationStorageError !== undefined || !costsAvailable(summary.costState)) && (
+              <div className={styles.pricingStatus}>
+                <PricingStatus
+                  costState={summary.costState}
+                  pricingUnavailableReason={summary.pricingUnavailableReason}
+                  associationStorageError={summary.associationStorageError}
+                  t={t}
+                />
+              </div>
+            )}
+            {peakStatus !== undefined && (
+              <div
+                className={`${styles.peakBanner} ${peakStatus.isPeak ? styles.peakBannerPeak : styles.peakBannerOffPeak}`}
+                title={t('panel.peak.tzHint')}
+                data-peak-banner={peakStatus.isPeak ? 'peak' : 'off-peak'}
+              >
+                <div className={styles.peakBannerMain}>
+                  <span className={styles.peakBannerState}>
+                    <span className={styles.peakDot} aria-hidden="true" />
+                    <span>{t(peakStatus.isPeak ? 'panel.peak.activePeak' : 'panel.peak.activeOffPeak')}</span>
+                    {peakStatus.isPeak && peakStatus.multiplier !== undefined && (
+                      <span className={styles.peakMult}>×{peakStatus.multiplier}</span>
+                    )}
+                  </span>
+                  {peakTransitionText !== null && (
+                    <span className={styles.peakBannerNext}>{peakTransitionText}</span>
                   )}
-                </span>
-                {peakTransitionText !== null && (
-                  <span className={styles.peakBannerNext}>{peakTransitionText}</span>
+                </div>
+                {showDetailPeakShare && detailPeakPct !== null && (
+                  <div className={styles.peakBannerSub}>
+                    <span>{t('panel.peak.share', { pct: String(detailPeakPct) })}</span>
+                    {detailPeak.offPeakSaving > 0 && (
+                      <span className={styles.peakBannerSaving}>
+                        {t('panel.peak.saving', { amount: formatCost(detailPeak.offPeakSaving, view) })}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
-              {showDetailPeakShare && detailPeakPct !== null && (
-                <div className={styles.peakBannerSub}>
-                  <span>{t('panel.peak.share', { pct: String(detailPeakPct) })}</span>
-                  {detailPeak.offPeakSaving > 0 && (
-                    <span className={styles.peakBannerSaving}>
-                      {t('panel.peak.saving', { amount: formatCost(detailPeak.offPeakSaving, view) })}
+            )}
+            {hasSubs && (
+              <div className={styles.sectionSep}>
+                <div className={styles.rows}>
+                  <span className={styles.row}>
+                    <span className={styles.rowLabel}>{t('panel.main')}</span>
+                    <span className={styles.rowValue}>
+                      {split === null
+                        ? <span className={styles.pending}>…</span>
+                        : <>{costsAvailable(summary.costState) && costsAvailable(selfSummary?.costState) ? formatCost(split.selfCost, view) : '—'}<span className={styles.tok}>{t('panel.tokens', { value: formatTokens(split.selfTokens) })}</span></>}
+                    </span>
+                  </span>
+                  <span className={`${styles.row} ${styles.rowSub}`}>
+                    <span className={styles.rowLabel}>{t('panel.subs', { count: subCount })}</span>
+                    <span className={styles.rowValue}>
+                      {split === null
+                        ? <span className={styles.pending}>…</span>
+                        : <>{costsAvailable(summary.costState) && costsAvailable(selfSummary?.costState) ? formatCost(split.subsCost, view) : '—'}<span className={styles.tok}>{t('panel.tokens', { value: formatTokens(split.subsTokens) })}</span></>}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            )}
+            {showModelSection && detail !== null && (
+              <div className={styles.sectionSep}>
+                <div className={styles.groupLabel}>{t('panel.byModel')}</div>
+                <div className={styles.rows}>
+                  {detail.byModel.map(row => (
+                    <ModelRow key={row.model} row={row} view={view} t={t} unpriced={unpricedSet.has(row.model)} available={costsAvailable(detail.costState) && !unpricedSet.has(row.model)} />
+                  ))}
+                  {costsAvailable(detail.costState) && detail.unpricedModels.length > 0 && (
+                    <span className={`${styles.row} ${styles.unpriced}`}>
+                      <span className={styles.rowLabel}>{t('panel.unpriced', { count: detail.unpricedModels.length })}</span>
+                      <span className={styles.rowValue}>{t('panel.unpricedNote')}</span>
                     </span>
                   )}
                 </div>
+              </div>
+            )}
+          </div>
+          {budget !== undefined && budget.periods.length > 0 && (
+            <div
+              className={`${styles.budgetFooter} ${budgetFooterToneClass(budget.overall)}`}
+              data-budget-panel
+            >
+              {budget.periods.map(item => {
+                const ready = budget.costReady && item.spent !== null && item.ratio !== null
+                const pairText = formatBudgetPair(ready ? item.spent : null, item.limit, budget.currency, false)
+                const pctText = ready && item.ratio !== null ? `${String(Math.round(item.ratio * 100))}%` : null
+                return (
+                  <div key={item.period} className={styles.budgetFooterRow} data-budget-period={item.period}>
+                    <span className={styles.budgetFooterLabel}>
+                      <span className={`${styles.budgetDot} ${budgetPeriodDotClass(item.level, ready)}`} aria-hidden="true" />
+                      {t(item.period === 'daily' ? 'panel.budget.daily' : 'panel.budget.monthly')}
+                    </span>
+                    <span className={budgetFooterValClass(item.level, ready)}>{pairText}</span>
+                    {pctText !== null && (
+                      <span className={budgetFooterPctClass(item.level, ready)}>{pctText}</span>
+                    )}
+                  </div>
+                )
+              })}
+              {budget.blocked === true && (
+                <div className={styles.budgetBlockedNote}>{t('panel.budget.blocked')}</div>
               )}
             </div>
           )}
-          <div className={styles.rows}>
-            <PricingStatus costState={summary.costState} pricingUnavailableReason={summary.pricingUnavailableReason} associationStorageError={summary.associationStorageError} t={t} />
-            <span className={styles.row}>
-              <span className={styles.rowLabel}>{t('panel.self')}</span>
-              <span className={styles.rowValue}>
-                {split === null
-                  ? <span className={styles.pending}>…</span>
-                  : <>{costsAvailable(summary.costState) && costsAvailable(selfSummary?.costState) ? formatCost(split.selfCost, view) : '—'}<span className={styles.tok}>{t('panel.tokens', { value: formatTokens(split.selfTokens) })}</span></>}
-              </span>
-            </span>
-            {hasSubs && (
-              <span className={`${styles.row} ${styles.rowSub}`}>
-                <span className={styles.rowLabel}>{t('panel.subs', { count: subCount })}</span>
-                <span className={styles.rowValue}>
-                  {split === null
-                    ? <span className={styles.pending}>…</span>
-                    : <>{costsAvailable(summary.costState) && costsAvailable(selfSummary?.costState) ? formatCost(split.subsCost, view) : '—'}<span className={styles.tok}>{t('panel.tokens', { value: formatTokens(split.subsTokens) })}</span></>}
-                </span>
-              </span>
-            )}
-          </div>
-          <span className={styles.groupLabel}>{t('panel.byModel')}</span>
-          <span className={styles.rows}>
-            {detail === null
-              ? (
-                  <span className={styles.row}>
-                    <span className={styles.pending}>…</span>
-                  </span>
-                )
-              : (
-                  <>
-                    {detail.byModel.map(row => (
-                      <ModelRow key={row.model} row={row} view={view} t={t} unpriced={detail.unpricedModels.includes(row.model)} available={costsAvailable(detail.costState) && !detail.unpricedModels.includes(row.model)} />
-                    ))}
-                    {costsAvailable(detail.costState) && detail.unpricedModels.length > 0 && (
-                      <span className={`${styles.row} ${styles.unpriced}`}>
-                        <span className={styles.rowLabel}>{t('panel.unpriced', { count: detail.unpricedModels.length })}</span>
-                        <span className={styles.rowValue}>{t('panel.unpricedNote')}</span>
-                      </span>
-                    )}
-                  </>
-                )}
-          </span>
         </div>
       )
     : null
@@ -476,7 +537,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     <PricingAssociationProvider resolutions={detail?.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
       <button
         type="button"
-        className={styles.pill}
+        className={budgetAlertState === 'exceeded' ? `${styles.pill} ${styles.pillExceeded}` : styles.pill}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`${ariaLabel}，${t('panel.openHint')}`}
@@ -493,6 +554,13 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
           />
         </svg>
         <span ref={costRef} className={styles.cost}>{costText}</span>
+        {budgetAlertState !== null && (
+          <span
+            className={`${styles.budgetDot} ${budgetAlertState === 'exceeded' ? styles.budgetDotExceeded : styles.budgetDotWarn}`}
+            data-budget-state={budgetAlertState}
+            aria-hidden="true"
+          />
+        )}
         {peakStatus !== undefined && (
           <span
             className={peakStatus.isPeak ? styles.peakBadge : styles.offPeakBadge}
@@ -507,6 +575,35 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     </PricingAssociationProvider>
     </div>
   )
+}
+
+function budgetFooterToneClass(overall: BudgetLevel | null): string {
+  if (overall === 'exceeded') return styles.budgetFooterExceeded ?? ''
+  if (overall === 'warn') return styles.budgetFooterWarn ?? ''
+  return styles.budgetFooterOk ?? ''
+}
+
+function budgetPeriodDotClass(level: BudgetLevel | null, ready: boolean): string {
+  if (!ready || level === null) return styles.budgetDotUnavailable ?? ''
+  if (level === 'exceeded') return styles.budgetDotExceeded ?? ''
+  if (level === 'warn') return styles.budgetDotWarn ?? ''
+  return styles.budgetDotOk ?? ''
+}
+
+function budgetFooterValClass(level: BudgetLevel | null, ready: boolean): string {
+  const base = styles.budgetFooterVal ?? ''
+  if (!ready || level === null) return base
+  if (level === 'exceeded') return `${base} ${styles.budgetFooterValExceeded ?? ''}`
+  if (level === 'warn') return `${base} ${styles.budgetFooterValWarn ?? ''}`
+  return base
+}
+
+function budgetFooterPctClass(level: BudgetLevel | null, ready: boolean): string {
+  const base = styles.budgetFooterPct ?? ''
+  if (!ready || level === null) return base
+  if (level === 'exceeded') return `${base} ${styles.budgetFooterPctExceeded ?? ''}`
+  if (level === 'warn') return `${base} ${styles.budgetFooterPctWarn ?? ''}`
+  return base
 }
 
 /** One per-model breakdown row: model id + request count, billed cost, tokens. */

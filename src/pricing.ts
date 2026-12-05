@@ -27,7 +27,8 @@ import { createHash } from 'node:crypto'
 import { createModelResolver, modelKey, validateModelIdentities } from './model-resolution.ts'
 import { AssociationError, associationWritesPaused, pricingDirectoryEpoch, readAssociations, withPricingDirectoryRead, withPricingDirectoryWrite, type AssociationSnapshot } from './pricing-associations.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
-import { matchingDailySlot, SLOT_TZ_OFFSET_HOURS } from './wire.ts'
+import { DEFAULT_USD_EXCHANGE_RATE, matchingDailySlot, SLOT_TZ_OFFSET_HOURS } from './wire.ts'
+export { DEFAULT_USD_EXCHANGE_RATE } from './wire.ts'
 import type {
   BucketCosts,
   ContextTier,
@@ -66,13 +67,6 @@ export const DEFAULT_PRICING_URL_OVERSEAS = 'https://raw.githubusercontent.com/L
 
 /** Backward-compatible alias: the domestic (gitee) default feed. */
 export const DEFAULT_PRICING_URL = DEFAULT_PRICING_URL_DOMESTIC
-
-/**
- * The RMB-per-USD rate used for display conversion when the cloud feed's
- * envelope does not carry a usable `usdExchangeRate` (older mirrors). The
- * feed owns the number; this is only the stand-in until it lands.
- */
-export const DEFAULT_USD_EXCHANGE_RATE = 7
 
 /** Which cloud mirror the pricing sync prefers when no explicit URL is set. */
 export type PricingRegion = 'domestic' | 'overseas'

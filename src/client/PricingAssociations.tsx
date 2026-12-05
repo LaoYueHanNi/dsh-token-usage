@@ -83,13 +83,19 @@ function UnpricedModelDialog({ resolution, version, t, onClose, onAssociate }: {
   </dialog>
 }
 
+/** Whether `model` carries at least one manual pricing association badge. */
+export function hasModelAssociation(model: string, resolutions?: readonly ModelResolution[]): boolean {
+  if (model === '' || resolutions === undefined) return false
+  const key = modelKey(model)
+  return resolutions.some(row => modelKey(row.modelId ?? row.rawName) === key && row.association !== undefined)
+}
+
 /** Show original associated IDs on hover without expanding the statistics row. */
 export function ModelAssociationBadge({ model, t }: { model: string; t: TranslateNS<'token-usage'> }): ReactNode {
   const ui = useContext(AssociationUiContext)
-  if (ui === null || model === '') return null
-  const names = ui.resolutions.filter(row => modelKey(row.modelId ?? row.rawName) === modelKey(model))
-  const associated = names.filter(row => row.association !== undefined)
-  if (associated.length === 0) return null
+  if (ui === null || !hasModelAssociation(model, ui.resolutions)) return null
+  const key = modelKey(model)
+  const associated = ui.resolutions.filter(row => modelKey(row.modelId ?? row.rawName) === key && row.association !== undefined)
   const label = t('association.tooltip', { models: associated.map(row => row.rawName).join(', ') })
   // Portal to document.body: this badge renders inside CostPill's backdrop-filter
   // panel (itself inside composerSeat's `will-change: transform`), where an

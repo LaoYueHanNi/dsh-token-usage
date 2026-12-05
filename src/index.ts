@@ -61,9 +61,12 @@ import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, c
 import { connectionAdmissionOf } from './route-admission.ts'
 import { ContextHealthService, type SessionEventLike } from './context-health-service.ts'
 import { WORKING_SET_GRACE_MAX, WORKING_SET_GRACE_MIN } from './context-health.ts'
+import { hasConfiguredBudget, validateBudgetConfig } from './budget.ts'
+import { BudgetGuard, createBudgetExceededError } from './budget-guard.ts'
 import {
+  BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
   REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN, currencyOfRegion, resolveRequestPoolLimit,
-  type ContextHealthConfig, type CostState, type DirectoryGuardView, type FullSyncView,
+  type BudgetConfig, type ContextHealthConfig, type CostState, type DirectoryGuardView, type FullSyncView,
 } from './wire.ts'
 
 /**
@@ -136,6 +139,9 @@ export interface Config {
   /** Optional overrides for the single-session context health diagnostic model
    * (ADR-0001). Composition-only. */
   contextHealth?: Partial<ContextHealthConfig>
+  /** Spending budget limits (daily / monthly in CNY or USD), warning ratio,
+   * and optional hard block. Volatile so settings form updates commit live. */
+  budget?: Volatile<BudgetConfig | undefined> | BudgetConfig
 }
 
 /** Composition knobs of the quota feature (cordis.yml level). */
@@ -186,6 +192,18 @@ export const Config: z<any> = z.object({
       usd: z.number().min(0),
     }),
   }),
+  budget: z.object({
+    daily: z.object({
+      cny: z.number().min(0),
+      usd: z.number().min(0),
+    }),
+    monthly: z.object({
+      cny: z.number().min(0),
+      usd: z.number().min(0),
+    }),
+    warnRatio: z.number().min(BUDGET_WARN_RATIO_MIN).max(BUDGET_WARN_RATIO_MAX),
+    hardBlock: z.boolean(),
+  }).volatile(),
 })
 
 /** Reject stale or misspelled config keys before defaults can hide them. */
@@ -198,7 +216,8 @@ export function validateConfig(config: Config): void {
     && key !== 'contextHealthEnabled'
     && key !== 'requestPoolLimit'
     && key !== 'quota'
-    && key !== 'contextHealth')
+    && key !== 'contextHealth'
+    && key !== 'budget')
   if (unknown !== undefined) {
     throw new Error(`TokenUsageConfig: unknown key "${unknown}"`)
   }
@@ -321,6 +340,7 @@ export function validateConfig(config: Config): void {
       }
     }
   }
+  validateBudgetConfig(readVolatile(config.budget))
 }
 
 /**
@@ -627,6 +647,7 @@ export function apply(ctx: Context, config: Config = {}) {
       current = { dir: nextDir, log, meta: new SessionMetaStore(nextDir, logger), names: new ProviderNameStore(nextDir, logger) }
       associations.directoryChanged()
       contextHealthService.clear()
+      budgetGuard.clear()
       clearRecordCache(previous.dir)
       if (moved > 0) invalidateDerivedState(nextDir)
       void warmRecordCache(nextDir, undefined, logger)
@@ -642,6 +663,7 @@ export function apply(ctx: Context, config: Config = {}) {
     // pause ends, so a first mirror or simultaneous region edit reaches the
     // directory that is actually in force.
     syncPricing()
+    refreshBudgetGuardIfNeeded()
   }
 
   // The feed URL the latest dispatch targeted; the startup gate reads only
@@ -696,6 +718,7 @@ export function apply(ctx: Context, config: Config = {}) {
     const task = syncCloudPricing(dir, url, () => currentDir() === dir && resolvePricingUrl(effectiveInput()) === url)
       .then((result) => {
         logger.info(`[token-usage] pricing sync (${url}): version ${result.version} (${result.models} models, ${result.aliasPatterns} alias patterns, USD rate ${result.usdExchangeRate})`)
+        refreshBudgetGuardIfNeeded()
         return result
       })
       .catch((error: unknown) => {
@@ -823,6 +846,7 @@ export function apply(ctx: Context, config: Config = {}) {
         const moved = await target.log.refileByEventDay()
         const reassigned = result.reassigned ?? 0
         if (result.added > 0 || result.removed > 0 || reassigned > 0 || moved > 0) invalidateDerivedState(target.dir)
+        refreshBudgetGuardIfNeeded()
         if (moved > 0) {
           logger.info(`[token-usage] refiled ${String(moved)} rows onto event-day files`)
         }
@@ -897,6 +921,45 @@ export function apply(ctx: Context, config: Config = {}) {
       attempt => (attempt.state === 'waiting' || attempt.state === 'streaming') && attempt.auxKind === undefined,
     ),
     logger,
+  })
+
+  const budgetGuard = new BudgetGuard({
+    dir: currentDir,
+    config: () => readVolatile(currentConfig().budget),
+    currency: () => currencyOfRegion(effectiveInput().pricingRegion),
+    logger,
+  })
+  const refreshBudgetGuardIfNeeded = (): void => {
+    const cfg = readVolatile(currentConfig().budget)
+    const cur = currencyOfRegion(effectiveInput().pricingRegion)
+    if (cfg?.hardBlock === true && hasConfiguredBudget(cfg, cur)) {
+      budgetGuard.scheduleRefresh()
+    }
+  }
+  const recordAndRefreshBudget = (log: UsageLog, row: import('./usage-record.ts').UsageRecord): Promise<boolean> =>
+    log.record(row).then((appended) => {
+      if (appended) refreshBudgetGuardIfNeeded()
+      return appended
+    })
+
+  // Synchronous spending-budget hard block on main conversation and subagent
+  // streams. Compaction and auxiliary bypass calls pass through untouched.
+  ctx.inject(['llm'], (llmCtx) => {
+    llmCtx.effect(() => llmCtx.on('llm/stream', (options, next) => {
+      const purpose: string | undefined = options.purpose
+      if (purpose === 'compaction' || classifyAuxRequest(options) !== undefined) {
+        return next()
+      }
+      const verdict = budgetGuard.checkBlock(
+        readVolatile(currentConfig().budget),
+        currencyOfRegion(effectiveInput().pricingRegion),
+        Date.now(),
+      )
+      if (verdict !== undefined) {
+        throw createBudgetExceededError(verdict.message)
+      }
+      return next()
+    }), 'token-usage: budget guard')
   })
 
   // Whether compaction summarize requests join the billing chain. Resolved
@@ -1009,7 +1072,7 @@ export function apply(ctx: Context, config: Config = {}) {
                 ...(options.provider !== undefined && options.provider !== '' ? { provider: options.provider } : {}),
               })
               if (row.provider !== undefined) rememberProviderNames([row.provider])
-              void target.log.record(row)
+              void recordAndRefreshBudget(target.log, row)
             }
           }
         }
@@ -1188,7 +1251,7 @@ export function apply(ctx: Context, config: Config = {}) {
       // most one row per settled call. Record it directly — the request
       // observer decorates model requests, not tool invocations.
       const webRecord = webCallTrackerOf(session.id).observe(event)
-      if (webRecord !== null) void current?.log.record(webRecord)
+      if (webRecord !== null && current !== undefined) void recordAndRefreshBudget(current.log, webRecord)
       if (event.type === 'step/start') {
         activeSteps.set(session.id, {
           turn: event.data.turn,
@@ -1274,7 +1337,7 @@ export function apply(ctx: Context, config: Config = {}) {
         if (record.provider !== undefined) rememberProviderNames([record.provider])
         // Fire-and-forget: the log serializes appends and reports its own failures.
         const decorated = requestObserver.decorateRecord(record)
-        const recorded = current?.log.record(decorated)
+        const recorded = current !== undefined ? recordAndRefreshBudget(current.log, decorated) : undefined
         const isSubagentSession = (session as { header?: { origin?: string } }).header?.origin === 'subagent'
         if (event.type === 'assistant/message' && isContextHealthEnabled() && !isSubagentSession) {
           void (recorded ?? Promise.resolve()).then(async () => {
@@ -1380,6 +1443,9 @@ export function apply(ctx: Context, config: Config = {}) {
         }
         return warmRecordCache(liveDir, undefined, logger)
       })
+      .then(() => {
+        refreshBudgetGuardIfNeeded()
+      })
       .catch((error: unknown) => {
         logger.error('[token-usage] first-run sync failed:', error)
       })
@@ -1420,6 +1486,7 @@ export function apply(ctx: Context, config: Config = {}) {
           }),
           contextHealthEnabled: isContextHealthEnabled,
           contextHealth: input => contextHealthService.getSnapshot(input),
+          budgetConfig: () => readVolatile(currentConfig().budget),
         }),
       ), 'token-usage: stats route')
       webCtx.effect(() => webCtx.webServer.register(
@@ -1456,6 +1523,7 @@ export function apply(ctx: Context, config: Config = {}) {
     })
 
     logger.info(`[token-usage] plugin loaded (data dir: ${dir})`)
+    refreshBudgetGuardIfNeeded()
   }
 
   const startFromSource = (): void => { start(); requestSync() }
@@ -1480,6 +1548,7 @@ export function apply(ctx: Context, config: Config = {}) {
     contextHealthService.clear()
     start()
     requestSync()
+    refreshBudgetGuardIfNeeded()
   })
   // Drop cached context-health snapshots whenever HMR reloads modules/patches.
   ;(ctx.on as (event: string, listener: () => void) => void)('hmr/reload', () => {
