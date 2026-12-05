@@ -20,6 +20,7 @@ import {
   detectSystemShift,
   detectToolsShift,
   estimateHeuristicTokens,
+  extractInjectedDetailFacts,
   observeHeaderTools,
   parseHeaderToolDefs,
   selectLastStaticShift,
@@ -540,6 +541,133 @@ describe('buildContextComposition — five conservation invariants on every path
     const result = buildContextComposition(makeInput({ lastStaticShift: shift }))
     expect(result.breakdown.lastStaticShift).toEqual(shift)
     expect(buildContextComposition(makeInput()).breakdown.lastStaticShift).toBeUndefined()
+  })
+
+  it('populates per-group tool lists, system sections, and metadata-only injected entries without leaking prose', () => {
+    const SECRET_PROSE = 'SUPER_SECRET_INSTRUCTION_BODY'
+    const SECRET_SKILL_DESC = 'SUPER_SECRET_SKILL_DESCRIPTION'
+    const SECRET_SNAP_TEXT = 'SUPER_SECRET_SNAPSHOT_TEXT'
+
+    const sysAnalysis = analyzeSystemNode({
+      message: {
+        source: {
+          kind: 'system-prompt',
+          sections: [
+            { name: 'core-rules', state: 'active', order: 0, contentIndex: 0 },
+            { name: 'skill-catalog', state: 'active', order: 1, contentIndex: 1 },
+            { name: 'retired-part', state: 'retired' },
+          ],
+        },
+        content: [
+          { type: 'text', text: SECRET_PROSE.repeat(20) },
+          { type: 'text', text: 'skill index '.repeat(40) },
+        ],
+      },
+    })
+    expect(sysAnalysis.sections?.map(s => s.name)).toEqual(['core-rules', 'skill-catalog'])
+
+    const inst1 = extractInjectedDetailFacts({
+      type: 'user/message',
+      data: {
+        source: {
+          kind: 'agent-instructions',
+          form: 'instructions',
+          changes: [
+            { action: 'set', scope: 'global', path: '~/.agents/AGENTS.md' },
+            { action: 'set', scope: 'repo', path: 'd:/Code/app/AGENTS.md' },
+          ],
+        },
+        content: [{ type: 'text', text: SECRET_PROSE }],
+      },
+    }, 'agent-instructions', 1_200)
+    const inst2 = extractInjectedDetailFacts({
+      type: 'user/message',
+      data: {
+        source: {
+          kind: 'agent-instructions',
+          form: 'instructions',
+          changes: [{ action: 'remove', scope: 'repo', path: 'd:/Code/app/AGENTS.md' }],
+        },
+      },
+    }, 'agent-instructions', 100)
+
+    const catalog = extractInjectedDetailFacts({
+      type: 'user/message',
+      data: {
+        source: {
+          kind: 'skill-catalog',
+          form: 'catalog',
+          entries: [
+            { name: 'decision-records', description: SECRET_SKILL_DESC },
+            { name: 'oyw-commit-style', description: SECRET_SKILL_DESC },
+          ],
+        },
+      },
+    }, 'skill-catalog', 900)
+
+    const snap = extractInjectedDetailFacts({
+      type: 'user/message',
+      data: {
+        source: {
+          kind: 'runtime-context',
+          form: 'snapshot',
+          sections: [
+            { name: 'working-directory', text: SECRET_SNAP_TEXT },
+            { name: 'time-context', text: SECRET_SNAP_TEXT.repeat(3) },
+          ],
+        },
+      },
+    }, 'runtime-snapshot', 800)
+
+    const result = buildContextComposition(makeInput({
+      system: {
+        rawTokens: sysAnalysis.tokens,
+        rawSkillCatalogTokens: sysAnalysis.skillCatalogTokens,
+        ...(sysAnalysis.sectionCount !== undefined ? { sectionCount: sysAnalysis.sectionCount } : {}),
+        ...(sysAnalysis.sections !== undefined ? { sections: sysAnalysis.sections } : {}),
+      },
+      dynamic: {
+        conversationTokens: 10_000,
+        summaryTokens: 0,
+        summaryCount: 0,
+        injectedByCategory: [
+          { category: 'agent-instructions', count: 2, tokens: 1_300, details: [...inst1.items, ...inst2.items] },
+          { category: 'skill-catalog', count: 1, tokens: 900, details: catalog.items },
+          { category: 'runtime-snapshot', count: 1, tokens: 800, details: snap.items },
+        ],
+      },
+    }))
+    expectConservation(result)
+
+    // Tool groups carry complete sanitized tool lists whose tokens sum strictly to each group.
+    for (const group of result.breakdown.fixed.tools.groups) {
+      expect(group.tools?.length).toBe(group.count)
+      expect(group.tools?.reduce((s, item) => s + (item.tokens ?? 0), 0)).toBe(group.tokens)
+    }
+
+    // System sections sum strictly to systemPromptTokens and contain only names.
+    const sections = result.breakdown.fixed.system.sections ?? []
+    expect(sections.map(s => s.label).sort()).toEqual(['core-rules', 'skill-catalog'])
+    expect(sections.reduce((s, item) => s + (item.tokens ?? 0), 0)).toBe(result.breakdown.fixed.system.tokens)
+
+    // Agent instructions reflect the removal cleanly (only ~/.agents/AGENTS.md remains, no fake per-file tokens).
+    const instCat = result.breakdown.dynamic.injectedByCategory.find(c => c.category === 'agent-instructions')
+    expect(instCat?.entries).toEqual([{ label: '~/.agents/AGENTS.md' }])
+
+    // Skill catalog exposes skill names only (no descriptions).
+    const catCat = result.breakdown.dynamic.injectedByCategory.find(c => c.category === 'skill-catalog')
+    expect(catCat?.entries).toEqual([{ label: 'decision-records' }, { label: 'oyw-commit-style' }])
+
+    // Runtime snapshot sections normalize to the category token total.
+    const snapCat = result.breakdown.dynamic.injectedByCategory.find(c => c.category === 'runtime-snapshot')
+    expect(snapCat?.entries?.map(e => e.label).sort()).toEqual(['time-context', 'working-directory'])
+    expect(snapCat?.entries?.reduce((s, item) => s + (item.tokens ?? 0), 0)).toBe(snapCat?.tokens)
+
+    // Privacy check: none of the secret prose strings may appear anywhere in the serialized output.
+    const serialized = JSON.stringify(result)
+    expect(serialized).not.toContain(SECRET_PROSE)
+    expect(serialized).not.toContain(SECRET_SKILL_DESC)
+    expect(serialized).not.toContain(SECRET_SNAP_TEXT)
   })
 })
 

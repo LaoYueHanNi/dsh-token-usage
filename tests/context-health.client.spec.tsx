@@ -5,18 +5,27 @@
  * 2. Places the standalone ContextHealthCard directly below the live request pool;
  * 3. Renders top-toolbar health pill with smooth scroll + auto-expand axes;
  * 4. Renders expandable Compaction ROI + working-set page-fault audit badge in RequestPool;
- * 5. Handles unpriced degradation, cold/empty session state, and tree-scope main-session note.
+ * 5. Handles unpriced degradation, cold/empty session state, and tree-scope main-session note;
+ * 6. R2-b: 5-bucket main bar with legacy 4-bucket fallback, latest static-base shift banner,
+ *    and the two-column second-level composition breakdown panel.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { UsageView } from '../src/client/UsageView.tsx'
 import { clearUsageViewCache } from '../src/client/usage-view-cache.ts'
-import { CONTEXT_HEALTH_SECTION_ID } from '../src/client/ContextHealthCard.tsx'
-import { zh } from '../src/client/locales.ts'
-import type { SessionContextHealthSnapshot, SessionRequestDetails, UsageSummary } from '../src/wire.ts'
+import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard } from '../src/client/ContextHealthCard.tsx'
+import { en, zh } from '../src/client/locales.ts'
+import type {
+  ContextCompositionBreakdown,
+  ContextStaticShift,
+  HealthLevel,
+  SessionContextHealthSnapshot,
+  SessionRequestDetails,
+  UsageSummary,
+} from '../src/wire.ts'
 import { makeUseProjection, useSessionsFromState } from './test-kit.ts'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
@@ -823,5 +832,642 @@ describe('UsageView — Step 1 single-session context health UI', () => {
     )
     expect(header.children).toHaveLength(1)
     expect(header.children[0]).toBe(scopeGroup)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* R2-b: 5-bucket main bar + latest base shift + two-column breakdown  */
+/* ------------------------------------------------------------------ */
+
+/** Typographic minus (U+2212) used by every signed figure in the card. */
+const MINUS = '\u2212'
+
+/** Fill a `{name}` locale template the same way the test `t` does. */
+function fill(template: string, params: Record<string, string>): string {
+  return template.replace(/\{(\w+)\}/g, (_, name: string) => params[name] ?? '')
+}
+
+interface R2bBuckets {
+  systemPromptTokens: number
+  toolsDefTokens: number
+  conversationAndInjectedTokens: number
+  activeReasoningTokens: number
+  toolCallsAndResultsTokens: number
+}
+
+/** Default R2-a split: 6.2K system prompt + 8.4K tool schemas = 14.6K static base. */
+const DEFAULT_R2B_BUCKETS: R2bBuckets = {
+  systemPromptTokens: 6_200,
+  toolsDefTokens: 8_400,
+  conversationAndInjectedTokens: 35_800,
+  activeReasoningTokens: 6_400,
+  toolCallsAndResultsTokens: 111_600,
+}
+
+/** All six injected-context categories of the contract. */
+const INJECTED_CATEGORIES = [
+  'agent-instructions',
+  'skill-catalog',
+  'skill-invocation',
+  'runtime-snapshot',
+  'developer',
+  'notice-and-other',
+] as const
+
+/** Strictly conserved second-level breakdown matching {@link DEFAULT_R2B_BUCKETS}. */
+const DEFAULT_R2B_BREAKDOWN: ContextCompositionBreakdown = {
+  staticBasis: 'official-projection',
+  fixed: {
+    system: {
+      tokens: 6_200,
+      skillCatalogTokens: 1_400,
+      sectionCount: 2,
+      sections: [
+        { label: 'core-system-prompt', tokens: 4_800 },
+        { label: 'skill-catalog', tokens: 1_400 },
+      ],
+    },
+    tools: {
+      tokens: 8_400,
+      totalCount: 12,
+      groups: [
+        {
+          id: 'mcp:filesystem',
+          kind: 'mcp',
+          serverName: 'filesystem',
+          count: 4,
+          tokens: 4_200,
+          tools: [
+            { label: 'mcp__filesystem__read_file', tokens: 1_800 },
+            { label: 'mcp__filesystem__write_file', tokens: 1_100 },
+            { label: 'mcp__filesystem__list_dir', tokens: 800 },
+            { label: 'mcp__filesystem__stat', tokens: 500 },
+          ],
+        },
+        {
+          id: 'builtin',
+          kind: 'builtin',
+          count: 5,
+          tokens: 2_100,
+          tools: [
+            { label: 'bash', tokens: 1_200 },
+            { label: 'grep', tokens: 450 },
+            { label: 'glob', tokens: 250 },
+            { label: 'read', tokens: 120 },
+            { label: 'edit', tokens: 80 },
+          ],
+        },
+        {
+          id: 'plugin',
+          kind: 'plugin',
+          count: 3,
+          tokens: 2_100,
+          tools: [
+            { label: 'web_search', tokens: 900 },
+            { label: 'web_fetch', tokens: 700 },
+            { label: 'custom_tool', tokens: 500 },
+          ],
+        },
+      ],
+      topTools: [
+        { name: 'mcp__filesystem__read_file', groupKind: 'mcp', serverName: 'filesystem', tokens: 1_800 },
+        { name: 'bash', groupKind: 'builtin', tokens: 1_200 },
+        { name: 'mcp__filesystem__write_file', groupKind: 'mcp', serverName: 'filesystem', tokens: 1_100 },
+        { name: 'web_search', groupKind: 'plugin', tokens: 900 },
+        { name: 'mcp__filesystem__list_dir', groupKind: 'mcp', serverName: 'filesystem', tokens: 800 },
+      ],
+    },
+  },
+  dynamic: {
+    conversationTokens: 20_000,
+    injectedTokens: 12_000,
+    injectedByCategory: [
+      {
+        category: 'agent-instructions',
+        count: 2,
+        tokens: 4_000,
+        entries: [
+          { label: '~/.agents/AGENTS.md' },
+          { label: 'd:/Code/dsh-token-usage/AGENTS.md' },
+        ],
+      },
+      {
+        category: 'skill-catalog',
+        count: 1,
+        tokens: 1_500,
+        entries: [{ label: 'decision-records' }, { label: 'oyw-commit-style' }],
+      },
+      {
+        category: 'skill-invocation',
+        count: 2,
+        tokens: 3_000,
+        entries: [
+          { label: 'decision-records', tokens: 2_000 },
+          { label: 'oyw-commit-style', tokens: 1_000 },
+        ],
+      },
+      {
+        category: 'runtime-snapshot',
+        count: 1,
+        tokens: 1_200,
+        entries: [{ label: 'working-directory', tokens: 1_200 }],
+      },
+      { category: 'developer', count: 1, tokens: 800, entries: [{ label: 'tool-registry', tokens: 800 }] },
+      { category: 'notice-and-other', count: 2, tokens: 1_500 },
+    ],
+    summaryTokens: 3_800,
+    summaryCount: 1,
+  },
+}
+
+/** Derive a conserved breakdown from a bucket set, with optional per-section overrides. */
+function breakdownFor(
+  buckets: R2bBuckets,
+  patch: {
+    staticBasis?: 'official-projection' | 'heuristic-fallback'
+    system?: Partial<ContextCompositionBreakdown['fixed']['system']>
+    tools?: Partial<ContextCompositionBreakdown['fixed']['tools']>
+    dynamic?: ContextCompositionBreakdown['dynamic']
+    lastStaticShift?: ContextStaticShift
+  } = {},
+): ContextCompositionBreakdown {
+  const chat = buckets.conversationAndInjectedTokens
+  const summaryTokens = Math.floor(chat * 0.1)
+  const conversationTokens = Math.floor(chat * 0.55)
+  const injectedTokens = chat - summaryTokens - conversationTokens
+  const basis: ContextCompositionBreakdown = {
+    staticBasis: patch.staticBasis ?? 'official-projection',
+    fixed: {
+      system: { tokens: buckets.systemPromptTokens, ...(patch.system ?? {}) },
+      tools: {
+        tokens: buckets.toolsDefTokens,
+        totalCount: 3,
+        groups: [{ id: 'builtin', kind: 'builtin', count: 3, tokens: buckets.toolsDefTokens }],
+        topTools: [],
+        ...(patch.tools ?? {}),
+      },
+    },
+    dynamic: patch.dynamic ?? {
+      conversationTokens,
+      injectedTokens,
+      injectedByCategory: [{ category: 'notice-and-other', count: 1, tokens: injectedTokens }],
+      summaryTokens,
+      summaryCount: summaryTokens > 0 ? 1 : 0,
+    },
+  }
+  return patch.lastStaticShift === undefined ? basis : { ...basis, lastStaticShift: patch.lastStaticShift }
+}
+
+/** R2-a snapshot (split static buckets + breakdown) with conservative defaults. */
+function makeR2bSnapshot(patch: {
+  sessionId?: string
+  level?: HealthLevel
+  windowTokens?: number
+  buckets?: Partial<R2bBuckets>
+  breakdown?: ContextCompositionBreakdown | undefined
+  staleCount?: number
+} = {}): SessionContextHealthSnapshot {
+  const buckets: R2bBuckets = { ...DEFAULT_R2B_BUCKETS, ...(patch.buckets ?? {}) }
+  const windowTokens = patch.windowTokens ?? 1_048_576
+  const activeTokens = buckets.systemPromptTokens
+    + buckets.toolsDefTokens
+    + buckets.conversationAndInjectedTokens
+    + buckets.activeReasoningTokens
+    + buckets.toolCallsAndResultsTokens
+  const breakdown = 'breakdown' in patch ? patch.breakdown : DEFAULT_R2B_BREAKDOWN
+  const level = patch.level ?? 'warn'
+  return {
+    ...WARN_HEALTH,
+    sessionId: patch.sessionId ?? 'root',
+    level,
+    triggerReason: level === 'ok' ? 'healthy' : WARN_HEALTH.triggerReason,
+    composition: {
+      source: 'official-projection',
+      contextWindow: windowTokens,
+      activeTokens,
+      compactionTriggerTokens: Math.round(windowTokens * 0.8),
+      compactionHeadroomTokens: 65_536,
+      outputReserveTokens: 186_000,
+      buckets: {
+        systemAndToolsDefTokens: buckets.systemPromptTokens + buckets.toolsDefTokens,
+        systemPromptTokens: buckets.systemPromptTokens,
+        toolsDefTokens: buckets.toolsDefTokens,
+        conversationAndInjectedTokens: buckets.conversationAndInjectedTokens,
+        activeReasoningTokens: buckets.activeReasoningTokens,
+        toolCallsAndResultsTokens: buckets.toolCallsAndResultsTokens,
+      },
+      ...(breakdown !== undefined ? { breakdown } : {}),
+    },
+    axes: {
+      ...WARN_HEALTH.axes,
+      rot: { ...WARN_HEALTH.axes.rot, staleCount: patch.staleCount ?? WARN_HEALTH.axes.rot.staleCount },
+    },
+  }
+}
+
+function cardElement(snapshot: SessionContextHealthSnapshot | undefined) {
+  return (
+    <ContextHealthCard
+      snapshot={snapshot}
+      hasRequests
+      isTreeScope={false}
+      expandSignal={0}
+      t={t}
+    />
+  )
+}
+
+/** Every locale key the two-level composition UI introduced. */
+const R2B_REQUIRED_KEYS = [
+  'contextHealth.toggle.breakdown',
+  'contextHealth.bar.systemPrompt',
+  'contextHealth.bar.toolsDef',
+  'contextHealth.bar.chatAndInjected',
+  'contextHealth.shift.toolsChanged',
+  'contextHealth.shift.toolsChangedWithCount',
+  'contextHealth.shift.systemChanged',
+  'contextHealth.shift.skillInjected',
+  'contextHealth.shift.compaction',
+  'contextHealth.breakdown.title',
+  'contextHealth.breakdown.estimateTag',
+  'contextHealth.breakdown.fixedTitle',
+  'contextHealth.breakdown.fixedWindowTag',
+  'contextHealth.breakdown.sectionCount',
+  'contextHealth.breakdown.systemSkillCatalog',
+  'contextHealth.breakdown.toolsDefTitle',
+  'contextHealth.breakdown.toolCount',
+  'contextHealth.breakdown.toolGroupsLabel',
+  'contextHealth.breakdown.toolShareBasis',
+  'contextHealth.breakdown.groupBuiltin',
+  'contextHealth.breakdown.groupMcp',
+  'contextHealth.breakdown.groupMcpUnknown',
+  'contextHealth.breakdown.groupPlugin',
+  'contextHealth.breakdown.groupCount',
+  'contextHealth.breakdown.toolsListUnavailable',
+  'contextHealth.breakdown.toolsEmpty',
+  'contextHealth.breakdown.dynamicTitle',
+  'contextHealth.breakdown.conversation',
+  'contextHealth.breakdown.injected',
+  'contextHealth.breakdown.injectedCount',
+  'contextHealth.breakdown.injected.agent-instructions',
+  'contextHealth.breakdown.injected.skill-catalog',
+  'contextHealth.breakdown.injected.skill-invocation',
+  'contextHealth.breakdown.injected.runtime-snapshot',
+  'contextHealth.breakdown.injected.developer',
+  'contextHealth.breakdown.injected.notice-and-other',
+  'contextHealth.breakdown.summary',
+  'contextHealth.breakdown.summaryCount',
+  'contextHealth.breakdown.itemCount',
+  'contextHealth.breakdown.staleLink',
+  'contextHealth.breakdown.popoverCount',
+  'contextHealth.breakdown.popoverClose',
+  'contextHealth.breakdown.popoverOmitted',
+] as const
+
+describe('UsageView — R2-b context composition breakdown UI', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('1. keeps legacy snapshots on the original 4 buckets: no breakdown toggle, no shift banner, no split legend', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => makeSummary(),
+    })))
+
+    render(
+      <UsageView
+        useSessions={useSessionsFromState(SESSION_STATE)}
+        useProjection={makeUseProjection(LIVE_STATS)}
+        sessionId={'root' as never}
+        contextHealthEnabled
+        t={t}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/上下文占用 · 168K/)).toBeTruthy()
+    })
+
+    // Legacy 4-bucket legend stays exactly as before.
+    expect(screen.getAllByText(/系统与工具/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/对话消息/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/思考过程/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/工具返回/).length).toBeGreaterThan(0)
+
+    // No R2-b surface is rendered at all.
+    expect(screen.queryByRole('button', { name: /占用构成/ })).toBeNull()
+    expect(screen.queryByText(/最近变动/)).toBeNull()
+    expect(screen.queryByText(/系统提示/)).toBeNull()
+    expect(screen.queryByText(/工具定义/)).toBeNull()
+    expect(screen.queryByText(/对话与附带/)).toBeNull()
+    expect(screen.queryByText(zh['contextHealth.breakdown.title'])).toBeNull()
+  })
+
+  it('2. splits the main bar and legend into 5 buckets and keeps the breakdown folded below the 25% static-base threshold', () => {
+    const { container } = render(cardElement(makeR2bSnapshot()))
+
+    const systemLegend = screen.getByRole('button', { name: /系统提示/ })
+    expect(systemLegend.textContent).toContain('6.2K')
+    expect(systemLegend.textContent).toContain('(3.7%)')
+    const toolsDefLegend = screen.getByRole('button', { name: /工具定义/ })
+    expect(toolsDefLegend.textContent).toContain('8.4K')
+    expect(toolsDefLegend.textContent).toContain('(5%)')
+    const chatLegend = screen.getByRole('button', { name: /对话与附带/ })
+    expect(chatLegend.textContent).toContain('36K')
+    expect(chatLegend.textContent).toContain('(21.3%)')
+
+    // Track order: system prompt, tool definitions, chat & context, thinking, tool outputs, free, reserves.
+    const track = container.querySelector('div[role="img"]')
+    expect(track).not.toBeNull()
+    const titles = Array.from(track!.querySelectorAll('div[title]')).map(node => node.getAttribute('title'))
+    expect(titles).toEqual([
+      zh['contextHealth.bar.systemPrompt'],
+      zh['contextHealth.bar.toolsDef'],
+      zh['contextHealth.bar.chatAndInjected'],
+      zh['contextHealth.bar.reasoning'],
+      zh['contextHealth.bar.tools'],
+      zh['contextHealth.bar.free'],
+      zh['contextHealth.bar.reserve'],
+      zh['contextHealth.bar.reserve'],
+    ])
+
+    // Toggle leads the card actions and stays folded for a light static base (14.6K / 1M = 1.4%).
+    const toggle = screen.getByRole('button', { name: /占用构成/ })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.parentElement?.firstElementChild).toBe(toggle)
+    expect(screen.queryByText(zh['contextHealth.breakdown.title'])).toBeNull()
+  })
+
+  it('3. auto-expands at >= 25% static base, keeps a manual fold within the session, and resets on session switch', () => {
+    const heavyBuckets: R2bBuckets = {
+      systemPromptTokens: 12_000,
+      toolsDefTokens: 18_000,
+      conversationAndInjectedTokens: 20_000,
+      activeReasoningTokens: 4_000,
+      toolCallsAndResultsTokens: 30_000,
+    }
+    const heavy = makeR2bSnapshot({
+      sessionId: 'heavy',
+      windowTokens: 100_000,
+      buckets: heavyBuckets,
+      breakdown: breakdownFor(heavyBuckets),
+    })
+
+    const { rerender } = render(cardElement(heavy))
+    expect(screen.getByRole('button', { name: /占用构成/ }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText(zh['contextHealth.breakdown.title'])).toBeTruthy()
+
+    // Manual fold wins for the rest of this session.
+    fireEvent.click(screen.getByRole('button', { name: /占用构成/ }))
+    expect(screen.queryByText(zh['contextHealth.breakdown.title'])).toBeNull()
+
+    rerender(cardElement({ ...heavy, lastSeq: heavy.lastSeq + 1 }))
+    expect(screen.queryByText(zh['contextHealth.breakdown.title'])).toBeNull()
+
+    // Switching to a light-base session resets the fold state.
+    rerender(cardElement(makeR2bSnapshot({ sessionId: 'light', level: 'ok' })))
+    expect(screen.getByRole('button', { name: /占用构成/ }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText(zh['contextHealth.breakdown.title'])).toBeNull()
+  })
+
+  it('4a. renders the single-surface fixed-overhead column and opens click popovers for system sections, all tools, and each origin group', () => {
+    render(cardElement(makeR2bSnapshot()))
+    fireEvent.click(screen.getByRole('button', { name: /占用构成/ }))
+
+    // Header: concise title and quiet estimate label without a noisy tooltip.
+    expect(screen.getByText(zh['contextHealth.breakdown.title'])).toBeTruthy()
+    expect(screen.getByText(zh['contextHealth.breakdown.estimateTag'])).toBeTruthy()
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    const panel = screen.getByRole('group', { name: zh['contextHealth.breakdown.title'] })
+    expect(within(panel).getByText(zh['contextHealth.breakdown.fixedTitle'])).toBeTruthy()
+    // Window-share pill stays hidden when fixed overhead is light (1.4% < 10%).
+    expect(within(panel).queryByText(/占总容量/)).toBeNull()
+
+    // System prompt block: skill list footnote, plus click popover showing active section names.
+    expect(within(panel).getByText(fill(zh['contextHealth.breakdown.systemSkillCatalog'], { tokens: '1.4K' }))).toBeTruthy()
+    fireEvent.click(within(panel).getByRole('button', { name: /系统提示/ }))
+    const sysDialog = screen.getByRole('dialog', { name: zh['contextHealth.bar.systemPrompt'] })
+    expect(within(sysDialog).getByText('core-system-prompt')).toBeTruthy()
+    expect(within(sysDialog).getByText('skill-catalog')).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // Tool definition block: top-level row opens the merged all-tools popover; groups open per-group popovers.
+    expect(within(panel).getByText(zh['contextHealth.breakdown.toolsDefTitle'])).toBeTruthy()
+    expect(within(panel).getByText(`· ${fill(zh['contextHealth.breakdown.toolCount'], { count: '12' })}`)).toBeTruthy()
+    expect(within(panel).getByText(zh['contextHealth.breakdown.toolGroupsLabel'])).toBeTruthy()
+    expect(within(panel).getByText(zh['contextHealth.breakdown.toolShareBasis'])).toBeTruthy()
+    expect(within(panel).getByText(fill(zh['contextHealth.breakdown.groupMcp'], { server: 'filesystem' }))).toBeTruthy()
+    expect(within(panel).getByText(zh['contextHealth.breakdown.groupBuiltin'])).toBeTruthy()
+    expect(within(panel).getByText(zh['contextHealth.breakdown.groupPlugin'])).toBeTruthy()
+
+    // Clicking the "工具定义" row opens a popover listing tools across every origin group sorted by tokens.
+    fireEvent.click(within(panel).getByRole('button', { name: /工具定义/ }))
+    const allToolsDialog = screen.getByRole('dialog', { name: zh['contextHealth.breakdown.toolsDefTitle'] })
+    expect(within(allToolsDialog).getByText('mcp__filesystem__read_file')).toBeTruthy()
+    expect(within(allToolsDialog).getByText('bash')).toBeTruthy()
+    expect(within(allToolsDialog).getByText('web_search')).toBeTruthy()
+
+    // Clicking the built-in tool group switches the popover to only the 5 built-in tools.
+    fireEvent.click(within(panel).getByRole('button', { name: /内置工具/ }))
+    const builtinDialog = screen.getByRole('dialog', { name: zh['contextHealth.breakdown.groupBuiltin'] })
+    expect(within(builtinDialog).getByText('bash')).toBeTruthy()
+    expect(within(builtinDialog).getByText('grep')).toBeTruthy()
+    expect(within(builtinDialog).getByText('edit')).toBeTruthy()
+    expect(within(builtinDialog).queryByText('web_search')).toBeNull()
+    // Clicking the close button dismisses the popover cleanly.
+    fireEvent.click(within(builtinDialog).getByRole('button', { name: zh['contextHealth.breakdown.popoverClose'] }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('4b. orders the dynamic column largest-first, opens detail popovers for injected paths, handles empty tools, and links stale outputs', () => {
+    const { rerender } = render(cardElement(makeR2bSnapshot({ level: 'ok' })))
+    fireEvent.click(screen.getByRole('button', { name: /占用构成/ }))
+
+    const panel = screen.getByRole('group', { name: zh['contextHealth.breakdown.title'] })
+    expect(within(panel).getByText(zh['contextHealth.breakdown.dynamicTitle'])).toBeTruthy()
+
+    // Right column is ordered largest-first: tool outputs (111.6K) -> conversation (20K) -> injected (12K) -> reasoning (6.4K) -> summary (3.8K).
+    const rightLabels = Array.from(panel.querySelectorAll('[class*="breakdownPaneRight"] [class*="bdLabel"]'))
+      .map(el => el.textContent)
+    expect(rightLabels).toEqual([
+      zh['contextHealth.bar.tools'],
+      zh['contextHealth.breakdown.conversation'],
+      zh['contextHealth.breakdown.injected'],
+      zh['contextHealth.bar.reasoning'],
+      zh['contextHealth.breakdown.summary'],
+    ])
+
+    expect(within(panel).getByText(`· ${fill(zh['contextHealth.breakdown.injectedCount'], { count: '9' })}`)).toBeTruthy()
+    for (const category of INJECTED_CATEGORIES) {
+      expect(within(panel).getByText((zh as Record<string, string>)[`contextHealth.breakdown.injected.${category}`])).toBeTruthy()
+    }
+    expect(within(panel).getByText(`· ${fill(zh['contextHealth.breakdown.summaryCount'], { count: '1' })}`)).toBeTruthy()
+
+    // Clicking "项目规范 (AGENTS.md)" opens its secondary popover listing the loaded instruction file paths.
+    fireEvent.click(within(panel).getByRole('button', { name: /项目规范/ }))
+    const instDialog = screen.getByRole('dialog', { name: zh['contextHealth.breakdown.injected.agent-instructions'] })
+    expect(within(instDialog).getByText('~/.agents/AGENTS.md')).toBeTruthy()
+    expect(within(instDialog).getByText('d:/Code/dsh-token-usage/AGENTS.md')).toBeTruthy()
+    // Clicking outside dismisses the popover.
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // Categories without detail entries stay plain rows (not buttons).
+    expect(within(panel).queryByRole('button', { name: /其他附带/ })).toBeNull()
+
+    // A snapshot without compaction checkpoints hides the summary row.
+    const noSummary = breakdownFor(DEFAULT_R2B_BUCKETS, {
+      dynamic: {
+        conversationTokens: 20_000,
+        injectedTokens: 15_800,
+        injectedByCategory: [{ category: 'notice-and-other', count: 1, tokens: 15_800 }],
+        summaryTokens: 0,
+        summaryCount: 0,
+      },
+    })
+    rerender(cardElement(makeR2bSnapshot({ level: 'ok', breakdown: noSummary })))
+    expect(screen.queryByText(zh['contextHealth.breakdown.summary'])).toBeNull()
+
+    // Empty tool list with a non-zero first-level bucket degrades honestly.
+    const unavailable = breakdownFor(DEFAULT_R2B_BUCKETS, {
+      tools: { totalCount: 0, groups: [], topTools: [] },
+    })
+    rerender(cardElement(makeR2bSnapshot({ level: 'ok', breakdown: unavailable })))
+    expect(screen.getByText(zh['contextHealth.breakdown.toolsListUnavailable'])).toBeTruthy()
+
+    // No tools at all renders the empty state.
+    const emptyBuckets: R2bBuckets = { ...DEFAULT_R2B_BUCKETS, toolsDefTokens: 0 }
+    const emptyTools = breakdownFor(emptyBuckets, {
+      tools: { tokens: 0, totalCount: 0, groups: [], topTools: [] },
+    })
+    rerender(cardElement(makeR2bSnapshot({ level: 'ok', buckets: emptyBuckets, breakdown: emptyTools })))
+    expect(screen.getByText(zh['contextHealth.breakdown.toolsEmpty'])).toBeTruthy()
+
+    // Stale linkage: a healthy session keeps the stale panel folded until the link is clicked.
+    rerender(cardElement(makeR2bSnapshot({ level: 'ok', staleCount: 4 })))
+    expect(screen.queryByText('src/client/dashboard.tsx')).toBeNull()
+    const staleLink = screen.getByRole('button', {
+      name: new RegExp(fill(zh['contextHealth.breakdown.staleLink'], { count: '4', tokens: '90K' })),
+    })
+    fireEvent.click(staleLink)
+    expect(screen.getByText('src/client/dashboard.tsx')).toBeTruthy()
+  })
+
+  it('4c. opens the panel and briefly highlights the matching column when a main-legend item is clicked', () => {
+    vi.useFakeTimers()
+    const { container } = render(cardElement(makeR2bSnapshot({ level: 'ok' })))
+    expect(screen.queryByText(zh['contextHealth.breakdown.title'])).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /工具定义/ }))
+    expect(screen.getByText(zh['contextHealth.breakdown.title'])).toBeTruthy()
+    let highlighted = container.querySelector('[class*="breakdownPaneHighlight"]')
+    expect(highlighted).not.toBeNull()
+    expect(within(highlighted as HTMLElement).getByText(zh['contextHealth.breakdown.fixedTitle'])).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /对话与附带/ }))
+    highlighted = container.querySelector('[class*="breakdownPaneHighlight"]')
+    expect(highlighted).not.toBeNull()
+    expect(within(highlighted as HTMLElement).getByText(zh['contextHealth.breakdown.dynamicTitle'])).toBeTruthy()
+
+    // The tint fades by itself after 1.5s.
+    act(() => { vi.advanceTimersByTime(1_500) })
+    expect(container.querySelector('[class*="breakdownPaneHighlight"]')).toBeNull()
+  })
+
+  it('5a. explains all four latest-base-shift reasons with signed token deltas', () => {
+    const withShift = (shift: ContextStaticShift | undefined) =>
+      makeR2bSnapshot({
+        level: 'ok',
+        breakdown: {
+          ...DEFAULT_R2B_BREAKDOWN,
+          ...(shift !== undefined ? { lastStaticShift: shift } : {}),
+        },
+      })
+
+    const { rerender } = render(cardElement(withShift(undefined)))
+    expect(screen.queryByText(/最近变动/)).toBeNull()
+
+    rerender(cardElement(withShift({ reason: 'tools-changed', seq: 40, deltaTokens: 1_200, toolCountDelta: 3 })))
+    expect(screen.getByText(fill(zh['contextHealth.shift.toolsChangedWithCount'], { countDelta: '+3', tokenDelta: '+1.2K' }))).toBeTruthy()
+
+    rerender(cardElement(withShift({ reason: 'tools-changed', seq: 41, deltaTokens: -800, toolCountDelta: -2 })))
+    expect(screen.getByText(fill(zh['contextHealth.shift.toolsChangedWithCount'], { countDelta: MINUS + '2', tokenDelta: MINUS + '800' }))).toBeTruthy()
+
+    rerender(cardElement(withShift({ reason: 'tools-changed', seq: 42, deltaTokens: 1_200 })))
+    expect(screen.getByText(fill(zh['contextHealth.shift.toolsChanged'], { tokenDelta: '+1.2K' }))).toBeTruthy()
+
+    rerender(cardElement(withShift({ reason: 'system-changed', seq: 43, deltaTokens: 2_500 })))
+    expect(screen.getByText(fill(zh['contextHealth.shift.systemChanged'], { tokenDelta: '+2.5K' }))).toBeTruthy()
+
+    rerender(cardElement(withShift({ reason: 'skill-injected', seq: 44, deltaTokens: 3_200 })))
+    expect(screen.getByText(fill(zh['contextHealth.shift.skillInjected'], { tokenDelta: '+3.2K' }))).toBeTruthy()
+
+    rerender(cardElement(withShift({ reason: 'compaction', seq: 45, deltaTokens: -42_000 })))
+    expect(screen.getByText(fill(zh['contextHealth.shift.compaction'], { tokenDelta: MINUS + '42K' }))).toBeTruthy()
+
+    rerender(cardElement(withShift(undefined)))
+    expect(screen.queryByText(/最近变动/)).toBeNull()
+  })
+
+  it('5b. shows the shift banner independently of the fold state without triggering a hover tooltip', () => {
+    render(cardElement(makeR2bSnapshot({
+      level: 'ok',
+      breakdown: {
+        ...DEFAULT_R2B_BREAKDOWN,
+        lastStaticShift: { reason: 'compaction', seq: 7, deltaTokens: -42_000 },
+      },
+    })))
+
+    // Folded by default, yet the banner is already visible.
+    expect(screen.queryByText(zh['contextHealth.breakdown.title'])).toBeNull()
+    const bannerText = screen.getByText(fill(zh['contextHealth.shift.compaction'], { tokenDelta: MINUS + '42K' }))
+    fireEvent.mouseEnter(bannerText.parentElement as HTMLElement)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('6a. never renders NaN or Infinity for a zero-occupancy snapshot', () => {
+    const zeroBuckets: R2bBuckets = {
+      systemPromptTokens: 0,
+      toolsDefTokens: 0,
+      conversationAndInjectedTokens: 0,
+      activeReasoningTokens: 0,
+      toolCallsAndResultsTokens: 0,
+    }
+    const { container } = render(cardElement(makeR2bSnapshot({
+      level: 'ok',
+      staleCount: 0,
+      buckets: zeroBuckets,
+      breakdown: breakdownFor(zeroBuckets),
+    })))
+    fireEvent.click(screen.getByRole('button', { name: /占用构成/ }))
+
+    const text = container.textContent ?? ''
+    expect(text).not.toContain('NaN')
+    expect(text).not.toContain('Infinity')
+    expect(text).not.toContain('undefined')
+  })
+
+  it('6b. ships complete zh/en dictionaries for every new key without Chinese leaking into English', () => {
+    const prefixes = ['contextHealth.breakdown.', 'contextHealth.shift.', 'contextHealth.bar.', 'contextHealth.toggle.']
+    const zhKeys = Object.keys(zh).filter(key => prefixes.some(prefix => key.startsWith(prefix)))
+    const enKeys = Object.keys(en).filter(key => prefixes.some(prefix => key.startsWith(prefix)))
+    expect(zhKeys.length).toBeGreaterThan(0)
+    expect([...enKeys].sort()).toEqual([...zhKeys].sort())
+
+    for (const key of zhKeys) {
+      const english = (en as Record<string, string>)[key]
+      expect(typeof english).toBe('string')
+      expect(english.length).toBeGreaterThan(0)
+      expect(/[\u4e00-\u9fff]/u.test(english)).toBe(false)
+    }
+
+    for (const key of R2B_REQUIRED_KEYS) {
+      expect(zh).toHaveProperty(key)
+      expect(en).toHaveProperty(key)
+    }
   })
 })

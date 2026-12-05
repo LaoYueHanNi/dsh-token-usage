@@ -15,7 +15,7 @@ Status: implemented
 
 ## Decision
 
-1. **Wire 协议扩展（[src/wire.ts](../../../src/wire.ts)）**：`buckets` 既有 4 个必填字段完全向后兼容保留，新增可选 `systemPromptTokens`、`toolsDefTokens` 与顶层可选 `breakdown?: ContextCompositionBreakdown`，并导出 `ToolDefGroupKind` / `ToolDefGroupItem` / `HeavyToolDefItem` / `SystemPromptBreakdown` / `ToolsDefBreakdown` / `InjectedContextCategory` / `InjectedContextCategoryItem` / `DynamicContextBreakdown` / `ContextStaticShiftReason` / `ContextStaticShift` / `ContextCompositionBreakdown`。持久化类型 `ContextHealthRollupSummary` 一字不改，`breakdown` 只存在于内存态快照（随 `fields=session` 按需返回，由 LRU 缓存）。
+1. **Wire 协议扩展（[src/wire.ts](../../../src/wire.ts)）**：`buckets` 既有 4 个必填字段完全向后兼容保留，新增可选 `systemPromptTokens`、`toolsDefTokens` 与顶层可选 `breakdown?: ContextCompositionBreakdown`，并导出 `BreakdownDetailEntry` / `ToolDefGroupKind` / `ToolDefGroupItem` / `HeavyToolDefItem` / `SystemPromptBreakdown` / `ToolsDefBreakdown` / `InjectedContextCategory` / `InjectedContextCategoryItem` / `DynamicContextBreakdown` / `ContextStaticShiftReason` / `ContextStaticShift` / `ContextCompositionBreakdown`；其中 `ToolDefGroupItem.tools`、`SystemPromptBreakdown.sections` 与 `InjectedContextCategoryItem.entries` 仅携带脱敏后的名称/路径与可选估算 Token（绝不含正文）。持久化类型 `ContextHealthRollupSummary` 一字不改，`breakdown` 只存在于内存态快照（随 `fields=session` 按需返回，由 LRU 缓存）。
 2. **纯函数细拆引擎（[src/context-composition.ts](../../../src/context-composition.ts)，零 I/O、零 Cordis 依赖）**：
    - `allocateProportionalTokens(total, weights)`：最大余数法整数守恒分配器。每项非负整数、各项之和严格等于 `total`、权重为 0 的项永远得 0；同小数部分按原数组下标破平局，浮点误差由确定性再平衡兜底。
    - 工具定义：解析 `request/header.tools`（容错非数组与非法条目），单工具权重取 `estimateHeuristicTokens(item)`（至少 1），名称单行清洗并截断 ≤ 80 字符；按宿主 MCP 命名规范 `mcp__<serverName>__`（服务名截断 ≤ 64 字符）、内置核心工具精确名集合与前缀、其余插件三分组；先按单工具权重一次归一化到 `buckets.toolsDefTokens`，再聚合分组（`tokens` 降序、同分按 `id`）与最重 Top 5（`tokens` 降序、同分按 `name`），保证组和严格等于一级桶。Header 无工具而一级桶非零时，`totalCount: 0` 且分组为空，不凭空捏造份额。
@@ -25,6 +25,12 @@ Status: implemented
    - 最近一次显著底座变动 `lastStaticShift`（阈值 500 tokens）：`tools-changed` / `system-changed` / `skill-injected` / `compaction`，冷启动首帧只建基线不报；被后续压缩替换掉的技能注入不再上报；按 `seq` 保留最新一条。
 3. **服务接入（[src/context-health-service.ts](../../../src/context-health-service.ts)）**：`isImplicitSurface` 补入 `'developer/message'`；`extractSessionContextFacts` 在存活节点上采集细拆 facts（只保留整数计数与脱敏工具名，不保留任何 Schema 或正文）、系统细拆与 `lastStaticShift`；`computeSnapshotFromEvents` 改用 `buildContextComposition` 产出向后兼容的 `buckets` 与 `breakdown`，并把 `activeTokens` 归一为非负整数以保证守恒；`estimateHeuristicTokens` 迁入引擎模块并由服务再导出，既有导入路径不变。
 4. **隐私红线**：细拆输出只有分类枚举、计数、脱敏单行工具名 / MCP 服务名与估算 Token；工具 `description` / `parameters`、`AGENTS.md` 与技能正文只参与估算，从不进入 facts、快照、持久化或 wire。单测以哨兵字符串对整个 `SessionContextHealthSnapshot`、`sessions.json` 与 `rollup.json` 做序列化断言。
+5. **前端两级构成明细 UI（[src/client/ContextHealthCard.tsx](../../../src/client/ContextHealthCard.tsx) / [src/client/ContextCompositionBreakdown.tsx](../../../src/client/ContextCompositionBreakdown.tsx) / [src/client/ContextHealthCard.module.css](../../../src/client/ContextHealthCard.module.css) / [src/client/locales.ts](../../../src/client/locales.ts)）**：
+   - 一级主占用条在 `buckets.systemPromptTokens` 与 `buckets.toolsDefTokens` 同时存在时拆为 5 桶（系统指令 / 工具定义 / 对话与注入 / 思考过程 / 工具返回），图例同步拆开且工具定义项即使为 0 也始终显示；两个字段缺失的旧快照无损回退原 4 桶，图例保持纯文本、不渲染任何新控件。
+   - 卡片头部新增「占用构成」开关，仅在 `composition.breakdown` 存在时渲染；默认折叠，静态底座占窗口 `>= 25%` 时自动展开，同会话内尊重手动操作（未手动操作时只升不降），切换会话重置。
+   - 主图例在有 `breakdown` 时升级为轻量按钮，点击后展开明细并短暂高亮对应栏（左栏固定开销 / 右栏对话与运行），1.5s 后自动淡出。
+   - `LastStaticShiftBanner` 独立于折叠态渲染在主图例下方，以 `switch` + `never` 穷尽 4 类 `reason`，展示带符号 Token 与工具数增量，膨胀态与减负态色调区分。
+   - `ContextCompositionDetailPanel` 采用单面板 + 中间 1px 竖线双栏布局（去套娃边框与 500px 空进度条，全行统一右对齐数值/百分比列与 56px 迷你条 + 行 hover 引导）；顶栏仅保留标题与静默「分项为估算值」；左栏展示系统提示与工具定义按来源分组列表（点击「工具定义」看全量工具、点击各分组看该组工具）；右栏按 Token 从大到小排列，突出真正占空间的头号项并提供与「占空间的工具」面板的联动入口；系统提示模块、工具定义各分组、项目规范路径 / 技能名 / 环境项等携带清单元数据的行支持点击打开轻量二级浮层（绝不 hover 乱弹，支持 Esc 与点击外部关闭）。样式仅使用 `--dsw-alias-*` 语义变量与 `light-dark(...)`，并在 `@container usage (max-width: 820px)` 下切为单列横线分隔。
 
 ## Alternatives considered
 
@@ -34,8 +40,9 @@ Status: implemented
 - **把 `breakdown` 写进 `ContextHealthRollupSummary` 持久化**：输在隐私与体积——细拆携带工具名与 MCP 服务名，且会话级细拆只需按 `fields=session` 现算；持久化结构保持不变可让既有 `sessions.json` / `rollup.json` 零迁移。
 - **把工具 Schema 原文或注入正文一并传给前端自行估算**：输在隐私红线——前端展示分类占比不需要原文，估算口径统一在服务端才能保证两层闭合。
 - **等待宿主新增注入来源枚举字段**：输在依赖——宿主当前只暴露 `MessageSource` / `SurfaceEventType` 契约，细拆必须基于既有事件推导，缺失来源时以 `notice-and-other` 兜底而不是不报。
+- **把二级子项直接铺进一级主进度条**：输在可读性——6 类注入、压缩摘要与 Top 5 工具会把主进度条碎裂成十余段，用户无法一眼读出占比；因此一级只拆系统指令与工具定义，其余归入默认折叠的两栏下钻面板。
 
 ## Consequences
 
-- 代价：新增一个纯函数模块与一组 Wire 类型，事件流扫描增加细拆采集与底座变动追踪开销（均为整数运算，无额外 I/O）；二级子项是按结构比例归一化的估算，口径必须在 UI 上标注为估算而非官方测量；旧快照与旧前端读不到 `breakdown` 时继续按 4 桶兼容渲染。
-- 换来：系统提示 / 工具定义 / 对话 / 注入 / 摘要在一级与二级之间账面严格闭合，5 条不变量有单测覆盖全部测量路径；工具 Schema 按内置 / MCP Server / 插件分组并给出最重 Top 5，可解释"新会话起步开销"与"输入突然跳涨"；`developer/message` 不再漏计；持久化结构与隐私边界保持不变，后续两级构成明细 UI 可直接消费该契约。
+- 代价：新增一个纯函数模块与一组 Wire 类型，事件流扫描增加细拆采集与底座变动追踪开销（均为整数运算，无额外 I/O）；二级子项是按结构比例归一化的估算，明细面板顶栏以静默「分项为估算值」标明，避免被读成官方逐项测量；旧快照与旧前端读不到 `breakdown` 时继续按 4 桶兼容渲染。
+- 换来：系统提示 / 工具定义 / 对话 / 注入 / 摘要在一级与二级之间账面严格闭合，5 条不变量有单测覆盖全部测量路径；工具 Schema 按内置 / MCP Server / 插件分组并给出最重 Top 5，可解释"新会话起步开销"与"输入突然跳涨"；`developer/message` 不再漏计；持久化结构与隐私边界保持不变；两级构成明细 UI 已直接消费该契约——5 桶主占用条、最近一次底座变动提示条与两栏二级面板在单会话卡片内落地。

@@ -38,6 +38,7 @@ import {
   detectSystemShift,
   detectToolsShift,
   estimateHeuristicTokens,
+  extractInjectedDetailFacts,
   observeHeaderTools,
   parseHeaderToolDefs,
   selectLastStaticShift,
@@ -45,7 +46,9 @@ import {
   type CompositionHeuristicBuckets,
   type CompositionSystemFacts,
   type HeaderToolsObservation,
+  type InjectedDetailFact,
   type RawToolDefItem,
+  type SystemSectionFact,
 } from './context-composition.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { costOf, readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
@@ -564,10 +567,11 @@ export function extractSessionContextFacts(
   let dynamicConversationTokens = 0
   let dynamicSummaryTokens = 0
   let dynamicSummaryCount = 0
-  const injectedByCategory = new Map<InjectedContextCategory, { count: number; tokens: number }>()
+  const injectedByCategory = new Map<InjectedContextCategory, { count: number; tokens: number; details: InjectedDetailFact[] }>()
   let systemRawTokens = 0
   let systemSkillCatalogTokens = 0
   let systemSectionCount: number | undefined
+  const systemSections: SystemSectionFact[] = []
 
   for (const node of surface) {
     // Classify & estimate tokens only on nodes that survived compaction splicing.
@@ -587,11 +591,19 @@ export function extractSessionContextFacts(
     dynamicSummaryTokens += nodeDynamic.summary
     if (nodeDynamic.isSummary) dynamicSummaryCount += 1
     if (nodeDynamic.injectedCategory !== undefined) {
+      const extracted = extractInjectedDetailFacts(node.event, nodeDynamic.injectedCategory, nodeDynamic.injected)
       const category = injectedByCategory.get(nodeDynamic.injectedCategory)
-      if (category === undefined) injectedByCategory.set(nodeDynamic.injectedCategory, { count: 1, tokens: nodeDynamic.injected })
-      else {
+      if (category === undefined) {
+        injectedByCategory.set(nodeDynamic.injectedCategory, {
+          count: 1,
+          tokens: nodeDynamic.injected,
+          details: [...extracted.items],
+        })
+      } else {
         category.count += 1
         category.tokens += nodeDynamic.injected
+        if (extracted.replace === true) category.details = [...extracted.items]
+        else if (extracted.items.length > 0) category.details.push(...extracted.items)
       }
     }
 
@@ -601,6 +613,9 @@ export function extractSessionContextFacts(
       systemSkillCatalogTokens += analysis.skillCatalogTokens
       if (analysis.sectionCount !== undefined) {
         systemSectionCount = (systemSectionCount ?? 0) + analysis.sectionCount
+      }
+      if (analysis.sections !== undefined && analysis.sections.length > 0) {
+        systemSections.push(...analysis.sections)
       }
     }
 
@@ -666,12 +681,14 @@ export function extractSessionContextFacts(
           category,
           count: fact.count,
           tokens: fact.tokens,
+          ...(fact.details.length > 0 ? { details: fact.details } : {}),
         })),
       },
       system: {
         rawTokens: systemRawTokens,
         rawSkillCatalogTokens: systemSkillCatalogTokens,
         ...(systemSectionCount !== undefined ? { sectionCount: systemSectionCount } : {}),
+        ...(systemSections.length > 0 ? { sections: systemSections } : {}),
       },
       toolDefs,
       ...(lastStaticShift !== undefined ? { lastStaticShift } : {}),

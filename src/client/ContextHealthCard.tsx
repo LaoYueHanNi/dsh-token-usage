@@ -24,6 +24,11 @@ import type {
   HealthLevel,
   SessionContextHealthSnapshot,
 } from '../wire.ts'
+import {
+  ContextCompositionDetailPanel,
+  LastStaticShiftBanner,
+} from './ContextCompositionBreakdown.tsx'
+import type { BreakdownColumn } from './ContextCompositionBreakdown.tsx'
 import { formatTokens } from './format.ts'
 import styles from './ContextHealthCard.module.css'
 import surface from './surface.module.css'
@@ -43,6 +48,22 @@ const MIN_PRESSURE_FOR_HEALTHY_COMPACT_ADVICE = 0.25
 const TURNS_TO_TRIGGER_DISPLAY_MAX = 30
 /** Minimum rounded monetary amount considered non-zero at 2 decimal places. */
 const MIN_VISIBLE_WASTE = 0.005
+/** Static-base share of the context window from which the composition breakdown auto-expands. */
+const HEAVY_STATIC_BASE_WINDOW_RATIO = 0.25
+/** How long a legend-clicked breakdown column keeps its highlight tint. */
+const BREAKDOWN_HIGHLIGHT_MS = 1_500
+
+/**
+ * Default fold state of the composition breakdown panel: expanded only when a
+ * second-level breakdown exists and the static base alone already eats at
+ * least {@link HEAVY_STATIC_BASE_WINDOW_RATIO} of the context window.
+ */
+function defaultBreakdownOpen(snapshot: SessionContextHealthSnapshot | undefined): boolean {
+  if (snapshot?.composition.breakdown === undefined) return false
+  const windowTokens = snapshot.composition.contextWindow
+  if (windowTokens <= 0) return false
+  return snapshot.composition.buckets.systemAndToolsDefTokens / windowTokens >= HEAVY_STATIC_BASE_WINDOW_RATIO
+}
 
 /** Format a snapshot-currency amount (already converted by the host) with 2–3 decimals. */
 export function formatHealthAmount(
@@ -615,6 +636,8 @@ export function ContextHealthCard(props: {
   const [staleExpandedAll, setStaleExpandedAll] = useState(false)
   const [formulaOpen, setFormulaOpen] = useState(false)
   const [flash, setFlash] = useState(false)
+  const [breakdownOpen, setBreakdownOpen] = useState(() => defaultBreakdownOpen(snapshot))
+  const [highlightColumn, setHighlightColumn] = useState<BreakdownColumn | null>(null)
 
   // Preserve manual expand/collapse toggles within the same session; only reset
   // unconditionally on session switch, or auto-sync untouched panels on severity change.
@@ -622,6 +645,30 @@ export function ContextHealthCard(props: {
   const prevLevelRef = useRef<HealthLevel | undefined>(snapshot?.level)
   const userToggledAxesRef = useRef(false)
   const userToggledStaleRef = useRef(false)
+  const userToggledBreakdownRef = useRef(false)
+  const highlightTimerRef = useRef<number | null>(null)
+
+  const clearHighlightTimer = useCallback(() => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current)
+      highlightTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => clearHighlightTimer, [clearHighlightTimer])
+
+  /** Open the breakdown panel and briefly tint the column a main-legend item maps to. */
+  const openBreakdownColumn = useCallback((column: BreakdownColumn) => {
+    userToggledBreakdownRef.current = true
+    setBreakdownOpen(true)
+    clearHighlightTimer()
+    setHighlightColumn(column)
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null
+      setHighlightColumn(null)
+    }, BREAKDOWN_HIGHLIGHT_MS)
+  }, [clearHighlightTimer])
+
   useEffect(() => {
     if (snapshot === undefined) return
     if (prevSessionIdRef.current !== snapshot.sessionId) {
@@ -629,10 +676,14 @@ export function ContextHealthCard(props: {
       prevLevelRef.current = snapshot.level
       userToggledAxesRef.current = false
       userToggledStaleRef.current = false
+      userToggledBreakdownRef.current = false
+      clearHighlightTimer()
       setAxesOpen(snapshot.level !== 'ok')
       setStaleOpen(snapshot.level !== 'ok' && snapshot.axes.rot.topStaleItems.length > 0)
       setStaleExpandedAll(false)
       setFormulaOpen(false)
+      setBreakdownOpen(defaultBreakdownOpen(snapshot))
+      setHighlightColumn(null)
       return
     }
     if (prevLevelRef.current !== snapshot.level) {
@@ -640,7 +691,10 @@ export function ContextHealthCard(props: {
       if (!userToggledAxesRef.current) setAxesOpen(snapshot.level !== 'ok')
       if (!userToggledStaleRef.current) setStaleOpen(snapshot.level !== 'ok' && snapshot.axes.rot.topStaleItems.length > 0)
     }
-  }, [snapshot])
+    // An untouched panel follows the heavy-base threshold upward only, so an
+    // auto-expanded panel never collapses under the reader; a manual toggle wins.
+    if (!userToggledBreakdownRef.current && defaultBreakdownOpen(snapshot)) setBreakdownOpen(true)
+  }, [snapshot, clearHighlightTimer])
 
   // Expand 3-axis diagnostics & briefly highlight border on top pill jump.
   useEffect(() => {
@@ -668,13 +722,22 @@ export function ContextHealthCard(props: {
   }
 
   const { composition, avoidableWaste, economics, axes, currency, pricingReliable } = snapshot
+  const breakdown = composition.breakdown
   const windowTokens = Math.max(1, composition.contextWindow)
   const activePct = Math.min(100, (composition.activeTokens / windowTokens) * 100)
-  const sysPct = Math.min(100, (composition.buckets.systemAndToolsDefTokens / windowTokens) * 100)
+  // R2-a snapshots split the static base into system prompt + tool schemas (5 buckets);
+  // older snapshots keep the merged system-and-tools bucket (4 buckets).
+  const hasSplitStatic = composition.buckets.systemPromptTokens !== undefined
+    && composition.buckets.toolsDefTokens !== undefined
+  const sysPromptTokens = composition.buckets.systemPromptTokens ?? 0
+  const toolsDefTokens = composition.buckets.toolsDefTokens ?? 0
+  const sysPromptPct = hasSplitStatic ? Math.min(100, (sysPromptTokens / windowTokens) * 100) : 0
+  const toolsDefPct = hasSplitStatic ? Math.min(100, (toolsDefTokens / windowTokens) * 100) : 0
+  const sysPct = hasSplitStatic ? 0 : Math.min(100, (composition.buckets.systemAndToolsDefTokens / windowTokens) * 100)
   const chatPct = Math.min(100, (composition.buckets.conversationAndInjectedTokens / windowTokens) * 100)
   const reasoningPct = Math.min(100, (composition.buckets.activeReasoningTokens / windowTokens) * 100)
   const toolsPct = Math.min(100, (composition.buckets.toolCallsAndResultsTokens / windowTokens) * 100)
-  const usedSumPct = sysPct + chatPct + reasoningPct + toolsPct
+  const usedSumPct = sysPromptPct + toolsDefPct + sysPct + chatPct + reasoningPct + toolsPct
   const compactReservePct = Math.min(Math.max(0, 100 - usedSumPct), (composition.compactionHeadroomTokens / windowTokens) * 100)
   const outputReservePct = Math.min(Math.max(0, 100 - usedSumPct - compactReservePct), (composition.outputReserveTokens / windowTokens) * 100)
   const freePct = Math.max(0, 100 - usedSumPct - compactReservePct - outputReservePct)
@@ -774,6 +837,37 @@ export function ContextHealthCard(props: {
     && axes.pressure.effectivePressure < LOW_PRESSURE_ROT_ADVICE_THRESHOLD
   const adviceToneClass = toneClassOf(isLowPressureRotOnly && level === 'critical' ? 'warn' : level)
 
+  /**
+   * One main-legend entry. With a second-level breakdown available it becomes a
+   * lightweight button that opens the panel and highlights the matching column;
+   * without one it stays a plain span so no dead control is rendered.
+   */
+  const legendItem = (
+    dotClass: string,
+    label: string,
+    tokens: number,
+    column: BreakdownColumn,
+  ): ReactNode => {
+    const content = (
+      <>
+        <span className={`${styles['legendDot'] ?? ''} ${dotClass}`} aria-hidden="true" />
+        {label} <b>{formatTokens(tokens)}</b> ({shareOfActive(tokens)})
+      </>
+    )
+    if (breakdown === undefined) {
+      return <span className={styles['legendItem']}>{content}</span>
+    }
+    return (
+      <button
+        type="button"
+        className={`${styles['legendItem'] ?? ''} ${styles['legendBtn'] ?? ''}`}
+        onClick={() => { openBreakdownColumn(column) }}
+      >
+        {content}
+      </button>
+    )
+  }
+
   return (
     <section
       id={CONTEXT_HEALTH_SECTION_ID}
@@ -803,6 +897,20 @@ export function ContextHealthCard(props: {
         </div>
 
         <div className={styles['cardActions']}>
+          {breakdown !== undefined && (
+            <button
+              type="button"
+              className={styles['toggleBtn']}
+              aria-expanded={breakdownOpen}
+              onClick={() => {
+                userToggledBreakdownRef.current = true
+                setBreakdownOpen(prev => !prev)
+              }}
+            >
+              <span>{t('contextHealth.toggle.breakdown')}</span>
+              <span aria-hidden="true">{breakdownOpen ? '▴' : '▾'}</span>
+            </button>
+          )}
           <button
             type="button"
             className={styles['toggleBtn']}
@@ -843,10 +951,22 @@ export function ContextHealthCard(props: {
           t={t}
         />
         <div className={styles['barTrack']} role="img" aria-label={t('contextHealth.card.title')}>
-          <div className={styles['segSystem']} style={{ width: `${sysPct.toFixed(2)}%` }} title={t('contextHealth.bar.system')} />
-          <div className={styles['segChat']} style={{ width: `${chatPct.toFixed(2)}%` }} title={t('contextHealth.bar.chat')} />
-          <div className={styles['segReasoning']} style={{ width: `${reasoningPct.toFixed(2)}%` }} title={t('contextHealth.bar.reasoning')} />
-          <div className={styles['segTools']} style={{ width: `${toolsPct.toFixed(2)}%` }} title={t('contextHealth.bar.tools')} />
+          {hasSplitStatic ? (
+            <>
+              <div className={styles['segSystemPrompt']} style={{ width: `${sysPromptPct.toFixed(2)}%` }} title={t('contextHealth.bar.systemPrompt')} />
+              <div className={styles['segToolsDef']} style={{ width: `${toolsDefPct.toFixed(2)}%` }} title={t('contextHealth.bar.toolsDef')} />
+              <div className={styles['segChat']} style={{ width: `${chatPct.toFixed(2)}%` }} title={t('contextHealth.bar.chatAndInjected')} />
+              <div className={styles['segReasoning']} style={{ width: `${reasoningPct.toFixed(2)}%` }} title={t('contextHealth.bar.reasoning')} />
+              <div className={styles['segTools']} style={{ width: `${toolsPct.toFixed(2)}%` }} title={t('contextHealth.bar.tools')} />
+            </>
+          ) : (
+            <>
+              <div className={styles['segSystem']} style={{ width: `${sysPct.toFixed(2)}%` }} title={t('contextHealth.bar.system')} />
+              <div className={styles['segChat']} style={{ width: `${chatPct.toFixed(2)}%` }} title={t('contextHealth.bar.chat')} />
+              <div className={styles['segReasoning']} style={{ width: `${reasoningPct.toFixed(2)}%` }} title={t('contextHealth.bar.reasoning')} />
+              <div className={styles['segTools']} style={{ width: `${toolsPct.toFixed(2)}%` }} title={t('contextHealth.bar.tools')} />
+            </>
+          )}
           <div className={styles['segFree']} style={{ width: `${freePct.toFixed(2)}%` }} title={t('contextHealth.bar.free')} />
           <div className={styles['segCompactReserve']} style={{ width: `${compactReservePct.toFixed(2)}%` }} title={t('contextHealth.bar.reserve')} />
           <div className={styles['segOutputReserve']} style={{ width: `${outputReservePct.toFixed(2)}%` }} title={t('contextHealth.bar.reserve')} />
@@ -856,29 +976,55 @@ export function ContextHealthCard(props: {
 
       {/* Composition legend */}
       <div className={styles['legend']}>
-        <span className={styles['legendItem']}>
-          <span className={`${styles['legendDot']} ${styles['segSystem']}`} aria-hidden="true" />
-          {t('contextHealth.bar.system')} <b>{formatTokens(composition.buckets.systemAndToolsDefTokens)}</b> ({shareOfActive(composition.buckets.systemAndToolsDefTokens)})
-        </span>
-        <span className={styles['legendItem']}>
-          <span className={`${styles['legendDot']} ${styles['segChat']}`} aria-hidden="true" />
-          {t('contextHealth.bar.chat')} <b>{formatTokens(composition.buckets.conversationAndInjectedTokens)}</b> ({shareOfActive(composition.buckets.conversationAndInjectedTokens)})
-        </span>
-        {composition.buckets.activeReasoningTokens > 0 && (
-          <span className={styles['legendItem']}>
-            <span className={`${styles['legendDot']} ${styles['segReasoning']}`} aria-hidden="true" />
-            {t('contextHealth.bar.reasoning')} <b>{formatTokens(composition.buckets.activeReasoningTokens)}</b> ({shareOfActive(composition.buckets.activeReasoningTokens)})
-          </span>
+        {hasSplitStatic ? (
+          <>
+            {legendItem(styles['segSystemPrompt'] ?? '', t('contextHealth.bar.systemPrompt'), sysPromptTokens, 'fixed')}
+            {legendItem(styles['segToolsDef'] ?? '', t('contextHealth.bar.toolsDef'), toolsDefTokens, 'fixed')}
+            {legendItem(styles['segChat'] ?? '', t('contextHealth.bar.chatAndInjected'), composition.buckets.conversationAndInjectedTokens, 'dynamic')}
+            {composition.buckets.activeReasoningTokens > 0
+              && legendItem(styles['segReasoning'] ?? '', t('contextHealth.bar.reasoning'), composition.buckets.activeReasoningTokens, 'dynamic')}
+            {legendItem(styles['segTools'] ?? '', t('contextHealth.bar.tools'), composition.buckets.toolCallsAndResultsTokens, 'dynamic')}
+          </>
+        ) : (
+          <>
+            {legendItem(styles['segSystem'] ?? '', t('contextHealth.bar.system'), composition.buckets.systemAndToolsDefTokens, 'fixed')}
+            {legendItem(styles['segChat'] ?? '', t('contextHealth.bar.chat'), composition.buckets.conversationAndInjectedTokens, 'dynamic')}
+            {composition.buckets.activeReasoningTokens > 0
+              && legendItem(styles['segReasoning'] ?? '', t('contextHealth.bar.reasoning'), composition.buckets.activeReasoningTokens, 'dynamic')}
+            {legendItem(styles['segTools'] ?? '', t('contextHealth.bar.tools'), composition.buckets.toolCallsAndResultsTokens, 'dynamic')}
+          </>
         )}
-        <span className={styles['legendItem']}>
-          <span className={`${styles['legendDot']} ${styles['segTools']}`} aria-hidden="true" />
-          {t('contextHealth.bar.tools')} <b>{formatTokens(composition.buckets.toolCallsAndResultsTokens)}</b> ({shareOfActive(composition.buckets.toolCallsAndResultsTokens)})
-        </span>
         <span className={styles['legendItem']}>
           <span className={`${styles['legendSwatch']} ${styles['segCompactReserve']}`} aria-hidden="true" />
           {t('contextHealth.bar.reserve')}
         </span>
       </div>
+
+      {/* Latest significant static-base change — always visible, independent of the fold state */}
+      {breakdown?.lastStaticShift !== undefined && (
+        <LastStaticShiftBanner shift={breakdown.lastStaticShift} t={t} />
+      )}
+
+      {/* Second-level composition breakdown (two columns) */}
+      {breakdownOpen && breakdown !== undefined && (
+        <ContextCompositionDetailPanel
+          key={snapshot.sessionId}
+          composition={composition}
+          breakdown={breakdown}
+          staleCount={axes.rot.staleCount}
+          staleTokens={axes.rot.staleTokens}
+          highlightColumn={highlightColumn}
+          {...(axes.rot.staleCount > 0
+            ? {
+                onOpenStale: (): void => {
+                  userToggledStaleRef.current = true
+                  setStaleOpen(true)
+                },
+              }
+            : {})}
+          t={t}
+        />
+      )}
 
       {/* 2. Three decision KPI cards */}
       <div className={styles['kpiGrid']}>

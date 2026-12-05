@@ -17,6 +17,7 @@
  */
 
 import type {
+  BreakdownDetailEntry,
   ContextCompositionBreakdown,
   ContextCompositionSnapshot,
   ContextStaticShift,
@@ -36,11 +37,23 @@ export const MIN_STATIC_SHIFT_TOKENS = 500
 /** Upper bound of the heaviest-tool list carried by {@link ToolsDefBreakdown}. */
 export const MAX_TOP_TOOL_DEFS = 5
 
+/** Upper bound of per-group tool entries carried by {@link ToolDefGroupItem.tools}. */
+export const MAX_GROUP_TOOL_ENTRIES = 120
+
+/** Upper bound of active system-prompt section entries carried by {@link SystemPromptBreakdown.sections}. */
+export const MAX_SYSTEM_SECTION_ENTRIES = 40
+
+/** Upper bound of metadata entries carried per injected-context category. */
+export const MAX_INJECTED_DETAIL_ENTRIES = 80
+
 /** Upper bound of a sanitized tool name. */
 export const MAX_TOOL_NAME_CHARS = 80
 
-/** Upper bound of a sanitized MCP server name. */
+/** Upper bound of a sanitized MCP server name or section name. */
 export const MAX_MCP_SERVER_NAME_CHARS = 64
+
+/** Upper bound of a sanitized display path (e.g. `AGENTS.md` location). */
+export const MAX_DETAIL_PATH_CHARS = 180
 
 /** Declaration order of the injected-context categories; also their tie-break order. */
 export const INJECTED_CONTEXT_CATEGORIES: readonly InjectedContextCategory[] = [
@@ -351,7 +364,7 @@ export function buildToolsDefBreakdown(
   if (totalCount === 0) return { tokens, totalCount: 0, groups: [], topTools: [] }
 
   const allocated = allocateProportionalTokens(tokens, items.map(item => item.weight))
-  const groupMap = new Map<string, ToolDefGroupItem>()
+  const groupMap = new Map<string, { group: ToolDefGroupItem; tools: BreakdownDetailEntry[] }>()
   const heavy: HeavyToolDefItem[] = []
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
@@ -360,15 +373,19 @@ export function buildToolsDefBreakdown(
     const existing = groupMap.get(item.groupId)
     if (existing === undefined) {
       groupMap.set(item.groupId, {
-        id: item.groupId,
-        kind: item.groupKind,
-        ...(item.serverName !== undefined ? { serverName: item.serverName } : {}),
-        count: 1,
-        tokens: itemTokens,
+        group: {
+          id: item.groupId,
+          kind: item.groupKind,
+          ...(item.serverName !== undefined ? { serverName: item.serverName } : {}),
+          count: 1,
+          tokens: itemTokens,
+        },
+        tools: [{ label: item.name, tokens: itemTokens }],
       })
     } else {
-      existing.count += 1
-      existing.tokens += itemTokens
+      existing.group.count += 1
+      existing.group.tokens += itemTokens
+      existing.tools.push({ label: item.name, tokens: itemTokens })
     }
     heavy.push({
       name: item.name,
@@ -378,8 +395,19 @@ export function buildToolsDefBreakdown(
     })
   }
 
-  const groups = [...groupMap.values()]
-    .filter(group => group.count > 0)
+  const groups: ToolDefGroupItem[] = [...groupMap.values()]
+    .filter(({ group }) => group.count > 0)
+    .map(({ group, tools }) => {
+      const sortedTools = tools
+        .slice()
+        .sort((left, right) => ((right.tokens ?? 0) - (left.tokens ?? 0))
+          || (left.label < right.label ? -1 : left.label > right.label ? 1 : 0))
+        .slice(0, MAX_GROUP_TOOL_ENTRIES)
+      return {
+        ...group,
+        ...(sortedTools.length > 0 ? { tools: sortedTools } : {}),
+      }
+    })
     .sort((left, right) => (right.tokens - left.tokens)
       || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
   const topTools = heavy
@@ -395,6 +423,12 @@ export function analyzeHeaderTools(tools: unknown, toolsDefTokens: number): Tool
   return buildToolsDefBreakdown(parseHeaderToolDefs(tools), toolsDefTokens)
 }
 
+/** One active section fact parsed from a structured `system/message`. */
+export interface SystemSectionFact {
+  name: string
+  weight: number
+}
+
 /** Heuristic detail of one live `system/message` node. */
 export interface SystemNodeAnalysis {
   /** Heuristic tokens of the whole node (same basis as the level-1 system bucket). */
@@ -403,6 +437,8 @@ export interface SystemNodeAnalysis {
   skillCatalogTokens: number
   /** Active section count; absent when the node carries no structured `source.sections`. */
   sectionCount?: number
+  /** Active section metadata (name + heuristic weight); absent on legacy whole-prompt messages. */
+  sections?: readonly SystemSectionFact[]
 }
 
 /**
@@ -422,18 +458,37 @@ export function analyzeSystemNode(data: unknown): SystemNodeAnalysis {
     const content = Array.isArray(message?.content) ? message.content : undefined
     let sectionCount = 0
     let skillCatalogTokens = 0
+    const activeSections: SystemSectionFact[] = []
     for (const rawSection of sections) {
       const section = asRecord(rawSection)
       if (section === undefined || section.state !== 'active') continue
       sectionCount += 1
-      const name = typeof section.name === 'string' ? section.name : ''
-      if (!name.toLowerCase().includes('skill')) continue
+      const rawName = typeof section.name === 'string' ? section.name : ''
+      const cleanName = sanitizeSingleLine(rawName, MAX_MCP_SERVER_NAME_CHARS)
       const contentIndex = section.contentIndex
-      if (typeof contentIndex !== 'number' || !Number.isInteger(contentIndex) || contentIndex < 0) continue
-      if (content === undefined || contentIndex >= content.length) continue
-      skillCatalogTokens += estimateHeuristicTokens(content[contentIndex])
+      let weight = 0
+      if (
+        typeof contentIndex === 'number'
+        && Number.isInteger(contentIndex)
+        && contentIndex >= 0
+        && content !== undefined
+        && contentIndex < content.length
+      ) {
+        weight = estimateHeuristicTokens(content[contentIndex])
+      }
+      if (cleanName !== '') {
+        activeSections.push({ name: cleanName, weight })
+      }
+      if (rawName.toLowerCase().includes('skill') && weight > 0) {
+        skillCatalogTokens += weight
+      }
     }
-    return { tokens, skillCatalogTokens, sectionCount }
+    return {
+      tokens,
+      skillCatalogTokens,
+      sectionCount,
+      ...(activeSections.length > 0 ? { sections: activeSections } : {}),
+    }
   }
 
   let skillCatalogTokens = 0
@@ -744,11 +799,94 @@ export interface CompositionHeuristicBuckets {
   toolTokens: number
 }
 
-/** One injected category's live node count and heuristic tokens. */
+/** One metadata-only entry extracted from an injected surface node (never prose). */
+export interface InjectedDetailFact {
+  label: string
+  /** Optional relative weight for proportional normalization; omitted for pure lists. */
+  weight?: number
+  /** True when this change explicitly removes `label` (e.g. `agent-instructions` removal). */
+  removed?: true
+}
+
+/**
+ * Extract metadata-only detail facts (instruction file paths, skill names,
+ * snapshot section names or producer source kinds) from one injected surface
+ * node. Never retains prompt text, descriptions, notices or file bodies.
+ */
+export function extractInjectedDetailFacts(
+  event: ContextSurfaceEventLike,
+  category: InjectedContextCategory,
+  nodeTokens: number,
+): { replace?: true; items: InjectedDetailFact[] } {
+  const data = asRecord(event.data)
+  const message = asRecord(data?.message)
+  const source = asRecord(data?.source) ?? asRecord(message?.source)
+  const weight = Math.max(1, nonNegativeInt(nodeTokens))
+
+  if (category === 'agent-instructions') {
+    const changes = Array.isArray(source?.changes) ? source.changes : undefined
+    if (changes === undefined) return { items: [] }
+    const items: InjectedDetailFact[] = []
+    for (const raw of changes) {
+      const change = asRecord(raw)
+      if (change === undefined || typeof change.path !== 'string') continue
+      const label = sanitizeSingleLine(change.path, MAX_DETAIL_PATH_CHARS)
+      if (label === '') continue
+      if (change.action === 'remove') items.push({ label, removed: true })
+      else items.push({ label })
+    }
+    return { ...(source?.baseline === true ? { replace: true as const } : {}), items }
+  }
+
+  if (category === 'skill-catalog') {
+    const entries = Array.isArray(source?.entries) ? source.entries : undefined
+    if (entries === undefined) return { items: [] }
+    const items: InjectedDetailFact[] = []
+    for (const raw of entries) {
+      const entry = asRecord(raw)
+      if (entry === undefined || typeof entry.name !== 'string') continue
+      const label = sanitizeSingleLine(entry.name, MAX_TOOL_NAME_CHARS)
+      if (label !== '') items.push({ label })
+    }
+    return { ...(source?.update === true ? { replace: true as const } : {}), items }
+  }
+
+  if (category === 'skill-invocation') {
+    const name = typeof source?.name === 'string' ? sanitizeSingleLine(source.name, MAX_TOOL_NAME_CHARS) : ''
+    return { items: name !== '' ? [{ label: name, weight }] : [] }
+  }
+
+  if (category === 'runtime-snapshot') {
+    const sections = Array.isArray(source?.sections) ? source.sections : undefined
+    if (sections !== undefined && sections.length > 0) {
+      const items: InjectedDetailFact[] = []
+      for (const raw of sections) {
+        const section = asRecord(raw)
+        if (section === undefined || typeof section.name !== 'string') continue
+        const label = sanitizeSingleLine(section.name, MAX_MCP_SERVER_NAME_CHARS)
+        if (label === '') continue
+        const sectionWeight = typeof section.text === 'string' && section.text.length > 0
+          ? Math.max(1, estimateHeuristicTokens(section.text))
+          : 1
+        items.push({ label, weight: sectionWeight })
+      }
+      if (items.length > 0) return { items }
+    }
+    const kind = typeof source?.kind === 'string' ? sanitizeSingleLine(source.kind, MAX_MCP_SERVER_NAME_CHARS) : ''
+    return { items: kind !== '' ? [{ label: kind, weight }] : [] }
+  }
+
+  // `developer` and `notice-and-other`: report only producer `source.kind` (never summary/body).
+  const kind = typeof source?.kind === 'string' ? sanitizeSingleLine(source.kind, MAX_MCP_SERVER_NAME_CHARS) : ''
+  return { items: kind !== '' ? [{ label: kind, weight }] : [] }
+}
+
+/** One injected category's live node count, heuristic tokens and optional metadata details. */
 export interface InjectedCategoryFact {
   category: InjectedContextCategory
   count: number
   tokens: number
+  details?: readonly InjectedDetailFact[]
 }
 
 /** Heuristic dynamic-window weights of the live surface. */
@@ -767,6 +905,8 @@ export interface CompositionSystemFacts {
   rawSkillCatalogTokens: number
   /** Active section count; absent when no live node carried structured sections. */
   sectionCount?: number
+  /** Active section weights collected from live `system/message` nodes. */
+  sections?: readonly SystemSectionFact[]
 }
 
 /** Complete input of {@link buildContextComposition}. */
@@ -885,6 +1025,7 @@ export function buildContextComposition(input: BuildContextCompositionInput): Bu
       category,
       count: Math.max(0, Math.floor(nonNegativeInt(found?.count))),
       tokens: nonNegativeInt(found?.tokens),
+      ...(found?.details !== undefined && found.details.length > 0 ? { details: found.details } : {}),
     }
   })
   const hChat = nonNegativeInt(input.dynamic.conversationTokens)
@@ -911,13 +1052,53 @@ export function buildContextComposition(input: BuildContextCompositionInput): Bu
     for (const fact of categoryFacts) categoryTokens.set(fact.category, 0)
   }
 
+  const normalizeDetailEntries = (
+    details: readonly InjectedDetailFact[] | undefined,
+    totalTokens: number,
+  ): BreakdownDetailEntry[] | undefined => {
+    if (details === undefined || details.length === 0) return undefined
+    const merged = new Map<string, { weight?: number }>()
+    for (const item of details) {
+      if (item.removed === true) {
+        merged.delete(item.label)
+        continue
+      }
+      const prev = merged.get(item.label)
+      if (item.weight !== undefined && item.weight > 0) {
+        merged.set(item.label, { weight: (prev?.weight ?? 0) + item.weight })
+      } else if (prev === undefined) {
+        merged.set(item.label, {})
+      }
+    }
+    if (merged.size === 0) return undefined
+    const entries = [...merged.entries()]
+    const allWeighted = entries.every(([, meta]) => meta.weight !== undefined && meta.weight > 0)
+    if (allWeighted) {
+      const weights = entries.map(([, meta]) => meta.weight ?? 0)
+      const shares = allocateProportionalTokens(totalTokens, weights)
+      return entries
+        .map(([label], index): BreakdownDetailEntry => ({ label, tokens: shares[index] ?? 0 }))
+        .sort((left, right) => ((right.tokens ?? 0) - (left.tokens ?? 0))
+          || (left.label < right.label ? -1 : left.label > right.label ? 1 : 0))
+        .slice(0, MAX_INJECTED_DETAIL_ENTRIES)
+    }
+    return entries
+      .slice(0, MAX_INJECTED_DETAIL_ENTRIES)
+      .map(([label]): BreakdownDetailEntry => ({ label }))
+  }
+
   const injectedByCategory: InjectedContextCategoryItem[] = categoryFacts
     .filter(fact => fact.count > 0 || (categoryTokens.get(fact.category) ?? 0) > 0)
-    .map(fact => ({
-      category: fact.category,
-      count: fact.count,
-      tokens: categoryTokens.get(fact.category) ?? 0,
-    }))
+    .map((fact) => {
+      const tokens = categoryTokens.get(fact.category) ?? 0
+      const entries = normalizeDetailEntries(fact.details, tokens)
+      return {
+        category: fact.category,
+        count: fact.count,
+        tokens,
+        ...(entries !== undefined && entries.length > 0 ? { entries } : {}),
+      }
+    })
     .sort((left, right) => (right.tokens - left.tokens)
       || (INJECTED_CONTEXT_CATEGORIES.indexOf(left.category) - INJECTED_CONTEXT_CATEGORIES.indexOf(right.category)))
   const injectedTokens = injectedByCategory.reduce((sum, item) => sum + item.tokens, 0)
@@ -935,12 +1116,37 @@ export function buildContextComposition(input: BuildContextCompositionInput): Bu
   const skillCatalogTokens = rawSystemTotal > 0 && rawSkillCatalog > 0
     ? Math.min(systemPrompt, Math.round(systemPrompt * (rawSkillCatalog / rawSystemTotal)))
     : 0
+  let systemSections: BreakdownDetailEntry[] | undefined
+  if (input.system.sections !== undefined && input.system.sections.length > 0) {
+    const mergedSections = new Map<string, number>()
+    for (const sec of input.system.sections) {
+      if (sec.name === '') continue
+      mergedSections.set(sec.name, (mergedSections.get(sec.name) ?? 0) + nonNegativeInt(sec.weight))
+    }
+    if (mergedSections.size > 0) {
+      const list = [...mergedSections.entries()]
+      const weightSum = list.reduce((sum, [, weight]) => sum + weight, 0)
+      if (weightSum > 0) {
+        const shares = allocateProportionalTokens(systemPrompt, list.map(([, weight]) => weight))
+        systemSections = list
+          .map(([label], index): BreakdownDetailEntry => ({ label, tokens: shares[index] ?? 0 }))
+          .sort((left, right) => ((right.tokens ?? 0) - (left.tokens ?? 0))
+            || (left.label < right.label ? -1 : left.label > right.label ? 1 : 0))
+          .slice(0, MAX_SYSTEM_SECTION_ENTRIES)
+      } else {
+        systemSections = list
+          .slice(0, MAX_SYSTEM_SECTION_ENTRIES)
+          .map(([label]): BreakdownDetailEntry => ({ label }))
+      }
+    }
+  }
   const system: SystemPromptBreakdown = {
     tokens: systemPrompt,
     ...(skillCatalogTokens > 0 ? { skillCatalogTokens } : {}),
     ...(input.system.sectionCount !== undefined
       ? { sectionCount: Math.max(0, Math.floor(nonNegativeInt(input.system.sectionCount))) }
       : {}),
+    ...(systemSections !== undefined && systemSections.length > 0 ? { sections: systemSections } : {}),
   }
 
   const tools: ToolsDefBreakdown = buildToolsDefBreakdown(input.toolDefs, toolsDef)

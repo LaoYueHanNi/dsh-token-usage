@@ -1479,6 +1479,14 @@ export interface CompactionRoiRecord {
  * `serverName`) / any other plugin-provided tool. */
 export type ToolDefGroupKind = 'builtin' | 'mcp' | 'plugin'
 
+/** One metadata-only breakdown entry (tool name, section name, skill name or display path — never body prose). */
+export interface BreakdownDetailEntry {
+  /** Single-line sanitized identifier or display path. */
+  label: string
+  /** Optional normalized token estimate for this entry; omitted for pure lists without per-item weights. */
+  tokens?: number
+}
+
 /** One origin group of tool definition schemas (metadata only, never schema text). */
 export interface ToolDefGroupItem {
   /** Stable group key: `builtin`, `mcp:<serverName>` or `plugin`. */
@@ -1490,6 +1498,8 @@ export interface ToolDefGroupItem {
   count: number
   /** Estimated tokens normalized against `buckets.toolsDefTokens`. */
   tokens: number
+  /** Per-tool breakdown inside this group, ordered by `tokens` descending (capped; metadata only). */
+  tools?: readonly BreakdownDetailEntry[]
 }
 
 /** One of the heaviest tool definitions (tool name and estimated tokens only —
@@ -1514,6 +1524,8 @@ export interface SystemPromptBreakdown {
   /** Active section count of the live `system/message` nodes; carried only when
    * structured `source.sections` exist. */
   sectionCount?: number
+  /** Active section names (and normalized token shares when measurable) of live `system/message` nodes. */
+  sections?: readonly BreakdownDetailEntry[]
 }
 
 /** Fixed base — tool definition schema detail. */
@@ -1545,6 +1557,8 @@ export interface InjectedContextCategoryItem {
   count: number
   /** Estimated tokens after normalization. */
   tokens: number
+  /** Optional metadata-only entries (instruction paths, skill names, snapshot section names or source kinds). */
+  entries?: readonly BreakdownDetailEntry[]
 }
 
 /** Dynamic window detail; its three parts sum strictly to
