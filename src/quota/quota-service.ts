@@ -19,6 +19,7 @@
 import type { QuotaFailure, QuotaPayload, QuotaSnapshot } from '../wire.ts'
 import { resolveQuotaAdapter } from './registry.ts'
 import { magpieAdapter, MagpieDetector } from './adapters/magpie.ts'
+import type { CompiledCustomQuotaAdapter } from './adapters/custom.ts'
 import type { ProviderSighting } from './provider-tracking.ts'
 import type { QuotaAdapter } from './types.ts'
 import { QuotaQueryError } from './types.ts'
@@ -55,6 +56,10 @@ export interface QuotaServiceDeps {
   /** The magpie-gateway probe consulted when no registry adapter matches
    * a route; tests stub it. Defaults to a plain detector instance. */
   magpieDetector?: MagpieDetector
+  /** User-configured custom balance endpoints, in declaration order. Rules
+   * flagged `overrideBuiltin` are consulted before the built-in table, the
+   * rest after it — and both run before the gateway probe. */
+  customAdapters?: readonly CompiledCustomQuotaAdapter[]
 }
 
 /** One cached provider ok result. */
@@ -87,17 +92,19 @@ function toQuotaFailure(
 }
 
 /**
- * The display name for a resolved adapter: the route's own name when the
- * route key is one of the adapter's catalog routes; a host-matched custom
- * route keeps its user-chosen alias but qualified by the adapter's family
- * label — the quota belongs to the family, and an alias like "OpenAI"
- * must not claim OpenCode Go windows as its own.
+ * The display name for a resolved adapter: a custom endpoint's own label
+ * when it names itself; the route's own name when the route key is one of
+ * the adapter's catalog routes; a host-matched custom route keeps its
+ * user-chosen alias but qualified by the adapter's family label — the quota
+ * belongs to the family, and an alias like "OpenAI" must not claim OpenCode
+ * Go windows as its own.
  */
 function displayNameOf(
   provider: string,
   credentials: ResolvedQuotaCredentials,
   adapter: QuotaAdapter,
 ): string | undefined {
+  if (adapter.preferredDisplayName !== undefined) return adapter.preferredDisplayName
   if (adapter.routes === undefined || adapter.routes.includes(provider)) return credentials.displayName
   return `${credentials.displayName ?? provider} · ${adapter.label}`
 }
@@ -108,10 +115,15 @@ export class QuotaService {
   readonly #cache = new Map<string, CacheEntry>()
   readonly #inflight = new Map<string, Promise<QuotaSnapshot | QuotaFailure>>()
   readonly #magpieDetector: MagpieDetector
+  readonly #overrideCustom: readonly QuotaAdapter[]
+  readonly #fallbackCustom: readonly QuotaAdapter[]
 
   constructor(deps: QuotaServiceDeps) {
     this.#deps = deps
     this.#magpieDetector = deps.magpieDetector ?? new MagpieDetector(deps.now ?? Date.now)
+    const custom = deps.customAdapters ?? []
+    this.#overrideCustom = custom.filter(entry => entry.overrideBuiltin).map(entry => entry.adapter)
+    this.#fallbackCustom = custom.filter(entry => !entry.overrideBuiltin).map(entry => entry.adapter)
   }
 
   /** The poll cadence every payload carries. */
@@ -146,6 +158,9 @@ export class QuotaService {
     let adapter = resolveQuotaAdapter({
       provider,
       ...(credentials.baseUrl !== undefined ? { baseUrl: credentials.baseUrl } : {}),
+    }, {
+      ...(this.#overrideCustom.length > 0 ? { overrideCustom: this.#overrideCustom } : {}),
+      ...(this.#fallbackCustom.length > 0 ? { fallbackCustom: this.#fallbackCustom } : {}),
     })
     if (adapter === undefined && credentials.baseUrl !== undefined) {
       // A route no table knows, pointing at a base URL: ask the magpie

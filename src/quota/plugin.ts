@@ -20,6 +20,11 @@ import { isOwnSessionEvent } from '../sync.ts'
 import { connectionAdmissionOf } from '../route-admission.ts'
 import type { QuotaPayload } from '../wire.ts'
 import {
+  createCustomQuotaAdapters,
+  validateCustomQuotaEndpoints,
+  type CustomQuotaEndpointConfig,
+} from './adapters/custom.ts'
+import {
   resolveQuotaCredentials, withCatalogBaseUrl,
   type CredentialRecordReader, type CredentialResolver, type ProviderDirectory, type SettingsReader,
 } from './credentials.ts'
@@ -30,25 +35,64 @@ import type { AccountBalanceReader, AccountPurseBalance } from './types.ts'
 
 export const name = 'token-usage-quota'
 
+export type { CustomQuotaEndpointConfig, CustomQuotaExtractConfig } from './adapters/custom.ts'
+
 /** Composition knobs of the quota sub-component. */
 export interface QuotaPluginConfig {
   /** Master switch; `false` skips credential wiring and answers `disabled`. */
   enabled?: boolean
   /** Background refresh interval in seconds (15–3600). */
   intervalSec?: number
+  /** Declarative custom relay balance endpoints (see `adapters/custom.ts`
+   * for the matching rules, the safety red lines and the fail-loud checks). */
+  customEndpoints?: readonly CustomQuotaEndpointConfig[]
 }
 
-export const Config = z.object({
+// `z<any>` is deliberate, exactly as in `src/index.ts`: Schemastery's
+// inferred schema type cannot be named without importing the transitive
+// `@deepseek-ai/cosmokit` (TS2742), and annotating a concrete `Schema<T>`
+// instead collides with `exactOptionalPropertyTypes` plus the readonly
+// `customEndpoints` array (TS2375). The exported `QuotaPluginConfig`
+// interface stays the authoritative type; the schema is the loader's
+// runtime shape gate, and `validateQuotaConfig` is the loud rejection point.
+export const Config: z<any> = z.object({
   enabled: z.boolean().default(true).description('Enable provider quota/balance lookup'),
   intervalSec: z.number().min(15).max(3600).default(60).description('Quota refresh interval in seconds'),
+  customEndpoints: z.array(z.object({
+    id: z.string(),
+    label: z.string(),
+    windowLabel: z.string(),
+    provider: z.string(),
+    baseUrlPrefix: z.string(),
+    endpoint: z.string(),
+    method: z.const('GET'),
+    headers: z.dict(z.string()),
+    usesApiKey: z.boolean(),
+    overrideBuiltin: z.boolean(),
+    extract: z.object({
+      balancePath: z.string(),
+      totalPath: z.string(),
+      usedPath: z.string(),
+      unit: z.union([z.const('USD'), z.const('CNY')]),
+      scale: z.number(),
+      divisor: z.number(),
+    }),
+  })).description('Declarative custom relay balance endpoints (same-origin GET + JSON dot paths)'),
 })
 
-function validateQuotaConfig(config: QuotaPluginConfig): { enabled: boolean; intervalSec: number } {
-  const unknown = Object.keys(config).find(key => key !== 'enabled' && key !== 'intervalSec')
+/** The validated, defaulted composition config. */
+export interface ValidatedQuotaConfig {
+  enabled: boolean
+  intervalSec: number
+  customEndpoints: CustomQuotaEndpointConfig[]
+}
+
+export function validateQuotaConfig(config: QuotaPluginConfig): ValidatedQuotaConfig {
+  const unknown = Object.keys(config).find(key => key !== 'enabled' && key !== 'intervalSec' && key !== 'customEndpoints')
   if (unknown !== undefined) {
     throw new Error(`QuotaPluginConfig: unknown key "${unknown}"`)
   }
-  const { enabled, intervalSec } = config
+  const { enabled, intervalSec, customEndpoints } = config
   if (enabled !== undefined && typeof enabled !== 'boolean') {
     throw new Error('QuotaPluginConfig: "enabled" must be a boolean')
   }
@@ -58,11 +102,12 @@ function validateQuotaConfig(config: QuotaPluginConfig): { enabled: boolean; int
   return {
     enabled: enabled !== false,
     intervalSec: Math.min(3600, Math.max(15, Math.round(intervalSec ?? 60))),
+    customEndpoints: customEndpoints === undefined ? [] : validateCustomQuotaEndpoints(customEndpoints),
   }
 }
 
 export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
-  const { enabled, intervalSec } = validateQuotaConfig(config)
+  const { enabled, intervalSec, customEndpoints } = validateQuotaConfig(config)
 
   if (!enabled) {
     // Mounted only with both services, like the main entry's routes: a route
@@ -187,6 +232,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     })),
     readAccountBalance: () => readAccountBalance?.() ?? Promise.resolve(null),
     intervalSec,
+    customAdapters: createCustomQuotaAdapters(customEndpoints),
   })
 
   ctx.inject(['webServer', 'connection'], (webCtx) => {

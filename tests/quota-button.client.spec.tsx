@@ -215,6 +215,31 @@ describe('QuotaButton', () => {
     expect(panel.querySelector('[class*="aux"]')).toBeNull()
   })
 
+  it('labels a balance window with a custom endpoint window title', async () => {
+    // A user-configured custom endpoint names its own column; a balance
+    // window without a name keeps the localized generic label.
+    stubFetch({
+      status: 'ok', provider: 'my-relay', providerName: '我的中转站',
+      adapterId: 'custom:relay', fetchedAt: FETCHED_AT, intervalSec: 60,
+      windows: [{ tier: 'balance', remainingValue: 5, maxValue: 6, unit: 'usd', name: 'API 额度' }],
+    })
+    const named = render(<QuotaButton {...propsOf()} />)
+    fireEvent.click(await screen.findByLabelText('供应商配额'))
+    expect(screen.getByText('API 额度')).not.toBeNull()
+    expect(screen.queryByText('余额')).toBeNull()
+    expect(screen.getByText(/\$5\.00/)).not.toBeNull()
+    named.unmount()
+
+    stubFetch({
+      status: 'ok', provider: 'my-relay', providerName: '我的中转站',
+      adapterId: 'custom:relay', fetchedAt: FETCHED_AT, intervalSec: 60,
+      windows: [{ tier: 'balance', remainingValue: 5, unit: 'usd' }],
+    })
+    render(<QuotaButton {...propsOf()} />)
+    fireEvent.click(await screen.findByLabelText('供应商配额'))
+    expect(screen.getByText('余额')).not.toBeNull()
+  })
+
   it('paints the trigger with the exhausted severity class at <20% remaining', async () => {
     const exhausted: QuotaPayload = {
       ...OK_PAYLOAD,

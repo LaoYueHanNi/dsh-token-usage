@@ -90,6 +90,12 @@ export interface QuotaAdapter {
    * Absent means the adapter needs an API key. */
   usesApiKey?: boolean
   /**
+   * Optional explicit display name taking precedence over the host
+   * directory's display name (used by user-configured custom endpoints
+   * whose `label` names the panel title).
+   */
+  preferredDisplayName?: string
+  /**
    * Whether this adapter handles the route. The base-URL host is the
    * stronger signal: a user-declared pi-ai route can carry any name while
    * pointing at a known coding-plan endpoint, so adapters check the host

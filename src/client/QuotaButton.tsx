@@ -413,12 +413,14 @@ function QuotaColumn({ window, t }: { window: QuotaWindow; t: QuotaButtonProps['
   const remaining = quotaRemainingPercent(window)
   const severity: QuotaSeverity = quotaSeverityOf(window)
   // An `other` window keeps the vendor's own name ("Credits",
-  // "Allowance"); the known tiers read the localized period label.
+  // "Allowance"); a balance window does too when a user-configured custom
+  // endpoint named its column. The known tiers read the localized period
+  // label.
   const label = window.balanceKind === 'recharge'
     ? t('quota.tier.recharge')
     : window.balanceKind === 'bonus'
       ? t('quota.tier.bonus')
-      : window.name !== undefined && window.tier === 'other'
+      : window.name !== undefined && (window.tier === 'other' || window.tier === 'balance')
         ? window.name
         : t(TIER_LABEL_KEYS[window.tier])
 

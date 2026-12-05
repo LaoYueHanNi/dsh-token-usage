@@ -1,10 +1,38 @@
 /**
  * Registry routing tests: provider route keys and base-URL hosts resolve
- * to the owning adapter (host match as the stronger signal), and unknown
- * providers resolve to undefined (the `unsupported` payload variant).
+ * to the owning adapter (host match as the stronger signal), unknown
+ * providers resolve to undefined (the `unsupported` payload variant), and
+ * the two user-configured custom layers resolve around the built-ins.
  */
 import { describe, expect, it } from 'vitest'
+import {
+  createCustomQuotaAdapters,
+  validateCustomQuotaEndpoints,
+} from '../src/quota/adapters/custom.ts'
 import { QUOTA_ADAPTERS, resolveQuotaAdapter } from '../src/quota/registry.ts'
+
+/** Compile raw rule entries into the two custom layers the registry takes. */
+function layersOf(entries: readonly unknown[]): {
+  overrideCustom: ReturnType<typeof createCustomQuotaAdapters>[number]['adapter'][]
+  fallbackCustom: ReturnType<typeof createCustomQuotaAdapters>[number]['adapter'][]
+} {
+  const compiled = createCustomQuotaAdapters(validateCustomQuotaEndpoints(entries))
+  return {
+    overrideCustom: compiled.filter(entry => entry.overrideBuiltin).map(entry => entry.adapter),
+    fallbackCustom: compiled.filter(entry => !entry.overrideBuiltin).map(entry => entry.adapter),
+  }
+}
+
+/** A minimal valid custom rule. */
+function ruleOf(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    label: 'My Relay',
+    provider: 'my-relay',
+    endpoint: '/api/user/self',
+    extract: { balancePath: 'data.quota', unit: 'USD' },
+    ...overrides,
+  }
+}
 
 describe('resolveQuotaAdapter', () => {
   it('routes the built-in route keys', () => {
@@ -50,5 +78,54 @@ describe('resolveQuotaAdapter', () => {
   it('registers every adapter with a distinct id', () => {
     const ids = QUOTA_ADAPTERS.map(adapter => adapter.id)
     expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('resolves the same way without options as before', () => {
+    expect(resolveQuotaAdapter({ provider: 'zai-coding-cn' })?.id).toBe('zhipu-coding-plan')
+    expect(resolveQuotaAdapter({ provider: 'anthropic' })).toBeUndefined()
+    expect(resolveQuotaAdapter({ provider: 'my-relay' }, {})).toBeUndefined()
+  })
+
+  it('never lets a default custom rule steal a built-in vendor', () => {
+    const { overrideCustom, fallbackCustom } = layersOf([
+      ruleOf({ id: 'ds', provider: 'deepseek-official' }),
+      ruleOf({ id: 'or', provider: undefined, baseUrlPrefix: 'https://openrouter.ai/api/v1' }),
+    ])
+    expect(resolveQuotaAdapter({ provider: 'deepseek-official' }, { overrideCustom, fallbackCustom })?.id)
+      .toBe('deepseek-balance')
+    expect(resolveQuotaAdapter({ provider: 'my-openrouter', baseUrl: 'https://openrouter.ai/api/v1' }, {
+      overrideCustom, fallbackCustom,
+    })?.id).toBe('openrouter-credits')
+  })
+
+  it('lets an overrideBuiltin rule win over the built-in table', () => {
+    const { overrideCustom, fallbackCustom } = layersOf([
+      ruleOf({ id: 'ds', provider: 'deepseek-official', overrideBuiltin: true }),
+    ])
+    expect(resolveQuotaAdapter({ provider: 'deepseek-official' }, { overrideCustom, fallbackCustom })?.id)
+      .toBe('custom:ds')
+  })
+
+  it('claims an otherwise-unsupported route through the fallback layer', () => {
+    const { overrideCustom, fallbackCustom } = layersOf([ruleOf({ id: 'relay' })])
+    expect(resolveQuotaAdapter({ provider: 'my-relay' }, { overrideCustom, fallbackCustom })?.id)
+      .toBe('custom:relay')
+    expect(resolveQuotaAdapter({ provider: 'other' }, { overrideCustom, fallbackCustom })).toBeUndefined()
+  })
+
+  it('resolves several custom rules first-match-wins in declaration order', () => {
+    const { overrideCustom, fallbackCustom } = layersOf([
+      ruleOf({ id: 'first', provider: undefined, baseUrlPrefix: 'https://relay.example.com/v1' }),
+      ruleOf({ id: 'second', provider: undefined, baseUrlPrefix: 'https://relay.example.com' }),
+      ruleOf({ id: 'third', provider: 'my-relay' }),
+    ])
+    expect(resolveQuotaAdapter({ provider: 'my-relay', baseUrl: 'https://relay.example.com/v1' }, {
+      overrideCustom, fallbackCustom,
+    })?.id).toBe('custom:first')
+    expect(resolveQuotaAdapter({ provider: 'my-relay', baseUrl: 'https://relay.example.com/other' }, {
+      overrideCustom, fallbackCustom,
+    })?.id).toBe('custom:second')
+    expect(resolveQuotaAdapter({ provider: 'my-relay' }, { overrideCustom, fallbackCustom })?.id)
+      .toBe('custom:third')
   })
 })

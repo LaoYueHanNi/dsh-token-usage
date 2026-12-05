@@ -41,13 +41,35 @@ export const QUOTA_ADAPTERS: readonly QuotaAdapter[] = [
   magpieAdapter,
 ]
 
+/** The custom-adapter layers {@link resolveQuotaAdapter} consults around
+ * the built-in table. */
+export interface ResolveQuotaAdapterOptions {
+  /** Custom adapters declared `overrideBuiltin: true` (checked first). */
+  overrideCustom?: readonly QuotaAdapter[]
+  /** Custom adapters declared `overrideBuiltin: false` (checked after the
+   * built-ins, before the service's gateway probe). */
+  fallbackCustom?: readonly QuotaAdapter[]
+}
+
 /**
  * The adapter handling one provider route, or undefined when none does
  * (the `unsupported` payload variant). Resolution reads each adapter's
  * `matches` — host signal first, route key second; see the adapter docs.
+ *
+ * User-configured custom endpoints join the table in two layers: rules
+ * declared `overrideBuiltin: true` are consulted BEFORE the built-ins, the
+ * rest AFTER them — so a default custom rule never steals a vendor the
+ * built-in table already covers.
  * @param input - the provider route key and its resolvable base URL.
+ * @param options - the two custom layers; omitted keeps the built-in-only
+ * resolution every existing caller relies on.
  * @returns the owning adapter, or undefined.
  */
-export function resolveQuotaAdapter(input: QuotaMatchInput): QuotaAdapter | undefined {
-  return QUOTA_ADAPTERS.find(adapter => adapter.matches(input))
+export function resolveQuotaAdapter(
+  input: QuotaMatchInput,
+  options?: ResolveQuotaAdapterOptions,
+): QuotaAdapter | undefined {
+  return options?.overrideCustom?.find(adapter => adapter.matches(input))
+    ?? QUOTA_ADAPTERS.find(adapter => adapter.matches(input))
+    ?? options?.fallbackCustom?.find(adapter => adapter.matches(input))
 }

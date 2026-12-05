@@ -227,6 +227,7 @@ describe('quota integration', () => {
     defaultProvider?: boolean
     apiKeyRef?: boolean
     apiRecord?: boolean
+    quotaConfig?: quotaPlugin.QuotaPluginConfig
   } = {}): Promise<ReturnType<typeof vi.fn>> {
     const sessions: Array<{ id: string; events: unknown[] }> = []
     const next = new Context()
@@ -250,7 +251,7 @@ describe('quota integration', () => {
     webServer = next.get('webServer') as MockWebServer
     const fetchMock = vi.fn(async () => new Response(ZHIPU_BODY, { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
-    await next.plugin(quotaPlugin, { ...(config.quota ?? {}) })
+    await next.plugin(quotaPlugin, options.quotaConfig ?? { ...(config.quota ?? {}) })
     host = next
     return fetchMock
   }
@@ -445,5 +446,101 @@ describe('quota integration', () => {
       intervalSec: 60,
     })
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('serves a configured custom endpoint end to end', async () => {
+    const fetchMock = await mount({}, {
+      quotaConfig: {
+        customEndpoints: [{
+          id: 'relay',
+          label: '我的中转站',
+          windowLabel: 'API 额度',
+          provider: 'my-relay',
+          endpoint: '/api/user/self',
+          extract: {
+            balancePath: 'data.quota',
+            usedPath: 'data.used_quota',
+            unit: 'USD',
+            divisor: 500000,
+          },
+        }],
+      },
+    })
+    settings!.declare('llm-pi-ai', {
+      providers: { 'my-relay': { apiKeyEnv: 'MY_RELAY_KEY', baseURL: 'https://relay.example.com/v1' } },
+    })
+    credentials!.setValue('MY_RELAY_KEY', 'sk-live-relay')
+    fetchMock.mockImplementation(async () => new Response(
+      JSON.stringify({ data: { quota: 2500000, used_quota: 500000 } }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ))
+
+    const { payload, status } = await callQuota('s1', 'my-relay')
+    expect(status).toBe(200)
+    expect(payload).toMatchObject({
+      status: 'ok',
+      provider: 'my-relay',
+      providerName: '我的中转站',
+      adapterId: 'custom:relay',
+      windows: [{
+        tier: 'balance',
+        remainingValue: 5,
+        maxValue: 6,
+        unit: 'usd',
+        name: 'API 额度',
+      }],
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(String(call[0])).toBe('https://relay.example.com/api/user/self')
+    expect(call[1].redirect).toBe('error')
+    expect((call[1].headers as Record<string, string>).authorization).toBe('Bearer sk-live-relay')
+  })
+
+  it('fails loud when a custom endpoint rule is invalid', async () => {
+    await expect(mount({}, {
+      quotaConfig: {
+        customEndpoints: [{
+          label: 'Bad',
+          provider: 'my-relay',
+          endpoint: '//evil.example.com/balance',
+          extract: { balancePath: 'data.quota', unit: 'USD' },
+        }],
+      },
+    })).rejects.toThrow(/customEndpoints\[0\]\.endpoint: must not be a protocol-relative URL/u)
+
+    await expect(mount({}, {
+      quotaConfig: {
+        customEndpoints: [{
+          label: 'Bad',
+          provider: 'my-relay',
+          endpoint: '/balance',
+          extract: { unit: 'USD' },
+        }],
+      },
+    })).rejects.toThrow(/customEndpoints\[0\]\.extract/u)
+  })
+
+  it('keeps zero credential access when disabled with custom endpoints configured', async () => {
+    const fetchMock = await mount({}, {
+      apiKeyRef: true,
+      quotaConfig: {
+        enabled: false,
+        customEndpoints: [{
+          label: 'My Relay',
+          provider: 'my-relay',
+          endpoint: '/api/user/self',
+          extract: { balancePath: 'data.quota', unit: 'USD' },
+        }],
+      },
+    })
+    const resolveSpy = vi.spyOn(credentials!, 'resolve')
+    const readRecordSpy = vi.spyOn(credentials!, 'readRecord')
+    host!.emit('session/event', { id: 's1' }, contextEvent('my-relay', 'glm-5.2'))
+    const { payload } = await callQuota('s1')
+    expect(payload).toEqual({ status: 'disabled', intervalSec: 60 })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(resolveSpy).not.toHaveBeenCalled()
+    expect(readRecordSpy).not.toHaveBeenCalled()
   })
 })

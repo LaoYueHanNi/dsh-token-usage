@@ -7,6 +7,10 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { QuotaService } from '../src/quota/quota-service.ts'
+import {
+  createCustomQuotaAdapters,
+  validateCustomQuotaEndpoints,
+} from '../src/quota/adapters/custom.ts'
 import type { ResolvedQuotaCredentials } from '../src/quota/credentials.ts'
 import type { ProviderSighting } from '../src/quota/provider-tracking.ts'
 
@@ -380,5 +384,108 @@ describe('QuotaService', () => {
       credentials: { apiKey: 'sk-test', displayName: '智谱 Coding Plan' },
     })
     expect(await service.snapshot()).toMatchObject({ providerName: '智谱 Coding Plan' })
+  })
+
+  it('serves a custom endpoint without probing the gateway hello', async () => {
+    // A route the built-in table does not know, but a user-configured
+    // custom endpoint claims: the magpie probe must never run.
+    const fetchFn = vi.fn(async (url: string | URL | Request) => new Response(
+      JSON.stringify({ data: { quota: 2500000, used_quota: 500000 } }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ))
+    const service = new QuotaService({
+      resolveSighting: () => sightingOf('my-relay'),
+      resolveCredentials: async () => ({ apiKey: 'sk-test', baseUrl: 'https://relay.example.com/v1' }),
+      fetchFn,
+      intervalSec: 30,
+      customAdapters: createCustomQuotaAdapters(validateCustomQuotaEndpoints([{
+        id: 'relay',
+        label: '我的中转站',
+        provider: 'my-relay',
+        endpoint: '/api/user/self',
+        extract: { balancePath: 'data.quota', usedPath: 'data.used_quota', unit: 'USD', divisor: 500000 },
+      }])),
+    })
+    const payload = await service.snapshot()
+    expect(payload).toMatchObject({
+      status: 'ok',
+      provider: 'my-relay',
+      providerName: '我的中转站',
+      adapterId: 'custom:relay',
+      windows: [{ tier: 'balance', remainingValue: 5, maxValue: 6, unit: 'usd' }],
+    })
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(String(fetchFn.mock.calls[0]?.[0])).toBe('https://relay.example.com/api/user/self')
+  })
+
+  it('queries a custom endpoint that needs no API key without a credential', async () => {
+    const fetchFn = fetchOf({ balance: 12.5 })
+    const service = new QuotaService({
+      resolveSighting: () => sightingOf('public-relay'),
+      resolveCredentials: async () => ({ baseUrl: 'http://127.0.0.1:8080/v1' }),
+      fetchFn,
+      intervalSec: 30,
+      customAdapters: createCustomQuotaAdapters(validateCustomQuotaEndpoints([{
+        label: 'Local Relay',
+        provider: 'public-relay',
+        endpoint: '/status/balance',
+        usesApiKey: false,
+        extract: { balancePath: 'balance', unit: 'CNY' },
+      }])),
+    })
+    const payload = await service.snapshot()
+    expect(payload).toMatchObject({
+      status: 'ok',
+      providerName: 'Local Relay',
+      windows: [{ tier: 'balance', remainingValue: 12.5, unit: 'cny' }],
+    })
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers no-credential for a custom endpoint that needs a key', async () => {
+    const fetchFn = fetchOf({ data: { quota: 1 } })
+    const service = new QuotaService({
+      resolveSighting: () => sightingOf('my-relay'),
+      resolveCredentials: async () => ({ apiKeyEnv: 'MY_RELAY_API_KEY', baseUrl: 'https://relay.example.com/v1' }),
+      fetchFn,
+      intervalSec: 30,
+      customAdapters: createCustomQuotaAdapters(validateCustomQuotaEndpoints([{
+        label: 'My Relay',
+        provider: 'my-relay',
+        endpoint: '/api/user/self',
+        extract: { balancePath: 'data.quota', unit: 'USD' },
+      }])),
+    })
+    expect(await service.snapshot()).toMatchObject({
+      status: 'error',
+      adapterId: 'custom:1',
+      error: { kind: 'no-credential', message: 'MY_RELAY_API_KEY' },
+    })
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+
+  it('lets an overrideBuiltin custom rule replace a built-in adapter', async () => {
+    const fetchFn = fetchOf({ data: { quota: 3 } })
+    const service = new QuotaService({
+      resolveSighting: () => sightingOf('deepseek-official'),
+      resolveCredentials: async () => ({ apiKey: 'sk-test', baseUrl: 'https://api.deepseek.com' }),
+      fetchFn,
+      intervalSec: 30,
+      customAdapters: createCustomQuotaAdapters(validateCustomQuotaEndpoints([{
+        id: 'ds-override',
+        label: 'DeepSeek via relay',
+        provider: 'deepseek-official',
+        endpoint: '/api/balance',
+        overrideBuiltin: true,
+        extract: { balancePath: 'data.quota', unit: 'USD' },
+      }])),
+    })
+    expect(await service.snapshot()).toMatchObject({
+      status: 'ok',
+      providerName: 'DeepSeek via relay',
+      adapterId: 'custom:ds-override',
+      windows: [{ tier: 'balance', remainingValue: 3, unit: 'usd' }],
+    })
+    expect(String(fetchFn.mock.calls[0]?.[0])).toBe('https://api.deepseek.com/api/balance')
   })
 })
