@@ -1,6 +1,7 @@
 # DR: 宿主基线提升到 dsh 0.2.1-rc.3，清理 0.1.x 时代宿主兼容双轨
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

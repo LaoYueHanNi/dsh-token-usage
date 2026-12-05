@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 决策记录校验：node docs/decisions/check.mjs
-// 检查文件名格式、头部前两行、Status 与目录一致、骨架段落齐全、反规划残留、归档标记、相对链接死链。零依赖。
+// 校验文件名、头部前四行、Status 唯一性与目录一致、首节 ## Problem、骨架段落、反规划残留、活跃相对链接死链、归档元数据。
+// 自动忽略代码块围栏内容；archived/ 永久冻结，仅验文件名与归档元数据，不验历史正文与出站链接。零依赖。
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,20 @@ const root = dirname(fileURLToPath(import.meta.url));
 const errors = [];
 
 const SLUG_RE = /^\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md$/;
+const STATUS_RE = {
+  proposed: /^Status: proposed$/,
+  implemented: /^Status: implemented$/,
+  rejected: /^Status: rejected — \S/,
+  archived: /^Status: implemented$/,
+};
+
+const REQUIRED_SECTIONS = {
+  implemented: ['## Problem', '## Decision', '## Alternatives considered', '## Consequences'],
+  proposed: ['## Problem', '## Proposal', '## Alternatives considered', '## Acceptance criteria', '## Risks'],
+  rejected: ['## Problem', '## Proposal', '## Alternatives considered'],
+};
+
+const BANNED_IMPLEMENTED_H2 = /^## (?:Proposal\b|Plan\b|Migration plan\b|Acceptance criteria\b|Risks\b)/i;
 
 function listMd(dir) {
   const p = join(root, dir);
@@ -19,76 +34,95 @@ function listMd(dir) {
     .map((f) => join(p, f));
 }
 
-const SECTIONS = {
-  implemented: ['## Problem', '## Decision', '## Alternatives considered', '## Consequences'],
-  proposed: ['## Problem', '## Proposal', '## Alternatives considered'],
-  rejected: ['## Problem', '## Proposal'],
-};
-
-const FORBIDDEN_SECTIONS = {
-  implemented: ['## Proposal', '## Plan', '## Migration plan', '## Acceptance criteria', '## Risks'],
-  archived: ['## Proposal', '## Plan', '## Migration plan', '## Acceptance criteria', '## Risks'],
-};
+function stripCodeFences(lines) {
+  let inFence = false;
+  const prose = [];
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) prose.push(line);
+  }
+  return prose;
+}
 
 function check(file, lifecycle, text) {
   const short = file.slice(root.length + 1);
   const base = basename(file);
+  const lines = text.split(/\r?\n/);
 
   // 1. 文件名格式校验
   if (!SLUG_RE.test(base)) {
     errors.push(short + ': 文件名必须符合 "yyyy-mm-dd-slug.md" 格式: ' + base);
   }
 
-  // 2. 头部前两行严格校验
-  const lines = text.split(/\r?\n/);
-  if (!lines[0].startsWith('# DR: ')) {
-    errors.push(short + ': 第 1 行必须以 "# DR: <标题>" 开头');
+  // 2. archived 永久冻结：仅校验头部元数据（允许历史标题/正文与出站链接保持封存原貌）
+  if (lifecycle === 'archived') {
+    const statusLine = (lines[2] ?? '').trim();
+    const archivedLine = (lines[3] ?? '').trim();
+    if (!STATUS_RE.archived.test(statusLine)) {
+      errors.push(short + ': archived 记录第 3 行必须仍为 "Status: implemented": ' + statusLine);
+    }
+    if (!/^Archived:\s*\d{4}-\d{2}-\d{2}$/.test(archivedLine)) {
+      errors.push(short + ': archived 记录第 4 行必须为 "Archived: yyyy-mm-dd": ' + archivedLine);
+    }
+    return;
   }
-  if (lines.length > 1 && lines[1].trim() !== '') {
+
+  // 3. 活跃记录头部严格校验（第 1~4 行）
+  if (!/^# DR: \S/.test(lines[0] ?? '')) {
+    errors.push(short + ': 第 1 行必须为 "# DR: <标题>"');
+  }
+  if ((lines[1] ?? '') !== '') {
     errors.push(short + ': 第 2 行必须为空行');
   }
+  const statusLine = (lines[2] ?? '').trimEnd();
+  if (!STATUS_RE[lifecycle].test(statusLine)) {
+    errors.push(short + ': 第 3 行 Status 与目录 ' + lifecycle + '/ 不匹配: ' + statusLine);
+  }
+  if ((lines[3] ?? '') !== '') {
+    errors.push(short + ': 第 4 行必须为空行');
+  }
 
-  // 3. Status 行校验
-  const m = text.match(/^Status:\s*(.+)$/m);
-  if (!m) {
-    errors.push(short + ': 缺少 Status 行');
-  } else {
-    const v = m[1].trim();
-    if (lifecycle === 'rejected' && !/^rejected\s+—\s+\S/.test(v)) {
-      errors.push(short + ': rejected 记录的 Status 必须是 "rejected — 一行理由": ' + v);
-    } else if (lifecycle === 'archived') {
-      if (v !== 'implemented') errors.push(short + ': archived 记录的 Status 必须仍为 implemented: ' + v);
-      if (!/^Archived:\s*\d{4}-\d{2}-\d{2}\s*$/m.test(text)) errors.push(short + ': 缺少 "Archived: yyyy-mm-dd" 行');
-    } else if (lifecycle !== 'rejected' && v !== lifecycle) {
-      errors.push(short + ': Status "' + v + '" 与目录 ' + lifecycle + '/ 不一致');
+  const prose = stripCodeFences(lines);
+
+  // 4. Status 行唯一性校验
+  const extraStatus = prose.slice(3).filter((l) => /^Status:\s*/.test(l));
+  if (extraStatus.length > 0) {
+    errors.push(short + ': Status 行只能出现在第 3 行，禁止重复出现');
+  }
+
+  // 5. 二级标题骨架校验（首节必须为 ## Problem + 必填段落 + 反规划残留）
+  const h2s = prose.filter((l) => l.startsWith('## ')).map((l) => l.trimEnd());
+  if (h2s[0] !== '## Problem') {
+    errors.push(short + ': 第一个二级标题必须为 "## Problem"（当前为 ' + (h2s[0] ?? '<无>') + '）');
+  }
+  for (const req of REQUIRED_SECTIONS[lifecycle] ?? []) {
+    if (!h2s.includes(req)) {
+      errors.push(short + ': 缺少必需段落 ' + req);
+    }
+  }
+  if (lifecycle === 'implemented') {
+    for (const h2 of h2s) {
+      if (BANNED_IMPLEMENTED_H2.test(h2)) {
+        errors.push(short + ': implemented 记录禁止包含规划性段落 ' + h2);
+      }
     }
   }
 
-  // 4. 骨架段落必填校验
-  const skeleton = lifecycle === 'archived' ? SECTIONS.implemented : SECTIONS[lifecycle];
-  if (skeleton) {
-    for (const s of skeleton) {
-      if (!text.includes(s)) errors.push(short + ': 缺少段落 ' + s);
-    }
-  }
-
-  // 5. 规划性段落禁用校验（反规划残留）
-  const forbidden = FORBIDDEN_SECTIONS[lifecycle];
-  if (forbidden) {
-    for (const s of forbidden) {
-      if (text.includes(s)) errors.push(short + ': ' + lifecycle + ' 记录禁止包含规划性段落 ' + s);
-    }
-  }
-
-  // 6. Markdown 相对链接死链校验（清洗 title 与 hash）
+  // 6. Markdown 相对链接死链校验（仅在正文非代码块区域执行，清洗 title 与 hash）
+  const proseText = prose.join('\n');
   const re = /\]\(([^)]+)\)/g;
   let lm;
-  while ((lm = re.exec(text))) {
+  while ((lm = re.exec(proseText))) {
     const raw = lm[1].trim();
     if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) continue;
     const target = raw.split(/\s+/)[0].split('#')[0];
     if (!target) continue;
-    if (!existsSync(resolve(dirname(file), target))) errors.push(short + ': 死链 ' + target);
+    if (!existsSync(resolve(dirname(file), target))) {
+      errors.push(short + ': 死链 ' + target);
+    }
   }
 }
 

@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-在 DeepSeek V4 工作日峰谷分时、法定节假日全天闲时、会话超薄总览带、模型构成条以及输入栏实时峰谷药丸等多项特性连续落地后（详见 [DR: 峰谷定价全链路展示、双色趋势图与实时请求池](2026-12-03-peak-offpeak-trend-pool-pill.md)、[DR: 用量视图 Bento KPI 与 Token 构成](2026-12-03-usage-view-bento-kpi-and-token-mix.md)），仅拦截并脱敏真实宿主的 `/token-usage/stats` 存在三类结构性缺陷：
+在 DeepSeek V4 工作日峰谷分时、法定节假日全天闲时、会话超薄总览带、模型构成条以及输入栏实时峰谷药丸等多项特性连续落地后（详见 [DR: 峰谷定价全链路展示、双色趋势图与实时请求池](2026-12-03-peak-offpeak-trend-pool-pill.md) 等），仅拦截并脱敏真实宿主的 `/token-usage/stats` 存在三类结构性缺陷：
 
 1. **真实记录不稳定且常缺峰谷特征**：采集时刻若恰逢周末、节假日或非峰时，输入栏药丸和趋势图阴影难以同时覆盖峰/谷双色柱、跨时段错峰省钱与转谷倒计时等核心卖点；真实旁路请求数或跨天多模型比例也随当前环境波动。
 2. **缩放与视口坐标错位导致裁切**：先前 `capture-readme-shots.mjs` 在 `Emulation.setDeviceMetricsOverride`（锁定 CSS 1660px、DPR 1.5）下仍将 CSS bounding rect 乘以 `scaleX/scaleY`（Windows 125% 缩放时为 0.8），导致右缘持续被裁去约 20%；侧边栏折叠过渡或聊天正文字母亦容易残留在 `usage-tab` 与 `composer-pill` 背景中。

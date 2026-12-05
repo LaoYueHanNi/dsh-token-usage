@@ -1,6 +1,7 @@
 # DR: 兼容宿主 dsh 0.1.5-rc.1（sessionPersistence 双 seam 运行时探测 + 会话格式 v3 免改）
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

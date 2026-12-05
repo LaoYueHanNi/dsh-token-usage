@@ -1,6 +1,7 @@
 # DR: 提供商前缀兼容、上游别名正则与未定价模型手动关联
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

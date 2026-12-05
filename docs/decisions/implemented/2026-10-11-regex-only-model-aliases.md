@@ -6,7 +6,7 @@ Status: implemented
 
 model-price-table 已新增 `aliasPatterns`，并冻结旧 `aliases`。本插件虽支持正则计费，仍在精确别名索引、定价字典展开、总览搜索、接口和同步数量中消费旧字段，形成两套不同的别名口径。维护者要求本项目统一使用新正则字段，不再识别旧字段。
 
-本条部分取代 [自动识别与历史重算](2026-10-10-model-pricing-resolution.md) 的旧别名阶段与指纹字段、[别名折叠](2026-09-10-bymodel-folds-pricing-aliases.md) 的识别阶段，以及 [定价总览](2026-09-05-pricing-table-overview.md) 的别名接口与搜索约定。历史重建、费用可用性、模型折叠和总览布局继续有效。
+本条部分取代 [自动识别与历史重算](2026-10-10-model-pricing-resolution.md) 的旧别名阶段与指纹字段、[别名折叠](../archived/2026-09-10-bymodel-folds-pricing-aliases.md) 的识别阶段，以及 [定价总览](2026-09-05-pricing-table-overview.md) 的别名接口与搜索约定。历史重建、费用可用性、模型折叠和总览布局继续有效。
 
 ## Decision
 

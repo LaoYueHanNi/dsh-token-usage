@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-`syncHistory` 对每个会话读存储日志（现经 `reader.read`，旧宿主 `inspect` / 新宿主 `open+read`，见 [0.1.5-rc.1 双 seam](./2026-09-10-migrate-to-dsh-0-1-5-rc-1.md)）。任何一个会话的存储日志加载或校验失败（宿主 `Session.fromRestore` 对事件做 schema 校验），整个扫描以 `failed` 收场——排在坏会话之后的**所有**历史都进不了账本，且每次全量同步都撞在同一块石头上。实发案例：0.1.2-alpha.5 开发版写入的 `assistant/message` 带 `sourceEventSeqs: [[16,190]]`（区间对），0.1.1-rc.2 校验器要求扁平整数列表，该会话 restore 即抛错，手动扫描显示「扫描失败：stored session … failed validation」。坏因不可枚举：宿主格式演进、torn write、未来任何校验收紧都会再造一个。
+`syncHistory` 对每个会话读存储日志（现经 `reader.read`，旧宿主 `inspect` / 新宿主 `open+read`，见 [0.1.5-rc.1 双 seam](../archived/2026-09-10-migrate-to-dsh-0-1-5-rc-1.md)）。任何一个会话的存储日志加载或校验失败（宿主 `Session.fromRestore` 对事件做 schema 校验），整个扫描以 `failed` 收场——排在坏会话之后的**所有**历史都进不了账本，且每次全量同步都撞在同一块石头上。实发案例：0.1.2-alpha.5 开发版写入的 `assistant/message` 带 `sourceEventSeqs: [[16,190]]`（区间对），0.1.1-rc.2 校验器要求扁平整数列表，该会话 restore 即抛错，手动扫描显示「扫描失败：stored session … failed validation」。坏因不可枚举：宿主格式演进、torn write、未来任何校验收紧都会再造一个。
 
 ## Decision
 

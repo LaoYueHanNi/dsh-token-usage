@@ -9,7 +9,7 @@ Status: implemented
 中文用户打开插件管理列表时，看到的仍是包名 `@laoyuehanni/dsh-token-usage` 与英文 description。要接入这套本地化，必须同时满足四个条件，缺任一则**静默失效、不报任何错**：
 
 1. `locale/zh.json` 承载中文 `meta.title` / `meta.description`，两个字段都须非空字符串（空串让宿主 `textOf()` 抛错），文件名须匹配语言 id 正则 `^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$`
-2. `locale/en.json` 是**目录扫描的锚点而非占位符**：缺失时词典集为空 Map，同目录的 zh.json 被一并忽略（落地时其 `meta` 为空对象、英文沿用 manifest 兜底；自 2026-11-22 起承载完整英文 meta，见[插件详情页补双语用户向正文](./2026-11-22-plugin-detail-page-user-facing.md)）
+2. `locale/en.json` 是**目录扫描的锚点而非占位符**：缺失时词典集为空 Map，同目录的 zh.json 被一并忽略（落地时其 `meta` 为空对象、英文沿用 manifest 兜底；自 2026-11-22 起承载完整英文 meta，见[插件详情页补双语用户向正文](../archived/2026-11-22-plugin-detail-page-user-facing.md)）
 3. `package.json` 的 `exports` 放行 `"./locale/*.json": "./locale/*.json"`，否则 `optionalResourcePath()` 返回 undefined
 4. `package.json` 的 `files` 收录 `"locale"`，否则 `npm pack` 漏掉该目录
 
@@ -18,7 +18,7 @@ Status: implemented
 ## Decision
 
 > [!NOTE]
-> 本决策中的「`locale/en.json` 留空作扫描锚点、英文界面沿用 `package.json` 原值」与「本机制只覆盖插件管理列表的标题与描述」两部分，已于 2026-11-22 由 [DR: 插件详情页补双语用户向正文](./2026-11-22-plugin-detail-page-user-facing.md) 取代：en.json 现承载完整英文 meta，且 locale 同时驱动插件页正文。其余链路事实（锚点解析、四条件、语言 id、中文文案）仍然有效。
+> 本决策中的「`locale/en.json` 留空作扫描锚点、英文界面沿用 `package.json` 原值」与「本机制只覆盖插件管理列表的标题与描述」两部分，已于 2026-11-22 由 [DR: 插件详情页补双语用户向正文](../archived/2026-11-22-plugin-detail-page-user-facing.md) 取代：en.json 现承载完整英文 meta，且 locale 同时驱动插件页正文。其余链路事实（锚点解析、四条件、语言 id、中文文案）仍然有效。
 
 新增包级本地化词典目录，用宿主既有的四段式解析链路承载中文元数据：
 

@@ -1,6 +1,7 @@
 # DR: 趋势图新增分时/累计切换，累计为归一化点集上的前缀和
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

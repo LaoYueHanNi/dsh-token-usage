@@ -12,6 +12,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中的「费用口径存在峰时费用时启用绿/琥珀双色分段柱」视觉逻辑已于 2026-12-04 由 [DR: 费用模式下四桶占比与趋势图按费用分桶并保持可筛选](./2026-12-04-token-mix-cost-mode-bucket-split.md) 取代；`peakSchedule` 轻量载荷、请求池「峰」微标与药丸实时峰谷感知继续生效。
+
 在不改动磁盘 rollup 格式、不增加平价模型载荷与定时器的前提下，补齐三类端到端峰谷展示与交互：
 
 - **线协议与纯计算层（`src/wire.ts`、`src/stats.ts`、`src/trend-bucket.ts`、`src/session-request-details.ts`、`src/stats-route.ts`）**：

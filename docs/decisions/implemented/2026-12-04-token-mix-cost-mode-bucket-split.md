@@ -4,9 +4,9 @@ Status: implemented
 
 ## Problem
 
-在会话用量页（`src/client/UsageView.tsx`）中，顶部总览带右侧的 `TokenMixCard`（见[超薄单行总览带](2026-12-03-usage-view-bento-kpi-and-token-mix.md)）在 token 模式下是「四色堆叠占比条 + 四个可点选 chips」的一体化筛选器：单击显隐、双击隔离、点「重置」恢复，下方 `TrendChart` 的堆叠柱 / 累计面积带与 Y 轴随之重算（`hiddenBuckets`）。但在接入按桶费用前，切到费用模式后存在两处交互分裂：
+在会话用量页（`src/client/UsageView.tsx`）中，顶部总览带右侧的 `TokenMixCard` 在 token 模式下是「四色堆叠占比条 + 四个可点选 chips」的一体化筛选器：单击显隐、双击隔离、点「重置」恢复，下方 `TrendChart` 的堆叠柱 / 累计面积带与 Y 轴随之重算（`hiddenBuckets`）。但在接入按桶费用前，切到费用模式后存在两处交互分裂：
 
-- `UsageView` 的 `TokenMixCard` 整体进入禁用态，条变灰、chips 不可点，右上角只剩一个「费用模式」静音标记（见[行高冻结与标记过渡](2026-12-04-token-mix-cost-mode-hint-stable-row.md)）；
+- `UsageView` 的 `TokenMixCard` 整体进入禁用态，条变灰、chips 不可点，右上角只剩一个「费用模式」静音标记（行高冻结与宽度过渡实现见对应 CSS）；
 - 主列大屏 / 设置页（`src/client/OverviewBoard.tsx`）在费用模式下直接隐藏 `<BucketLegend>`，`hiddenBuckets` 同样失效。
 
 这与用户切到费用模式时的核心诉求相反：费用是最需要按构成拆解分析的维度——用户需要看到输入、输出、缓存读、缓存写分别花了多少钱，并能关掉某类桶后观察剩余桶的费用走势。根本缺口在于服务端此前只产出标量费用（`costOf`），且趋势图在费用分支退化为单标量 `point.cost`。

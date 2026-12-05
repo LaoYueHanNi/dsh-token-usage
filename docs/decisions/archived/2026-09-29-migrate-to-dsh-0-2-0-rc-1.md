@@ -1,6 +1,7 @@
 # DR: 依赖基线迁移至 dsh 0.2.0-rc.1（兼容 rc.2，零代码改动）
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

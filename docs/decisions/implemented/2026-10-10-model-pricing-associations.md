@@ -6,7 +6,7 @@ Status: implemented
 
 完整自动识别无法覆盖内部代号与跨模型歧义；用户指定已有价目后，所有历史与后续用量必须使用该目标的完整规则。关联还涉及磁盘保存、并发页面、目录切换、上游删除和自动接管，不能把名称选择当作第二份价格来源，或在迁移时静默丢弃用户选择。
 
-本条实施 [整体决策](2026-10-10-prefixed-model-normalize-and-local-map.md) 的第二阶段。关联操作界面、来源标记与 Issue 草稿现由 [第三阶段实施记录](2026-10-10-model-pricing-association-ui.md) 承接。
+本条实施 [整体决策](../archived/2026-10-10-prefixed-model-normalize-and-local-map.md) 的第二阶段。关联操作界面、来源标记与 Issue 草稿现由 [第三阶段实施记录](./2026-10-10-pricing-association-entrypoints.md) 承接。
 
 ## Decision
 

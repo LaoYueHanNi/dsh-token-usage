@@ -287,7 +287,7 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
           would be laid out inside `[data-conversation-scroll]` and grow its
           scrollWidth into a horizontal scrollbar that shifts the composer —
           the hover/tooltip feedback loop this component must not create.
-          See docs/decisions/implemented/2026-12-02-quota-tooltip-body-portal.md. */}
+          See docs/decisions/implemented/2026-12-02-composer-overlays-body-portal.md. */}
         <Tooltip label={triggerTip} side="top" delayMs={200} disabled={open} portal>
         <button
           type="button"

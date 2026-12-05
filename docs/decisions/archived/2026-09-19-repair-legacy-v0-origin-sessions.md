@@ -1,6 +1,7 @@
 # DR: 修复开发分支瞬态遗留的非法 origin 字段会话（数据侧无损离线清洗）
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

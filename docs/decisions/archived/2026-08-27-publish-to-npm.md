@@ -1,6 +1,7 @@
 # DR: 以 @laoyuehanni/dsh-token-usage 发布到公共 NPM
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-在 [DR: 配额按钮的 hover 提示必须 portal 到 body](2026-12-02-quota-tooltip-body-portal.md) 修复 `QuotaButton` 的悬停闪烁后，排查全仓客户端浮层仍发现三处同类包含块与层叠上下文隐患：
+在修复 `QuotaButton` 的 hover 提示 body portal（消除其悬停闪烁）后，排查全仓客户端浮层仍发现三处同类包含块与层叠上下文隐患：
 
 1. **嵌套在 composer 面板内的非 portal Tooltip**：`CostPill` 挂在 `conversation.composer.dock`（位于带 `will-change: transform` 的 `composerSeat` 内），且其点击面板 `.panel` 自身声明了 `backdrop-filter: var(--dsw-menu-backdrop-filter)`，两者都会为后代 `position: fixed` 元素建立包含块。面板内渲染的 `ModelAssociationBadge`（`src/client/PricingAssociations.tsx`）未启用 `portal`，悬停问号图标时气泡会按视口坐标相对 `.panel` 错位飞出，并撑宽 `[data-conversation-scroll]`。
 2. **composer 内两个点击面板仍留在 `composerSeat` 中**：`QuotaButton` 与 `CostPill` 的点击面板采用 `position: absolute`，水平偏移按 `window.innerWidth - 16` 夹紧却未感知右侧栏收窄后的 `[data-conversation-scroll]` 右边缘；同时 `composerSeat` 的 `z-index: 9` 锁死了内部层叠上下文，面板内的 `z-index: 100` / `30` 无法突破，且 `CostPill` 缺少垂直空间夹紧与上下翻转，两处还重复维护着相似的定位与外部点击关闭代码。

@@ -8,7 +8,7 @@ Status: implemented
 
 实测（dsh 0.1.5-rc.1、数据目录由 `token-usage.path` 指到 `E:\Documents\dsh`）：**(sessionId, time, kind, model, code) 全同、仅 requestId 不同** 的强重复 **134 组**（130 组 failure + 4 组 compaction，涉及 28 个会话）。对照例：`failure:…:11183` 与 `failure:…:139` 是同一事件。assistant 行以 `message.id` 为键，不受 seq 重排影响。
 
-[0.1.5-rc.1 适配](./2026-09-10-migrate-to-dsh-0-1-5-rc-1.md) 已记下这一漂移并明确「本轮不改键」。扫描本身仍是单向 append + 按 id 跳过，没有删除通道，陈旧行会永远留在 day 文件里。
+[0.1.5-rc.1 适配](../archived/2026-09-10-migrate-to-dsh-0-1-5-rc-1.md) 已记下这一漂移并明确「本轮不改键」。扫描本身仍是单向 append + 按 id 跳过，没有删除通道，陈旧行会永远留在 day 文件里。
 
 ## Decision
 

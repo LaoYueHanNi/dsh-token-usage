@@ -1,6 +1,7 @@
 # DR: 适配宿主 dsh 0.1.6 插件配置体系（迁往 plugins.bundle.config 插槽并平滑兼顾旧版）
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

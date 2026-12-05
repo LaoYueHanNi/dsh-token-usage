@@ -1,6 +1,7 @@
 # DR: 设置面板 Token 用量扩展页的开关驱动注册
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

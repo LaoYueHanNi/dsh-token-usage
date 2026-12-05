@@ -12,7 +12,7 @@ Status: implemented
 > 本决策中的旧 aliases 接口、字典展开及别名子串搜索已于 2026-10-11 由 [DR: 模型别名统一使用 aliasPatterns 正则](2026-10-11-regex-only-model-aliases.md) 取代；总览返回正则，别名按完整输入执行正则匹配。
 
 > [!NOTE]
-> 本决策中的响应完全不含版本元信息约定已于 2026-10-10 由 [DR: 未定价位置的局部关联、来源管理与上游请求草稿](2026-10-10-model-pricing-association-ui.md) 部分取代。响应包含可选 feedVersion 供上游草稿诊断，总览不增加版本展示或关联价目行。
+> 本决策中的响应完全不含版本元信息约定已于 2026-10-10 由 [DR: 未定价标签承接操作与定价表内的模型别名关联入口](2026-10-10-pricing-association-entrypoints.md) 部分取代。响应包含可选 feedVersion 供上游草稿诊断，总览不增加版本展示或关联价目行。
 
 **后端：`/token-usage/pricing` exact 路由**（`src/stats-route.ts` 的 `createPricingRoute`，与 migration/dir-guard 路由同模板：same-origin 校验、`no-store`、405/403/500 分支），返回**模型行**形状而非 flat `PricingTable`：`models: [{ modelId, aliasPatterns, family?, rules: ModelRates }]` + 展示用 `currency`/`usdExchangeRate`（region thunk 同 stats 路由）。`src/pricing.ts` 新增 `readPricingOverview` 保留 feed 的 models 数组形状直出（`readPricingTable` 按需解析已观察到的正则名称）；`coerceCloudPricing` 透传上游 `family` 字段（`CloudPricingModel.family?: string`，非字符串/空串丢弃）。总览只呈现云端镜像：本地 `pricing.json` 手工覆盖机制已废弃（见 [DR 2026-09-05](2026-09-05-abolish-manual-pricing-json.md)），不读它、不呈现它。不用 flat 表的原因：`cloudToTable` 会按需将观察到的正则名称缓存为独立键，总览里同一模型会重复成多行同价行；保留形状让前端每模型一行，别名不展示、但仍作搜索维度（命中别名即浮出该模型）。总览不展示版本、更新时间、来源或同步时间；可选 feedVersion 仅供上游草稿诊断。
 
@@ -64,4 +64,4 @@ Status: implemented
   - **双通道全表冗余**：stats 响应与本路由各带一份全表（69KB 级），本次接受；stats 瘦身另行决策。
   - **top layer 层叠属浏览器视觉行为**，jsdom 无法模拟——层叠、焦点落位、连按两次 Esc 依次关两层降级为浏览器人工验证项；事件逻辑（close 只关最上层、target 守卫防误伤总览）由 jsdom 单测覆盖。
   - **`PricingDialog` 搬出 `TokenUsageSection.tsx`**：价格表样式与 byModel 表样式在两个 CSS module 各存一份同名类（CSS Modules 哈希隔离、内容一致），接受少量复制换取叶子模块边界。
-  - **行内「定价」小按钮**后由 [按模型表定价入口改为模型名本身可点](2026-09-10-bymodel-pricing-name-affordance.md) 取代：已定价行点模型名开详情，不再跟徽章。
+  - **行内「定价」小按钮**后改为模型名本身可点（已定价行点模型名开详情，不再跟徽章；按模型表后续已合并进大屏行式）。

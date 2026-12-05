@@ -32,4 +32,4 @@ Status: implemented
 ## Consequences
 
 - 换来：请求 URL 恒定（实测 < 80 字节），与子树规模无关，158 个甚至上千个子会话都不会再触发 431；子会话表 `children` 由服务端按同源血缘派生，口径与会话表折叠一致；前端不再构造 17 KiB 的 debounce key；`childBreakdown` 在大规模子树下只扫一次日志。`pnpm typecheck` 通过，`pnpm test` 60 文件 / 1191 用例全绿，新增 `tests/scope-resolution.spec.ts` 与 200 子会话、fallback 的端到端用例。
-- 代价：范围口径以落盘的 `sessions.json` 血缘为准，刚派生、header 尚未落盘的子会话可能暂不计入；顶部卡片的 TTFT / 吞吐仍用运行时镜像，子会话表的这两项已改由服务端记录派生（见 [DR: 子会话计时改由服务端记录派生，并去掉挂载时的重复统计请求](./2026-11-06-subagent-timing-and-initial-fetch-dedup.md)），两者口径边界在此明确记录且未强行统一。`fields=session` 的响应会随直接子会话数增长（响应体不受 `maxHeaderSize` 限制，行数上限沿用 [子会话表限高](./2026-11-05-subagent-table-row-cap.md) 的 UI 处理）。服务端多一次内存 Map 展开与分桶；wire 上并存新旧两套契约，需在未来版本移除 legacy。
+- 代价：范围口径以落盘的 `sessions.json` 血缘为准，刚派生、header 尚未落盘的子会话可能暂不计入；顶部卡片的 TTFT / 吞吐仍用运行时镜像，子会话表的这两项已改由服务端记录派生（见 [DR: 子会话计时改由服务端记录派生，并去掉挂载时的重复统计请求](./2026-11-06-subagent-timing-and-initial-fetch-dedup.md)），两者口径边界在此明确记录且未强行统一。`fields=session` 的响应会随直接子会话数增长（响应体不受 `maxHeaderSize` 限制，行数上限沿用子会话表限高 15 行内滚动处理）。服务端多一次内存 Map 展开与分桶；wire 上并存新旧两套契约，需在未来版本移除 legacy。

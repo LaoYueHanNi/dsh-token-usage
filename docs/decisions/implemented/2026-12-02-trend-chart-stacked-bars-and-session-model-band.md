@@ -14,7 +14,7 @@ Status: implemented
 ## Decision
 
 > [!NOTE]
-> 本决策中的单会话顶部 `tokenStrip` 交互条布局已于 2026-12-03 由 [DR: 单会话用量页顶部改用超薄单行总览带（左 6 紧凑小卡 + 右四桶占比过滤卡）](../implemented/2026-12-03-usage-view-bento-kpi-and-token-mix.md) 取代。
+> 本决策中的单会话顶部 `tokenStrip` 交互条布局已于 2026-12-03 改版为超薄单行总览带（左 6 紧凑小卡 + 右四桶占比过滤卡 `TokenMixCard`）。
 
 保持零第三方图表库依赖与全 `--dsw-*` / `light-dark()` 主题令牌体系，统一升级数据层、趋势图渲染层与三处宿主界面：
 

@@ -28,7 +28,7 @@ Status: implemented
    - 优先特征探测宿主 `tokenMeter` / `sessionProjections.snapshot(session, ['contextPressure', 'contextBreakdown'])` / 生效 `compaction` 配置（按活 Agent 隔离 Preset 域 → 冷会话 Preset 声明 → Host 全局 `compaction` 逐级解析，详见 [DR: 跨 Preset 隔离域与多级优先级的压缩策略解析](../implemented/2026-12-01-preset-scoped-compaction-policy-resolution.md)）；缺失时降级读取会话持久化日志或 `sessionQuery.readSurface` 并标记 `composition.source = 'heuristic-fallback'`。
    - 使用 50 会话上限的 `(sessionId, lastSeq, configFingerprint, policyFingerprint)` 内存 LRU 缓存，流式 `delta` 期间零重算；仅在 `assistant/message` 结算、`compaction/end` 或前端 `fields=session` 拉取且序列号或生效策略指纹变化时计算。
    - 结算时将 6 个轻标量（`peakContextTokens`、`avoidableWaste`、`prefixRetention`、`staleDragCost`、`effectivePressure`、`healthLevel`）经严格白名单清洗后落盘至 `sessions.json` 与 `rollup.json`（与 `stats.ts` 共享按目录串行锁 `withRollupLock` 且采用唯一临时文件原子替换），物理隔离工具正文。
-   - `contextHealth` 快照仅随 `fields=session` 返回，不膨胀 `chip` 与全局 `whole` 响应。
+   - `contextHealth` 快照仅随 `fields=session` 返回，不膨胀 `chip` 与全局 `whole` 响应；其中的 `ContextCompositionSnapshot` 携带可选 `compactionThresholdRatio?: number`（旧快照缺省按 `0.8` 解释），`src/context-health.ts` 抽取 `explainCompactionTriggerTokens` 纯函数供 `computeCompactionTriggerTokens` 与客户端悬浮说明共享同一算术真源。
 3. **Client 单会话 `Usage` 页三处零侵入增强（`src/client/ContextHealthCard.tsx`、`src/client/RequestPool.tsx`、`src/client/UsageView.tsx`、`src/client/locales.ts`）**：
    - 顶栏右侧轻量健康胶囊（冷会话隐藏，`ok` 态低对比静默，`scope=tree` 标明主会话快照，点击平滑滚动至 `#context-health-section` 并自动展开三维诊断）。
    - 实时请求池 `Compaction` 行尾挂载可点击的「真实 ROI + 缺页审计」徽章及原地展开详情行，不破坏既有 12/13 冻结列宽。

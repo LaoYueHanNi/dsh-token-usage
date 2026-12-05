@@ -6,7 +6,7 @@ Status: implemented
 
 提供商前缀和上游 v110 `aliasPatterns` 无法通过原有精确字典识别；子串匹配会混淆 `glm-5.3-flash` / `glm-5.3-flashx` 等不同身份。识别必须贯通历史费用、模型折叠与筛选、会话汇总、详情和总览「已用」。旧 rollup 保存了按旧模型规则选择的 `RateKey`，只换单价不能还原新规则下的时间区间、上下文档位和工作日峰谷。
 
-本条实施 [整体决策](2026-10-10-prefixed-model-normalize-and-local-map.md) 的第一阶段；手动关联后端现由第二阶段实施记录承接，界面及 Issue 草稿入口现由 [第三阶段实施记录](2026-10-10-model-pricing-association-ui.md) 承接。
+本条实施 [整体决策](../archived/2026-10-10-prefixed-model-normalize-and-local-map.md) 的第一阶段；手动关联后端现由第二阶段实施记录承接，界面及 Issue 草稿入口现由 [第三阶段实施记录](./2026-10-10-pricing-association-entrypoints.md) 承接。
 
 ## Decision
 
@@ -36,7 +36,7 @@ Status: implemented
 
 重建检查文件清单、读取/解析完整性和旧累计用量是否能恢复。无法完整重算时不发布新 rollup，保留可用旧聚合与新记录；金额占位为 0，但通过 costState 隐藏，不把旧 RateKey 套到新模型伪造费用。会话和子会话从保留的 bySession 单元恢复用量；缺失的逐请求时间戳和小时粒度无法由聚合还原，请求序列只显示可读取记录。旧 rollup 仅缺会话维度时保留累计用量并强制重建，无法凭空恢复会话归属；其他结构损坏仍从可读原始文件恢复。
 
-本条部分取代 [别名折叠](2026-09-10-bymodel-folds-pricing-aliases.md) 的碰撞、未定价分组和无需重建约定，以及 [daysOfWeek](2026-08-29-daily-slots-days-of-week.md)、[会话维度](2026-09-05-session-dimension-rollup.md) 中更新规则可直接沿用旧身份的假设和旧会话缓存的兼容策略；三层规则、原始模型名和会话维度仍有效。
+本条部分取代 [别名折叠](../archived/2026-09-10-bymodel-folds-pricing-aliases.md) 的碰撞、未定价分组和无需重建约定，以及 [daysOfWeek](2026-08-29-daily-slots-days-of-week.md)、[会话维度](2026-09-05-session-dimension-rollup.md) 中更新规则可直接沿用旧身份的假设和旧会话缓存的兼容策略；三层规则、原始模型名和会话维度仍有效。
 
 ## Alternatives considered
 

@@ -1,6 +1,7 @@
 # DR: 插件详情页补双语用户向正文
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

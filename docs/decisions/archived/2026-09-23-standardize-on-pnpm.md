@@ -1,6 +1,7 @@
 # DR: 全面统一采用 pnpm 工具链
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

@@ -1,6 +1,7 @@
 # DR: 按模型表按定价别名折叠到 modelId
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

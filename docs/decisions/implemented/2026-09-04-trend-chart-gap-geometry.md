@@ -2,7 +2,7 @@
 
 Status: implemented
 
-补全 [`2026-09-03-trend-chart-cumulative-mode`](./2026-09-03-trend-chart-cumulative-mode.md)：该条的「空时段变平台」依赖点集里已有空点；请求桶不输出空桶，直线会把一次突发用量摊到整段闲时。
+补全 [`2026-09-03-trend-chart-cumulative-mode`](../archived/2026-09-03-trend-chart-cumulative-mode.md)：该条的「空时段变平台」依赖点集里已有空点；请求桶不输出空桶，直线会把一次突发用量摊到整段闲时。
 
 ## Problem
 

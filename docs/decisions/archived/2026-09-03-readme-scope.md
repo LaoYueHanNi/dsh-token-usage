@@ -1,6 +1,7 @@
 # DR: README 范围收敛为背景/功能/安装配置，计费深度细节拆至 docs/pricing.md
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

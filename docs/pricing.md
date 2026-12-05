@@ -125,4 +125,4 @@ README 的深度延伸:计费规则链、价格文件格式、fork 维护者的�
 - [正则别名统一识别](./decisions/implemented/2026-10-11-regex-only-model-aliases.md)
 - [统一自动识别与历史重算](./decisions/implemented/2026-10-10-model-pricing-resolution.md)
 - [手动关联后端与迁移保护](./decisions/implemented/2026-10-10-model-pricing-associations.md)
-- [局部关联界面与上游草稿](./decisions/implemented/2026-10-10-model-pricing-association-ui.md)
+- [关联入口、绑定搜索与管理界面](./decisions/implemented/2026-10-10-pricing-association-entrypoints.md)

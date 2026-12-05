@@ -9,7 +9,7 @@ Status: implemented
 ## Decision
 
 > [!NOTE]
-> 本决策中的设置区指标重排与共享列表密度已于 2026-10-25 由 [DR: 设置统计区保持两行指标与独立紧凑明细](./2026-10-25-settings-compact-dashboard.md) 取代；page 响应式与数据完整性约定继续生效。
+> 本决策中的设置区指标重排已于同日固定为四列两行小卡片（明细布局经 2026-10-26 统一恢复为 page 行密度，见 [公共看板与四卡片设计](./2026-10-24-usage-dashboard-isomorphic-board.md)）；page 响应式与数据完整性约定继续生效。
 
 - 部分取代 [公共看板与四卡片设计](./2026-10-24-usage-dashboard-isomorphic-board.md) 中性能耗时分母、项目客户端聚合和始终双列布局的约定，其余模型排序、目录尾段合并和会话子树折叠语义保持不变。
 - 无计时请求不参与性能评价。`UsageTotals.perfLatencyCount` 只在成功请求具有有效 `latencyMs` 时增加；耗时均值使用该计数，速度和首字均值继续只取生成时长至少 500ms 且有输出的有效流式样本。性能行的次数为 `ModelPerf.timedRequests`，不再使用包含无计时请求的总请求数。用量和计费仍统计全部请求。
