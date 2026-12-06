@@ -161,8 +161,9 @@
 /* The sidebar-pin toggle: one checkbox row, committed on click. */
 .pinRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   cursor: pointer;
 }
 

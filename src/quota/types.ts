@@ -13,7 +13,7 @@
  * @module token-usage/quota/types
  */
 
-import type { QuotaErrorKind, QuotaWindow } from '../wire.ts'
+import type { QuotaErrorKind, QuotaErrorReason, QuotaWindow } from '../wire.ts'
 
 /** What an adapter sees when deciding whether it handles a route. */
 export interface QuotaMatchInput {
@@ -110,10 +110,27 @@ export interface QuotaAdapter {
   query(ctx: QuotaQueryContext): Promise<QuotaQueryResult>
 }
 
+/** Optional structured diagnostic details attached to {@link QuotaQueryError}. */
+export interface QuotaQueryErrorDetails {
+  reason?: QuotaErrorReason
+  httpStatus?: number
+  providerCode?: string | number
+  credentialEnv?: string
+}
+
 /** A quota query failure with its normalized wire kind. */
 export class QuotaQueryError extends Error {
-  constructor(readonly kind: QuotaErrorKind, message: string) {
+  readonly reason?: QuotaErrorReason
+  readonly httpStatus?: number
+  readonly providerCode?: string | number
+  readonly credentialEnv?: string
+
+  constructor(readonly kind: QuotaErrorKind, message: string, details?: QuotaQueryErrorDetails) {
     super(message)
     this.name = 'QuotaQueryError'
+    if (details?.reason !== undefined) this.reason = details.reason
+    if (details?.httpStatus !== undefined) this.httpStatus = details.httpStatus
+    if (details?.providerCode !== undefined) this.providerCode = details.providerCode
+    if (details?.credentialEnv !== undefined) this.credentialEnv = details.credentialEnv
   }
 }

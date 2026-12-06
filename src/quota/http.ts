@@ -10,6 +10,12 @@
 import type { QuotaQueryContext } from './types.ts'
 import { QuotaQueryError } from './types.ts'
 
+/** Whether an error or signal indicates an abort / timeout cancellation. */
+export function isAbortOrTimeoutError(error: unknown, signal?: AbortSignal): boolean {
+  return signal?.aborted === true
+    || (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+}
+
 /**
  * GET one URL and parse the JSON body, normalizing failures: 401/403 →
  * `auth`, other non-2xx → `http`, transport errors (DNS, timeout, abort)
@@ -29,20 +35,38 @@ export async function fetchJson(ctx: QuotaQueryContext, url: string, headers: Re
       ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
     })
   } catch (error) {
-    // Abort/timeout arrives here too — the query is dead either way, and
-    // the message is the only distinguishing detail worth keeping.
-    throw new QuotaQueryError('network', error instanceof Error ? error.message : String(error))
+    // Abort/timeout arrives here too — distinguish timeout from network unreachability.
+    throw new QuotaQueryError(
+      'network',
+      error instanceof Error ? error.message : String(error),
+      { reason: isAbortOrTimeoutError(error, ctx.signal) ? 'timeout' : 'unreachable' },
+    )
   }
-  if (response.status === 401 || response.status === 403) {
-    throw new QuotaQueryError('auth', `HTTP ${String(response.status)}`)
+  if (response.status === 401) {
+    throw new QuotaQueryError('auth', 'HTTP 401', { reason: 'unauthorized', httpStatus: 401 })
+  }
+  if (response.status === 403) {
+    throw new QuotaQueryError('auth', 'HTTP 403', { reason: 'forbidden', httpStatus: 403 })
   }
   if (!response.ok) {
-    throw new QuotaQueryError('http', `HTTP ${String(response.status)}`)
+    const status = response.status
+    const reason = status === 429
+      ? 'rate-limited'
+      : status === 404
+        ? 'endpoint-not-found'
+        : status >= 500
+          ? 'server-error'
+          : 'provider-error'
+    throw new QuotaQueryError('http', `HTTP ${String(status)}`, { reason, httpStatus: status })
   }
   try {
     return await response.json() as unknown
   } catch (error) {
-    throw new QuotaQueryError('parse', error instanceof Error ? error.message : String(error))
+    throw new QuotaQueryError(
+      'parse',
+      error instanceof Error ? error.message : String(error),
+      { reason: 'invalid-json' },
+    )
   }
 }
 
@@ -50,7 +74,7 @@ export async function fetchJson(ctx: QuotaQueryContext, url: string, headers: Re
 export function requireObject(value: unknown, field: string): Record<string, unknown> {
   const inner = value instanceof Object ? (value as Record<string, unknown>)[field] : undefined
   if (typeof inner !== 'object' || inner === null) {
-    throw new QuotaQueryError('parse', `missing "${field}" object`)
+    throw new QuotaQueryError('parse', `missing "${field}" object`, { reason: 'unexpected-shape' })
   }
   return inner as Record<string, unknown>
 }
@@ -59,7 +83,7 @@ export function requireObject(value: unknown, field: string): Record<string, unk
 export function requireArray(value: unknown, field: string): unknown[] {
   const inner = value instanceof Object ? (value as Record<string, unknown>)[field] : undefined
   if (!Array.isArray(inner)) {
-    throw new QuotaQueryError('parse', `missing "${field}" array`)
+    throw new QuotaQueryError('parse', `missing "${field}" array`, { reason: 'unexpected-shape' })
   }
   return inner
 }

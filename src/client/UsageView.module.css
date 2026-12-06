@@ -662,9 +662,11 @@
 
 .modelRowMetrics {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  gap: 4px 14px;
   flex-shrink: 0;
+  max-width: 100%;
   font-size: 11.5px;
   color: var(--dsw-alias-label-secondary);
 }
@@ -776,8 +778,9 @@
   --child-line: 18px;
   /* 16 = one head row + the 15 listed data rows. */
   max-height: calc(var(--subagents-row-height) * 16);
-  /* Not activated yet: the wheel belongs to the page. */
-  overflow: hidden;
+  /* Not activated yet: horizontal scroll stays available while the vertical wheel belongs to the page. */
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 /* Focused from a click or Tab: the list takes the wheel. Reaching either
@@ -1311,6 +1314,7 @@
    * the inline min-width (sum of the floors) defers the horizontal scroll
    * until the pane genuinely cannot fit the full column set. */
   width: 100%;
+  min-width: var(--pool-min-w, 0);
   table-layout: fixed;
   border-collapse: collapse;
   font-size: 11px;
@@ -1476,6 +1480,19 @@
     border-bottom: none;
     text-align: left !important;
     padding: 0 !important;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .requestFooter {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .requestBuckets {
+    flex-wrap: wrap;
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .poolTable td:nth-child(4) {
@@ -1495,6 +1512,16 @@
 
   .metricValue {
     font-size: 21px;
+  }
+}
+
+@container usage (max-width: 390px) {
+  .poolTable tbody tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .metricValue {
+    font-size: 18px;
   }
 }
 

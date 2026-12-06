@@ -226,7 +226,7 @@ export const magpieAdapter: QuotaAdapter = {
     // success.
     const healthy = cards.filter(card => card.error === undefined)
     if (healthy.length === 0) {
-      throw new QuotaQueryError('http', cards[0]?.error ?? 'every card failed to read')
+      throw new QuotaQueryError('http', cards[0]?.error ?? 'every card failed to read', { reason: 'provider-error' })
     }
 
     // Scope to the asking model's provider when the prefix names a card

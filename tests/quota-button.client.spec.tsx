@@ -16,8 +16,8 @@ import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { QuotaButton, type QuotaButtonProps } from '../src/client/QuotaButton.tsx'
-import { zh } from '../src/client/locales.ts'
-import type { QuotaPayload } from '../src/wire.ts'
+import { en, zh } from '../src/client/locales.ts'
+import type { QuotaError, QuotaPayload } from '../src/wire.ts'
 
 // The tooltip is decoration around the trigger; stubbing it pass-through
 // keeps the css inside the primitives package out of the jsdom environment.
@@ -266,14 +266,184 @@ describe('QuotaButton', () => {
     const trigger = await screen.findByLabelText('供应商配额')
     // No window to fill — the track sits empty until a retry succeeds.
     expect(trigger.querySelectorAll('circle')).toHaveLength(1)
+    expect(trigger.className).toMatch(/icon-error/)
+    expect(tooltipProps.at(-1)?.label).toBe('智谱 GLM Coding Plan · 配额查询失败（点击查看）')
     fireEvent.click(trigger)
     const panel = screen.getByRole('dialog')
-    expect(panel.textContent).toContain('鉴权失败（HTTP 401）')
+    expect(panel.textContent).toContain('配额鉴权失败，请检查该供应商的 API Key 或账号权限。')
+    // Pure HTTP status codes are suppressed from the detail line.
+    expect(panel.querySelector('[class*="errorDetail"]')).toBeNull()
+    expect(panel.querySelector('[class*="updated"]')).not.toBeNull()
     // Retry refetches.
     fireEvent.click(screen.getByText('重试'))
     await waitFor(() => {
       expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2)
     })
+  })
+
+  it('renders actionable copy for every QuotaErrorReason and respects errorDetail / header rules', async () => {
+    const cases: Array<{
+      error: QuotaError
+      expectedText: string
+      expectedDetail?: string
+      expectedTip: string
+      expectedIcon: 'icon-warn' | 'icon-error'
+      hideUpdated?: boolean
+    }> = [
+      {
+        error: { kind: 'no-credential', reason: 'missing-credential', message: 'ZAI_KEY', credentialEnv: 'ZAI_KEY' },
+        expectedText: '未配置 API Key（ZAI_KEY），请先在供应商设置中填写。',
+        expectedTip: '智谱 GLM Coding Plan · 未配置 API Key',
+        expectedIcon: 'icon-warn',
+        hideUpdated: true,
+      },
+      {
+        error: { kind: 'no-credential', reason: 'missing-credential', message: 'zai-coding-cn' },
+        expectedText: '未配置该供应商的 API Key，请先在供应商设置中填写。',
+        expectedTip: '智谱 GLM Coding Plan · 未配置 API Key',
+        expectedIcon: 'icon-warn',
+        hideUpdated: true,
+      },
+      {
+        error: { kind: 'signed-out', reason: 'signed-out', message: 'deepseek-account' },
+        expectedText: '尚未登录 DeepSeek 账号，登录后即可查看余额。',
+        expectedTip: '智谱 GLM Coding Plan · 未登录 DeepSeek',
+        expectedIcon: 'icon-warn',
+        hideUpdated: true,
+      },
+      {
+        error: { kind: 'auth', reason: 'unauthorized', message: 'HTTP 401', httpStatus: 401 },
+        expectedText: 'API Key 无效或已过期，请在供应商设置中检查密钥。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'auth', reason: 'forbidden', message: 'HTTP 403', httpStatus: 403 },
+        expectedText: '当前密钥无权访问配额接口，请检查账号权限或套餐状态。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'http', reason: 'rate-limited', message: 'HTTP 429', httpStatus: 429 },
+        expectedText: '配额查询过于频繁，已触发限流，请稍后重试。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'http', reason: 'endpoint-not-found', message: 'HTTP 404', httpStatus: 404 },
+        expectedText: '配额接口地址不可用（404），上游接口可能已变更。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'http', reason: 'server-error', message: 'HTTP 502', httpStatus: 502 },
+        expectedText: '供应商服务暂时不可用（HTTP 502），请稍后重试。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'http', reason: 'server-error', message: 'HTTP 500' },
+        expectedText: '供应商服务暂时不可用，请稍后重试。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'http', reason: 'provider-error', message: 'API error: token invalid', providerCode: 1001 },
+        expectedText: '供应商返回错误，请稍后重试或检查套餐状态。',
+        expectedDetail: 'API error: token invalid',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'network', reason: 'timeout', message: 'The operation was aborted due to timeout' },
+        expectedText: '配额查询超时，请检查网络连接或代理后重试。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'network', reason: 'unreachable', message: 'connect ECONNREFUSED\n127.0.0.1:3425' },
+        expectedText: '无法连接到配额服务，请检查网络、代理或本地网关状态。',
+        expectedDetail: 'connect ECONNREFUSED 127.0.0.1:3425',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'network', reason: 'account-service-failed', message: 'account balance failed' },
+        expectedText: '获取 DeepSeek 账号余额失败，请稍后重试。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'parse', reason: 'invalid-json', message: 'Unexpected token < in JSON' },
+        expectedText: '配额接口返回了非预期内容（可能被网关或代理拦截），请检查接口地址与代理设置。',
+        expectedDetail: 'Unexpected token < in JSON',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'parse', reason: 'unexpected-shape', message: 'missing "data.limits" array' },
+        expectedText: '暂未读取到可用配额数据，该账号可能未开通对应套餐或上游格式已变更。',
+        expectedDetail: 'missing "data.limits" array',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'parse', reason: 'internal', message: 'Cannot read properties of undefined' },
+        expectedText: '查询配额时发生异常，请稍后重试。',
+        expectedDetail: 'Cannot read properties of undefined',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+    ]
+
+    for (const item of cases) {
+      stubFetch({ ...ERROR_PAYLOAD, error: item.error })
+      const view = render(<QuotaButton {...propsOf()} />)
+      const trigger = await screen.findByLabelText('供应商配额')
+      expect(trigger.className).toContain(item.expectedIcon)
+      expect(tooltipProps.at(-1)?.label).toBe(item.expectedTip)
+      fireEvent.click(trigger)
+      const panel = screen.getByRole('dialog')
+      expect(panel.querySelector('[class*="errorText"]')?.textContent).toBe(item.expectedText)
+      const detailNode = panel.querySelector('[class*="errorDetail"]')
+      if (item.expectedDetail !== undefined) {
+        expect(detailNode?.textContent).toBe(item.expectedDetail)
+        expect(detailNode?.getAttribute('title')).toBe(item.expectedDetail)
+      } else {
+        expect(detailNode).toBeNull()
+      }
+      if (item.hideUpdated === true) {
+        expect(panel.querySelector('[class*="updated"]')).toBeNull()
+      } else {
+        expect(panel.querySelector('[class*="updated"]')).not.toBeNull()
+      }
+      view.unmount()
+    }
+  })
+
+  it('falls back cleanly for legacy hosts without reason and suppresses empty/status-only details', async () => {
+    const legacyCases: Array<{ error: QuotaError; expectedText: string; expectedDetail?: string }> = [
+      { error: { kind: 'no-credential', message: 'OPENAI_API_KEY' }, expectedText: '未配置 API Key（OPENAI_API_KEY），请先在供应商设置中填写。' },
+      { error: { kind: 'http', message: 'HTTP 502' }, expectedText: '供应商返回错误，请稍后重试或检查套餐状态。' },
+      { error: { kind: 'http', message: 'upstream gateway timeout' }, expectedText: '供应商返回错误，请稍后重试或检查套餐状态。', expectedDetail: 'upstream gateway timeout' },
+      { error: { kind: 'network', message: 'ECONNREFUSED 127.0.0.1' }, expectedText: '无法连接到配额服务，请检查网络连接或代理后重试。', expectedDetail: 'ECONNREFUSED 127.0.0.1' },
+      { error: { kind: 'parse', message: '   ' }, expectedText: '暂未读取到可用配额数据，请稍后重试或检查接口配置。' },
+    ]
+    for (const item of legacyCases) {
+      stubFetch({ ...ERROR_PAYLOAD, error: item.error })
+      const view = render(<QuotaButton {...propsOf()} />)
+      fireEvent.click(await screen.findByLabelText('供应商配额'))
+      const panel = screen.getByRole('dialog')
+      expect(panel.querySelector('[class*="errorText"]')?.textContent).toBe(item.expectedText)
+      const detailNode = panel.querySelector('[class*="errorDetail"]')
+      if (item.expectedDetail !== undefined) {
+        expect(detailNode?.textContent).toBe(item.expectedDetail)
+      } else {
+        expect(detailNode).toBeNull()
+      }
+      view.unmount()
+    }
+    expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort())
   })
 
   it('tiers the panel width: amount-only 200, one bar 232, two bars 320', async () => {
@@ -330,8 +500,14 @@ describe('QuotaButton', () => {
       error: { kind: 'signed-out', message: 'deepseek-account' },
     })
     render(<QuotaButton {...propsOf()} />)
-    fireEvent.click(await screen.findByLabelText('供应商配额'))
-    expect(screen.getByRole('dialog').textContent).toContain('未登录 DeepSeek 账号')
+    const trigger = await screen.findByLabelText('供应商配额')
+    expect(trigger.className).toMatch(/icon-warn/)
+    expect(tooltipProps.at(-1)?.label).toBe('DeepSeek Account · 未登录 DeepSeek')
+    fireEvent.click(trigger)
+    const panel = screen.getByRole('dialog')
+    expect(panel.textContent).toContain('尚未登录 DeepSeek 账号')
+    expect(panel.querySelector('[class*="updated"]')).toBeNull()
+    expect(panel.querySelector('[class*="errorDetail"]')).toBeNull()
   })
 
   it('paints the trigger from the finest window; an absolute amount stays neutral when funded', async () => {

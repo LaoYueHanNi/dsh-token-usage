@@ -24,8 +24,10 @@
 
 .pageViewTabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 20px;
+  row-gap: 6px;
   min-width: 0;
 }
 
@@ -85,6 +87,7 @@
   margin: 0;
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
 }
 
 .error {
@@ -233,5 +236,15 @@
 @container (max-width: 480px) {
   .filters {
     flex-wrap: wrap;
+  }
+}
+
+@container (max-width: 390px) {
+  .pageViewTabs {
+    gap: 14px;
+  }
+
+  .pageViewTab {
+    font-size: 17px;
   }
 }

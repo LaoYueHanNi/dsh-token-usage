@@ -92,7 +92,11 @@ export const minimaxAdapter: QuotaAdapter = {
       const statusCode = (baseResp as Record<string, unknown>).status_code
       if (typeof statusCode === 'number' && statusCode !== 0) {
         const message = (baseResp as Record<string, unknown>).status_msg
-        throw new QuotaQueryError('http', typeof message === 'string' && message !== '' ? message : `status_code ${String(statusCode)}`)
+        throw new QuotaQueryError(
+          'http',
+          typeof message === 'string' && message !== '' ? message : `status_code ${String(statusCode)}`,
+          { reason: 'provider-error', providerCode: statusCode },
+        )
       }
     }
 

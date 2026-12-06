@@ -400,6 +400,8 @@
 /* The session sort: the small segmented the card head carries. */
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: stretch;
   gap: 2px;
   padding: 2px;
@@ -491,5 +493,16 @@
 
   .rowTop > .rowName {
     grid-column: 1 / -1;
+  }
+}
+
+@container (max-width: 390px) {
+  .nameLine {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .nameText {
+    flex: 1 1 140px;
   }
 }

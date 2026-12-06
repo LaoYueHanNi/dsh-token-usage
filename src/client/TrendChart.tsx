@@ -53,7 +53,7 @@ const RIGHT_DEFAULT = 16
 const RIGHT_AVG = 56
 const X_LABELS = 22
 const HIT_TARGET_FLOOR = 6
-const TOOLTIP_WIDTH = 228
+const TOOLTIP_MAX_WIDTH = 260
 const DEFAULT_VIEW: CurrencyView = { symbol: '￥', rate: 1 }
 
 /** All four buckets in display order (input, output, cacheRead, cacheWrite). */
@@ -678,8 +678,11 @@ export function TrendChart({
     ? (() => {
       const cx = xs[active]!
       const cy = y(activeValue)
-      const preferRight = cx + TOOLTIP_WIDTH + 16 < width
-      const leftPx = preferRight ? cx + 12 : Math.max(6, cx - TOOLTIP_WIDTH - 12)
+      const effectiveTipWidth = Math.min(TOOLTIP_MAX_WIDTH, Math.max(0, width - 8))
+      const preferRight = cx + effectiveTipWidth + 16 < width
+      const rawLeft = preferRight ? cx + 12 : cx - effectiveTipWidth - 12
+      const maxLeft = Math.max(4, width - effectiveTipWidth - 4)
+      const leftPx = Math.max(4, Math.min(rawLeft, maxLeft))
       const topPx = Math.max(4, Math.min(cy - 20, Math.max(4, height - 128)))
       return { left: `${leftPx.toFixed(1)}px`, top: `${topPx.toFixed(1)}px` }
     })()

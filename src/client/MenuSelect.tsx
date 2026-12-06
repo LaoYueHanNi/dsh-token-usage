@@ -25,6 +25,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { useDropdownClamp } from './use-dropdown-clamp.ts'
 import styles from './MenuSelect.module.css'
 
 /** One selectable entry of the menu. */
@@ -52,9 +53,11 @@ export interface MenuSelectProps {
 export function MenuSelect({ value, options, ariaLabel, onChange, grow = false }: MenuSelectProps): ReactNode {
   const rootRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   // One ref per option row; index-aligned with the options prop.
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([])
   const [open, setOpen] = useState(false)
+  const shiftX = useDropdownClamp(open, panelRef)
   // The row focus roams over (index into options); a ref, not state — the
   // DOM focus itself is the source of truth, this only remembers it for
   // Enter/Space and re-opening.
@@ -172,7 +175,9 @@ export function MenuSelect({ value, options, ariaLabel, onChange, grow = false }
       {open
         ? (
           <div
+            ref={panelRef}
             className={styles['panel']}
+            style={shiftX !== 0 ? { transform: `translateX(${String(shiftX)}px)` } : undefined}
             role="listbox"
             aria-label={ariaLabel}
             onKeyDown={onPanelKeyDown}

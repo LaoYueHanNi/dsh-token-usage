@@ -21,7 +21,7 @@
  */
 
 import { Fragment, useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { CompactionRoiInline } from './ContextHealthCard.tsx'
@@ -647,7 +647,11 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
         ? <div className={styles['poolEmpty']}>{items.length > 0 ? t('pool.emptyHistory') : t('pool.empty')}</div>
         : (
             <div ref={wrapRef} onScroll={handleWrapScroll} className={styles['poolTableWrap']} tabIndex={0} role="region" aria-label={t('pool.history.scroll')}>
-              <table className={styles['poolTable']} aria-label={t('pool.title')} style={{ minWidth: `${colFloors.reduce((sum, width) => sum + width, 0)}px` }}>
+              <table
+                className={styles['poolTable']}
+                aria-label={t('pool.title')}
+                style={{ '--pool-min-w': `${String(colFloors.reduce((sum, width) => sum + width, 0))}px` } as CSSProperties}
+              >
                 <colgroup>
                   {colFloors.map((width, index) => <col key={index} style={{ width }} />)}
                 </colgroup>

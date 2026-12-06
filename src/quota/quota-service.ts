@@ -16,7 +16,7 @@
  * @module token-usage/quota/quota-service
  */
 
-import type { QuotaFailure, QuotaPayload, QuotaSnapshot } from '../wire.ts'
+import type { QuotaError, QuotaFailure, QuotaPayload, QuotaSnapshot } from '../wire.ts'
 import { resolveQuotaAdapter } from './registry.ts'
 import { magpieAdapter, MagpieDetector } from './adapters/magpie.ts'
 import type { ProviderSighting } from './provider-tracking.ts'
@@ -72,9 +72,24 @@ function toQuotaFailure(
   intervalSec: number,
   now: number,
 ): QuotaFailure {
-  const normalized = error instanceof QuotaQueryError
-    ? { kind: error.kind, message: error.message }
-    : { kind: 'parse' as const, message: error instanceof Error ? error.message : String(error) }
+  let normalized: QuotaError
+  if (error instanceof QuotaQueryError) {
+    const reason = error.reason ?? (error.kind === 'parse' ? 'unexpected-shape' : undefined)
+    normalized = {
+      kind: error.kind,
+      message: error.message,
+      ...(reason !== undefined ? { reason } : {}),
+      ...(error.httpStatus !== undefined ? { httpStatus: error.httpStatus } : {}),
+      ...(error.providerCode !== undefined ? { providerCode: error.providerCode } : {}),
+      ...(error.credentialEnv !== undefined ? { credentialEnv: error.credentialEnv } : {}),
+    }
+  } else {
+    normalized = {
+      kind: 'parse',
+      message: error instanceof Error ? error.message : String(error),
+      reason: 'internal',
+    }
+  }
   return {
     status: 'error',
     provider,
@@ -180,6 +195,10 @@ export class QuotaService {
         error: {
           kind: 'no-credential',
           message: credentials.apiKeyEnv ?? provider,
+          reason: 'missing-credential',
+          ...(credentials.apiKeyEnv !== undefined && credentials.apiKeyEnv !== ''
+            ? { credentialEnv: credentials.apiKeyEnv }
+            : {}),
         },
       }
     }

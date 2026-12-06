@@ -121,11 +121,22 @@ describe('zhipuAdapter', () => {
   })
 
   it('surfaces an HTTP-200 business error envelope instead of digging into it', async () => {
-    const { ctx } = contextOf({ success: false, msg: 'token invalid', data: null })
+    const { ctx } = contextOf({ success: false, code: 1001, msg: 'token invalid', data: null })
     await expect(zhipuAdapter.query(ctx)).rejects.toMatchObject({
       kind: 'http',
       message: 'API error: token invalid',
+      reason: 'provider-error',
+      providerCode: 1001,
     })
+
+    const noCode = contextOf({ success: false, msg: 'bad key', data: null })
+    const err = await zhipuAdapter.query(noCode.ctx).catch(e => e as QuotaQueryError)
+    expect(err).toMatchObject({
+      kind: 'http',
+      message: 'API error: bad key',
+      reason: 'provider-error',
+    })
+    expect(err.providerCode).toBeUndefined()
   })
 
   it('names the observed limit types when no window can be parsed', async () => {
@@ -429,7 +440,12 @@ describe('minimaxAdapter', () => {
 
   it('surfaces the in-band business error and the international host', async () => {
     const failed = contextOf({ base_resp: { status_code: 1004, status_msg: 'invalid api key' } })
-    await expect(minimaxAdapter.query(failed.ctx)).rejects.toMatchObject({ kind: 'http', message: 'invalid api key' })
+    await expect(minimaxAdapter.query(failed.ctx)).rejects.toMatchObject({
+      kind: 'http',
+      message: 'invalid api key',
+      reason: 'provider-error',
+      providerCode: 1004,
+    })
 
     const { ctx, calls } = contextOf({
       model_remains: [{ model_name: 'general', current_interval_remaining_percent: 50 }],
@@ -598,22 +614,30 @@ describe('deepseekAccountAdapter', () => {
   it('reports signed-out when the host has no reader or the grant is gone', async () => {
     await expect(deepseekAccountAdapter.query({
       provider: 'deepseek-account', apiKey: '', fetchFn: vi.fn(),
-    })).rejects.toMatchObject({ kind: 'signed-out' })
+    })).rejects.toMatchObject({ kind: 'signed-out', reason: 'signed-out' })
     await expect(deepseekAccountAdapter.query({
       provider: 'deepseek-account', apiKey: '', fetchFn: vi.fn(),
       readAccountBalance: readerOf(null),
-    })).rejects.toMatchObject({ kind: 'signed-out' })
+    })).rejects.toMatchObject({ kind: 'signed-out', reason: 'signed-out' })
   })
 
   it('reports a network failure when the wallet read fails or throws', async () => {
     await expect(deepseekAccountAdapter.query({
       provider: 'deepseek-account', apiKey: '', fetchFn: vi.fn(),
       readAccountBalance: readerOf({ status: 'failed' }),
-    })).rejects.toMatchObject({ kind: 'network' })
+    })).rejects.toMatchObject({ kind: 'network', reason: 'account-service-failed' })
     await expect(deepseekAccountAdapter.query({
       provider: 'deepseek-account', apiKey: '', fetchFn: vi.fn(),
       readAccountBalance: async () => { throw new Error('socket hang up') },
-    })).rejects.toMatchObject({ kind: 'network', message: 'socket hang up' })
+    })).rejects.toMatchObject({ kind: 'network', message: 'socket hang up', reason: 'account-service-failed' })
+    await expect(deepseekAccountAdapter.query({
+      provider: 'deepseek-account', apiKey: '', fetchFn: vi.fn(),
+      readAccountBalance: async () => {
+        const err = new Error('timed out')
+        err.name = 'TimeoutError'
+        throw err
+      },
+    })).rejects.toMatchObject({ kind: 'network', message: 'timed out', reason: 'timeout' })
   })
 
   it('matches only the account route key', () => {
@@ -1011,6 +1035,7 @@ describe('magpieAdapter', () => {
     await expect(magpieAdapter.query(magpieContextOf(allError).ctx)).rejects.toMatchObject({
       kind: 'http',
       message: 'session expired',
+      reason: 'provider-error',
     })
   })
 

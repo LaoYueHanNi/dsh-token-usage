@@ -323,6 +323,8 @@
 
 .filterGroup {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: stretch;
   gap: 2px;
   padding: 2px;
@@ -641,6 +643,7 @@
 }
 
 .switchDialog {
+  box-sizing: border-box;
   width: min(560px, calc(100vw - 40px));
 }
 

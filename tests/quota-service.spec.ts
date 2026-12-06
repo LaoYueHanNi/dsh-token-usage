@@ -7,6 +7,8 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { QuotaService } from '../src/quota/quota-service.ts'
+import { fetchJson, requireArray, requireObject } from '../src/quota/http.ts'
+import { QuotaQueryError } from '../src/quota/types.ts'
 import type { ResolvedQuotaCredentials } from '../src/quota/credentials.ts'
 import type { ProviderSighting } from '../src/quota/provider-tracking.ts'
 
@@ -130,9 +132,31 @@ describe('QuotaService', () => {
       status: 'error',
       provider: 'zai-coding-cn',
       adapterId: 'zhipu-coding-plan',
-      error: { kind: 'no-credential', message: 'ZAI_CODING_CN_API_KEY' },
+      error: {
+        kind: 'no-credential',
+        message: 'ZAI_CODING_CN_API_KEY',
+        reason: 'missing-credential',
+        credentialEnv: 'ZAI_CODING_CN_API_KEY',
+      },
     })
     expect(fetchFn).not.toHaveBeenCalled()
+
+    const noEnv = serviceOf({
+      provider: 'zai-coding-cn',
+      credentials: {},
+    })
+    const noEnvPayload = await noEnv.service.snapshot()
+    expect(noEnvPayload).toMatchObject({
+      status: 'error',
+      error: {
+        kind: 'no-credential',
+        message: 'zai-coding-cn',
+        reason: 'missing-credential',
+      },
+    })
+    if (noEnvPayload.status === 'error') {
+      expect('credentialEnv' in noEnvPayload.error).toBe(false)
+    }
   })
 
   it('serves the ok payload stamped with identity and cadence', async () => {
@@ -179,17 +203,118 @@ describe('QuotaService', () => {
       fetchFn: fetchOf({ message: 'no auth' }, 401),
     })
     const payload = await service.snapshot()
-    expect(payload).toMatchObject({ status: 'error', error: { kind: 'auth' } })
+    expect(payload).toMatchObject({
+      status: 'error',
+      error: { kind: 'auth', message: 'HTTP 401', reason: 'unauthorized', httpStatus: 401 },
+    })
     const again = await service.snapshot()
-    expect(again).toMatchObject({ status: 'error', error: { kind: 'auth' } })
+    expect(again).toMatchObject({
+      status: 'error',
+      error: { kind: 'auth', reason: 'unauthorized', httpStatus: 401 },
+    })
     expect(fetchFn).toHaveBeenCalledTimes(2)
   })
 
-  it('wraps a non-JSON body as a parse failure', async () => {
+  it('wraps a non-JSON body as a parse failure with invalid-json reason', async () => {
     const fetchFn = vi.fn(async () => new Response('not json', { status: 200 }))
     const { service } = serviceOf({ provider: 'zai-coding-cn', fetchFn })
     const payload = await service.snapshot()
-    expect(payload).toMatchObject({ status: 'error', error: { kind: 'parse' } })
+    expect(payload).toMatchObject({ status: 'error', error: { kind: 'parse', reason: 'invalid-json' } })
+  })
+
+  it('normalizes HTTP statuses, timeouts, unreachable errors, shape errors, and unexpected throws', async () => {
+    for (const [status, expectedKind, expectedReason] of [
+      [401, 'auth', 'unauthorized'],
+      [403, 'auth', 'forbidden'],
+      [404, 'http', 'endpoint-not-found'],
+      [429, 'http', 'rate-limited'],
+      [502, 'http', 'server-error'],
+      [400, 'http', 'provider-error'],
+    ] as const) {
+      const { service } = serviceOf({
+        provider: 'zai-coding-cn',
+        fetchFn: fetchOf({ error: 'x' }, status),
+      })
+      const res = await service.snapshot()
+      expect(res).toMatchObject({
+        status: 'error',
+        error: { kind: expectedKind, message: `HTTP ${String(status)}`, reason: expectedReason, httpStatus: status },
+      })
+    }
+
+    const timeoutFetch = vi.fn(async () => {
+      const err = new Error('timed out')
+      err.name = 'TimeoutError'
+      throw err
+    })
+    const timeoutRes = await serviceOf({ provider: 'zai-coding-cn', fetchFn: timeoutFetch }).service.snapshot()
+    expect(timeoutRes).toMatchObject({ status: 'error', error: { kind: 'network', reason: 'timeout' } })
+    if (timeoutRes.status === 'error') {
+      expect('httpStatus' in timeoutRes.error).toBe(false)
+    }
+
+    const offlineFetch = vi.fn(async () => { throw new Error('ECONNREFUSED') })
+    const offlineRes = await serviceOf({ provider: 'zai-coding-cn', fetchFn: offlineFetch }).service.snapshot()
+    expect(offlineRes).toMatchObject({ status: 'error', error: { kind: 'network', reason: 'unreachable', message: 'ECONNREFUSED' } })
+
+    // Legacy 2-arg QuotaQueryError('parse', ...) defaults reason to 'unexpected-shape'
+    const shapeRes = await serviceOf({
+      provider: 'zai-coding-cn',
+      fetchFn: fetchOf({ unexpected: true }, 200),
+    }).service.snapshot()
+    expect(shapeRes).toMatchObject({ status: 'error', error: { kind: 'parse', reason: 'unexpected-shape' } })
+
+    // Uncaught non-QuotaQueryError maps to kind: 'parse' + reason: 'internal'
+    const throwingDetector = {
+      detect: async () => true,
+    } as unknown as NonNullable<ConstructorParameters<typeof QuotaService>[0]['magpieDetector']>
+    const internalService = new QuotaService({
+      resolveSighting: () => sightingOf('my-gw'),
+      resolveCredentials: async () => ({ baseUrl: 'http://127.0.0.1:3425/v1' }),
+      fetchFn: vi.fn(async () => {
+        // Return a Response whose .json() resolves to a getter-throwing object
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            get data(): never {
+              throw new TypeError('boom')
+            },
+          }),
+        } as unknown as Response
+      }),
+      magpieDetector: throwingDetector,
+    })
+    const internalRes = await internalService.snapshot()
+    expect(internalRes).toMatchObject({ status: 'error', error: { kind: 'parse', reason: 'internal', message: 'boom' } })
+  })
+
+  it('attaches structured reasons in fetchJson, requireObject, and requireArray', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      fetchJson(
+        {
+          provider: 'test',
+          apiKey: '',
+          signal: controller.signal,
+          fetchFn: vi.fn(async () => { throw new Error('aborted') }),
+        },
+        'https://example.com',
+      ),
+    ).rejects.toMatchObject({ kind: 'network', reason: 'timeout' })
+
+    expect(() => requireObject({}, 'data')).toThrow(QuotaQueryError)
+    try {
+      requireObject({}, 'data')
+    } catch (err) {
+      expect(err).toMatchObject({ kind: 'parse', reason: 'unexpected-shape' })
+    }
+    try {
+      requireArray({}, 'items')
+    } catch (err) {
+      expect(err).toMatchObject({ kind: 'parse', reason: 'unexpected-shape' })
+    }
   })
 
   it('serves separate cache slots per provider', async () => {

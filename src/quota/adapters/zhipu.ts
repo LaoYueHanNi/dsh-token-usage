@@ -160,7 +160,15 @@ export const zhipuAdapter: QuotaAdapter = {
     // "msg" (the anonymous-auth envelope has this shape, for one).
     if (envelope.success === false) {
       const msg = typeof envelope.msg === 'string' && envelope.msg !== '' ? envelope.msg : 'unknown error'
-      throw new QuotaQueryError('http', `API error: ${msg}`)
+      const rawCode = envelope.code
+      const code = (typeof rawCode === 'string' && rawCode !== '')
+        || (typeof rawCode === 'number' && Number.isFinite(rawCode))
+        ? rawCode
+        : undefined
+      throw new QuotaQueryError('http', `API error: ${msg}`, {
+        reason: 'provider-error',
+        ...(code !== undefined ? { providerCode: code } : {}),
+      })
     }
     const data = envelope.data
     if (typeof data !== 'object' || data === null) {

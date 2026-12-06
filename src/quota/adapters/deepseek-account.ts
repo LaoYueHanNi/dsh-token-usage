@@ -20,7 +20,7 @@
  */
 
 import type { QuotaWindow } from '../../wire.ts'
-import { amountOf } from '../http.ts'
+import { amountOf, isAbortOrTimeoutError } from '../http.ts'
 import { QuotaQueryError } from '../types.ts'
 import type { AccountPurseBalance, AccountPurseWallet, QuotaAdapter, QuotaQueryResult } from '../types.ts'
 
@@ -58,17 +58,21 @@ export const deepseekAccountAdapter: QuotaAdapter = {
   },
   async query(ctx): Promise<QuotaQueryResult> {
     if (ctx.readAccountBalance === undefined) {
-      throw new QuotaQueryError('signed-out', ROUTE_ACCOUNT)
+      throw new QuotaQueryError('signed-out', ROUTE_ACCOUNT, { reason: 'signed-out' })
     }
     let read: AccountPurseBalance | null
     try {
       read = await ctx.readAccountBalance()
     } catch (error) {
-      throw new QuotaQueryError('network', error instanceof Error ? error.message : String(error))
+      throw new QuotaQueryError(
+        'network',
+        error instanceof Error ? error.message : String(error),
+        { reason: isAbortOrTimeoutError(error, ctx.signal) ? 'timeout' : 'account-service-failed' },
+      )
     }
-    if (read === null) throw new QuotaQueryError('signed-out', ROUTE_ACCOUNT)
+    if (read === null) throw new QuotaQueryError('signed-out', ROUTE_ACCOUNT, { reason: 'signed-out' })
     if (read.status !== 'ready' || read.value === undefined) {
-      throw new QuotaQueryError('network', 'account balance failed')
+      throw new QuotaQueryError('network', 'account balance failed', { reason: 'account-service-failed' })
     }
     const windows: QuotaWindow[] = []
     const recharge = pickWallet(read.value)

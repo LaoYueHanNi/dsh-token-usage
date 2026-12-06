@@ -24,6 +24,7 @@ import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { dayKeyOf, monthGrid, monthViewOf, shiftMonth } from './day.ts'
 import type { MonthView } from './day.ts'
+import { useDropdownClamp } from './use-dropdown-clamp.ts'
 import styles from './DateRangePicker.module.css'
 
 /** Monday-first weekday header keys (index 0 = Monday). */
@@ -53,7 +54,9 @@ function initialView(from: string, to: string): MonthView {
  */
 export function DateRangePicker({ from, to, onChange, t }: DateRangePickerProps): ReactNode {
   const rootRef = useRef<HTMLSpanElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
+  const shiftX = useDropdownClamp(open, panelRef)
   const [view, setView] = useState<MonthView>(() => initialView(from, to))
   // The first click's day key; null until it lands, cleared on close.
   const [anchor, setAnchor] = useState<string | null>(null)
@@ -144,7 +147,13 @@ export function DateRangePicker({ from, to, onChange, t }: DateRangePickerProps)
       </button>
       {open
         ? (
-          <div className={styles['panel']} role="dialog" aria-label={t('filter.dateRange')}>
+          <div
+            ref={panelRef}
+            className={styles['panel']}
+            style={shiftX !== 0 ? { transform: `translateX(${String(shiftX)}px)` } : undefined}
+            role="dialog"
+            aria-label={t('filter.dateRange')}
+          >
             <div className={styles['head']}>
               <button
                 type="button"

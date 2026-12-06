@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { EXPORT_PATH, type ExportKind, type ExportLang } from '../wire.ts'
+import { useDropdownClamp } from './use-dropdown-clamp.ts'
 import styles from './ExportMenu.module.css'
 
 /** Summary dimensions shown in the first menu group, in display order. */
@@ -97,6 +98,7 @@ export function ExportMenu({
 }: ExportMenuProps): ReactNode {
   const rootRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
   const focusIndexRef = useRef(0)
   const mountedRef = useRef(true)
@@ -106,6 +108,7 @@ export function ExportMenu({
 
   const [open, setOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const shiftX = useDropdownClamp(open, panelRef)
 
   useEffect(() => {
     mountedRef.current = true
@@ -286,7 +289,9 @@ export function ExportMenu({
       {open
         ? (
           <div
+            ref={panelRef}
             className={styles['panel']}
+            style={shiftX !== 0 ? { transform: `translateX(${String(shiftX)}px)` } : undefined}
             role="menu"
             aria-label={t('export.menuLabel')}
             onKeyDown={onPanelKeyDown}

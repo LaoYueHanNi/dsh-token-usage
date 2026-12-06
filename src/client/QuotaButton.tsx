@@ -55,7 +55,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 // Type-only: pulls the `conversation.input.right` SlotMap key.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { QuotaError, QuotaPayload, QuotaTier, QuotaWindow } from '../wire.ts'
+import type { QuotaError, QuotaErrorReason, QuotaPayload, QuotaTier, QuotaWindow } from '../wire.ts'
 import { QUOTA_PATH } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
 import {
@@ -219,10 +219,21 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
   const pooled = poolQuotaWindows(windows)
   const finest = finestQuotaWindow(pooled)
   const severity = finest === undefined ? 'ok' : quotaPoolSeverityOf(finest)
+  const isError = payload.status === 'error'
+  const isSetupError = isError && (
+    payload.error.kind === 'no-credential'
+    || payload.error.kind === 'signed-out'
+    || payload.error.reason === 'missing-credential'
+    || payload.error.reason === 'signed-out'
+  )
   const triggerClass = [styles.trigger]
-  if (severity === 'warn') triggerClass.push(styles['icon-warn'])
-  else if (severity === 'exhausted') triggerClass.push(styles['icon-exhausted'])
-  else if (finest !== undefined && quotaRemainingPercent(finest) !== undefined) {
+  if (isError) {
+    triggerClass.push(isSetupError ? styles['icon-warn'] : styles['icon-error'])
+  } else if (severity === 'warn') {
+    triggerClass.push(styles['icon-warn'])
+  } else if (severity === 'exhausted') {
+    triggerClass.push(styles['icon-exhausted'])
+  } else if (finest !== undefined && quotaRemainingPercent(finest) !== undefined) {
     // A healthy ratio window (or an amount WITH a total, ratio-colored the
     // same way) reads green, completing the traffic light; an absolute
     // amount without a total stays neutral — it colors only at ≤ 0 (red).
@@ -232,20 +243,31 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
 
   // The hover tooltip carries the exact figure the ring approximates:
   // provider name + the finest window's remaining share (its amount when
-  // no ratio exists); errors and window-less payloads keep the plain
-  // label. A pooled level says so — the mean of several keys' shares is
-  // not any single key's share.
+  // no ratio exists); error payloads keep provider name + clear status cue.
+  const providerLabel = payload.providerName ?? payload.provider
   const figure = quotaTriggerFigure(finest)
-  const triggerTip = figure === undefined
-    ? t('quota.trigger')
-    : finest !== undefined && finest.peerCount > 1
-      ? t('quota.triggerSummaryPooled', {
-        name: payload.providerName ?? payload.provider,
-        figure,
-        count: finest.peerCount,
-      })
-      : t('quota.triggerSummary', { name: payload.providerName ?? payload.provider, figure })
+  let triggerTip: string
+  if (isError) {
+    if (payload.error.kind === 'no-credential' || payload.error.reason === 'missing-credential') {
+      triggerTip = t('quota.triggerErrorNoCredential', { name: providerLabel })
+    } else if (payload.error.kind === 'signed-out' || payload.error.reason === 'signed-out') {
+      triggerTip = t('quota.triggerErrorSignedOut', { name: providerLabel })
+    } else {
+      triggerTip = t('quota.triggerErrorFailed', { name: providerLabel })
+    }
+  } else {
+    triggerTip = figure === undefined
+      ? t('quota.trigger')
+      : finest !== undefined && finest.peerCount > 1
+        ? t('quota.triggerSummaryPooled', {
+          name: providerLabel,
+          figure,
+          count: finest.peerCount,
+        })
+        : t('quota.triggerSummary', { name: providerLabel, figure })
+  }
 
+  const detail = isError ? errorDetail(payload.error) : undefined
   const panel = open
     ? (
         <div
@@ -257,19 +279,26 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
         >
           <div className={styles.header}>
             <span className={styles.title}>
-              {payload.providerName ?? payload.provider}
+              {providerLabel}
               {payload.status === 'ok' && payload.planTier !== undefined
                 ? <span className={styles.plan}> · {payload.planTier}</span>
                 : null}
             </span>
-            <span className={styles.updated}>
-              {t('quota.updatedAt', { time: formatQuotaClock(payload.fetchedAt) })}
-            </span>
+            {!isSetupError
+              ? (
+                <span className={styles.updated}>
+                  {t('quota.updatedAt', { time: formatQuotaClock(payload.fetchedAt) })}
+                </span>
+              )
+              : null}
           </div>
           {payload.status === 'error'
             ? (
               <div className={styles.error}>
                 <span className={styles.errorText}>{errorText(payload.error, t)}</span>
+                {detail !== undefined
+                  ? <span className={styles.errorDetail} title={detail}>{detail}</span>
+                  : null}
                 <button type="button" className={styles.retry} onClick={retry}>
                   {t('quota.retry')}
                 </button>
@@ -484,21 +513,91 @@ function panelWidthOf(payload: QuotaPayload | null): number {
   return bars === 1 ? PANEL_WIDTH_SINGLE : PANEL_WIDTH_FULL
 }
 
+const DETAIL_REASONS = new Set<QuotaErrorReason>([
+  'provider-error',
+  'unreachable',
+  'unexpected-shape',
+  'invalid-json',
+  'internal',
+])
+
+/**
+ * Concise secondary diagnostic line for errors whose underlying message adds
+ * troubleshooting context; pure HTTP status strings and placeholder tokens are
+ * suppressed so the primary copy stays calm.
+ */
+function errorDetail(error: QuotaError): string | undefined {
+  if (error.reason !== undefined) {
+    if (!DETAIL_REASONS.has(error.reason)) return undefined
+  } else if (error.kind === 'no-credential' || error.kind === 'signed-out') {
+    return undefined
+  }
+  const detail = error.message.replace(/\s+/g, ' ').trim()
+  if (detail === '') return undefined
+  if (/^HTTP \d{3}$/i.test(detail)) return undefined
+  if (detail.toLowerCase() === 'deepseek-account' || detail.toLowerCase() === 'account balance failed') {
+    return undefined
+  }
+  return detail
+}
+
 /** Friendly locale copy for one normalized query error. */
 function errorText(error: QuotaError, t: QuotaButtonProps['t']): string {
+  switch (error.reason) {
+    case 'missing-credential': {
+      const ref = error.credentialEnv !== undefined && error.credentialEnv !== ''
+        ? error.credentialEnv
+        : undefined
+      return ref !== undefined
+        ? t('quota.error.reason.missingCredential', { ref })
+        : t('quota.error.reason.missingCredentialPlain')
+    }
+    case 'signed-out':
+      return t('quota.error.reason.signedOut')
+    case 'unauthorized':
+      return t('quota.error.reason.unauthorized')
+    case 'forbidden':
+      return t('quota.error.reason.forbidden')
+    case 'rate-limited':
+      return t('quota.error.reason.rateLimited')
+    case 'endpoint-not-found':
+      return t('quota.error.reason.endpointNotFound')
+    case 'server-error':
+      return error.httpStatus !== undefined
+        ? t('quota.error.reason.serverError', { status: error.httpStatus })
+        : t('quota.error.reason.serverErrorPlain')
+    case 'provider-error':
+      return t('quota.error.reason.providerError')
+    case 'timeout':
+      return t('quota.error.reason.timeout')
+    case 'unreachable':
+      return t('quota.error.reason.unreachable')
+    case 'account-service-failed':
+      return t('quota.error.reason.accountServiceFailed')
+    case 'invalid-json':
+      return t('quota.error.reason.invalidJson')
+    case 'unexpected-shape':
+      return t('quota.error.reason.unexpectedShape')
+    case 'internal':
+      return t('quota.error.reason.internal')
+    case undefined:
+      break
+  }
   switch (error.kind) {
     case 'auth':
-      return t('quota.error.auth', { message: error.message })
+      return t('quota.error.auth')
     case 'no-credential':
-      return t('quota.error.noCredential', { ref: error.message })
+      return error.message.trim() !== ''
+        ? t('quota.error.noCredential', { ref: error.message.trim() })
+        : t('quota.error.reason.missingCredentialPlain')
     case 'signed-out':
       return t('quota.error.signedOut')
     case 'http':
-      return t('quota.error.http', { message: error.message })
+      return t('quota.error.http')
     case 'network':
-      return t('quota.error.network', { message: error.message })
+      return t('quota.error.network')
     case 'parse':
-      return t('quota.error.parse', { message: error.message })
+      return t('quota.error.parse')
   }
 }
 

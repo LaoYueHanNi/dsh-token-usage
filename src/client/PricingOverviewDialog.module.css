@@ -44,6 +44,7 @@
 /* The search field sits above the scroll shell, so it never scrolls away
  * while the family table moves under the sticky header. */
 .search {
+  box-sizing: border-box;
   width: 100%;
   margin-bottom: 8px;
   padding: 4px 8px;
@@ -232,6 +233,30 @@
 
   .bucket:nth-child(n + 3) {
     padding-top: 4px;
+    border-top: 1px solid var(--dsw-alias-border-l1);
+  }
+}
+
+@media (max-width: 520px) {
+  .buckets {
+    grid-template-columns: 1fr;
+  }
+
+  .bucket {
+    border-left: none;
+    padding: 4px 5px;
+  }
+
+  .bucket:first-child {
+    padding-top: 2px;
+  }
+
+  .bucket:last-child {
+    padding-bottom: 2px;
+  }
+
+  .bucket + .bucket {
+    border-left: none;
     border-top: 1px solid var(--dsw-alias-border-l1);
   }
 }

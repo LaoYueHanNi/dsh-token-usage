@@ -44,7 +44,7 @@
   z-index: 100;
   box-sizing: border-box;
   width: 266px;
-  max-width: calc(100vw - 32px);
+  max-width: calc(100vw - 16px);
   padding: 10px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 12px;

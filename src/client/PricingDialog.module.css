@@ -6,6 +6,7 @@
 /* The pricing dialog: a native <dialog> over a dimmed backdrop. The top
  * layer renders it above the per-model table's scroll shell. */
 .dialog {
+  box-sizing: border-box;
   width: min(600px, calc(100vw - 48px));
   max-height: calc(100vh - 48px);
   overflow-y: auto;

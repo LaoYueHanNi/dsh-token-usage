@@ -307,6 +307,14 @@
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
+.triggerLabelStart {
+  transform: translateX(0);
+}
+
+.triggerLabelEnd {
+  transform: translateX(-100%);
+}
+
 .triggerLabel:hover,
 .triggerLabel:focus-visible,
 .triggerLabelOpen {
@@ -434,9 +442,7 @@
 
 .triggerParamDesc {
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -829,8 +835,9 @@
 
 .staleRight {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 10px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1465,5 +1472,29 @@
   .breakdownPaneRight {
     border-left: none;
     border-top: 1px solid var(--dsw-alias-border-l1);
+  }
+}
+
+@container usage (max-width: 480px) {
+  .roiRow td {
+    grid-column: 1 / -1;
+  }
+
+  .roiRow td::before {
+    content: none;
+  }
+
+  .staleRight {
+    white-space: normal;
+  }
+}
+
+@container usage (max-width: 390px) {
+  .bdPrimaryRow {
+    grid-template-columns: minmax(0, 1fr) 48px 44px;
+  }
+
+  .bdMiniBar {
+    display: none;
   }
 }

@@ -2302,12 +2302,37 @@ export interface QuotaWindow {
 /** Why a quota query failed, normalized so the panel can pick friendly copy. */
 export type QuotaErrorKind = 'auth' | 'no-credential' | 'signed-out' | 'http' | 'network' | 'parse'
 
+/** Granular, stable failure cause paired with {@link QuotaErrorKind} for actionable UI copy. */
+export type QuotaErrorReason =
+  | 'missing-credential'
+  | 'signed-out'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'rate-limited'
+  | 'endpoint-not-found'
+  | 'server-error'
+  | 'provider-error'
+  | 'timeout'
+  | 'unreachable'
+  | 'account-service-failed'
+  | 'invalid-json'
+  | 'unexpected-shape'
+  | 'internal'
+
 /** The error face of a quota response. */
 export interface QuotaError {
   kind: QuotaErrorKind
   /** Technical detail (status code, thrown message); the panel wraps it in
    * kind-specific locale copy. */
   message: string
+  /** Granular cause for user-facing error copy; absent on legacy host payloads. */
+  reason?: QuotaErrorReason
+  /** Upstream HTTP status code when an HTTP response failed. */
+  httpStatus?: number
+  /** Upstream business error code when the provider returned one. */
+  providerCode?: string | number
+  /** Credential environment variable name when missing-credential applies. */
+  credentialEnv?: string
 }
 
 /** The poll cadence the host asks the client to follow (seconds); stamped

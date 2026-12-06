@@ -281,9 +281,11 @@ button.pill[aria-expanded='true'] {
 
 .peakBannerMain {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  row-gap: 2px;
 }
 
 .peakBannerState {
@@ -318,9 +320,11 @@ button.pill[aria-expanded='true'] {
 
 .peakBannerSub {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  row-gap: 2px;
   font-size: 10.5px;
   color: var(--dsw-alias-label-secondary);
 }

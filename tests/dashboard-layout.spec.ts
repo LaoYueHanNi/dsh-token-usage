@@ -39,9 +39,10 @@ describe('dashboard layout contracts', () => {
     expect(baseKpiBandGridColumns).not.toContain('max-content')
     expect(baseKpiBandGridColumns).not.toContain('fit-content')
   })
-  it('keeps settings metrics four-across at every container breakpoint', () => {
+  it('keeps settings metrics four-across above 600px and folds to two-across below 600px', () => {
     let compactGrid = ''
     let containerRules = 0
+    let narrowPhoneCompactGrid = ''
     transform({
       filename: 'OverviewBoard.module.css',
       code: readFileSync(new URL('../src/client/OverviewBoard.module.css', import.meta.url)),
@@ -51,20 +52,28 @@ describe('dashboard layout contracts', () => {
             const targetsCompactGrid = rule.value.selectors.some(
               (sel) => sel.length === 1 && sel[0]?.type === 'class' && sel[0].name === 'metricGridCompact',
             )
-            if (targetsCompactGrid) {
+            if (targetsCompactGrid && compactGrid === '') {
               compactGrid = JSON.stringify(rule.value.declarations)
             }
           },
           container(rule) {
             containerRules += 1
-            // Page reflow must never silently turn the settings' two rows
-            // into four rows again.
-            expect(JSON.stringify(rule.value.rules)).not.toContain('"name":"metricGridCompact"')
+            const cond = JSON.stringify(rule.value.condition)
+            const rulesJson = JSON.stringify(rule.value.rules)
+            if (cond.includes('"value":600')) {
+              narrowPhoneCompactGrid = rulesJson
+            } else {
+              // Desktop/tablet reflow (e.g. 1179px) must never silently change the
+              // settings' four-column grid.
+              expect(rulesJson).not.toContain('"name":"metricGridCompact"')
+            }
           },
         },
       },
     })
     expect(compactGrid).toContain('"count":{"type":"number","value":4}')
+    expect(narrowPhoneCompactGrid).toContain('"name":"metricGridCompact"')
+    expect(narrowPhoneCompactGrid).toContain('"count":{"type":"number","value":2}')
     expect(containerRules).toBeGreaterThan(0)
   })
 })

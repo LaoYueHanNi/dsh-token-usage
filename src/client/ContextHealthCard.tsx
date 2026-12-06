@@ -345,12 +345,18 @@ function CompactionTriggerLabel(props: {
       )
     : null
 
+  const alignClass = triggerPct <= 22
+    ? (styles['triggerLabelStart'] ?? '')
+    : triggerPct >= 78
+      ? (styles['triggerLabelEnd'] ?? '')
+      : ''
+
   return (
     <>
       <button
         ref={anchorRef}
         type="button"
-        className={`${styles['triggerLabel']} ${open ? (styles['triggerLabelOpen'] ?? '') : ''}`}
+        className={[styles['triggerLabel'], alignClass, open ? (styles['triggerLabelOpen'] ?? '') : ''].filter(Boolean).join(' ')}
         style={{ left: `${Math.min(92, Math.max(8, triggerPct)).toFixed(1)}%` }}
         aria-describedby={open ? tooltipId : undefined}
         aria-expanded={open}
