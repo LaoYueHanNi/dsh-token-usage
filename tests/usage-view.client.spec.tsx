@@ -8,9 +8,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionListState, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { UsageView } from '../src/client/UsageView.tsx'
+import { hasScopedRunningSession } from '../src/client/session-stats.ts'
 import { bandClassOf } from '../src/client/HitRateText.tsx'
 import { pricingAssociationsChanged, pricingTableChanged } from '../src/client/pricing-associations.ts'
 import { USAGE_VIEW_CACHE_MAX_ENTRIES, clearUsageViewCache, getUsageViewCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
@@ -204,20 +205,41 @@ function renderView(overrides: {
   liveStats?: SessionStatsProjection | undefined
   sessionId?: string
   state?: SessionListState
-} = {}): { setMirror: (next: SessionListState) => void; rerender: () => void; unmount: () => void } {
+  running?: boolean
+} = {}): {
+  setMirror: (next: SessionListState) => void
+  setRunning: (running: boolean) => void
+  rerender: () => void
+  unmount: () => void
+} {
   const kit = makeSessionStateHook<SessionListState>(
     overrides.state ?? { ...SESSION_STATE, byId: overrides.byId ?? SESSION_STATE.byId } as SessionListState,
   )
+  const sessionId = overrides.sessionId ?? 'root'
+  const sessionKit = overrides.running !== undefined
+    ? makeSessionStateHook<SessionSnapshot>({
+      sessionId,
+      running: overrides.running,
+    } as SessionSnapshot)
+    : undefined
   // Re-render on demand so a test can deliver the mirror AFTER mount
   // (the framework's own async delivery is what the coalescing guards).
   const props = {
+    ...(sessionKit !== undefined ? { useSession: sessionKit.hook } : {}),
     useSessions: kit.hook,
     useProjection: makeUseProjection(overrides.liveStats),
-    sessionId: overrides.sessionId ?? 'root',
+    sessionId,
     t,
   }
   const view = render(<UsageView {...props} />)
-  return { setMirror: kit.setState, rerender: () => view.rerender(<UsageView {...props} />), unmount: view.unmount }
+  return {
+    setMirror: kit.setState,
+    setRunning: (running: boolean) => {
+      sessionKit?.setState({ sessionId, running } as SessionSnapshot)
+    },
+    rerender: () => view.rerender(<UsageView {...props} />),
+    unmount: view.unmount,
+  }
 }
 
 /** Whether a stubbed fetch received a call for the given range. The first
@@ -2087,5 +2109,199 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
     })
     await waitFor(() => expect(screen.getByText(/统计加载失败/)).toBeTruthy())
     expect(screen.queryByText('12.34￥')).toBeNull()
+  })
+
+  it('skips idle 5s polling when useSession reports running=false, wakes immediately on running=true, and stops again after settling', async () => {
+    vi.useFakeTimers()
+    try {
+      const mock = vi.fn(async (): Promise<unknown> => ({
+        ok: true,
+        status: 200,
+        json: async () => SUMMARY_WITH_POOL,
+      }))
+      vi.stubGlobal('fetch', mock)
+
+      const view = renderView({ liveStats: LIVE_STATS, running: false })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(mock).toHaveBeenCalledTimes(1)
+
+      // Idle with host runtime signal: even after 15s there must be zero polling requests.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      expect(mock).toHaveBeenCalledTimes(1)
+
+      // Turn starts -> immediate edge refresh (0ms wait), then 1s serialized active cadence.
+      await act(async () => {
+        view.setRunning(true)
+        view.rerender()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(mock).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+      expect(mock).toHaveBeenCalledTimes(3)
+
+      // Turn stops -> one closing refresh immediately, then back to zero idle polling.
+      await act(async () => {
+        view.setRunning(false)
+        view.rerender()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(mock).toHaveBeenCalledTimes(4)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      expect(mock).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('wakes immediately when a subagent in tree scope becomes active via subagentTiming and returns to zero idle polling when finished', async () => {
+    vi.useFakeTimers()
+    try {
+      const mock = vi.fn(async (): Promise<unknown> => ({
+        ok: true,
+        status: 200,
+        json: async () => TREE_SUMMARY,
+      }))
+      vi.stubGlobal('fetch', mock)
+
+      const view = renderView({ liveStats: LIVE_STATS, running: false })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      fireEvent.click(screen.getByRole('button', { name: '含子会话' }))
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const settledCalls = mock.mock.calls.length
+
+      // Idle tree: zero polling over 10s.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(mock).toHaveBeenCalledTimes(settledCalls)
+
+      // Child subagent starts a turn via subagentTiming.active -> immediate wake + 1s poll.
+      const activeMirror = {
+        ...SESSION_STATE,
+        byId: {
+          ...BY_ID,
+          child: {
+            ...BY_ID['child']!,
+            projectionValues: { subagentTiming: { active: { since: 1_760_000_000_000 }, settledMs: 0 } },
+          },
+        },
+      } as SessionListState
+      await act(async () => {
+        view.setMirror(activeMirror)
+        view.rerender()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(mock).toHaveBeenCalledTimes(settledCalls + 1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+      expect(mock).toHaveBeenCalledTimes(settledCalls + 2)
+
+      // Subagent finishes -> one closing refresh, then zero idle polling again.
+      await act(async () => {
+        view.setMirror(SESSION_STATE)
+        view.rerender()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      const afterCloseCalls = mock.mock.calls.length
+      expect(afterCloseCalls).toBe(settledCalls + 3)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(mock).toHaveBeenCalledTimes(afterCloseCalls)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('hasScopedRunningSession checks live running for activeSessionId and mirror running/subagentTiming for scoped rows', () => {
+    const rows = {
+      root: { running: false },
+      child: { parentId: 'root', origin: 'subagent' as const, running: false },
+      busyChild: {
+        parentId: 'root',
+        origin: 'subagent' as const,
+        running: false,
+        projectionValues: { subagentTiming: { active: { since: 100 } } },
+      },
+    }
+    expect(hasScopedRunningSession(['root'], rows, 'root', false)).toBe(false)
+    expect(hasScopedRunningSession(['root'], rows, 'root', true)).toBe(true)
+    // Drilling into an idle child does not inherit the parent's live running state.
+    expect(hasScopedRunningSession(['child'], rows, 'root', true)).toBe(false)
+    expect(hasScopedRunningSession(['root', 'busyChild'], rows, 'root', false)).toBe(true)
+    expect(hasScopedRunningSession(['child'], { child: { running: true } }, 'root', false)).toBe(true)
+  })
+
+  it('queues one closing refresh when running flips to false while a fetch is still in flight', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveSecond: ((value: unknown) => void) | undefined
+      let callCount = 0
+      const mock = vi.fn(async (): Promise<unknown> => {
+        callCount += 1
+        if (callCount === 2) {
+          return await new Promise(resolve => { resolveSecond = resolve })
+        }
+        return { ok: true, status: 200, json: async () => SUMMARY_WITH_POOL }
+      })
+      vi.stubGlobal('fetch', mock)
+
+      const view = renderView({ liveStats: LIVE_STATS, running: false })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(mock).toHaveBeenCalledTimes(1)
+
+      // Start running -> triggers 2nd fetch which stays in flight.
+      await act(async () => {
+        view.setRunning(true)
+        view.rerender()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(mock).toHaveBeenCalledTimes(2)
+
+      // Stop running while 2nd fetch is still pending -> must NOT abort 2nd fetch,
+      // and must fire 1 closing refresh immediately once 2nd fetch settles.
+      await act(async () => {
+        view.setRunning(false)
+        view.rerender()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(mock).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        resolveSecond?.({ ok: true, status: 200, json: async () => SUMMARY_WITH_POOL })
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(mock).toHaveBeenCalledTimes(3)
+
+      // Settled idle -> zero further polling.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      expect(mock).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

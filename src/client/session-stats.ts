@@ -21,12 +21,23 @@ export interface TokenUsageProjectionLike {
   cacheWriteTokens: number
 }
 
+/** Structural mirror of DSH `SubagentTimingProjection` (`active` is present
+ * while a child subagent holds an open turn). */
+export interface SubagentTimingProjectionLike {
+  active?: {
+    since: number
+    through?: number | undefined
+  } | undefined
+  settledMs?: number | undefined
+}
+
 /** The session-summary shape this module reads (a structural slice of the
- * runtime's `SessionSummary` — parent linkage, origin, and the retained
- * host-projection values). */
+ * runtime's `SessionSummary` — parent linkage, origin, live running flag,
+ * and the retained host-projection values). */
 export interface SessionRowLike {
   parentId?: string | undefined
   origin?: 'subagent' | undefined
+  running?: boolean | undefined
   updatedAt?: number | undefined
   /** The mirror's retained `title` projection, when the session has one. */
   title?: string | undefined
@@ -35,6 +46,7 @@ export interface SessionRowLike {
   projectionValues?: Readonly<Partial<{
     sessionStats?: SessionStatsProjection | undefined
     tokenUsage?: TokenUsageProjectionLike | undefined
+    subagentTiming?: SubagentTimingProjectionLike | undefined
   }>> | undefined
 }
 
@@ -304,6 +316,26 @@ export function buildStatsFreshnessKey(
       : row?.projectionValues?.sessionStats
     return `${id}:${String(row?.updatedAt ?? 0)}:${tokenUsageFingerprint(tokenUsage)}:${sessionStatsFingerprint(stats)}`
   }).join(',')
+}
+
+/**
+ * Whether any session in the viewed scope is currently running according to
+ * the host's live `useSession` snapshot (for `activeSessionId`) and the
+ * `session.list` mirror (`running` or an open `subagentTiming.active` window).
+ */
+export function hasScopedRunningSession(
+  ids: readonly string[],
+  rows: SessionRows,
+  activeSessionId: string,
+  activeSessionRunning: boolean | undefined,
+): boolean {
+  for (const id of ids) {
+    const row = rows[id]
+    if (id === activeSessionId && activeSessionRunning === true) return true
+    if (row?.running === true) return true
+    if (row?.projectionValues?.subagentTiming?.active !== undefined) return true
+  }
+  return false
 }
 
 /** Aggregate retained `sessionStats` projections across `ids`, preferring the

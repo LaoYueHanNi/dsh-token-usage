@@ -34,7 +34,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { SnapshotSelectorHook, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { SessionListState, UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionListState, SessionSnapshot, UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 // Type-only: merges the sessionStats key into SessionProjectionMap so
 // useProjection('sessionStats') reads its real type.
@@ -52,7 +52,7 @@ import { usePricingAssociationRefresh } from './pricing-associations.ts'
 import { HitRateText } from './HitRateText.tsx'
 import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, ContextHealthPill } from './ContextHealthCard.tsx'
 import { RequestPoolSections } from './RequestPool.tsx'
-import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
+import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, hasScopedRunningSession, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
 import type { SubagentRow } from './session-stats.ts'
 import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
 import { BUCKET_DISPLAY_ORDER, COST_BUCKET_BY_TOKEN, TrendChart, activeCostOf, activeTokensOf, hasBucketBreakdown, hasCostBreakdown, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
@@ -75,11 +75,15 @@ const REFRESH_DEBOUNCE_MS = 250
  * the composer seat overlays instead of stealing clicks over the dashboard. */
 const COMPOSER_OVERLAY = { 'data-conversation-composer-overlay': '' } as const
 
+/** Stable fallback selector hook used when a caller mounts UsageView without
+ * the host's `useSession` seat (keeps hook call order unconditional). */
+const USE_SESSION_FALLBACK: SnapshotSelectorHook<SessionSnapshot | undefined> = selector => selector(undefined)
+
 /** Props: the conversation-view runtime seat (standard kit) plus the locale
- * seat. The kit's `useSession` covers the Session lifecycle snapshot only;
- * the Conversation snapshot is not part of it — and this view never read it,
- * so the seat is simply dropped. */
+ * seat. `useSession` is optional for standalone callers/tests; when supplied
+ * by the host slot, live running state replaces idle 5s fallback polling. */
 export interface UsageViewProps {
+  useSession?: SnapshotSelectorHook<SessionSnapshot> | undefined
   useSessions: SnapshotSelectorHook<SessionListState>
   useProjection: UseProjection
   sessionId: SessionId
@@ -361,6 +365,7 @@ function TokenMixCard({
  * the full-width trend/model panel, the request pool, and the subagent table.
  */
 export function UsageView({
+  useSession,
   useSessions,
   useProjection,
   sessionId,
@@ -446,6 +451,8 @@ export function UsageView({
     }, 800)
   }
 
+  const hasRuntimeSignal = useSession !== undefined
+  const liveSessionRunning = (useSession ?? USE_SESSION_FALLBACK)(snapshot => snapshot?.running)
   const byId = useSessions(state => state.byId)
   // Build the child index once per mirror churn and share it across the
   // three tree helpers — directSubagentIds / subtreeIds / per-row nested
@@ -464,6 +471,7 @@ export function UsageView({
   // does not — fold both into the debounce key (same cadence as TTFT).
   const liveStats = useProjection('sessionStats')
   const scopedIds = [...new Set([...scopeIds, ...children])]
+  const scopedRunning = hasScopedRunningSession(scopeIds, byId, sessionId, liveSessionRunning)
   // Identity of the id SET (not its per-id figures). A late mirror delivery
   // changes this; a real settled request only changes updatedAt / projection
   // fingerprints and must still trigger a refresh.
@@ -481,14 +489,12 @@ export function UsageView({
   const debouncedFreshnessKey = useDebouncedValue(freshnessKey, REFRESH_DEBOUNCE_MS, scopeKey)
   const initialCache = useMemo(() => getUsageViewCache(focusId, scope), [focusId, scope, retryToken])
 
-  // Visibility fallback polling for the request pool: the event-driven
-  // freshness key already refreshes on settled requests, but a WAITING or
-  // STREAMING row produces no session events mid-stream. The poll is
-  // SERIALIZED — the next tick is scheduled only after the previous fetch
-  // settles — so a slow response is never cancelled mid-flight by the next
-  // interval: with a streaming request the next poll runs 500ms after the
-  // last one finished, 1s while waiting, 5s idle, and a hidden tab
-  // schedules nothing (returning to visibility refreshes once immediately).
+  // Serialized live polling for the request pool: settled requests already
+  // bump `freshnessKey`, while in-flight WAITING / STREAMING rows emit no
+  // session events mid-stream. When the host supplies `useSession`, idle
+  // sessions schedule zero timers — a running-state transition wakes the view
+  // immediately, then polls serially at 1s while running/waiting and 500ms
+  // while streaming. Callers without `useSession` keep the 5s idle fallback.
   const [pollTick, setPollTick] = useState(0)
   const [pollSettle, setPollSettle] = useState(0)
   const [staleAt, setStaleAt] = useState<number | undefined>(undefined)
@@ -496,6 +502,11 @@ export function UsageView({
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const fetchingRef = useRef(false)
   const fetchVersionRef = useRef(0)
+  const prevRunningStateRef = useRef<{ scopeKey: string; running: boolean }>({
+    scopeKey,
+    running: scopedRunning,
+  })
+  const pendingEdgeRefreshRef = useRef(false)
   /** The last successful read. A late session-mirror / sessionStats delivery
    * bumps the freshness key inside the first debounce window and reruns the
    * effect; coalescing that run avoids two identical GETs on opening the tab. */
@@ -569,7 +580,14 @@ export function UsageView({
           // next one (an aborted superseded attempt stays silent).
           if (version === fetchVersionRef.current) {
             fetchingRef.current = false
-            if (!signal.aborted) setPollSettle(value => value + 1)
+            if (!signal.aborted) {
+              if (pendingEdgeRefreshRef.current && document.visibilityState === 'visible') {
+                pendingEdgeRefreshRef.current = false
+                setPollTick(value => value + 1)
+              } else {
+                setPollSettle(value => value + 1)
+              }
+            }
           }
         })
     },
@@ -582,6 +600,7 @@ export function UsageView({
   useEffect(() => {
     lastOkAtRef.current = initialCache?.fetchedAt
     setStaleAt(undefined)
+    pendingEdgeRefreshRef.current = false
   }, [scopeKey, initialCache])
 
   const liveReadySummary = summaryState.status === 'ready' ? summaryState.value.summary : undefined
@@ -617,21 +636,45 @@ export function UsageView({
   const activeCount = liveReadySummary?.requestDetails?.activeCount ?? 0
   const hasActive = activeCount > 0
   const hasStreaming = liveReadySummary?.requestDetails?.items.some(item => item.state === 'streaming') ?? false
+  const isPollActive = hasActive || scopedRunning
   // The subagent table's rows: the mirror's local children (drillable) with
   // the host roster's names / labels merged in, then the roster's external
   // children. The roster rides the same read as the figures, so a settled
   // refresh repaints names and numbers together.
   const roster = displaySummary?.subagents
   const subagentRows = useMemo(() => buildSubagentRows(children, byId, roster), [children, byId, roster])
+  // Running-state edge trigger: wake immediately when a turn starts (so a
+  // `waiting` row lands without waiting for any interval) and perform one
+  // closing refresh when it stops (catching cancelled/failed turns that emit
+  // no new token usage).
+  useEffect(() => {
+    const prev = prevRunningStateRef.current
+    prevRunningStateRef.current = { scopeKey, running: scopedRunning }
+    if (prev.scopeKey !== scopeKey || prev.running === scopedRunning) return
+    if (document.visibilityState !== 'visible') return
+    if (fetchingRef.current) {
+      pendingEdgeRefreshRef.current = true
+      return
+    }
+    clearTimeout(pollTimerRef.current)
+    setPollTick(value => value + 1)
+  }, [scopeKey, scopedRunning])
   useEffect(() => {
     if (document.visibilityState !== 'visible' || fetchingRef.current) return
-    const intervalMs = hasStreaming ? 500 : hasActive ? 1_000 : 5_000
+    const intervalMs = hasStreaming
+      ? 500
+      : isPollActive
+        ? 1_000
+        : hasRuntimeSignal
+          ? undefined
+          : 5_000
+    if (intervalMs === undefined) return
     const timer = setTimeout(() => {
       if (document.visibilityState === 'visible') setPollTick(value => value + 1)
     }, intervalMs)
     pollTimerRef.current = timer
     return () => { clearTimeout(timer) }
-  }, [pollSettle, hasActive, hasStreaming])
+  }, [pollSettle, hasStreaming, isPollActive, hasRuntimeSignal])
   useEffect(() => {
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible' && !fetchingRef.current) setPollTick(value => value + 1)

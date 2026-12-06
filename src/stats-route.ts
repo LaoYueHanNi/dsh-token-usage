@@ -498,8 +498,8 @@ function childBreakdown(
 function slimSessionPayload(input: {
   summary: CostedSummary
   sessionIds: readonly string[]
-  series: readonly RequestPoint[]
-  mainSeries: readonly RequestPoint[]
+  series: readonly RequestPoint[] | undefined
+  mainSeries: readonly RequestPoint[] | undefined
   auxSummary: SessionAuxSummary | undefined
   currency: DisplayCurrency
   usdExchangeRate: number
@@ -517,27 +517,6 @@ function slimSessionPayload(input: {
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
-  const requestSeries = fields === 'session' ? pointsOfBuckets(bucketSeries(series)) : [...series]
-  const requestSequence = fields === 'session' ? sequenceSeries(series) : undefined
-  // Emit the main-conversation-only series pair only when the session has both
-  // main turns and auxiliary bypass calls (zero extra wire weight otherwise).
-  const hasSplit = fields === 'session' && auxSummary !== undefined && auxSummary.count > 0 && mainSeries.length > 0
-  const mainRequestSeries = hasSplit ? pointsOfBuckets(bucketSeries(mainSeries)) : undefined
-  const mainRequestSequence = hasSplit ? sequenceSeries(mainSeries) : undefined
-  const full = {
-    ...summaryRest,
-    scope: 'session' as const,
-    sessionIds,
-    requestSeries,
-    currency,
-    usdExchangeRate,
-    ...(providerNames !== undefined ? { providerNames } : {}),
-    ...children !== undefined ? { children } : {},
-    ...timing !== undefined ? { timing } : {},
-    ...(peakSchedule !== undefined ? { peakSchedule } : {}),
-    ...(budget !== undefined ? { budget } : {}),
-  }
-  if (fields === 'full') return full
   const chip = {
     scope: 'session' as const,
     sessionIds,
@@ -555,6 +534,29 @@ function slimSessionPayload(input: {
     ...(budget !== undefined ? { budget } : {}),
   }
   if (fields === 'chip') return chip
+  const allSeries = series ?? []
+  const mainOnlySeries = mainSeries ?? []
+  const requestSeries = fields === 'session' ? pointsOfBuckets(bucketSeries(allSeries)) : [...allSeries]
+  const requestSequence = fields === 'session' ? sequenceSeries(allSeries) : undefined
+  // Emit the main-conversation-only series pair only when the session has both
+  // main turns and auxiliary bypass calls (zero extra wire weight otherwise).
+  const hasSplit = fields === 'session' && auxSummary !== undefined && auxSummary.count > 0 && mainOnlySeries.length > 0
+  const mainRequestSeries = hasSplit ? pointsOfBuckets(bucketSeries(mainOnlySeries)) : undefined
+  const mainRequestSequence = hasSplit ? sequenceSeries(mainOnlySeries) : undefined
+  const full = {
+    ...summaryRest,
+    scope: 'session' as const,
+    sessionIds,
+    requestSeries,
+    currency,
+    usdExchangeRate,
+    ...(providerNames !== undefined ? { providerNames } : {}),
+    ...children !== undefined ? { children } : {},
+    ...timing !== undefined ? { timing } : {},
+    ...(peakSchedule !== undefined ? { peakSchedule } : {}),
+    ...(budget !== undefined ? { budget } : {}),
+  }
+  if (fields === 'full') return full
   return {
     ...chip,
     ...(summary.bucketCosts !== undefined ? { bucketCosts: summary.bucketCosts } : {}),
@@ -655,21 +657,26 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // Project totals must see every root, not just the most expensive
         // sessions retained in the bounded session-list payload.
         const healthEnabled = options.contextHealthEnabled?.() ?? true
-        const allSessionRows = buildSessionRows(
-          summary,
-          meta,
-          Infinity,
-          healthEnabled ? whole.contextHealthBySession : undefined,
-          canonical,
-          healthEnabled,
-        )
-        const sessionRows: readonly SessionUsageRow[] = allSessionRows.slice(0, SESSION_ROW_LIMIT)
+        // Whole-scope session/project tables and global context-health overview
+        // are only emitted on `scope: 'whole'`; session/chip reads skip folding
+        // and sorting the full session ledger on every request.
+        const allSessionRows = scoped === undefined
+          ? buildSessionRows(
+            summary,
+            meta,
+            Infinity,
+            healthEnabled ? whole.contextHealthBySession : undefined,
+            canonical,
+            healthEnabled,
+          )
+          : undefined
+        const sessionRows: readonly SessionUsageRow[] | undefined = allSessionRows?.slice(0, SESSION_ROW_LIMIT)
         const syncState = healthEnabled && scoped === undefined
           ? await readSyncState(dataDir, logger)
           : null
         const contextHealthSyncedAt = syncState?.contextHealthSyncedAt
         const contextHealthSynced = contextHealthSyncedAt !== undefined
-        const contextHealthOverview = healthEnabled && scoped === undefined
+        const contextHealthOverview = healthEnabled && allSessionRows !== undefined
           ? buildGlobalContextHealthOverview(allSessionRows, {
             displayCurrency: currency,
             usdExchangeRate,
@@ -761,7 +768,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return undefined
           })
           : undefined
-        const splitSeries = scoped !== undefined
+        const splitSeries = scoped !== undefined && filter.fields !== 'chip'
           ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, summary.costState === 'ready' ? context : undefined)
           : undefined
         // Active peak/off-peak schedule for session-scoped surfaces (CostPill &
@@ -805,13 +812,13 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             ...(loaded.projectSessionIds !== undefined ? { projectSessionIds: loaded.projectSessionIds } : {}),
           })
           : undefined
-        const payload = scoped !== undefined && splitSeries !== undefined
+        const payload = scoped !== undefined
           ? slimSessionPayload({
             summary,
             sessionIds: filter.sessionIds,
-            series: splitSeries.all,
-            mainSeries: splitSeries.main,
-            auxSummary: splitSeries.auxSummary,
+            series: splitSeries?.all,
+            mainSeries: splitSeries?.main,
+            auxSummary: splitSeries?.auxSummary,
             currency,
             usdExchangeRate,
             fields: filter.fields,
@@ -827,8 +834,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           : {
             ...summaryRest,
             scope: 'whole' as const,
-            sessionRows,
-            projectRows: projectRowsOf(allSessionRows),
+            sessionRows: sessionRows ?? [],
+            projectRows: projectRowsOf(allSessionRows ?? []),
             currency,
             usdExchangeRate,
             ...(providerNames !== undefined ? { providerNames } : {}),
