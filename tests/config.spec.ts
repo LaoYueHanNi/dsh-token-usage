@@ -70,6 +70,12 @@ describe('validateConfig', () => {
     expect(() => validateConfig({ contextHealthEnabled: 'yes' } as unknown as Config)).toThrow(/contextHealthEnabled/)
   })
 
+  it('accepts an agentToolEnabled boolean and rejects a non-boolean', () => {
+    expect(() => validateConfig({ agentToolEnabled: true })).not.toThrow()
+    expect(() => validateConfig({ agentToolEnabled: false })).not.toThrow()
+    expect(() => validateConfig({ agentToolEnabled: 'yes' } as unknown as Config)).toThrow(/agentToolEnabled/)
+  })
+
   it('validates contextHealth nested thresholds and rejects unknown or invalid values', () => {
     expect(() => validateConfig({
       contextHealth: {

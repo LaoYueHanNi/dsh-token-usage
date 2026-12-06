@@ -332,6 +332,7 @@ describe('TokenUsageCard', () => {
       editPinned: actions.editPinned,
       editSettingsSection: actions.editSettingsSection,
       editContextHealth: actions.editContextHealth,
+      editAgentTool: actions.editAgentTool,
       editRequestPoolLimit: actions.editRequestPoolLimit,
       editBudgetLimit: actions.editBudgetLimit,
       editBudgetWarnPct: actions.editBudgetWarnPct,
@@ -650,5 +651,73 @@ describe('TokenUsageCard', () => {
       expect(status.textContent).toContain(t('card.fullSync.done'))
       expect(status.textContent).toContain(t('card.fullSync.contextHealthNote'))
     })
+  })
+
+  it('defaults agentToolEnabled to false, renders tool badge, saves/unsets user layer, overrides inherited true, discards, and respects readOnly', async () => {
+    const fetch = vi.fn(async () => Response.json({ version: 12, updatedAt: 1, models: 3, aliasPatterns: 1, usdExchangeRate: 7 }))
+    vi.stubGlobal('fetch', fetch)
+
+    // 1. Default false -> enable -> save calls set('agentToolEnabled', true)
+    const scope = new FakeScope(ready({}))
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
+
+    const checkbox = screen.getByLabelText(/启用 Agent 用量查询工具/) as HTMLInputElement
+    expect(checkbox.checked).toBe(false)
+    expect(screen.getByText('token_usage_stats')).not.toBeNull()
+
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+    expect(screen.getByText(t('card.unsaved'))).not.toBeNull()
+    expect((screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement).disabled).toBe(false)
+
+    // Discard restores back to false
+    fireEvent.click(screen.getByRole('button', { name: '放弃' }))
+    expect(checkbox.checked).toBe(false)
+    expect(screen.queryByText(t('card.unsaved'))).toBeNull()
+
+    // Check again and save
+    fireEvent.click(checkbox)
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() => {
+      expect(scope.set).toHaveBeenCalledWith('agentToolEnabled', true)
+      expect(screen.queryByText(t('card.unsaved'))).toBeNull()
+    })
+
+    // 2. User override true (not inherited) -> uncheck -> save unsets to keep user layer clean
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() => {
+      expect(scope.unset).toHaveBeenCalledWith('agentToolEnabled')
+      expect(screen.queryByText(t('card.unsaved'))).toBeNull()
+    })
+
+    // 3. Inherited base = true -> uncheck -> save explicitly writes set('agentToolEnabled', false)
+    cleanup()
+    const inheritedScope = new FakeScope({
+      status: 'ready',
+      writable: true,
+      value: { agentToolEnabled: true },
+      base: { agentToolEnabled: true },
+      user: undefined,
+      revision: 1,
+      mode: 'host',
+    })
+    render(<TokenUsageCard {...propsOf(inheritedScope)} view="page" />)
+    const inheritedCheckbox = screen.getByLabelText(/启用 Agent 用量查询工具/) as HTMLInputElement
+    expect(inheritedCheckbox.checked).toBe(true)
+    fireEvent.click(inheritedCheckbox)
+    expect(inheritedCheckbox.checked).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() => {
+      expect(inheritedScope.set).toHaveBeenCalledWith('agentToolEnabled', false)
+      expect(inheritedScope.unset).not.toHaveBeenCalled()
+    })
+
+    // 4. Read-only locks the checkbox
+    cleanup()
+    const readOnlyScope = new FakeScope({ ...ready({}), writable: false })
+    render(<TokenUsageCard {...propsOf(readOnlyScope)} view="page" />)
+    expect((screen.getByLabelText(/启用 Agent 用量查询工具/) as HTMLInputElement).disabled).toBe(true)
   })
 })

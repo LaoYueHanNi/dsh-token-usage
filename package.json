@@ -92,6 +92,7 @@
     "@deepseek-ai/dsh-credentials": "^0.2.1-rc.3",
     "@deepseek-ai/dsh-llm": "^0.2.1-rc.3",
     "@deepseek-ai/dsh-settings": "^0.2.1-rc.3",
+    "@deepseek-ai/dsh-tools": "^0.2.1-rc.3",
     "@deepseek-ai/schemastery": "^3.18.4"
   },
   "devDependencies": {
@@ -120,6 +121,7 @@
     "@deepseek-ai/dsh-session-persistence": "0.2.1-rc.3",
     "@deepseek-ai/dsh-session-stats": "0.2.1-rc.3",
     "@deepseek-ai/dsh-settings": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
     "@deepseek-ai/schemastery": "^3.18.4",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.0.0",

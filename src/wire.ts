@@ -16,6 +16,23 @@ export type { CompactionAttributionItem, CompactionSourceKind } from './compacti
 /** The stats endpoint path, served by the host half's webServer route. */
 export const STATS_PATH = '/token-usage/stats'
 
+/** The CSV export endpoint path, served by the host half's webServer route. */
+export const EXPORT_PATH = '/token-usage/export'
+
+/** Export dimensions accepted by {@link EXPORT_PATH}. */
+export const EXPORT_KINDS = ['daily', 'project', 'model', 'session', 'provider', 'records'] as const
+
+/** One of {@link EXPORT_KINDS}. */
+export type ExportKind = typeof EXPORT_KINDS[number]
+
+/** Supported CSV export header/value languages. */
+export type ExportLang = 'zh' | 'en'
+
+/** Whether a value is one of {@link EXPORT_KINDS}. */
+export function isExportKind(value: unknown): value is ExportKind {
+  return (EXPORT_KINDS as readonly unknown[]).includes(value)
+}
+
 /** The pricing-overview endpoint path: the full cloud-mirror model list,
  * filter-free by design — the overview is not a filtered usage view. */
 export const PRICING_PATH = '/token-usage/pricing'

@@ -297,6 +297,21 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
               </label>
               <p className={css.hint}>{t('card.contextHealthEnabled.hint')}</p>
             </div>
+            <div className={css.field}>
+              <label className={css.pinRow} htmlFor="token-usage-card-agent-tool">
+                <input
+                  id="token-usage-card-agent-tool"
+                  type="checkbox"
+                  className={css.pinCheck}
+                  checked={state.agentToolDraft ?? state.agentToolEnabled}
+                  disabled={lockInput}
+                  onChange={event => { props.editAgentTool(event.target.checked) }}
+                />
+                <span className={css.fieldLabel}>{t('card.agentToolEnabled.label')}</span>
+                <span className={css.codeTag}>token_usage_stats</span>
+              </label>
+              <p className={css.hint}>{t('card.agentToolEnabled.hint')}</p>
+            </div>
             <label className={css.field} htmlFor="token-usage-card-pool-limit">
               <span className={css.fieldLabel}>{t('card.requestPoolLimit.label')}</span>
               <input

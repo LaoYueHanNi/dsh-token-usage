@@ -183,6 +183,7 @@ function cardPropsOf(scope: FakeScope): TokenUsageCardProps {
     editPinned: actions.editPinned,
     editSettingsSection: actions.editSettingsSection,
     editContextHealth: actions.editContextHealth,
+    editAgentTool: actions.editAgentTool,
     editRequestPoolLimit: actions.editRequestPoolLimit,
     editBudgetLimit: actions.editBudgetLimit,
     editBudgetWarnPct: actions.editBudgetWarnPct,

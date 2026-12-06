@@ -12,19 +12,18 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { RouteAdmission } from './route-admission.ts'
 import type { MigrationProgress } from './migrate.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
-import { readPricingContext, resolveRate } from './pricing.ts'
+import { readPricingContext } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
-import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildLineageIndex, buildSessionRows, buildSubagentRoster, buildSummary, filterRecordsBySessions, filterSummary, lineageRootOf, requestSeriesSplitOf, resolveSessionScope, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
-import type { RateResolver, SessionMetaEntry } from './stats.ts'
+import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildSessionRows, buildSubagentRoster, filterSummary, requestSeriesSplitOf, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
+import type { RateResolver } from './stats.ts'
+import { createMetaStoreReader, isValidDayRange, loadCostedStats } from './stats-query.ts'
 import { buildSessionRequestDetails } from './session-request-details.ts'
 import type { LiveSnapshot } from './request-observe.ts'
-import { readCachedRecords } from './record-cache.ts'
-import { SessionMetaStore } from './session-meta.ts'
 import { readSyncState } from './sync-state.ts'
-import { belongedCwdOf, dirTailOf, projectRowsOf } from './project-rows.ts'
+import { projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets, sequenceSeries } from './trend-bucket.ts'
 import { evaluateBudgetSnapshot, hasConfiguredBudget, localDayAndMonthKeys } from './budget.ts'
-import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH, UNPRICED_KEY } from './wire.ts'
+import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
 import type { ActivePeakSchedule, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
@@ -45,8 +44,8 @@ export { FULL_SYNC_PATH } from './wire.ts'
 /** The pricing-overview endpoint path, exported for the client half. */
 export { PRICING_PATH } from './wire.ts'
 
-/** A day query key must be exactly `YYYY-MM-DD`. */
-const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/u
+/** Sentinel query value representing sessions without a working directory. */
+export { UNTITLED_PROJECT_KEY } from './stats-query.ts'
 
 /**
  * One filter dimension of the stats request: undefined when absent or blank,
@@ -73,9 +72,6 @@ interface RawFilter {
   fields: StatsFields
 }
 
-/** Sentinel query value representing sessions without a working directory. */
-export const UNTITLED_PROJECT_KEY = '__untitled__'
-
 /** Read the filter query parameters off the request URL. */
 function readFilters(req: IncomingMessage): RawFilter {
   const params = new URL(req.url ?? '/', 'http://localhost').searchParams
@@ -100,10 +96,7 @@ function readFilters(req: IncomingMessage): RawFilter {
 
 /** Whether every present day key is well-formed and ordered. */
 function isValidRange(filter: RawFilter): boolean {
-  if (filter.from !== undefined && !DAY_KEY.test(filter.from)) return false
-  if (filter.to !== undefined && !DAY_KEY.test(filter.to)) return false
-  if (filter.from !== undefined && filter.to !== undefined && filter.from > filter.to) return false
-  return true
+  return isValidDayRange(filter.from, filter.to)
 }
 
 /**
@@ -598,14 +591,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
   // One metadata store per data directory (its mtime cache is per-path), so
   // repeated stats reads do not reparse an unchanged sessions.json. A
   // relocation keys a new entry and the old one just goes unused.
-  const metaStores = new Map<string, SessionMetaStore>()
-  const metaStoreOf = (dataDir: string): SessionMetaStore => {
-    const existing = metaStores.get(dataDir)
-    if (existing !== undefined) return existing
-    const created = new SessionMetaStore(dataDir, options.logger ?? consoleLogger)
-    metaStores.set(dataDir, created)
-    return created
-  }
+  const metaStoreOf = createMetaStoreReader(options.logger ?? consoleLogger)
   return {
     kind: 'exact',
     path: STATS_PATH,
@@ -630,107 +616,24 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
       try {
         const dataDir = dir()
         const logger = options.logger ?? consoleLogger
-        // The metadata index backs BOTH the scope-rule expansion below and
-        // the session table's final rows; read it once per request (the
-        // store caches on mtime) so a subtree read costs no extra I/O.
-        const metaIndex = await metaStoreOf(dataDir).read()
-        const meta = new Map<string, SessionMetaEntry>(Object.entries(metaIndex))
-        // A `root` request is a RANGE RULE, not an enumerated id list: expand
-        // it here from the server-side lineage so the request URL stays O(1)
-        // regardless of subtree size. A root with no known lineage degrades
-        // to the root alone rather than erroring. Only `fields=session` (the
-        // usage tab) needs the per-child groups — chip/detail reads do not
-        // render the subagent table and must not pay for them.
-        if (filter.root !== undefined) {
-          const resolved = resolveSessionScope(meta, filter.root, filter.scope, filter.fields === 'session')
-          filter = { ...filter, sessionIds: resolved.sessionIds, childGroups: resolved.childGroups }
-        }
-        // The pricing table is user-maintained and may change between
-        // requests; reading it per request keeps the page honest without
-        // mixing snapshots; unchanged source content reuses its index.
-        // Table and canonical map come from one feed parse so alias
-        // folding cannot drift from the rates used to bill.
-        const context = await readPricingContext(dataDir, logger)
-        const { table: pricing, canonical, usdExchangeRate } = context
-        // Per-record pricing: each record resolves through the rule chain at
-        // its own timestamp (tier approximated by its input-side tokens).
-        // The name resolved under is the record's effective model — the
-        // provider-reported response model when present, the routed name
-        // otherwise — the same key every aggregated dimension groups under.
-        const resolve: RateResolver = record => {
-          const rules = context.ratesForModel(effectiveModelOf(record))
-          if (rules === undefined) return UNPRICED_KEY
-          const tokens = record.usage
-          const contextSize = tokens === undefined ? 0
-            : tokens.inputTokens + (tokens.cacheReadTokens ?? 0) + (tokens.cacheWriteTokens ?? 0)
-          return resolveRate(rules, record.time, contextSize).key
-        }
-        // Session-scoped reads fold raw records for request-time granularity.
-        // Cached session cells retain usage if repricing is incomplete.
-        // Frozen day files come from the
-        // process cache so chip polls and the usage tab do not re-parse
-        // history; today's file re-reads when its stamp changes.
-        const allRecords = filter.sessionIds.length > 0 || filter.childGroups.length > 0 || filter.project !== undefined
-          ? await readCachedRecords(dataDir, undefined, logger)
-          : undefined
-        const scoped = filter.sessionIds.length > 0 && allRecords !== undefined
-          ? filterRecordsBySessions(allRecords, filter.sessionIds)
-          : undefined
-        const whole = await buildSummary(dataDir, undefined, resolve, logger, {
-          fingerprint: context.fingerprint,
-          isCurrent: async () => dir() === dataDir && (await readPricingContext(dataDir, logger)).fingerprint === context.fingerprint,
+        const loaded = await loadCostedStats({
+          dataDir,
+          isCurrentDir: () => dir() === dataDir,
+          metaStoreOf,
+          ...(filter.from !== undefined ? { from: filter.from } : {}),
+          ...(filter.to !== undefined ? { to: filter.to } : {}),
+          ...(filter.model !== undefined ? { model: filter.model } : {}),
+          ...(filter.project !== undefined ? { project: filter.project } : {}),
+          ...(filter.root !== undefined ? { root: filter.root } : {}),
+          scope: filter.scope,
+          includeChildren: filter.fields === 'session',
+          sessionIds: filter.sessionIds,
+          childGroups: filter.childGroups,
+          logger,
         })
-        let base: TokenSummary & { dataDir: string; costState?: CostedSummary['costState'] }
-        if (scoped !== undefined) {
-          base = {
-            dataDir,
-            ...(whole.costState === 'history-incomplete'
-              ? summaryForSessions(whole, filter.sessionIds)
-              : summarizeRecords(scoped, resolve)),
-          }
-        } else if (filter.project !== undefined) {
-          // Resolve every session (root + subagent descendants) belonging to the
-          // selected project bucket so totals, trends, models, providers, overhead,
-          // sessions, and context health all reconcile on the same session set.
-          const wantedProject = filter.project === UNTITLED_PROJECT_KEY ? '' : filter.project
-          const parentOf = buildLineageIndex(meta)
-          const projectNameOf = (sessionId: string): string => {
-            const root = lineageRootOf(parentOf, sessionId)
-            const cwd = meta.get(root)?.cwd ?? meta.get(sessionId)?.cwd
-            if (cwd === undefined || cwd === '') return ''
-            return dirTailOf(belongedCwdOf(cwd))
-          }
-          const matchedSessions = new Set<string>()
-          for (const id of meta.keys()) {
-            if (projectNameOf(id) === wantedProject) matchedSessions.add(id)
-          }
-          for (const cell of whole.bySession) {
-            if (projectNameOf(cell.sessionId) === wantedProject) matchedSessions.add(cell.sessionId)
-          }
-          if (allRecords !== undefined) {
-            for (const rec of allRecords) {
-              if (rec.sessionId !== '' && projectNameOf(rec.sessionId) === wantedProject) {
-                matchedSessions.add(rec.sessionId)
-              }
-            }
-          }
-          const projectIds = [...matchedSessions]
-          base = {
-            dataDir,
-            ...(whole.costState === 'history-incomplete' || allRecords === undefined
-              ? summaryForSessions(whole, projectIds)
-              : summarizeRecords(filterRecordsBySessions(allRecords, projectIds), resolve)),
-          }
-        } else {
-          base = whole
-        }
-        const summary = attachCosts(
-          { ...filterSummary(base, filter.from, filter.to, filter.model, canonical),
-            ...(whole.costState !== undefined ? { costState: whole.costState } : {}) },
-          pricing,
-          canonical,
-          context,
-        )
+        const { meta, context, resolve, whole, summary, allRecords, scoped } = loaded
+        const { table: pricing, canonical, usdExchangeRate } = context
+        filter = { ...filter, sessionIds: loaded.sessionIds, childGroups: loaded.childGroups }
         // Display-currency metadata: amounts stay RMB on the wire; the
         // page converts (÷ usdExchangeRate) when the region pick says USD.
         const currency = options.currency?.() ?? 'CNY'

@@ -18,12 +18,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { DailySlot, UsageSummary } from '../wire.ts'
+import type { DailySlot, ExportKind, UsageSummary } from '../wire.ts'
 import { activePeakScheduleOf, STATS_PATH } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
 import type { ContextHealthFeatureSource } from './card-form.ts'
 import { DateRangePicker } from './DateRangePicker.tsx'
 import { shiftedDayKey } from './day.ts'
+import { ExportMenu } from './ExportMenu.tsx'
 import { auxCallCount, currencyViewOf } from './format.ts'
 import { BudgetBar } from './BudgetBar.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
@@ -152,9 +153,13 @@ function FilterBar({
   projects,
   models,
   contextMode,
+  canExport,
+  activeTab,
   reasonFilter,
   onReasonFilterChange,
   onChange,
+  onExportError,
+  onExportNotice,
   onPricingTable,
   t,
 }: {
@@ -162,9 +167,13 @@ function FilterBar({
   projects: readonly { value: string; label: string }[]
   models: readonly string[]
   contextMode: boolean
+  canExport: boolean
+  activeTab?: ExportKind
   reasonFilter: ContextReasonFilter
   onReasonFilterChange: (next: ContextReasonFilter) => void
   onChange: (next: Filters) => void
+  onExportError: (message: string) => void
+  onExportNotice: (message: string) => void
   onPricingTable: () => void
   t: TranslateNS<'token-usage'>
 }): ReactNode {
@@ -229,13 +238,27 @@ function FilterBar({
             onChange={model => onChange({ ...filters, model })}
           />
         )}
-      {/* The tail action of the tool row: opens the pricing overview, a
-       * view independent of the selectors (it never takes filters).
-       * A link-styled label, not a bordered button — bordered reads as a
-       * selector of the same family. */}
-      <button type="button" data-pricing-overview-trigger className={styles['pricingLink']} onClick={onPricingTable}>
-        {t('pricing.table')}
-      </button>
+      {/* The tail actions of the tool row: optional CSV export menu followed
+       * by the filter-free pricing overview link. */}
+      <div className={styles['tailActions']}>
+        {!contextMode && canExport
+          ? (
+            <ExportMenu
+              from={filters.from}
+              to={filters.to}
+              project={filters.project}
+              model={filters.model}
+              {...(activeTab !== undefined ? { activeTab } : {})}
+              onError={onExportError}
+              onNotice={onExportNotice}
+              t={t}
+            />
+          )
+          : null}
+        <button type="button" data-pricing-overview-trigger className={styles['pricingLink']} onClick={onPricingTable}>
+          {t('pricing.table')}
+        </button>
+      </div>
     </div>
   )
 }
@@ -549,9 +572,13 @@ export function TokenUsageSection({
         projects={projects}
         models={models}
         contextMode={showContextPage}
+        canExport={total.requests > 0 || (total.failures ?? 0) > 0}
+        {...(variant !== 'page' && detailMode !== 'aux' ? { activeTab: detailMode } : {})}
         reasonFilter={contextReason}
         onReasonFilterChange={setContextReason}
         onChange={handleFilterChange}
+        onExportError={showToast}
+        onExportNotice={showToast}
         onPricingTable={() => {
           setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
           setPricingTableOpen(true)

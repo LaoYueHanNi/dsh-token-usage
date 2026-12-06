@@ -58,6 +58,8 @@ import { autoSyncIfNeeded, isOwnSessionEvent, subagentCatalogOfEvent, subagentDe
 import { clearRecordCache, readCachedRecords, warmRecordCache } from './record-cache.ts'
 import { invalidateSummary } from './stats.ts'
 import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, createPricingRoute, createPricingSyncRoute, createStatsRoute, type FullSyncTrigger } from './stats-route.ts'
+import { createExportRoute } from './export-route.ts'
+import { createTokenUsageStatsTool } from './agent-tool.ts'
 import { connectionAdmissionOf } from './route-admission.ts'
 import { ContextHealthService, type SessionEventLike } from './context-health-service.ts'
 import { WORKING_SET_GRACE_MAX, WORKING_SET_GRACE_MIN } from './context-health.ts'
@@ -142,6 +144,10 @@ export interface Config {
   /** Spending budget limits (daily / monthly in CNY or USD), warning ratio,
    * and optional hard block. Volatile so settings form updates commit live. */
   budget?: Volatile<BudgetConfig | undefined> | BudgetConfig
+  /** Whether the read-only `token_usage_stats` agent tool is exposed to models
+   * (default `false`). Volatile so toggling in plugin settings takes effect
+   * without a reload. */
+  agentToolEnabled?: Volatile<boolean | undefined> | boolean
 }
 
 /** Composition knobs of the quota feature (cordis.yml level). */
@@ -204,6 +210,7 @@ export const Config: z<any> = z.object({
     warnRatio: z.number().min(BUDGET_WARN_RATIO_MIN).max(BUDGET_WARN_RATIO_MAX),
     hardBlock: z.boolean(),
   }).volatile(),
+  agentToolEnabled: z.boolean().volatile(),
 })
 
 /** Reject stale or misspelled config keys before defaults can hide them. */
@@ -217,7 +224,8 @@ export function validateConfig(config: Config): void {
     && key !== 'requestPoolLimit'
     && key !== 'quota'
     && key !== 'contextHealth'
-    && key !== 'budget')
+    && key !== 'budget'
+    && key !== 'agentToolEnabled')
   if (unknown !== undefined) {
     throw new Error(`TokenUsageConfig: unknown key "${unknown}"`)
   }
@@ -258,6 +266,10 @@ export function validateConfig(config: Config): void {
   const contextHealthEnabled = readVolatile(config.contextHealthEnabled)
   if (contextHealthEnabled !== undefined && typeof contextHealthEnabled !== 'boolean') {
     throw new Error('TokenUsageConfig: "contextHealthEnabled" must be a boolean')
+  }
+  const agentToolEnabled = readVolatile(config.agentToolEnabled)
+  if (agentToolEnabled !== undefined && typeof agentToolEnabled !== 'boolean') {
+    throw new Error('TokenUsageConfig: "agentToolEnabled" must be a boolean')
   }
   const requestPoolLimit = readVolatile(config.requestPoolLimit)
   if (requestPoolLimit !== undefined
@@ -520,6 +532,7 @@ export function apply(ctx: Context, config: Config = {}) {
   // fiber first and falls back to the apply argument only off-fiber.
   const currentConfig = (): Config => (ctx.fiber?.config as Config | undefined) ?? config
   const isContextHealthEnabled = (): boolean => readVolatile(currentConfig().contextHealthEnabled) === true
+  const isAgentToolEnabled = (): boolean => readVolatile(currentConfig().agentToolEnabled) === true
   // The section source, as a thunk: reads see the current resolution at
   // call time, so both the pricing region and the data directory follow a
   // stored edit the moment the loader commits it.
@@ -1520,11 +1533,52 @@ export function apply(ctx: Context, config: Config = {}) {
       webCtx.effect(() => webCtx.webServer.register(
         createPricingAssociationsRoute(associations, logger, { admission }),
       ), 'token-usage: pricing associations route')
+      webCtx.effect(() => webCtx.webServer.register(
+        createExportRoute(currentDir, {
+          admission,
+          currency: () => currencyOfRegion(effectiveInput().pricingRegion),
+          providerNames: () => current?.names.read() ?? Promise.resolve({}),
+          logger,
+        }),
+      ), 'token-usage: export route')
     })
 
     logger.info(`[token-usage] plugin loaded (data dir: ${dir})`)
     refreshBudgetGuardIfNeeded()
   }
+
+  let syncAgentTool: () => void = () => {}
+  ctx.inject(['tools'], (toolCtx) => {
+    let disposeAgentTool: (() => void) | undefined
+    const toolDef = createTokenUsageStatsTool({
+      dir: currentDir,
+      currency: () => currencyOfRegion(effectiveInput().pricingRegion),
+      providerNames: () => current?.names.read() ?? Promise.resolve({}),
+      budgetConfig: () => readVolatile(currentConfig().budget),
+      contextHealthEnabled: isContextHealthEnabled,
+      contextHealth: input => contextHealthService.getSnapshot(input),
+      logger,
+    })
+    const sync = (): void => {
+      if (isAgentToolEnabled()) {
+        if (disposeAgentTool === undefined) {
+          disposeAgentTool = toolCtx.tools.register(toolDef)
+        }
+      } else if (disposeAgentTool !== undefined) {
+        const dispose = disposeAgentTool
+        disposeAgentTool = undefined
+        dispose()
+      }
+    }
+    syncAgentTool = sync
+    sync()
+    toolCtx.effect(() => () => {
+      syncAgentTool = () => {}
+      const dispose = disposeAgentTool
+      disposeAgentTool = undefined
+      dispose?.()
+    }, 'token-usage: agent tool')
+  })
 
   const startFromSource = (): void => { start(); requestSync() }
 
@@ -1549,6 +1603,7 @@ export function apply(ctx: Context, config: Config = {}) {
     start()
     requestSync()
     refreshBudgetGuardIfNeeded()
+    syncAgentTool()
   })
   // Drop cached context-health snapshots whenever HMR reloads modules/patches.
   ;(ctx.on as (event: string, listener: () => void) => void)('hmr/reload', () => {

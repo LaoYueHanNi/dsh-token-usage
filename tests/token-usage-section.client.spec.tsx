@@ -731,6 +731,43 @@ describe('TokenUsageSection', () => {
     const pricingCalls = urls.filter(url => url.startsWith('/token-usage/pricing'))
     expect(pricingCalls).toEqual(['/token-usage/pricing'])
   })
+
+  it('shows the export menu with activeTab tag in panel mode, omits tag in page mode, and hides export when empty or in context view', async () => {
+    // 1. Panel mode with data: shows export trigger beside pricing table link and tags the active detail tab.
+    stubFetch(async () => Response.json(SUMMARY))
+    const { unmount } = render(<TokenUsageSection close={() => {}} t={t} />)
+    await screen.findByRole('list', { name: t('byProject.title') })
+    fireEvent.click(screen.getByRole('button', { name: t('byModel.title') }))
+    const exportBtn = screen.getByRole('button', { name: t('export.button') })
+    expect(exportBtn).toBeTruthy()
+    expect(screen.getByRole('button', { name: t('pricing.table') })).toBeTruthy()
+    fireEvent.click(exportBtn)
+    const menu = screen.getByRole('menu', { name: t('export.menuLabel') })
+    expect(within(menu).getByRole('menuitem', { name: /按模型/ }).textContent).toContain(t('export.currentTab'))
+    unmount()
+
+    // 2. Empty state: hides export trigger, keeps pricing table link.
+    stubFetch(async () => Response.json({
+      ...SUMMARY,
+      total: { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, failures: 0 },
+      byModel: [],
+    }))
+    const emptyRender = render(<TokenUsageSection close={() => {}} t={t} />)
+    await screen.findByText(t('empty'))
+    expect(screen.queryByRole('button', { name: t('export.button') })).toBeNull()
+    expect(screen.getByRole('button', { name: t('pricing.table') })).toBeTruthy()
+    emptyRender.unmount()
+
+    // 3. Page mode: shows export without current-tab badge, and hides it when switching to context view.
+    stubFetch(async () => Response.json(SUMMARY))
+    render(<TokenUsageSection close={() => {}} t={t} variant="page" contextHealthEnabled />)
+    await screen.findByRole('list', { name: t('byProject.title') })
+    fireEvent.click(screen.getByRole('button', { name: t('export.button') }))
+    expect(within(screen.getByRole('menu')).queryByText(t('export.currentTab'))).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: t('page.view.context') }))
+    expect(screen.queryByRole('button', { name: t('export.button') })).toBeNull()
+    expect(screen.getByRole('button', { name: t('pricing.table') })).toBeTruthy()
+  })
 })
 
 describe('TokenUsageSection filtering', () => {

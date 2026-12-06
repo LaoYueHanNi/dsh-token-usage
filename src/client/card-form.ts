@@ -89,6 +89,7 @@ export interface SectionValue {
   sidebarPinned?: boolean
   settingsSectionEnabled?: boolean
   contextHealthEnabled?: boolean
+  agentToolEnabled?: boolean
   requestPoolLimit?: number
   budget?: BudgetConfig
 }
@@ -271,6 +272,10 @@ export interface CardState {
   contextHealthEnabled: boolean
   /** Staged Context Checkup toggle; undefined while untouched. */
   contextHealthDraft: boolean | undefined
+  /** Whether the Agent read-only stats tool (`token_usage_stats`) is enabled (default false). */
+  agentToolEnabled: boolean
+  /** Staged Agent tool toggle; undefined while untouched. */
+  agentToolDraft: boolean | undefined
   /** Draft or resolved text for the request-pool display cap ('' means default). */
   requestPoolLimitText: string
   /** Whether saving the current request-pool cap leaves a user override. */
@@ -310,6 +315,8 @@ export interface CardActions {
   editSettingsSection: (value: boolean) => void
   /** Stage the Beta Context Checkup toggle; it commits only on save. */
   editContextHealth: (value: boolean) => void
+  /** Stage the Agent usage tool toggle; it commits only on save. */
+  editAgentTool: (value: boolean) => void
   /** Stage draft text for the request-pool display cap ('' restores default). */
   editRequestPoolLimit: (text: string) => void
   /** Stage draft limit text for one period and currency ('' clears limit). */
@@ -345,6 +352,8 @@ export class CardForm {
   private draftSettingsSection: boolean | undefined
   /** Staged Beta Context Checkup toggle; undefined while untouched. */
   private draftContextHealth: boolean | undefined
+  /** Staged Agent usage tool toggle; undefined while untouched. */
+  private draftAgentTool: boolean | undefined
   /** Staged request-pool cap text; undefined while untouched. */
   private draftPoolLimit: string | undefined
   /** Staged budget fields tracked independently across CNY and USD. */
@@ -405,6 +414,12 @@ export class CardForm {
         this.refusal = undefined
         this.publish()
       },
+      editAgentTool: (value) => {
+        this.draftAgentTool = value
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
       editRequestPoolLimit: (text) => {
         this.draftPoolLimit = text
         this.failed = false
@@ -441,6 +456,7 @@ export class CardForm {
           && this.draftPinned === undefined
           && this.draftSettingsSection === undefined
           && this.draftContextHealth === undefined
+          && this.draftAgentTool === undefined
           && this.draftPoolLimit === undefined
           && Object.keys(this.budgetDrafts).length === 0
           && !this.failed) return
@@ -448,6 +464,7 @@ export class CardForm {
         this.draftPinned = undefined
         this.draftSettingsSection = undefined
         this.draftContextHealth = undefined
+        this.draftAgentTool = undefined
         this.draftPoolLimit = undefined
         this.budgetDrafts = {}
         this.failed = false
@@ -482,6 +499,17 @@ export class CardForm {
     const pinEdit = this.draftPinned
     const sectionEdit = this.draftSettingsSection
     const contextHealthEdit = this.draftContextHealth
+    const agentToolEffective = this.snapshot().value?.agentToolEnabled === true
+    const agentToolEdit = this.draftAgentTool !== undefined && this.draftAgentTool !== agentToolEffective
+      ? this.draftAgentTool
+      : undefined
+    const agentToolAction = agentToolEdit === undefined
+      ? undefined
+      : agentToolEdit
+        ? 'set-true'
+        : this.inheritedAgentToolEnabled()
+          ? 'set-false'
+          : 'unset'
     const poolEffective = this.effectivePoolLimit()
     const poolChanged = this.draftPoolLimit !== undefined && this.draftPoolLimit.trim() !== poolEffective
     const poolEdit = poolChanged ? parseRequestPoolLimitInput(this.draftPoolLimit!) : undefined
@@ -490,6 +518,7 @@ export class CardForm {
         && pinEdit === undefined
         && sectionEdit === undefined
         && contextHealthEdit === undefined
+        && agentToolAction === undefined
         && poolEdit === undefined
         && !budgetState.dirty)
       || this.saving) return
@@ -529,6 +558,9 @@ export class CardForm {
       if (pinEdit !== undefined) await this.target.set('sidebarPinned', pinEdit)
       if (sectionEdit !== undefined) await this.target.set('settingsSectionEnabled', sectionEdit)
       if (contextHealthEdit !== undefined) await this.target.set('contextHealthEnabled', contextHealthEdit)
+      if (agentToolAction === 'set-true') await this.target.set('agentToolEnabled', true)
+      else if (agentToolAction === 'set-false') await this.target.set('agentToolEnabled', false)
+      else if (agentToolAction === 'unset') await this.target.unset('agentToolEnabled')
       if (poolEdit?.kind === 'unset') await this.target.unset('requestPoolLimit')
       else if (poolEdit?.kind === 'value') await this.target.set('requestPoolLimit', poolEdit.value)
       if (budgetState.dirty) {
@@ -546,6 +578,9 @@ export class CardForm {
       if (pinEdit !== undefined && this.storedValue('sidebarPinned') !== pinEdit) landed = false
       if (sectionEdit !== undefined && this.storedValue('settingsSectionEnabled') !== sectionEdit) landed = false
       if (contextHealthEdit !== undefined && this.storedValue('contextHealthEnabled') !== contextHealthEdit) landed = false
+      if (agentToolAction === 'set-true' && this.storedValue('agentToolEnabled') !== true) landed = false
+      else if (agentToolAction === 'set-false' && this.storedValue('agentToolEnabled') !== false) landed = false
+      else if (agentToolAction === 'unset' && this.stored('agentToolEnabled')) landed = false
       if (poolEdit?.kind === 'unset' && this.stored('requestPoolLimit')) landed = false
       if (poolEdit?.kind === 'value' && this.storedValue('requestPoolLimit') !== poolEdit.value) landed = false
       if (budgetState.dirty) {
@@ -568,6 +603,7 @@ export class CardForm {
       this.draftPinned = undefined
       this.draftSettingsSection = undefined
       this.draftContextHealth = undefined
+      this.draftAgentTool = undefined
       if (poolChanged) this.draftPoolLimit = undefined
       if (budgetState.dirty) this.budgetDrafts = {}
     }
@@ -659,6 +695,12 @@ export class CardForm {
   private stored(field: string): boolean {
     const user = this.userLayer()
     return user !== undefined && Object.hasOwn(user, field)
+  }
+
+  private inheritedAgentToolEnabled(): boolean {
+    const baseVal = (this.snapshot() as { base?: SectionValue }).base?.agentToolEnabled
+    if (typeof baseVal === 'boolean') return baseVal
+    return !this.stored('agentToolEnabled') && this.snapshot().value?.agentToolEnabled === true
   }
 
   /** The resolved (draft-free) request-pool display cap text; '' means default. */
@@ -848,6 +890,7 @@ export class CardForm {
     const pinnedEffective = snapshot.value?.sidebarPinned === true
     const sectionEffective = snapshot.value?.settingsSectionEnabled !== false
     const contextHealthEffective = snapshot.value?.contextHealthEnabled === true
+    const agentToolEffective = snapshot.value?.agentToolEnabled === true
     const poolEffective = this.effectivePoolLimit()
     const poolText = this.draftPoolLimit ?? poolEffective
     const poolDirty = this.draftPoolLimit !== undefined && this.draftPoolLimit.trim() !== poolEffective
@@ -899,6 +942,8 @@ export class CardForm {
       settingsSectionDraft: this.draftSettingsSection,
       contextHealthEnabled: contextHealthEffective,
       contextHealthDraft: this.draftContextHealth,
+      agentToolEnabled: agentToolEffective,
+      agentToolDraft: this.draftAgentTool,
       requestPoolLimitText: poolText,
       requestPoolLimitOverridden: poolOverridden,
       requestPoolLimitInvalid: poolInvalid,
@@ -909,6 +954,7 @@ export class CardForm {
         || (this.draftPinned !== undefined && this.draftPinned !== pinnedEffective)
         || (this.draftSettingsSection !== undefined && this.draftSettingsSection !== sectionEffective)
         || (this.draftContextHealth !== undefined && this.draftContextHealth !== contextHealthEffective)
+        || (this.draftAgentTool !== undefined && this.draftAgentTool !== agentToolEffective)
         || poolDirty
         || budgetEval.dirty,
       textDirty,

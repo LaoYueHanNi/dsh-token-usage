@@ -195,6 +195,18 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.codeTag {
+  flex: none;
+  border-radius: 999px;
+  padding: 0 6px;
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+}
+
 .syncFeedback {
   grid-column: 1 / -1;
 }

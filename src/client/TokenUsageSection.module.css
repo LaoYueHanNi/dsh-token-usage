@@ -199,13 +199,22 @@
   gap: 8px;
 }
 
-/* The filter row's tail action: opens the filter-free pricing overview.
- * A link-styled label (the “opens another view” vocabulary the usage tab's
- * drill-in links already use), sized like the row's other triggers with a
- * 28px hit area; hover gets the same rounded grey plate as dialogClose. */
+/* The filter row's tail actions (export dropdown + pricing overview):
+ * right-aligned as one group via margin-left: auto on the wrapper. */
+.tailActions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+/* Opens the filter-free pricing overview: a link-styled label (the
+ * “opens another view” vocabulary the usage tab's drill-in links already
+ * use), sized like the row's other triggers with a 28px hit area; hover
+ * gets the same rounded grey plate as dialogClose. */
 .pricingLink {
   flex: none;
-  margin-left: auto;
   padding: 4px 8px;
   font-size: 13px;
   line-height: 20px;
