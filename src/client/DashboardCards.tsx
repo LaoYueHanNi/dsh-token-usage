@@ -1,10 +1,10 @@
 /**
  * The main page's dashboard (browser half): the equal-height cards in a
  * two-column grid — projects | sessions, models | providers, runtime
- * overhead on the last row — each a card head (title + count, the session
- * head carrying the sort) over the same flat row lists the settings
- * panel's tabs use. The runtime-overhead card is the scroll/flash target
- * of the composite metric card's overhead pill.
+ * overhead | activity habits on the last row — each a card head (title +
+ * count, the session head carrying the sort) over the shared card body.
+ * The runtime-overhead card is the scroll/flash target of the composite
+ * metric card's overhead pill.
  *
  * @module token-usage/client/DashboardCards
  */
@@ -12,7 +12,8 @@
 import type { RefObject } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AuxSummary, CostState, CostedModelRow, CostedProviderRow, PricingTable, SessionUsageRow, WebSearchSummary } from '../wire.ts'
+import type { ActivityInsights, AuxSummary, CostState, CostedModelRow, CostedProviderRow, PricingTable, SessionUsageRow, WebSearchSummary } from '../wire.ts'
+import { ActivityInsightsCard } from './ActivityInsightsCard.tsx'
 import { OverheadRows } from './OverheadRows.tsx'
 import { UsageRows, RowSortControl, PerfToggle, AbnormalFilterToggle } from './UsageRows.tsx'
 import type { RowSort } from './UsageRows.tsx'
@@ -72,6 +73,8 @@ export interface DashboardCardsProps {
   aux: AuxSummary | undefined
   /** The web-search layer (overhead card; absent on legacy payloads). */
   web?: WebSearchSummary | undefined
+  /** Usage-habit insights (activity habits card; omitted on legacy payloads). */
+  activity?: ActivityInsights | undefined
   pricing: PricingTable
   costState: CostState
   view: CurrencyView
@@ -113,6 +116,7 @@ export function DashboardCards({
   contextHealthEnabled = false,
   aux,
   web,
+  activity,
   pricing,
   costState,
   view,
@@ -285,6 +289,21 @@ export function DashboardCards({
         </div>
         <OverheadRows aux={aux} web={web} costState={costState} view={view} t={t} />
       </div>
+      {activity !== undefined && (
+        <div className={PANEL_CLASS} data-activity-card="true">
+          <div className={styles['panelHead']}>
+            <span className={styles['panelTitle']}>
+              {t('activity.title')}
+              <span className={styles['panelCount']}>
+                {activity.totalRequests > 0
+                  ? t('activity.subtitleActive', { count: activity.activeDays.toLocaleString() })
+                  : t('activity.subtitleEmpty')}
+              </span>
+            </span>
+          </div>
+          <ActivityInsightsCard activity={activity} t={t} />
+        </div>
+      )}
     </div>
   )
 }

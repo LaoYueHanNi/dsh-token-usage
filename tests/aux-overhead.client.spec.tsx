@@ -59,37 +59,36 @@ const AUX: AuxSummary = {
 describe('OverheadRows', () => {
   afterEach(() => { cleanup() })
 
-  it('expands each kind by default and folds its per-model lines through the toggle', () => {
+  it('collapses each kind by default and expands its per-model lines through the toggle', () => {
     render(<OverheadRows aux={AUX} costState="ready" view={VIEW} t={t} />)
     const list = screen.getByRole('list', { name: zh['aux.tab'] })
-    // Expanded by default (the user's pick): every kind's per-model line
-    // shows beneath its aggregate row.
+    // Collapsed by default: aggregate rows show without their per-model lines.
     const kinds = within(list).getAllByRole('listitem')
     expect(kinds).toHaveLength(2)
-    expect(within(list).getByText('deepseek-flash')).toBeTruthy()
-    expect(within(list).getByText('glm-4.7')).toBeTruthy()
+    expect(within(list).queryByText('deepseek-flash')).toBeNull()
+    expect(within(list).queryByText('glm-4.7')).toBeNull()
     // The kind row carries the aggregate: calls · cost · tokens (the row's
     // text nodes interleave the separators, so assert on the joined text).
     const autoReview = kinds[0]!
     expect(autoReview.textContent).toContain(zh['aux.requestCount'].replace('{count}', '2'))
     expect(autoReview.textContent).toContain(formatCost(0.1, VIEW))
     expect(autoReview.textContent).toContain(formatTokens(110))
-    // Activating the disclosure folds its per-model line away;
+    // Activating the disclosure expands its per-model line;
     // `aria-expanded` tracks the state.
     const toggle = within(autoReview).getByRole('button', { name: zh['aux.kind.auto-review'] })
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    fireEvent.click(toggle)
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(within(list).queryByText('deepseek-flash')).toBeNull()
-    expect(within(list).getByText('glm-4.7')).toBeTruthy()
-    // A second activation re-expands the model line.
-    fireEvent.click(within(list).getByRole('button', { name: zh['aux.kind.auto-review'] }))
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
     expect(within(list).getByText('deepseek-flash')).toBeTruthy()
+    expect(within(list).queryByText('glm-4.7')).toBeNull()
+    // A second activation folds the model line back away.
+    fireEvent.click(within(list).getByRole('button', { name: zh['aux.kind.auto-review'] }))
+    expect(within(list).queryByText('deepseek-flash')).toBeNull()
   })
 
-  it('folds every kind independently through its own toggle', () => {
+  it('expands every kind independently through its own toggle', () => {
     render(<OverheadRows aux={AUX} costState="ready" view={VIEW} t={t} />)
-    fireEvent.click(screen.getByRole('button', { name: zh['aux.kind.auto-review'] }))
+    fireEvent.click(screen.getByRole('button', { name: zh['aux.kind.translation'] }))
     const list = screen.getByRole('list', { name: zh['aux.tab'] })
     expect(within(list).queryByText('deepseek-flash')).toBeNull()
     expect(within(list).getByText('glm-4.7')).toBeTruthy()
@@ -141,11 +140,14 @@ describe('OverheadRows', () => {
     }
     render(<OverheadRows aux={timelineAux} costState="ready" view={VIEW} t={t} />)
     const list = screen.getByRole('list', { name: zh['aux.tab'] })
-    expect(within(list).getByRole('button', { name: zh['aux.kind.timeline-report'] })).toBeTruthy()
+    const toggle = within(list).getByRole('button', { name: zh['aux.kind.timeline-report'] })
+    expect(toggle).toBeTruthy()
+    expect(within(list).queryByText('deepseek-chat')).toBeNull()
+    fireEvent.click(toggle)
     expect(within(list).getByText('deepseek-chat')).toBeTruthy()
   })
 
-  it('renders the web-tools row expanded by default with per-tool lines and toggles closed', () => {
+  it('renders the web-tools row collapsed by default and expands per-tool lines on toggle', () => {
     const web: WebSearchSummary = {
       calls: 5,
       failures: 1,
@@ -159,18 +161,18 @@ describe('OverheadRows', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(3)
     const webRow = within(list).getAllByRole('listitem')[2]!
     const toggle = within(webRow).getByRole('button', { name: zh['web.title'] })
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(webRow.textContent).toContain(zh['web.calls'].replace('{count}', '5'))
+    expect(webRow.textContent).not.toContain(zh['web.tool.web_search'])
+    expect(webRow.textContent).not.toContain(zh['web.tool.web_fetch'])
+    expect(screen.getByText(zh['aux.totalCount'].replace('{count}', '3'))).toBeTruthy()
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
     expect(webRow.textContent).toContain(zh['web.tool.web_search'])
     expect(webRow.textContent).toContain(zh['web.calls'].replace('{count}', '2'))
     expect(webRow.textContent).toContain(zh['web.tool.web_fetch'])
     expect(webRow.textContent).toContain(zh['web.calls'].replace('{count}', '3'))
-    expect(screen.getByText(zh['aux.totalCount'].replace('{count}', '3'))).toBeTruthy()
-
-    fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(webRow.textContent).not.toContain(zh['web.tool.web_search'])
-    expect(webRow.textContent).not.toContain(zh['web.tool.web_fetch'])
   })
 
   it('shows the web-tools row even when there are no auxiliary requests', () => {
@@ -183,9 +185,10 @@ describe('OverheadRows', () => {
     expect(screen.queryByText(zh['aux.empty'])).toBeNull()
     const row = screen.getByRole('list', { name: zh['aux.tab'] }).querySelector('[role="listitem"]')!
     expect(row.textContent).toContain(zh['web.title'])
-    expect(row.textContent).toContain(zh['web.tool.web_search'])
     expect(row.textContent).toContain(zh['web.calls'].replace('{count}', '1'))
     expect(row.textContent).not.toContain(formatCost(0, VIEW))
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: zh['web.title'] }))
+    expect(row.textContent).toContain(zh['web.tool.web_search'])
   })
 
   it('renders refused billed auxiliary calls even when successful aux requests is zero', () => {
@@ -206,6 +209,7 @@ describe('OverheadRows', () => {
     render(<OverheadRows aux={failedOnlyAux} costState="ready" view={VIEW} t={t} />)
     expect(screen.queryByText(zh['aux.empty'])).toBeNull()
     expect(screen.getByText(zh['aux.totalCount'].replace('{count}', '1'))).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: zh['aux.kind.session-title'] }))
     expect(screen.getByText('deepseek-chat')).toBeTruthy()
   })
 })

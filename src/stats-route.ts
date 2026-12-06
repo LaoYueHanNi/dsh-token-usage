@@ -23,6 +23,7 @@ import { readSyncState } from './sync-state.ts'
 import { projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets, sequenceSeries } from './trend-bucket.ts'
 import { evaluateBudgetSnapshot, hasConfiguredBudget, localDayAndMonthKeys } from './budget.ts'
+import { computeActivityInsights } from './activity-insights.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
 import type { ActivePeakSchedule, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
@@ -629,6 +630,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           includeChildren: filter.fields === 'session',
           sessionIds: filter.sessionIds,
           childGroups: filter.childGroups,
+          needAllRecords: filter.root === undefined && filter.sessionIds.length === 0,
           logger,
         })
         const { meta, context, resolve, whole, summary, allRecords, scoped } = loaded
@@ -790,6 +792,19 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return activePeakScheduleOf(modelId, rules, asOf)
           })()
           : undefined
+        const activity = scoped === undefined
+          ? computeActivityInsights({
+            records: allRecords ?? [],
+            wholeByDay: whole.byDay,
+            meta,
+            pricing: context,
+            nowMs: asOf,
+            ...(filter.from !== undefined ? { from: filter.from } : {}),
+            ...(filter.to !== undefined ? { to: filter.to } : {}),
+            ...(filter.model !== undefined ? { model: filter.model } : {}),
+            ...(loaded.projectSessionIds !== undefined ? { projectSessionIds: loaded.projectSessionIds } : {}),
+          })
+          : undefined
         const payload = scoped !== undefined && splitSeries !== undefined
           ? slimSessionPayload({
             summary,
@@ -819,6 +834,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             ...(providerNames !== undefined ? { providerNames } : {}),
             ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
             ...(budget !== undefined ? { budget } : {}),
+            ...(activity !== undefined ? { activity } : {}),
           } satisfies StatsPayload
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',

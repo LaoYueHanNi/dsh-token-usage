@@ -287,14 +287,13 @@ describe('TokenUsageSection', () => {
     // The aux layer also lights the composite card's overhead pill.
     fireEvent.click(screen.getByRole('button', { name: t('stat.overheadPill', { count: '2' }) }))
     const list = await screen.findByRole('list', { name: t('aux.tab') })
-    // Expanded by default (the user's pick): the per-model line shows
-    // beneath its kind row.
+    // Collapsed by default: the per-model line appears when the kind row is toggled open.
     expect(within(list).getAllByRole('listitem')).toHaveLength(1)
     expect(within(list).getByText('自动审查')).toBeTruthy()
-    expect(within(list).getByText('deepseek-flash')).toBeTruthy()
-    // Folding the kind's disclosure hides its per-model line.
-    fireEvent.click(within(list).getByRole('button', { name: '自动审查' }))
     expect(within(list).queryByText('deepseek-flash')).toBeNull()
+    // Opening the kind's disclosure reveals its per-model line.
+    fireEvent.click(within(list).getByRole('button', { name: '自动审查' }))
+    expect(within(list).getByText('deepseek-flash')).toBeTruthy()
     // The total line sits beneath the list.
     expect(screen.getByText(t('aux.totalCount', { count: '2' }))).toBeTruthy()
   })
@@ -1431,6 +1430,8 @@ describe('MenuSelect', () => {
 
     const list = await screen.findByRole('list', { name: t('aux.tab') })
     expect(within(list).getByText('自动审查')).toBeTruthy()
+    expect(within(list).queryByText('deepseek-flash')).toBeNull()
+    fireEvent.click(within(list).getByRole('button', { name: '自动审查' }))
     expect(within(list).getByText('deepseek-flash')).toBeTruthy()
     expect(screen.getByText(t('aux.totalCount', { count: '1' }))).toBeTruthy()
   })

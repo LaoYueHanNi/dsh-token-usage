@@ -667,6 +667,7 @@ export function TokenUsageSection({
                   contextHealthEnabled={effectiveContextHealthEnabled}
                   aux={state.value.aux}
                   web={state.value.web}
+                  activity={state.value.activity}
                   pricing={state.value.pricing}
                   costState={state.value.costState}
                   view={view}

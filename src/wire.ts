@@ -1464,6 +1464,10 @@ export type StatsPayload = (CostedSummaryWire & {
   /** Global spending budget evaluation snapshot; omitted when no positive
    * limit is configured for the active display currency. */
   budget?: BudgetSnapshot
+  /** Whole-scope usage habit insights (24-hour distribution, streaks, peak
+   * affinity, weekday/weekend and subagent delegation); absent on session/chip
+   * reads and older host payloads. */
+  activity?: ActivityInsights
 }) | (CostedSummaryWire & {
   scope: 'session'
   /** The session ids aggregated to produce this payload, in URL order. */
@@ -2246,6 +2250,78 @@ export interface UsageSummary extends Omit<CostedSummary, 'bySession'> {
   /** Global spending budget evaluation snapshot; omitted when no positive
    * limit is configured for the active display currency. */
   budget?: BudgetSnapshot
+  /** Whole-scope usage habit insights; absent on session/chip reads and older
+   * host payloads. */
+  activity?: ActivityInsights
+}
+
+/** One local-hour activity bucket of {@link ActivityInsights}. */
+export interface ActivityHourBucket {
+  /** Local hour of day, 0–23. */
+  hour: number
+  /** Completed non-aux/non-failure requests starting in this local hour. */
+  requests: number
+  /** Total tokens (input + output + cacheRead + cacheWrite) in this hour. */
+  tokens: number
+  /** Requests in this hour billed under a peak daily slot. */
+  peakRequests: number
+}
+
+/**
+ * Aggregated usage habits for the main page's Activity Insights card.
+ * Filtered dimensions follow the active date/project/model filters, while
+ * `streak` always spans the full local ledger so a `1d` filter never resets
+ * consecutive-day progress.
+ */
+export interface ActivityInsights {
+  /** Completed main/compaction requests within the active filter window. */
+  totalRequests: number
+  /** Distinct active local calendar days (`requests > 0`) in the filter window. */
+  activeDays: number
+  /** Consecutive-day streak across the full unfiltered ledger. */
+  streak: {
+    /** Consecutive active days ending today (or yesterday when today is idle). */
+    current: number
+    /** Longest consecutive active-day run ever recorded in the ledger. */
+    longest: number
+    /** Total distinct active days across the full ledger. */
+    totalActiveDays: number
+  }
+  /** Fixed 24-element local-hour distribution (index `0..23`). */
+  hours: readonly ActivityHourBucket[]
+  /** Contiguous 3-hour (or narrower when sparse) peak activity span; omitted when `totalRequests === 0`. */
+  peakWindow?: {
+    /** Inclusive start hour (0–23). */
+    startHour: number
+    /** Exclusive end hour (1–24, linear `startHour < endHour <= 24`). */
+    endHour: number
+    /** Completed requests falling in this window. */
+    requests: number
+  }
+  /** Local hours (0–23, ascending) overlapping active workday peak pricing windows. */
+  peakScheduleHours: readonly number[]
+  /** Peak vs off-peak request split across requests whose model uses peak/off-peak pricing; omitted when none. */
+  peakSplit?: {
+    peakRequests: number
+    offPeakRequests: number
+  }
+  /** Weekday (Mon–Fri) vs weekend (Sat–Sun) split in local calendar time. */
+  dayKind: {
+    weekdayRequests: number
+    weekendRequests: number
+  }
+  /** Main-session vs subagent delegation split resolved from session lineage metadata. */
+  delegation: {
+    mainRequests: number
+    subagentRequests: number
+  }
+  /** Most frequently called model (by request count) in the filtered window; omitted when `totalRequests === 0`. */
+  topModel?: {
+    model: string
+    requests: number
+    /** Share in `(0, 1]` of `totalRequests`. */
+    share: number
+  }
 }
 
 /** One normalized quota window tier, mirroring the tier vocabulary the

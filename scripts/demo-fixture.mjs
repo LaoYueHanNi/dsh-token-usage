@@ -1279,6 +1279,121 @@ export function buildDemoResponderSource() {
 
       const abnormal = sessionRows.filter(s => s.contextHealth.healthLevel !== 'ok');
 
+      // Build strictly-conserved R5-a ActivityInsights aligned with activeDays & DS peak slots
+      function allocInt(sumTarget, weights) {
+        const out = new Array(weights.length).fill(0);
+        const wSum = weights.reduce((s, w) => s + (w > 0 ? w : 0), 0);
+        if (sumTarget <= 0 || wSum <= 0) return out;
+        let flooredSum = 0;
+        const fracs = weights.map((w, idx) => {
+          if (w <= 0) return { idx, f: -1 };
+          const exact = (sumTarget * w) / wSum;
+          const fl = Math.floor(exact);
+          out[idx] = fl;
+          flooredSum += fl;
+          return { idx, f: exact - fl };
+        }).filter(x => x.f >= 0).sort((a, b) => (b.f - a.f) || (a.idx - b.idx));
+        let rem = sumTarget - flooredSum;
+        for (let i = 0; i < fracs.length && rem > 0; i++) {
+          out[fracs[i].idx] += 1;
+          rem -= 1;
+        }
+        return out;
+      }
+
+      const HOUR_WEIGHTS = [
+        0.008, 0.004, 0.002, 0.001, 0.001, 0.002, 0.005, 0.012,
+        0.025, 0.055, 0.088, 0.092, 0.042, 0.036, 0.085, 0.096,
+        0.090, 0.074, 0.040, 0.048, 0.084, 0.094, 0.078, 0.048,
+      ];
+      const PEAK_SCHEDULE_HOURS = [9, 10, 11, 14, 15, 16, 17];
+      const totalReqs = total.requests;
+      const totalToks = total.inputTokens + total.outputTokens + total.cacheReadTokens + total.cacheWriteTokens;
+      const hourReqs = allocInt(totalReqs, HOUR_WEIGHTS);
+      const hourToks = allocInt(totalToks, hourReqs);
+
+      let weekdayRequests = 0;
+      let weekendRequests = 0;
+      let peakEligibleReqs = 0;
+      let activeDaysCount = 0;
+      for (const d of activeDays) {
+        const dayReqs = d.entries.reduce((s, e) => s + e.totals.requests, 0);
+        if (dayReqs > 0) activeDaysCount += 1;
+        if (d.isWeekend) weekendRequests += dayReqs;
+        else weekdayRequests += dayReqs;
+        for (const e of d.entries) {
+          if (MODEL_RATES[e.model]?.dailySlots?.length) {
+            peakEligibleReqs += e.totals.requests;
+          }
+        }
+      }
+
+      const peakWeights = HOUR_WEIGHTS.map((w, h) => (PEAK_SCHEDULE_HOURS.includes(h) ? Math.min(w, hourReqs[h]) : 0));
+      const hourPeakReqs = allocInt(Math.min(peakRequests, peakEligibleReqs), peakWeights);
+      // Cap each hour's peakRequests by its total requests and rebalance any overflow within peak hours
+      let peakOverflow = 0;
+      for (const h of PEAK_SCHEDULE_HOURS) {
+        if (hourPeakReqs[h] > hourReqs[h]) {
+          peakOverflow += hourPeakReqs[h] - hourReqs[h];
+          hourPeakReqs[h] = hourReqs[h];
+        }
+      }
+      while (peakOverflow > 0) {
+        let moved = false;
+        for (const h of PEAK_SCHEDULE_HOURS) {
+          if (peakOverflow === 0) break;
+          if (hourPeakReqs[h] < hourReqs[h]) {
+            hourPeakReqs[h] += 1;
+            peakOverflow -= 1;
+            moved = true;
+          }
+        }
+        if (!moved) break;
+      }
+
+      const activityHours = Array.from({ length: 24 }, (_, hour) => ({
+        hour,
+        requests: hourReqs[hour],
+        tokens: hourToks[hour],
+        peakRequests: hourPeakReqs[hour],
+      }));
+
+      let bestWinStart = 0;
+      let bestWinReqs = -1;
+      let bestWinToks = -1;
+      for (let h = 0; h <= 21; h++) {
+        const rSum = activityHours[h].requests + activityHours[h + 1].requests + activityHours[h + 2].requests;
+        const tSum = activityHours[h].tokens + activityHours[h + 1].tokens + activityHours[h + 2].tokens;
+        if (rSum > bestWinReqs || (rSum === bestWinReqs && tSum > bestWinToks)) {
+          bestWinStart = h;
+          bestWinReqs = rSum;
+          bestWinToks = tSum;
+        }
+      }
+      let peakWinStart = bestWinStart;
+      let peakWinEnd = bestWinStart + 3;
+      while (peakWinStart < peakWinEnd && activityHours[peakWinStart].requests === 0) peakWinStart += 1;
+      while (peakWinEnd > peakWinStart && activityHours[peakWinEnd - 1].requests === 0) peakWinEnd -= 1;
+
+      const topModelRow = [...byModelMap.values()].sort((a, b) => (b.totals.requests - a.totals.requests) || a.model.localeCompare(b.model))[0];
+      const mainRequests = Math.round(totalReqs * 0.82);
+      const subagentRequests = Math.max(0, totalReqs - mainRequests);
+      const actualPeakSplitPeak = activityHours.reduce((s, b) => s + b.peakRequests, 0);
+      const actualPeakSplitOffPeak = Math.max(0, peakEligibleReqs - actualPeakSplitPeak);
+
+      const activity = {
+        totalRequests: totalReqs,
+        activeDays: activeDaysCount,
+        streak: { current: 14, longest: 26, totalActiveDays: 42 },
+        hours: activityHours,
+        ...(bestWinReqs > 0 ? { peakWindow: { startHour: peakWinStart, endHour: peakWinEnd, requests: bestWinReqs } } : {}),
+        peakScheduleHours: PEAK_SCHEDULE_HOURS,
+        ...(peakEligibleReqs > 0 ? { peakSplit: { peakRequests: actualPeakSplitPeak, offPeakRequests: actualPeakSplitOffPeak } } : {}),
+        dayKind: { weekdayRequests, weekendRequests },
+        delegation: { mainRequests, subagentRequests },
+        ...(topModelRow && totalReqs > 0 ? { topModel: { model: topModelRow.model, requests: topModelRow.totals.requests, share: topModelRow.totals.requests / totalReqs } } : {}),
+      };
+
       return {
         scope: 'whole',
         feedVersion: 153,
@@ -1342,6 +1457,7 @@ export function buildDemoResponderSource() {
           })),
           abnormalTotalCount: 12,
         },
+        activity,
         budget: DEMO_BUDGET,
       };
     }

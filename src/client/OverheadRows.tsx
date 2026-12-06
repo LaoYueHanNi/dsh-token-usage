@@ -1,8 +1,8 @@
 /**
- * The runtime-overhead card's row shape (browser half): one expanded-by-
+ * The runtime-overhead card's row shape (browser half): one collapsed-by-
  * default row per auxiliary kind — the row carries the kind's aggregate
  * (calls · cost · tokens) and discloses its per-model lines on toggle — plus
- * one expanded-by-default web-tools row that carries the total call count and
+ * one collapsed-by-default web-tools row that carries the total call count and
  * discloses its per-tool lines (`web_search`, `web_fetch`) on toggle. The
  * total line beneath the list covers the auxiliary kinds only: web tools
  * never join it, and any tokens a search reported are billed with the
@@ -39,15 +39,13 @@ export function OverheadRows({ aux, web, costState, view, t }: {
   view: CurrencyView
   t: TranslateNS<'token-usage'>
 }): ReactNode {
-  // Which kinds are collapsed — inverted so the default is every kind
-  // expanded (the user's pick): the aggregate row AND its per-model lines
-  // show at once, a toggle folds the drill-in away. Each kind toggles
-  // independently; switching tabs unmounts the section, which is the
-  // natural reset. New kinds arriving on a refresh default to expanded.
-  const [collapsedKinds, setCollapsedKinds] = useState<ReadonlySet<AuxKind>>(() => new Set())
-  const [webCollapsed, setWebCollapsed] = useState(false)
+  // Every kind and the web-tools row default to collapsed so the card stays
+  // compact when several auxiliary categories or models are active; clicking a
+  // row discloses its per-model / per-tool breakdown independently.
+  const [expandedKinds, setExpandedKinds] = useState<ReadonlySet<AuxKind>>(() => new Set())
+  const [webExpanded, setWebExpanded] = useState(false)
   const toggleKind = (auxKind: AuxKind): void => {
-    setCollapsedKinds(previous => {
+    setExpandedKinds(previous => {
       const next = new Set(previous)
       if (next.has(auxKind)) next.delete(auxKind)
       else next.add(auxKind)
@@ -78,7 +76,7 @@ export function OverheadRows({ aux, web, costState, view, t }: {
     <>
       <div className={list['rows']} role="list" aria-label={t('aux.tab')}>
         {(aux?.byKind ?? []).map(kindRow => {
-          const expanded = !collapsedKinds.has(kindRow.auxKind)
+          const expanded = expandedKinds.has(kindRow.auxKind)
           return (
             <div className={styles['orow']} role="listitem" key={kindRow.auxKind}>
               <div className={styles['orowTop']}>
@@ -123,8 +121,8 @@ export function OverheadRows({ aux, web, costState, view, t }: {
                 <button
                   type="button"
                   className={styles['kindToggle']}
-                  aria-expanded={!webCollapsed}
-                  onClick={() => setWebCollapsed(previous => !previous)}
+                  aria-expanded={webExpanded}
+                  onClick={() => setWebExpanded(previous => !previous)}
                 >
                   <span className={styles['chevron']} aria-hidden="true">▸</span>
                   {t('web.title')}
@@ -133,7 +131,7 @@ export function OverheadRows({ aux, web, costState, view, t }: {
                   {t('web.calls', { count: web.calls.toLocaleString() })}
                 </span>
               </div>
-              {!webCollapsed && (web.byTool?.length ?? 0) > 0
+              {webExpanded && (web.byTool?.length ?? 0) > 0
                 ? (
                   <div className={styles['adetail']}>
                     {(web.byTool ?? []).map(toolRow => (

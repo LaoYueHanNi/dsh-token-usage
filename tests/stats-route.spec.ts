@@ -15,7 +15,7 @@ import { DEFAULT_PRICING_URL_OVERSEAS } from '../src/pricing.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
 import { messageEvent, MockConnection } from './helpers.ts'
 import { SESSION_ROW_LIMIT } from '../src/stats.ts'
-import type { ProjectUsageRow, SessionRequestDetails, SessionUsageRow } from '../src/wire.ts'
+import type { ActivityInsights, ProjectUsageRow, SessionRequestDetails, SessionUsageRow } from '../src/wire.ts'
 
 /** Captures registrations instead of serving HTTP. */
 class MockWebServer extends Service {
@@ -1638,5 +1638,118 @@ describe('createStatsRoute session table', () => {
     expect(unavailable.costState).toBe('pricing-unavailable')
     expect('bucketCosts' in unavailable).toBe(false)
     expect('inputCost' in ((unavailable.requestSeries as Array<Record<string, unknown>>)[0] ?? {})).toBe(false)
+  })
+
+  it('includes filtered activity insights on whole-scope responses and omits them on session/chip reads', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-route-activity-'))
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      version: 1,
+      updatedAt: 1,
+      currency: 'RMB',
+      models: [
+        {
+          modelId: 'deepseek-v4-flash',
+          aliasPatterns: ['^v4-peak$'],
+          inputCostPerMillion: 1,
+          outputCostPerMillion: 2,
+          dailySlots: [{
+            windows: [{ startMinute: 540, endMinute: 720 }], // UTC+8 09:00-12:00
+            daysOfWeek: [1, 2, 3, 4, 5],
+            inputCostPerMillion: 2,
+            outputCostPerMillion: 4,
+          }],
+        },
+        {
+          modelId: 'deepseek-chat',
+          inputCostPerMillion: 1,
+          outputCostPerMillion: 2,
+        },
+      ],
+    }))
+    await writeFile(join(dir, 'sessions.json'), JSON.stringify({
+      'root-a': { cwd: '/work/proj-a' },
+      'sub-a': { cwd: '/work/proj-a', origin: 'subagent', parentSession: 'root-a' },
+      'root-b': { cwd: '/work/proj-b' },
+    }))
+    const day1PeakMs = Date.UTC(2026, 0, 15, 2, 30) // UTC+8 Thu 10:30
+    const day2OffMs = Date.UTC(2026, 0, 16, 13, 30) // UTC+8 Fri 21:30
+    const recordsDay1: UsageRecord[] = [
+      {
+        requestId: 'r-1',
+        sessionId: 'root-a',
+        time: day1PeakMs,
+        model: 'v4-peak',
+        usage: { inputTokens: 100, outputTokens: 50 },
+      },
+      {
+        requestId: 'r-2',
+        sessionId: 'sub-a',
+        time: day1PeakMs + 60_000,
+        model: 'deepseek-chat',
+        usage: { inputTokens: 200, outputTokens: 50 },
+      },
+      {
+        requestId: 'r-aux',
+        sessionId: 'root-a',
+        kind: 'aux',
+        auxKind: 'session-title',
+        time: day1PeakMs + 120_000,
+        model: 'deepseek-chat',
+        usage: { inputTokens: 50, outputTokens: 10 },
+      },
+    ]
+    const recordsDay2: UsageRecord[] = [
+      {
+        requestId: 'r-3',
+        sessionId: 'root-b',
+        time: day2OffMs,
+        model: 'deepseek-v4-flash',
+        usage: { inputTokens: 300, outputTokens: 100 },
+      },
+    ]
+    await writeFile(join(dir, 'usage-2026-01-15.jsonl'), `${recordsDay1.map(r => JSON.stringify(r)).join('\n')}\n`)
+    await writeFile(join(dir, 'usage-2026-01-16.jsonl'), `${recordsDay2.map(r => JSON.stringify(r)).join('\n')}\n`)
+
+    const route = createStatsRoute(() => dir)
+    const get = async (url: string): Promise<Record<string, unknown>> => {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url }), res)
+      expect(captured.status).toBe(200)
+      return JSON.parse(captured.body) as Record<string, unknown>
+    }
+
+    const whole = await get(STATS_PATH)
+    expect(whole.scope).toBe('whole')
+    const wholeActivity = whole.activity as ActivityInsights | undefined
+    expect(wholeActivity).toBeDefined()
+    expect(wholeActivity!.totalRequests).toBe(3)
+    expect(wholeActivity!.activeDays).toBe(2)
+    expect(wholeActivity!.hours).toHaveLength(24)
+    expect(wholeActivity!.streak).toMatchObject({ longest: 2, totalActiveDays: 2 })
+    expect(wholeActivity!.peakSplit).toEqual({ peakRequests: 1, offPeakRequests: 1 })
+    expect(wholeActivity!.delegation).toEqual({ mainRequests: 2, subagentRequests: 1 })
+    expect(wholeActivity!.topModel).toEqual({ model: 'deepseek-v4-flash', requests: 2, share: 2 / 3 })
+    expect(wholeActivity!.peakScheduleHours.length).toBeGreaterThan(0)
+
+    // Date + project + model filters narrow activity metrics while keeping global streak
+    const byProject = await get(`${STATS_PATH}?project=proj-a`)
+    const projActivity = byProject.activity as ActivityInsights
+    expect(projActivity.totalRequests).toBe(2)
+    expect(projActivity.activeDays).toBe(1)
+    expect(projActivity.delegation).toEqual({ mainRequests: 1, subagentRequests: 1 })
+    expect(projActivity.streak).toMatchObject({ longest: 2, totalActiveDays: 2 })
+
+    const byDateAndModel = await get(`${STATS_PATH}?from=2026-01-16&to=2026-01-16&model=v4-peak`)
+    const filteredActivity = byDateAndModel.activity as ActivityInsights
+    expect(filteredActivity.totalRequests).toBe(1)
+    expect(filteredActivity.peakSplit).toEqual({ peakRequests: 0, offPeakRequests: 1 })
+    expect(filteredActivity.topModel).toEqual({ model: 'deepseek-v4-flash', requests: 1, share: 1 })
+    expect(filteredActivity.streak).toMatchObject({ longest: 2, totalActiveDays: 2 })
+
+    // Session & chip paths must omit activity
+    const sessionPayload = await get(`${STATS_PATH}?root=root-a&scope=subtree&fields=session`)
+    expect('activity' in sessionPayload).toBe(false)
+    const chipPayload = await get(`${STATS_PATH}?root=root-a&scope=subtree&fields=chip`)
+    expect('activity' in chipPayload).toBe(false)
   })
 })
