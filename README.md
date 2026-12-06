@@ -21,7 +21,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/token-usage.png" alt="Token Usage dashboard with four-bucket stacked trend chart and five analytics boards" width="100%" />
+  <img src="docs/images/token-usage.png" alt="Token Usage dashboard with global budget bar, four-bucket stacked trend chart, CSV export menu, and five analytics boards" width="100%" />
 </p>
 
 ---
@@ -31,12 +31,14 @@
 | Capability | What you get |
 | --- | --- |
 | **DeepSeek Peak / Off-Peak & Holiday Pricing** | Accurate **Beijing-time (UTC+8)** billing for DeepSeek V4 weekday peak windows and all-day off-peak weekends & statutory public holidays, with cost-card peak/off-peak split and off-peak savings, trend chart peak shading and dual-color cost bars, request-pool peak tags, and live composer-pill peak/off-peak countdowns. |
-| **Usage & Cost Dashboard** | Full-width sidebar dashboard + **Settings → Token Usage** across 5 dimensions, featuring an upgraded trend chart (4-bucket interval bars / cumulative stacked area, `Tokens \| Cost` toggle, and 24h bar drill-down). |
+| **Usage & Cost Dashboard** | Full-width sidebar dashboard + **Settings → Token Usage** across 5 dimensions, featuring an upgraded trend chart (4-bucket interval bars / cumulative stacked area, `Tokens \| Cost` toggle, and 24h bar drill-down), **6-view UTF-8 BOM CSV export**, and **390px narrow-viewport adaptation**. |
+| **Spending Budget & Optional Hard Block** | Independent daily/monthly caps for CNY and USD with customizable warning thresholds; live budget status in the filter bar and composer pill, plus optional **Pause new chats when exceeded** to block new main and subagent requests at 0 ms hot-reload speed. |
 | **Session Usage & Live Pool** | Dedicated **Usage** tab with a full-width trend chart and embedded model breakdown band, `Time \| Order` X-axis & `With aux` toggle, subagent drill-down, live request pool, and streaming speed estimates. |
-| **Context Health (Beta)** | Per-session runtime diagnostics (cache stability, stale tool drag, compaction break-even) plus a global checkup view with abnormal-session triage and CNY/USD-separated extra overhead. |
+| **Context Health (Beta)** | 5-bucket context occupancy bar with collapsible two-column **Composition** breakdown and detail popovers, three-axis runtime diagnostics, compaction break-even, and a global abnormal-session triage view. |
+| **Read-Only Agent Query Tool** | Hot-toggleable `token_usage_stats` tool (off by default with zero extra schema token overhead) so the Agent can inspect usage, costs, budget status, and session context health directly in chat. |
 | **Model Speed & Latency** | Streaming output speed (tok/s), time-to-first-token (TTFT), and request latency rankings across models. |
 | **Cloud Pricing & Alias Mapping** | Automatic timestamp-accurate cost sync from [model-price-table](https://github.com/LaoYueHanNi/model-price-table) with ¥ / $ conversion, live peak/off-peak pricing overview, and local alias mapping. |
-| **Provider Quota Monitor** | Input-bar quota ring & panel for Zhipu GLM, Kimi, MiniMax, OpenCode Go, Command Code, DeepSeek, OpenRouter, and Magpie gateway. |
+| **Provider Quota Monitor** | Input-bar quota ring & panel for Zhipu GLM, Kimi, MiniMax, OpenCode Go, Command Code, DeepSeek, OpenRouter, and Magpie gateway, with 14 granular failure reasons and actionable troubleshooting hints. |
 
 ---
 
@@ -84,10 +86,10 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 - **Two synchronized surfaces**: the sidebar **Usage Analytics** entry opens a full-width dashboard (auto-collapses to one column on narrow viewports); **Settings → Token Usage** keeps the five pure billing tabs (**Projects / Models / Sessions / Providers / Runtime overhead**).
 - **Flexible filtering & navigation**: shared date range + project + model filters + `1d` / `7d` / `30d` shortcuts, and eight compact summary cards (with **failed** and **overhead** pills; when peak spend exists, the Cost card displays a **Peak XX%** pill whose hover popover breaks down peak vs. off-peak spend and calculates **Off-peak saves**). Sort rows by tokens, cost, or last activity; **Ctrl+click** a session row to jump directly to that conversation.
 - **Interactive stacked trend chart**: both the dashboard and Settings page share **Tokens | Cost** and **Interval | Cumulative** toggles — interval mode renders four-bucket rounded stacked bars (cache read / input / cache write / output), a dashed non-zero mean line, and cost bars (automatically split into **peak amber + off-peak emerald** segments when peak billing applies); cumulative mode renders a four-bucket smooth stacked area with a hover left-bright/right-dimmed split and a glowing end anchor. Includes an interactive four-bucket legend (click to toggle, double-click to isolate and rescale the Y-axis), an adaptive HTML rich-card tooltip, and **24h single-day drill-down** by clicking any daily bar (with Beijing-time peak shading on single-day views) plus a one-click **Back to range** button.
-- **Sidebar & visibility toggles**: in the host **Plugins** page configuration card, enable **Pin to sidebar** to move the entry out of **More** into a resident sidebar row (mutually exclusive), toggle **Show Token Usage in Settings** (on by default), or enable **Context checkup (Beta, off by default)**. Once enabled, the dashboard gains a peer **Token Usage | Context Checkup** view switch, while **Settings → Token Usage** stays a pure billing view.
+- **Sidebar, budget, export & responsive layout**: in the host **Plugins** page configuration card, toggle **Pin to sidebar**, **Show Token Usage in Settings**, **Context checkup (Beta, off by default)**, and **Enable Agent usage query tool**. When a daily or monthly **Spending budget** is configured, a compact **Global budget** progress strip appears beneath the KPI row (showing today/this month spend, exceeded tags, and an **Adjust** shortcut; enabling **Pause new chats when exceeded** synchronously blocks new main and subagent turns while allowing compaction and background calls to finish). Beside **Pricing** at the end of the filter bar, an **Export ▾** menu downloads 6 **UTF-8 BOM CSV** reports (Daily summary / By project / By model / By session / By provider / Request records) synced to the active filters and UI language, formula-injection guarded, uncapped for session summaries, and capped at the latest 50,000 rows for raw records. Dropdown popovers, KPI grids, and tables are viewport-clamped and adapted down to 390px viewports.
 
 <p align="center">
-  <img src="docs/images/settings-usage.png" alt="Token Usage settings page with four-bucket stacked trend chart and five billing tabs" width="100%" />
+  <img src="docs/images/settings-usage.png" alt="Token Usage settings page with global budget strip, four-bucket stacked trend chart, CSV export menu, and five billing tabs" width="100%" />
 </p>
 
 <details>
@@ -105,15 +107,15 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 
 The conversation pane gains a **Usage** view tab beside **Chat** and **Trajectory**:
 
-- **Compact overview band & live composer peak pill**: a slim single-row overview band pairs six compact metric cards (successful requests with a hoverable per-class failure pill, cost with a hoverable **Peak XX%** split & off-peak savings popover, total tokens, cache hit rate, mean TTFT, and token speed) alongside a standalone **Token mix** interactive 4-bucket filter card (click to toggle, double-click to isolate; drops to a flat bar on narrow viewports), while the header anchors the scope switch on the left and the health pill on the right so toggling **Session / With subagents** keeps the buttons fixed in place. When the active model uses peak/off-peak pricing, the composer-dock cost pill displays a live **Peak / Off-peak** badge and countdown to the next switch (e.g. `Off-peak 12:00 · 30m left`, switching to `MM-DD HH:mm` across multi-day public holidays), with an expandable banner showing the active multiplier and session peak share.
+- **Compact overview band & live composer pill**: a slim single-row overview band pairs six compact metric cards (successful requests with a hoverable per-class failure pill, cost with a hoverable **Peak XX%** split & off-peak savings popover, total tokens, cache hit rate, mean TTFT, and token speed) alongside a standalone **Token mix** interactive 4-bucket filter card (click to toggle, double-click to isolate; drops to a flat bar on narrow viewports), while the header anchors the scope switch on the left and the health pill on the right so toggling **Session / With subagents** keeps the buttons fixed in place. When the active model uses peak/off-peak pricing, the composer-dock cost pill displays a live **Peak / Off-peak** badge and countdown to the next switch (e.g. `Off-peak 12:00 · 30m left`, switching to `MM-DD HH:mm` across multi-day public holidays); when a spending budget is configured, the pill shows a warning/exceeded dot and its popover footer displays **Today’s budget** and **Monthly budget** rows plus over-budget guard status.
 - **Full-width trend, model band & auxiliary layering**: the trend chart spans full width with an embedded model breakdown band beneath its divider — single-model sessions collapse into one compact row (preserving unpriced badges and alias-mapping affordances), while multi-model sessions expand a proportional color bar where clicking a model row highlights matching bars in the trend chart. In **Time** mode (spans ≤ 7 days), peak-scheduled models automatically overlay **Beijing-time peak shading** (skipping weekends and statutory public holidays). Switch the X-axis between **Time | Order** (interval Order bars adaptively fold to fit container width when narrowing and expand 1:1 as space allows). By default, the chart tracks the clean main-conversation context trajectory and folds system bypass calls (such as title generation and auto review) into cyan baseline diamond markers with hover details; when auxiliary calls exist, a **With aux** pill toggle in the trend header lets you expand them as visually dimmed bars.
 - **Streaming estimates**: while a request is generating, both the **Latest request** card and every streaming row in the **Live requests** table show output tokens and instantaneous throughput estimated from the stream via a 3-second sliding window, prefixed with `~`. Token density is calibrated online with a per-`(provider, model)` EMA; polling speeds up to 500 ms while any request is streaming, then switches back to exact provider usage on completion.
 - **Subagent & Team drill-down**: toggle **Session / With subagents** and drill into any child session. Recognizes subagent **semantic names** (DSH 0.2.2+, e.g. `researcher`, `agent-1`), shows a **Team mode** badge when agent-team collaboration is active, and marks remote **external subagents** as dimmed non-local rows.
 - **Live request pool**: **Latest request** card plus a **Live requests** table (up to 19 recent attempts by default, configurable up to 1,000 via `requestPoolLimit`) tracking waiting, streaming, failed, and cancelled requests in real time, tagging peak-billed calls with a **Peak** badge (hover for multiplier), and providing inline low cache-hit diagnostics.
-- **Context health (Beta)**: an anchor health pill in the session header, an expandable **net savings + working-set page-fault audit** badge on compaction rows, and a standalone **Context usage & health** card below the pool (cache stability, stale tool-output drag, compaction progress and break-even). The card explains every axis in plain language, never stores or shows tool output content, and degrades gracefully to structural diagnostics for unpriced models.
+- **Context health (Beta)**: an anchor health pill in the session header, an expandable **net savings + working-set page-fault audit** badge on compaction rows, and a standalone **Context usage & health** card below the pool (5-bucket occupancy bar with expandable two-column **Composition** breakdown, cache stability, stale tool-output drag, compaction progress and break-even). The card explains every axis in plain language, never stores or shows tool output content or system prompt bodies, and degrades gracefully to structural diagnostics for unpriced models.
 
 <p align="center">
-  <img src="docs/images/usage-tab.png" alt="Session Usage tab with slim overview band, interactive token-mix card, full-width trend chart, embedded model breakdown band, live request pool, and context health card" width="100%" />
+  <img src="docs/images/usage-tab.png" alt="Session Usage tab with slim overview band, interactive token-mix card, full-width trend chart, live request pool, and 5-bucket context composition & two-column breakdown card" width="100%" />
 </p>
 
 ---
@@ -122,6 +124,7 @@ The conversation pane gains a **Usage** view tab beside **Chat** and **Trajector
 
 Enable **Context checkup (Beta)** in the plugin card to unlock both surfaces. It is off by default to keep the billing view lean, and takes effect immediately after saving.
 
+- **5-bucket context composition & two-column detail panel**: the primary occupancy bar splits static base overhead into **System prompt**, **Tool definitions**, **Chat & injected**, **Reasoning**, and **Tool results**, with a standalone banner beneath the legend noting the latest significant static-base shift (tool changes, prompt edits, skill injection, or compaction). A **Composition** toggle in the card header (auto-expanded when static base ≥ 25% of the context window, or opened directly by clicking a legend item) reveals a single-surface two-column breakdown marked **Sub-items are estimates**: **Fixed overhead** on the left (prompt sections & skill-catalog share, tool definitions grouped by **Built-in tools / MCP · server / Plugin tools**, and heaviest tools) and **Chat & runtime** on the right (conversation messages, auto-injected categories such as `AGENTS.md` / skill catalog / loaded skills / runtime info, and compaction summaries). Clickable metadata rows open lightweight secondary popovers listing individual tools or injection sources without exposing prompt or schema bodies.
 - **Auto-compaction trigger formula**: the **Auto-compaction line** label in the context card is an interactive trigger. Hover, focus, or click to pin a compact academic popover rendered via a body portal. It shows the exact formula `T = ⌊min(W·R, W−O−H)⌋`, one-line plain-language definitions of the window capacity `W`, trigger ratio `R`, output reserve `O`, and compaction buffer `H` with their current values, an aligned numeric substitution derivation, and a small-window safeguard/override note when `W−O−H` falls below `⌊0.15W⌋`.
 - **Per-Preset policy resolution**: the trigger line follows the active agent's Preset-scoped compaction policy, peer agents in the same Preset, `ctx.loader` merged declarations, host-global configuration, and built-in defaults, including `modelPolicies` and `retainTokens` overrides. Cache invalidation is keyed by a policy fingerprint, so the displayed line matches the actual trigger point.
 - **Global checkup view**: the full-width dashboard gains a peer **Token Usage | Context Checkup** switch. The checkup view shows a health distribution, currency-separated cumulative extra overhead (stale-tool re-reads, cache-invalidation premium, retries), structural averages, and a paginated abnormal-session triage list (10 per page) filterable by project and trigger reason. Sort by extra loss, compaction pressure, stale output share, or recent activity; open a session's model-switch trail to see when each model/provider change happened. The **Sessions** card in the billing view also gains an **Only abnormal** toggle and an **Extra loss** sort.
@@ -168,7 +171,7 @@ Per-request cost is calculated live at each record's own timestamp (`¥` or `$` 
 </p>
 
 <p align="center">
-  <img src="docs/images/composer-pill.png" alt="Live composer peak-rate cost pill and Usage details popover showing active ×2 peak multiplier, off-peak countdown, peak share, and off-peak savings" width="348" />
+  <img src="docs/images/composer-pill.png" alt="Live composer peak-rate cost pill and Usage details popover showing active ×2 peak multiplier, off-peak countdown, peak share, off-peak savings, and today/monthly global budget rows" width="348" />
 </p>
 
 <p align="center">
@@ -219,7 +222,7 @@ An input-bar button (left of the model chip) follows the currently selected prov
 | **OpenRouter** | $ remaining credits |
 | **Magpie Gateway** | Aggregated upstream account quota cards scoped to the selected model's provider |
 
-> Unsupported providers hide the button automatically; failed queries can be retried inline. This capability runs in the standalone `token-usage-quota` (**Quota & balance lookup**) sub-component, enabled by default; the main component never reads API keys (it only syncs the public pricing mirror on startup). To stop all key reads and quota requests, turn off `token-usage-quota` under **Components** on the DSH plugin detail page, or set `enabled: false` under the `token-usage-quota` entry in `cordis.yml`. Not supported yet: Volcengine, ZenMux, Zhipu Team plan, Claude / Codex / Gemini / Grok official subscriptions, GitHub Copilot.
+> Unsupported providers hide the button automatically; failed queries show cause-specific guidance (missing API key, signed-out DeepSeek account, 401/403 auth errors, 429 rate limit, timeout, non-JSON proxy/gateway interception, or changed upstream schema), color the trigger icon accordingly, and support inline retry with 390px narrow-viewport panel sizing. This capability runs in the standalone `token-usage-quota` (**Quota & balance lookup**) sub-component, enabled by default; the main component never reads API keys (it only syncs the public pricing mirror on startup). To stop all key reads and quota requests, turn off `token-usage-quota` under **Components** on the DSH plugin detail page, or set `enabled: false` under the `token-usage-quota` entry in `cordis.yml`. Not supported yet: Volcengine, ZenMux, Zhipu Team plan, Claude / Codex / Gemini / Grok official subscriptions, GitHub Copilot.
 
 <details>
 <summary>Magpie Gateway integration details</summary>
@@ -234,21 +237,29 @@ An input-bar button (left of the model chip) follows the currently selected prov
 
 ## Configuration
 
-All options can be edited directly on this plugin's **configuration card** in the host **Plugins** page (changes apply immediately), or configured in `cordis.yml`:
+All options can be edited directly on this plugin's **configuration card** in the host **Plugins** page (changes apply immediately without restart), or configured in `cordis.yml`:
 
 ```yml
 plugins:
   token-usage:
-    path: D:/data/token-usage    # default: ~/.dsh/token-usage/ (migrates history automatically)
-    pricingRegion: overseas      # domestic (Gitee, ¥ RMB) | overseas (GitHub mirror, $ USD)
-    contextHealthEnabled: false  # Beta: context checkup (off by default; set true to enable session & global diagnostics)
-    requestPoolLimit: 20         # max requests in Latest + Live requests (1–1000; omit for default 20)
+    path: D:/data/token-usage      # default: ~/.dsh/token-usage/ (migrates history automatically)
+    pricingRegion: overseas        # domestic (Gitee, ¥ RMB) | overseas (GitHub mirror, $ USD)
+    sidebarPinned: false           # true pins Usage Analytics to the sidebar; false keeps it in More
+    settingsSectionEnabled: true   # show or hide Settings → Token Usage
+    contextHealthEnabled: false    # Beta: context checkup (off by default; true enables session & global views)
+    agentToolEnabled: false        # register read-only token_usage_stats tool (off = zero extra schema tokens)
+    requestPoolLimit: 20           # max requests in Latest + Live requests (1–1000; omit for default 20)
+    budget:
+      daily: { cny: 20, usd: 3 }   # daily spending limit per currency (0 or omit for no limit)
+      monthly: { cny: 300, usd: 45 } # monthly spending limit per currency (0 or omit for no limit)
+      warnRatio: 0.8               # warning ratio (0.5–0.99, shown as 50%–99% in UI; default 0.8)
+      hardBlock: false             # true pauses new main/subagent chats at limit (compaction & aux still run)
   token-usage-quota:
-    enabled: true                # or toggle under Components on the plugin detail page (disabling stops key reads & quota requests)
-    intervalSec: 60              # poll interval in seconds (15–3600)
+    enabled: true                  # or toggle under Components on the plugin detail page (disabling stops key reads & quota requests)
+    intervalSec: 60                # poll interval in seconds (15–3600)
 ```
 
-> Changing `path` via the Plugins page migrates existing history automatically with no restart (blocked while a conversation is actively streaming).
+> Changing `path` via the Plugins page migrates existing history automatically with no restart (blocked while a conversation is actively streaming). Spending budgets are stored separately for CNY and USD without auto-conversion. When `agentToolEnabled` is enabled, the Agent can call `token_usage_stats` (`range`, `from`/`to`, `groupBy`, `scope`, `sessionId`, `limit`) to query stats, budget status, and optional session context health; disabling it removes the tool schema on the very next turn.
 
 ---
 

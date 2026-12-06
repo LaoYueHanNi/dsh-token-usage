@@ -939,6 +939,21 @@ async function captureUsageTab(lang, golden, opts, tabId) {
     : '••••••'
   await setConversationHeaderTitle(headerTitle, tabId)
 
+  // Expand the second-level composition breakdown ("占用构成" / "Breakdown") so
+  // the 5-bucket bar and two-column detail panel are both visible without being
+  // occluded by the Auto-compact formula popover.
+  await evalJs(`(() => {
+    const overlay = document.querySelector('[data-conversation-composer-overlay]');
+    if (!overlay) return false;
+    const btn = [...overlay.querySelectorAll('button')].find(b => /^(占用构成|Breakdown)/i.test((b.textContent || '').trim()));
+    if (btn && btn.getAttribute('aria-expanded') !== 'true') {
+      btn.click();
+      return true;
+    }
+    return false;
+  })()`, tabId)
+  await sleep(250)
+
   const fullHeight = await evalJs(`(() => {
     const overlay = document.querySelector('[data-conversation-composer-overlay]');
     if (!overlay) return 1400;
@@ -948,19 +963,6 @@ async function captureUsageTab(lang, golden, opts, tabId) {
   })()`, tabId)
 
   await setViewport(opts.width, Math.min(Math.max(fullHeight, 1100), 2400), opts.dpr, tabId)
-  await sleep(300)
-
-  // Click "自动压缩线" / "Auto-compact line" to pin the Body Portal formula popover (if present)
-  await evalJs(`(() => {
-    const overlay = document.querySelector('[data-conversation-composer-overlay]');
-    if (!overlay) return false;
-    const btn = [...overlay.querySelectorAll('button')].find(b => /自动压缩线|Auto-compact line/i.test(b.textContent || ''));
-    if (btn) {
-      btn.click();
-      return true;
-    }
-    return false;
-  })()`, tabId)
   await sleep(300)
 
   const clip = await evalJs(`(() => {

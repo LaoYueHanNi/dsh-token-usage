@@ -421,6 +421,7 @@ export function buildDemoResponderSource() {
         },
         web: { calls: 0, failures: 0, byTool: [] },
         recent: [],
+        budget: DEMO_BUDGET,
       };
 
       // Time-bucketed requestSeries (20-min bins starting 08:30:
@@ -620,9 +621,118 @@ export function buildDemoResponderSource() {
           outputReserveTokens: 131_072,
           buckets: {
             systemAndToolsDefTokens: 28_000,
+            systemPromptTokens: 12_000,
+            toolsDefTokens: 16_000,
             conversationAndInjectedTokens: 24_000,
             activeReasoningTokens: 46_000,
             toolCallsAndResultsTokens: 76_000,
+          },
+          breakdown: {
+            staticBasis: 'official-projection',
+            fixed: {
+              system: {
+                tokens: 12_000,
+                skillCatalogTokens: 2_400,
+                sectionCount: 4,
+                sections: [
+                  { label: 'core-identity', tokens: 4_200 },
+                  { label: 'tool-guidelines', tokens: 3_400 },
+                  { label: 'skill-catalog', tokens: 2_400 },
+                  { label: 'workspace-rules', tokens: 2_000 },
+                ],
+              },
+              tools: {
+                tokens: 16_000,
+                totalCount: 14,
+                groups: [
+                  {
+                    id: 'builtin',
+                    kind: 'builtin',
+                    count: 8,
+                    tokens: 8_800,
+                    tools: [
+                      { label: 'run_command', tokens: 2_200 },
+                      { label: 'read_file', tokens: 1_600 },
+                      { label: 'replace_file_content', tokens: 1_400 },
+                      { label: 'write_to_file', tokens: 1_100 },
+                      { label: 'grep_search', tokens: 850 },
+                      { label: 'find_by_name', tokens: 650 },
+                      { label: 'list_dir', tokens: 550 },
+                      { label: 'web_search', tokens: 450 },
+                    ],
+                  },
+                  {
+                    id: 'mcp:github',
+                    kind: 'mcp',
+                    serverName: 'github',
+                    count: 4,
+                    tokens: 4_800,
+                    tools: [
+                      { label: 'mcp__github__create_pull_request', tokens: 1_600 },
+                      { label: 'mcp__github__list_issues', tokens: 1_300 },
+                      { label: 'mcp__github__get_file_contents', tokens: 1_100 },
+                      { label: 'mcp__github__search_code', tokens: 800 },
+                    ],
+                  },
+                  {
+                    id: 'plugin',
+                    kind: 'plugin',
+                    count: 2,
+                    tokens: 2_400,
+                    tools: [
+                      { label: 'token_usage_stats', tokens: 1_500 },
+                      { label: 'worktree_status', tokens: 900 },
+                    ],
+                  },
+                ],
+                topTools: [
+                  { name: 'run_command', groupKind: 'builtin', tokens: 2_200 },
+                  { name: 'read_file', groupKind: 'builtin', tokens: 1_600 },
+                  { name: 'mcp__github__create_pull_request', groupKind: 'mcp', serverName: 'github', tokens: 1_600 },
+                  { name: 'token_usage_stats', groupKind: 'plugin', tokens: 1_500 },
+                  { name: 'replace_file_content', groupKind: 'builtin', tokens: 1_400 },
+                ],
+              },
+            },
+            dynamic: {
+              conversationTokens: 13_600,
+              injectedTokens: 6_800,
+              injectedByCategory: [
+                {
+                  category: 'agent-instructions',
+                  count: 2,
+                  tokens: 3_400,
+                  entries: [
+                    { label: '~/workspace/dsh-token-usage/AGENTS.md', tokens: 2_100 },
+                    { label: '~/.agents/AGENTS.md', tokens: 1_300 },
+                  ],
+                },
+                {
+                  category: 'runtime-snapshot',
+                  count: 2,
+                  tokens: 1_900,
+                  entries: [
+                    { label: 'git-status', tokens: 1_100 },
+                    { label: 'workspace-files', tokens: 800 },
+                  ],
+                },
+                {
+                  category: 'skill-invocation',
+                  count: 1,
+                  tokens: 1_500,
+                  entries: [
+                    { label: 'readme-screenshot-refresh', tokens: 1_500 },
+                  ],
+                },
+              ],
+              summaryTokens: 3_600,
+              summaryCount: 1,
+            },
+            lastStaticShift: {
+              reason: 'compaction',
+              seq: 64,
+              deltaTokens: -1_264_000,
+            },
           },
         },
         avoidableWaste: {
@@ -856,6 +966,50 @@ export function buildDemoResponderSource() {
 
       dayLedger.push({ day, offset, isWeekend, entries });
     }
+
+    const DAILY_BUDGET_LIMIT = 30;
+    const MONTHLY_BUDGET_LIMIT = 180;
+    const BUDGET_WARN_RATIO = 0.8;
+    const todayCostRmb = dayLedger
+      .filter(d => d.day === ANCHOR_DAY)
+      .reduce((sum, d) => sum + d.entries.reduce((s, e) => s + e.cost, 0), 0);
+    const monthKey = ANCHOR_DAY.slice(0, 7);
+    const monthPrefix = monthKey + '-';
+    const monthCostRmb = dayLedger
+      .filter(d => d.day.startsWith(monthPrefix))
+      .reduce((sum, d) => sum + d.entries.reduce((s, e) => s + e.cost, 0), 0);
+    const dailyRatio = todayCostRmb / DAILY_BUDGET_LIMIT;
+    const monthlyRatio = monthCostRmb / MONTHLY_BUDGET_LIMIT;
+    const dailyLevel = dailyRatio >= 1 ? 'exceeded' : dailyRatio >= BUDGET_WARN_RATIO ? 'warn' : 'ok';
+    const monthlyLevel = monthlyRatio >= 1 ? 'exceeded' : monthlyRatio >= BUDGET_WARN_RATIO ? 'warn' : 'ok';
+    const budgetRank = l => (l === 'exceeded' ? 2 : l === 'warn' ? 1 : 0);
+    const overallBudgetLevel = budgetRank(dailyLevel) >= budgetRank(monthlyLevel) ? dailyLevel : monthlyLevel;
+    const DEMO_BUDGET = {
+      currency: 'CNY',
+      warnRatio: BUDGET_WARN_RATIO,
+      hardBlock: false,
+      costReady: true,
+      periods: [
+        {
+          period: 'daily',
+          key: ANCHOR_DAY,
+          limit: DAILY_BUDGET_LIMIT,
+          spent: todayCostRmb,
+          ratio: dailyRatio,
+          level: dailyLevel,
+        },
+        {
+          period: 'monthly',
+          key: monthKey,
+          limit: MONTHLY_BUDGET_LIMIT,
+          spent: monthCostRmb,
+          ratio: monthlyRatio,
+          level: monthlyLevel,
+        },
+      ],
+      overall: overallBudgetLevel,
+      blocked: false,
+    };
 
     const DEMO_SESSION_ROWS = [
       {
@@ -1188,6 +1342,7 @@ export function buildDemoResponderSource() {
           })),
           abnormalTotalCount: 12,
         },
+        budget: DEMO_BUDGET,
       };
     }
 
