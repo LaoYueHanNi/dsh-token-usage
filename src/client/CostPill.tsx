@@ -567,7 +567,9 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
             data-peak-state={peakStatus.isPeak ? 'peak' : 'off-peak'}
           >
             <span className={styles.peakDot} aria-hidden="true" />
-            {t(peakStatus.isPeak ? 'pill.peak.badge' : 'pill.offPeak.badge')}
+            <span className={styles.peakLabel}>
+              {t(peakStatus.isPeak ? 'pill.peak.badge' : 'pill.offPeak.badge')}
+            </span>
           </span>
         )}
       </button>

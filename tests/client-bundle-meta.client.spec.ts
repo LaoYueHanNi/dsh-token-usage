@@ -126,4 +126,40 @@ describe.skipIf(!existsSync(BUNDLE_PATH))('built client bundle client-module-met
     expect(document.head.querySelectorAll('style[data-plugin-css]').length).toBe(0)
     dispose()
   })
+
+  it('ships self-consistent @container names and narrow-viewport rules in bundled stylesheets', () => {
+    const manifest = evaluateBundle()
+    const sheets = manifest.meta!().stylesheets ?? {}
+
+    for (const [path, entry] of Object.entries(sheets)) {
+      const css = entry.text({ asset: ref => ref })
+      const defined = new Set<string>()
+      for (const m of css.matchAll(/\bcontainer-name\s*:\s*([^;{}]+)/g)) {
+        for (const token of m[1]!.trim().split(/[\s,]+/)) {
+          if (token !== '' && token !== 'none') defined.add(token)
+        }
+      }
+      for (const m of css.matchAll(/\bcontainer\s*:\s*([^/;{}]+)\//g)) {
+        for (const token of m[1]!.trim().split(/[\s,]+/)) {
+          if (token !== '' && token !== 'none') defined.add(token)
+        }
+      }
+      for (const m of css.matchAll(/@container\s+([^\s{(]+)/g)) {
+        const name = m[1]!
+        if (name !== 'not' && !name.includes('(')) {
+          expect(defined.has(name), `${path} has unmatched bundled @container name "${name}"`).toBe(true)
+        }
+      }
+    }
+
+    const healthCss = sheets['src/client/ContextHealthCard.module.css']?.text({ asset: ref => ref }) ?? ''
+    expect(healthCss).toContain('container-type:inline-size')
+    expect(healthCss).toContain('@container (width<=820px)')
+    expect(healthCss).toContain('@container (width<=480px)')
+    expect(healthCss).toContain('@container (width<=390px)')
+
+    const costPillCss = sheets['src/client/CostPill.module.css']?.text({ asset: ref => ref }) ?? ''
+    expect(costPillCss).toContain('text-overflow:ellipsis')
+    expect(costPillCss).toMatch(/@media \(width<=480px\)\{(?:[^{}]|\{[^{}]*\})*peakLabel\{display:none\}/)
+  })
 })

@@ -688,7 +688,12 @@ describe('CostPill', () => {
     const peakInstant = Date.UTC(2026, 0, 15, 3, 30)
     const { rerender } = render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} nowMs={peakInstant} />)
     const pill = await screen.findByRole('button')
-    expect(pill.querySelector('[data-peak-state="peak"]')?.textContent).toBe('峰')
+    const peakBadge = pill.querySelector('[data-peak-state="peak"]')
+    expect(peakBadge?.textContent).toBe('峰')
+    // Dot and text label sit in separate spans so narrow-viewport CSS can collapse
+    // the badge text to a dot while keeping the peak dot and panel schedule intact.
+    expect(peakBadge?.children.length).toBe(2)
+    expect(peakBadge?.children[1]?.textContent).toBe('峰')
     expect(pill.getAttribute('title')).toContain('当前峰时 ×2')
     expect(pill.getAttribute('title')).toContain('12:00 转谷')
     expect(pill.getAttribute('title')).toContain('剩 30m')

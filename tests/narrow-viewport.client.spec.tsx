@@ -11,7 +11,7 @@
  * 5. CSS Module source contracts for `OverviewBoard`, `PricingOverviewDialog`,
  *    `UsageView`, `ContextHealthCard`, and `BudgetBar`.
  */
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -92,6 +92,36 @@ function setViewportWidth(width: number): () => void {
 
 function readClientCss(filename: string): string {
   return readFileSync(resolve(import.meta.dirname, '..', 'src', 'client', filename), 'utf8')
+}
+
+/**
+ * Extract container names defined via `container-name:` or `container:` and
+ * named `@container <name>` queries from a compiled CSS Module stylesheet.
+ * Because CSS Modules hash container names per file, any named `@container`
+ * query whose hashed name is not defined in the same stylesheet silently fails
+ * to match at runtime.
+ */
+function inspectCompiledContainerNames(compiledCss: string): {
+  defined: Set<string>
+  queried: string[]
+} {
+  const defined = new Set<string>()
+  for (const match of compiledCss.matchAll(/\bcontainer-name\s*:\s*([^;{}]+)/g)) {
+    for (const token of match[1]!.trim().split(/[\s,]+/)) {
+      if (token !== '' && token !== 'none') defined.add(token)
+    }
+  }
+  for (const match of compiledCss.matchAll(/\bcontainer\s*:\s*([^/;{}]+)\//g)) {
+    for (const token of match[1]!.trim().split(/[\s,]+/)) {
+      if (token !== '' && token !== 'none') defined.add(token)
+    }
+  }
+  const queried: string[] = []
+  for (const match of compiledCss.matchAll(/@container\s+([^\s{(]+)/g)) {
+    const token = match[1]!
+    if (token !== 'not' && !token.includes('(')) queried.push(token)
+  }
+  return { defined, queried }
 }
 
 function makeHealthSnapshot(triggerRatio: number): SessionContextHealthSnapshot {
@@ -392,10 +422,56 @@ describe('narrow viewport (<= 390px) clamping & layout', () => {
     expect(usageViewCss).toContain('@container usage (max-width: 390px)')
 
     const contextHealthCss = readClientCss('ContextHealthCard.module.css')
-    expect(contextHealthCss).toMatch(/@container usage \(max-width:\s*480px\)\s*\{[^}]*\.roiRow td\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;/s)
-    expect(contextHealthCss).toMatch(/@container usage \(max-width:\s*390px\)\s*\{[\s\S]*?\.bdMiniBar\s*\{[^}]*display:\s*none;/s)
+    expect(contextHealthCss).toMatch(/\.card\s*\{[^}]*container-type:\s*inline-size;/s)
+    expect(contextHealthCss).not.toMatch(/@container\s+[a-zA-Z_-][\w-]*\s*\(/)
+    expect(contextHealthCss).toMatch(/@container\s*\(max-width:\s*820px\)\s*\{[\s\S]*?\.kpiGrid[\s\S]*?grid-template-columns:\s*1fr;/s)
+    expect(contextHealthCss).toMatch(/@container\s*\(max-width:\s*480px\)\s*\{[^}]*\.roiRow td\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;/s)
+    expect(contextHealthCss).toMatch(/@container\s*\(max-width:\s*390px\)\s*\{[\s\S]*?\.bdMiniBar\s*\{[^}]*display:\s*none;/s)
+
+    const costPillCss = readClientCss('CostPill.module.css')
+    expect(costPillCss).toMatch(/\.root\s*\{[^}]*flex:\s*0\s+1\s+auto;[^}]*min-width:\s*0;/s)
+    expect(costPillCss).toMatch(/\.pill\s*\{[^}]*max-width:\s*100%;[^}]*min-width:\s*0;/s)
+    expect(costPillCss).toMatch(/\.cost\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/s)
+    expect(costPillCss).toMatch(/@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*?\.peakLabel\s*\{[^}]*display:\s*none;/s)
 
     const budgetBarCss = readClientCss('BudgetBar.module.css')
     expect(budgetBarCss).toMatch(/@container\s*\(max-width:\s*440px\)\s*\{[\s\S]*?\.divider\s*\{[^}]*display:\s*none;/s)
+  })
+
+  it('compiles every client CSS Module without dangling cross-file named @container queries', () => {
+    const clientDir = resolve(import.meta.dirname, '..', 'src', 'client')
+    const moduleCssFiles = readdirSync(clientDir).filter(name => name.endsWith('.module.css'))
+    expect(moduleCssFiles.length).toBeGreaterThan(0)
+
+    const compiledByFile = new Map<string, string>()
+    for (const file of moduleCssFiles) {
+      const absPath = resolve(clientDir, file)
+      const { code } = transform({
+        filename: absPath,
+        code: readFileSync(absPath),
+        cssModules: { pattern: '[hash]_[local]' },
+        minify: true,
+      })
+      const compiledCss = code.toString()
+      compiledByFile.set(file, compiledCss)
+
+      const { defined, queried } = inspectCompiledContainerNames(compiledCss)
+      for (const name of queried) {
+        expect(
+          defined.has(name),
+          `${file} queries compiled container "${name}" which is not defined in the same CSS Module (cross-file named @container breaks under CSS Modules hashing)`,
+        ).toBe(true)
+      }
+    }
+
+    const compiledHealth = compiledByFile.get('ContextHealthCard.module.css')!
+    expect(compiledHealth).toContain('container-type:inline-size')
+    expect(compiledHealth).toContain('@container (width<=820px)')
+    expect(compiledHealth).toContain('@container (width<=480px)')
+    expect(compiledHealth).toContain('@container (width<=390px)')
+
+    const compiledCostPill = compiledByFile.get('CostPill.module.css')!
+    expect(compiledCostPill).toContain('text-overflow:ellipsis')
+    expect(compiledCostPill).toMatch(/@media \(width<=480px\)\{(?:[^{}]|\{[^{}]*\})*peakLabel\{display:none\}/)
   })
 })
