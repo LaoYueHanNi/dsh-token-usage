@@ -31,7 +31,7 @@
  * @module token-usage/client/UsageView
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { SnapshotSelectorHook, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState, SessionSnapshot, UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -210,7 +210,7 @@ function formatBucketShare(value: number, total: number): string {
  * the 6-card row as a slim single-line strip showing values, shares, and the
  * inline share bar. Single-click toggles a bucket, double-click isolates it.
  */
-function TokenMixCard({
+const TokenMixCard = memo(function TokenMixCard({
   totals,
   bucketCosts,
   metric = 'tokens',
@@ -354,7 +354,351 @@ function TokenMixCard({
       </div>
     </div>
   )
+})
+
+interface SessionTrendPanelProps {
+  summary: UsageSummary
+  view: CurrencyView
+  chartMode: TrendChartMode
+  chartMetric: TrendChartMetric
+  chartAxis: 'time' | 'sequence'
+  includeAux: boolean
+  hiddenBuckets: ReadonlySet<BucketKey>
+  selectedModel: string | null
+  revealClass: string | undefined
+  onChartModeChange: (mode: TrendChartMode) => void
+  onChartMetricChange: (metric: TrendChartMetric) => void
+  onChartAxisChange: (axis: 'time' | 'sequence') => void
+  onToggleIncludeAux: () => void
+  onToggleModelHighlight: (model: string) => void
+  onClearModelHighlight: () => void
+  t: TranslateNS<'token-usage'>
 }
+
+/**
+ * Full-width trend chart and embedded model composition band. Owns the
+ * ephemeral hover `scrub` headline locally so pointer movement across the
+ * chart never re-renders the surrounding KPI cards, request pool, context
+ * health card, or subagent table.
+ */
+const SessionTrendPanel = memo(function SessionTrendPanel({
+  summary,
+  view,
+  chartMode,
+  chartMetric,
+  chartAxis,
+  includeAux,
+  hiddenBuckets,
+  selectedModel,
+  revealClass,
+  onChartModeChange,
+  onChartMetricChange,
+  onChartAxisChange,
+  onToggleIncludeAux,
+  onToggleModelHighlight,
+  onClearModelHighlight,
+  t,
+}: SessionTrendPanelProps): ReactNode {
+  const [scrub, setScrub] = useState<TrendActiveSummary | null>(null)
+  const { total } = summary
+  const canPlotCost = costsAvailable(summary.costState)
+  const effectiveMetric: TrendChartMetric = chartMetric === 'cost' && canPlotCost ? 'cost' : 'tokens'
+  const auxCount = summary.auxSummary?.count ?? 0
+  const canSplitAux = auxCount > 0
+    && summary.mainRequestSeries !== undefined
+    && summary.mainRequestSeries.length > 0
+  const showMainOnly = canSplitAux && !includeAux
+  const activeRequestSeries = showMainOnly ? summary.mainRequestSeries : summary.requestSeries
+  const activeRequestSequence = showMainOnly
+    ? (summary.mainRequestSequence ?? summary.requestSequence)
+    : summary.requestSequence
+  const hasSequence = activeRequestSequence !== undefined && activeRequestSequence.length > 0
+  const effectiveAxis = chartAxis === 'sequence' && hasSequence ? 'sequence' : 'time'
+  const mainRequests = Math.max(0, total.requests - auxCount)
+  const mainTokens = Math.max(0, totalTokens(total) - (summary.auxSummary?.tokens ?? 0))
+  const mainCost = Math.max(0, summary.totalCost - (summary.auxSummary?.cost ?? 0))
+  const activeSeriesHasBuckets = activeRequestSeries?.some(hasBucketBreakdown) ?? false
+  const activeSeriesHasCostBuckets = activeRequestSeries?.some(hasCostBreakdown) ?? false
+  const scrubTokens = showMainOnly
+    ? (hiddenBuckets.size > 0 && activeSeriesHasBuckets && activeRequestSeries !== undefined
+      ? activeRequestSeries.reduce((sum, point) => sum + activeTokensOf(point, hiddenBuckets), 0)
+      : mainTokens)
+    : (hiddenBuckets.size > 0
+      ? BUCKET_DISPLAY_ORDER.reduce((sum, key) => hiddenBuckets.has(key) ? sum : sum + total[key], 0)
+      : totalTokens(total))
+  const scrubCost = showMainOnly
+    ? (hiddenBuckets.size > 0 && activeSeriesHasCostBuckets && activeRequestSeries !== undefined
+      ? activeRequestSeries.reduce((sum, point) => sum + activeCostOf(point, hiddenBuckets), 0)
+      : mainCost)
+    : (hiddenBuckets.size > 0 && summary.bucketCosts !== undefined
+      ? BUCKET_DISPLAY_ORDER.reduce((sum, key) => hiddenBuckets.has(key) ? sum : sum + summary.bucketCosts![COST_BUCKET_BY_TOKEN[key]], 0)
+      : summary.totalCost)
+  const defaultScrub = showMainOnly
+    ? t('chart.scrub.summaryMain', {
+      value: effectiveMetric === 'cost' ? formatCost(scrubCost, view) : formatTokens(scrubTokens),
+      count: String(mainRequests),
+      aux: String(auxCount),
+    })
+    : effectiveMetric === 'cost'
+      ? t('chart.scrub.summary', { value: formatCost(scrubCost, view), count: String(total.requests) })
+      : t('chart.scrub.summary', { value: formatTokens(scrubTokens), count: String(total.requests) })
+  const scrubText = scrub !== null
+    ? `${scrub.label} · ${scrub.valueText}${scrub.requests !== undefined ? ` · ${t('chart.tooltip.requests', { count: String(scrub.requests) })}` : ''}`
+    : defaultScrub
+  const sortedModels = useMemo(() => [...summary.byModel].sort((left, right) =>
+    totalTokens(right.totals) - totalTokens(left.totals)
+    || right.totals.requests - left.totals.requests
+    || left.model.localeCompare(right.model),
+  ), [summary.byModel])
+  const shareTotal = useMemo(
+    () => sortedModels.reduce((sum, row) => sum + totalTokens(row.totals), 0),
+    [sortedModels],
+  )
+  const activeModelHighlight = sortedModels.length > 1 ? selectedModel : null
+  const modelColorClass = (idx: number): string =>
+    styles[`modelColor${idx % 5}`] ?? ''
+
+  return (
+    <section className={revealClass ? `${surface['surface']} ${styles['trendPanel']} ${revealClass}` : `${surface['surface']} ${styles['trendPanel']}`}>
+      <div className={styles['chartHead']}>
+        <div className={styles['chartHeadLeft']}>
+          <h3 className={styles['subtitle']}>{t('view.chart.title')}</h3>
+          <span className={styles['chartScrub']}>{scrubText}</span>
+        </div>
+        <div className={styles['chartHeadRight']}>
+          {canSplitAux
+            ? (
+              <button
+                type="button"
+                className={includeAux ? `${styles['auxToggle']} ${styles['auxToggleActive']}` : styles['auxToggle']}
+                aria-pressed={includeAux}
+                title={t('chart.aux.toggleHint')}
+                data-aux-toggle="true"
+                onClick={onToggleIncludeAux}
+              >
+                <span className={styles['auxToggleDiamond']} aria-hidden="true" />
+                {t('chart.aux.toggle', { count: String(auxCount) })}
+              </button>
+            )
+            : null}
+          {hasSequence
+            ? (
+              <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.axis.label')}>
+                <button
+                  type="button"
+                  className={effectiveAxis === 'time' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                  aria-pressed={effectiveAxis === 'time'}
+                  data-label={t('chart.axis.time')}
+                  onClick={() => onChartAxisChange('time')}
+                >
+                  {t('chart.axis.time')}
+                </button>
+                <button
+                  type="button"
+                  className={effectiveAxis === 'sequence' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                  aria-pressed={effectiveAxis === 'sequence'}
+                  data-label={t('chart.axis.sequence')}
+                  onClick={() => onChartAxisChange('sequence')}
+                >
+                  {t('chart.axis.sequence')}
+                </button>
+              </div>
+            )
+            : null}
+          {canPlotCost
+            ? (
+              <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.metric.label')}>
+                <button
+                  type="button"
+                  className={effectiveMetric === 'tokens' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                  aria-pressed={effectiveMetric === 'tokens'}
+                  data-label={t('chart.metric.tokens')}
+                  onClick={() => onChartMetricChange('tokens')}
+                >
+                  {t('chart.metric.tokens')}
+                </button>
+                <button
+                  type="button"
+                  className={effectiveMetric === 'cost' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                  aria-pressed={effectiveMetric === 'cost'}
+                  data-label={t('chart.metric.cost')}
+                  onClick={() => onChartMetricChange('cost')}
+                >
+                  {t('chart.metric.cost')}
+                </button>
+              </div>
+            )
+            : null}
+          <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.mode.label')}>
+            <button
+              type="button"
+              className={chartMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+              aria-pressed={chartMode === 'interval'}
+              data-label={t('chart.mode.interval')}
+              onClick={() => onChartModeChange('interval')}
+            >
+              {t('chart.mode.interval')}
+            </button>
+            <button
+              type="button"
+              className={chartMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+              aria-pressed={chartMode === 'cumulative'}
+              data-label={t('chart.mode.cumulative')}
+              onClick={() => onChartModeChange('cumulative')}
+            >
+              {t('chart.mode.cumulative')}
+            </button>
+          </div>
+        </div>
+      </div>
+      <TrendChart
+        height={172}
+        rows={summary.byDay}
+        mode={chartMode}
+        metric={effectiveMetric}
+        view={view}
+        costAvailable={canPlotCost}
+        hiddenBuckets={hiddenBuckets}
+        highlightModel={activeModelHighlight}
+        peakSlots={summary.peakSchedule?.slots}
+        onActiveChange={setScrub}
+        t={t}
+        {...(effectiveAxis === 'sequence' && activeRequestSequence !== undefined
+          ? { sequence: activeRequestSequence }
+          : activeRequestSeries !== undefined ? { requests: activeRequestSeries } : {})}
+        {...summary.byDay.length === 1 ? { hours: summary.byHour } : {}}
+      />
+      {sortedModels.length > 0
+        ? (
+          <div className={styles['modelBand']} role="region" aria-label={t('byModel.title')} data-model-band="true">
+            {sortedModels.length === 1
+              ? (() => {
+                const row = sortedModels[0]!
+                return (
+                  <div className={styles['modelSingleRow']}>
+                    <span className={styles['modelSingleLeft']}>
+                      <span className={styles['modelSingleLabel']}>{t('chart.modelBand.singleLabel')}</span>
+                      <span className={styles['modelIdentity']}>
+                        <span className={styles['modelName']}>{row.model}</span>
+                        {summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
+                        <ModelAssociationBadge model={row.model} t={t} />
+                      </span>
+                    </span>
+                    <span className={styles['modelSingleRight']}>
+                      <RequestsCell
+                        requests={row.totals.requests}
+                        failures={row.totals.failures ?? 0}
+                        failuresByCode={row.totals.failuresByCode}
+                        t={t}
+                      />
+                      <HitRateText totals={row.totals} />
+                      <span className={styles['modelCost']}>
+                        {canPlotCost && !summary.unpricedModels.includes(row.model) ? formatCost(row.cost, view) : '—'}
+                      </span>
+                    </span>
+                  </div>
+                )
+              })()
+              : (
+                <>
+                  <div className={styles['modelBandHead']}>
+                    <span>
+                      <span className={styles['modelBandTitle']}>{t('chart.modelBand.title')}</span>
+                      <span className={styles['modelBandHint']}>
+                        {t('chart.modelBand.countHint', { count: String(sortedModels.length) })}
+                      </span>
+                    </span>
+                    {activeModelHighlight !== null
+                      ? (
+                        <button
+                          type="button"
+                          className={styles['modelBandClear']}
+                          onClick={onClearModelHighlight}
+                        >
+                          {t('chart.modelBand.clear')}
+                        </button>
+                      )
+                      : null}
+                  </div>
+                  {shareTotal > 0
+                    ? (
+                      <div className={styles['modelBarTrack']} aria-hidden="true">
+                        {sortedModels.map((row, idx) => {
+                          const pct = Math.max(0, Math.min(100, (totalTokens(row.totals) / shareTotal) * 100))
+                          const dimmed = activeModelHighlight !== null && activeModelHighlight !== row.model
+                          return (
+                            <button
+                              key={row.model}
+                              type="button"
+                              tabIndex={-1}
+                              title={`${row.model} · ${t('byModel.share', { pct: String(Math.round(pct)) })}`}
+                              className={dimmed
+                                ? `${styles['modelBarSeg']} ${modelColorClass(idx)} ${styles['modelBarSegDim']}`
+                                : `${styles['modelBarSeg']} ${modelColorClass(idx)}`}
+                              style={{ width: `${pct.toFixed(1)}%` }}
+                              onClick={() => onToggleModelHighlight(row.model)}
+                            />
+                          )
+                        })}
+                      </div>
+                    )
+                    : null}
+                  <div className={styles['modelList']}>
+                    {sortedModels.map((row, idx) => {
+                      const tok = totalTokens(row.totals)
+                      const pct = shareTotal > 0 ? Math.round((tok / shareTotal) * 100) : 0
+                      const isSelected = activeModelHighlight === row.model
+                      const isDimmed = activeModelHighlight !== null && !isSelected
+                      const rowClass = [
+                        styles['modelRow'],
+                        isSelected ? styles['modelRowSelected'] : '',
+                        isDimmed ? styles['modelRowDim'] : '',
+                      ].filter(Boolean).join(' ')
+                      return (
+                        <div
+                          key={row.model}
+                          className={rowClass}
+                          data-model-row={row.model}
+                          data-selected={isSelected ? 'true' : undefined}
+                          onClick={event => {
+                            if ((event.target as HTMLElement).closest('button') !== null) return
+                            onToggleModelHighlight(row.model)
+                          }}
+                        >
+                          <span className={styles['modelRowLeft']}>
+                            <span className={`${styles['modelSwatch']} ${modelColorClass(idx)}`} aria-hidden="true" />
+                            <span className={styles['modelIdentity']}>
+                              <span className={styles['modelName']}>{row.model}</span>
+                              {summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
+                              <ModelAssociationBadge model={row.model} t={t} />
+                            </span>
+                          </span>
+                          <span className={styles['modelRowMetrics']}>
+                            <span className={styles['modelPct']} title={t('byModel.share', { pct: String(pct) })}>{pct}%</span>
+                            <RequestsCell
+                              requests={row.totals.requests}
+                              failures={row.totals.failures ?? 0}
+                              failuresByCode={row.totals.failuresByCode}
+                              t={t}
+                            />
+                            <span className={styles['modelTokens']}>{formatTokens(tok)}</span>
+                            <HitRateText totals={row.totals} />
+                            <span className={styles['modelCost']}>
+                              {canPlotCost && !summary.unpricedModels.includes(row.model) ? formatCost(row.cost, view) : '—'}
+                            </span>
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
+          </div>
+        )
+        : null}
+    </section>
+  )
+})
 
 /**
  * Render the Usage view tab for the active conversation.
@@ -401,7 +745,24 @@ export function UsageView({
   const [includeAux, setIncludeAux] = useState(false)
   const [hiddenBuckets, setHiddenBuckets] = useState<ReadonlySet<BucketKey>>(() => new Set())
   const [selectedModel, setSelectedModel] = useState<string | null>(null)
-  const [scrub, setScrub] = useState<TrendActiveSummary | null>(null)
+  const handleToggleBucket = useCallback((bucket: BucketKey): void => {
+    setHiddenBuckets(current => toggleHiddenBucket(current, bucket))
+  }, [])
+  const handleSoloBucket = useCallback((bucket: BucketKey): void => {
+    setHiddenBuckets(current => soloBucket(current, bucket))
+  }, [])
+  const handleResetBuckets = useCallback((): void => {
+    setHiddenBuckets(new Set())
+  }, [])
+  const handleToggleIncludeAux = useCallback((): void => {
+    setIncludeAux(current => !current)
+  }, [])
+  const handleToggleModelHighlight = useCallback((model: string): void => {
+    setSelectedModel(current => (current === model ? null : model))
+  }, [])
+  const handleClearModelHighlight = useCallback((): void => {
+    setSelectedModel(null)
+  }, [])
   // The dashboard focus: the active conversation until a subagent row is
   // drilled into. Reset when the conversation itself changes — the pane
   // may reuse this instance across session switches.
@@ -444,7 +805,7 @@ export function UsageView({
     const box = subagentsRef.current
     const cls = styles['scrolling']
     if (box === null || cls === undefined) return
-    box.classList.add(cls)
+    if (!box.classList.contains(cls)) box.classList.add(cls)
     window.clearTimeout(subagentsTimer.current)
     subagentsTimer.current = window.setTimeout(() => {
       box.classList.remove(cls)
@@ -733,6 +1094,30 @@ export function UsageView({
     </header>
   )
 
+  const summaryCurrency = displaySummary?.currency
+  const summaryFxRate = displaySummary?.usdExchangeRate
+  const view = useMemo<CurrencyView>(
+    () => (summaryCurrency !== undefined && summaryFxRate !== undefined
+      ? currencyViewOf({ currency: summaryCurrency, usdExchangeRate: summaryFxRate })
+      : { symbol: '￥', rate: 1 }),
+    [summaryCurrency, summaryFxRate],
+  )
+  const canInspectCall = focusId === sessionId && typeof inspectCall === 'function'
+  const handleInspectCall = useCallback((callId: string, seq?: number): void => {
+    if (typeof inspectCall !== 'function') return
+    const token = inspectTokenRef.current + 1
+    inspectTokenRef.current = token
+    if (seq !== undefined && typeof ensureHistoryThrough === 'function') {
+      void Promise.resolve(ensureHistoryThrough(seq))
+        .catch(() => undefined)
+        .finally(() => {
+          if (inspectTokenRef.current === token) inspectCall(callId)
+        })
+    } else {
+      inspectCall(callId)
+    }
+  }, [inspectCall, ensureHistoryThrough])
+
   if (displaySummary === undefined) {
     if (summaryState.status === 'error') {
       return (
@@ -843,7 +1228,6 @@ export function UsageView({
   })
   const ttftText = headerTiming.ttftMs !== undefined ? formatTtft(headerTiming.ttftMs) : '—'
   const speedText = headerTiming.tokensPerSec !== undefined ? formatSpeed(headerTiming.tokensPerSec) : '—'
-  const view = currencyViewOf(summary)
   const { total } = summary
   const hasPeakPill = costsAvailable(summary.costState)
     && summary.peakBreakdown !== undefined
@@ -901,9 +1285,9 @@ export function UsageView({
                 view={view}
                 hiddenBuckets={hiddenBuckets}
                 disabled={chartMetric === 'cost' && costsAvailable(summary.costState) && summary.bucketCosts === undefined}
-                onToggle={bucket => setHiddenBuckets(current => toggleHiddenBucket(current, bucket))}
-                onSolo={bucket => setHiddenBuckets(current => soloBucket(current, bucket))}
-                onReset={() => setHiddenBuckets(new Set())}
+                onToggle={handleToggleBucket}
+                onSolo={handleSoloBucket}
+                onReset={handleResetBuckets}
                 t={t}
               />
             </div>
@@ -919,304 +1303,24 @@ export function UsageView({
                 </p>
               )
               : null}
-            {(() => {
-              const canPlotCost = costsAvailable(summary.costState)
-              const effectiveMetric: TrendChartMetric = chartMetric === 'cost' && canPlotCost ? 'cost' : 'tokens'
-              const auxCount = summary.auxSummary?.count ?? 0
-              const canSplitAux = auxCount > 0
-                && summary.mainRequestSeries !== undefined
-                && summary.mainRequestSeries.length > 0
-              const showMainOnly = canSplitAux && !includeAux
-              const activeRequestSeries = showMainOnly ? summary.mainRequestSeries : summary.requestSeries
-              const activeRequestSequence = showMainOnly
-                ? (summary.mainRequestSequence ?? summary.requestSequence)
-                : summary.requestSequence
-              const hasSequence = activeRequestSequence !== undefined && activeRequestSequence.length > 0
-              const effectiveAxis = chartAxis === 'sequence' && hasSequence ? 'sequence' : 'time'
-              const mainRequests = Math.max(0, total.requests - auxCount)
-              const mainTokens = Math.max(0, totalTokens(total) - (summary.auxSummary?.tokens ?? 0))
-              const mainCost = Math.max(0, summary.totalCost - (summary.auxSummary?.cost ?? 0))
-              const activeSeriesHasBuckets = activeRequestSeries?.some(hasBucketBreakdown) ?? false
-              const activeSeriesHasCostBuckets = activeRequestSeries?.some(hasCostBreakdown) ?? false
-              const scrubTokens = showMainOnly
-                ? (hiddenBuckets.size > 0 && activeSeriesHasBuckets && activeRequestSeries !== undefined
-                  ? activeRequestSeries.reduce((sum, point) => sum + activeTokensOf(point, hiddenBuckets), 0)
-                  : mainTokens)
-                : (hiddenBuckets.size > 0
-                  ? BUCKET_DISPLAY_ORDER.reduce((sum, key) => hiddenBuckets.has(key) ? sum : sum + total[key], 0)
-                  : totalTokens(total))
-              const scrubCost = showMainOnly
-                ? (hiddenBuckets.size > 0 && activeSeriesHasCostBuckets && activeRequestSeries !== undefined
-                  ? activeRequestSeries.reduce((sum, point) => sum + activeCostOf(point, hiddenBuckets), 0)
-                  : mainCost)
-                : (hiddenBuckets.size > 0 && summary.bucketCosts !== undefined
-                  ? BUCKET_DISPLAY_ORDER.reduce((sum, key) => hiddenBuckets.has(key) ? sum : sum + summary.bucketCosts![COST_BUCKET_BY_TOKEN[key]], 0)
-                  : summary.totalCost)
-              const defaultScrub = showMainOnly
-                ? t('chart.scrub.summaryMain', {
-                  value: effectiveMetric === 'cost' ? formatCost(scrubCost, view) : formatTokens(scrubTokens),
-                  count: String(mainRequests),
-                  aux: String(auxCount),
-                })
-                : effectiveMetric === 'cost'
-                  ? t('chart.scrub.summary', { value: formatCost(scrubCost, view), count: String(total.requests) })
-                  : t('chart.scrub.summary', { value: formatTokens(scrubTokens), count: String(total.requests) })
-              const scrubText = scrub !== null
-                ? `${scrub.label} · ${scrub.valueText}${scrub.requests !== undefined ? ` · ${t('chart.tooltip.requests', { count: String(scrub.requests) })}` : ''}`
-                : defaultScrub
-              const sortedModels = [...summary.byModel].sort((left, right) =>
-                totalTokens(right.totals) - totalTokens(left.totals)
-                || right.totals.requests - left.totals.requests
-                || left.model.localeCompare(right.model),
-              )
-              const shareTotal = sortedModels.reduce((sum, row) => sum + totalTokens(row.totals), 0)
-              const activeModelHighlight = sortedModels.length > 1 ? selectedModel : null
-              const modelColorClass = (idx: number): string =>
-                styles[`modelColor${idx % 5}`] ?? ''
-              const toggleModelHighlight = (model: string): void => {
-                setSelectedModel(current => (current === model ? null : model))
-              }
-              return (
-                <section className={revealClass ? `${surface['surface']} ${styles['trendPanel']} ${revealClass}` : `${surface['surface']} ${styles['trendPanel']}`}>
-                  <div className={styles['chartHead']}>
-                    <div className={styles['chartHeadLeft']}>
-                      <h3 className={styles['subtitle']}>{t('view.chart.title')}</h3>
-                      <span className={styles['chartScrub']}>{scrubText}</span>
-                    </div>
-                    <div className={styles['chartHeadRight']}>
-                      {canSplitAux
-                        ? (
-                          <button
-                            type="button"
-                            className={includeAux ? `${styles['auxToggle']} ${styles['auxToggleActive']}` : styles['auxToggle']}
-                            aria-pressed={includeAux}
-                            title={t('chart.aux.toggleHint')}
-                            data-aux-toggle="true"
-                            onClick={() => setIncludeAux(current => !current)}
-                          >
-                            <span className={styles['auxToggleDiamond']} aria-hidden="true" />
-                            {t('chart.aux.toggle', { count: String(auxCount) })}
-                          </button>
-                        )
-                        : null}
-                      {hasSequence
-                        ? (
-                          <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.axis.label')}>
-                            <button
-                              type="button"
-                              className={effectiveAxis === 'time' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                              aria-pressed={effectiveAxis === 'time'}
-                              data-label={t('chart.axis.time')}
-                              onClick={() => setChartAxis('time')}
-                            >
-                              {t('chart.axis.time')}
-                            </button>
-                            <button
-                              type="button"
-                              className={effectiveAxis === 'sequence' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                              aria-pressed={effectiveAxis === 'sequence'}
-                              data-label={t('chart.axis.sequence')}
-                              onClick={() => setChartAxis('sequence')}
-                            >
-                              {t('chart.axis.sequence')}
-                            </button>
-                          </div>
-                        )
-                        : null}
-                      {canPlotCost
-                        ? (
-                          <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.metric.label')}>
-                            <button
-                              type="button"
-                              className={effectiveMetric === 'tokens' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                              aria-pressed={effectiveMetric === 'tokens'}
-                              data-label={t('chart.metric.tokens')}
-                              onClick={() => setChartMetric('tokens')}
-                            >
-                              {t('chart.metric.tokens')}
-                            </button>
-                            <button
-                              type="button"
-                              className={effectiveMetric === 'cost' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                              aria-pressed={effectiveMetric === 'cost'}
-                              data-label={t('chart.metric.cost')}
-                              onClick={() => setChartMetric('cost')}
-                            >
-                              {t('chart.metric.cost')}
-                            </button>
-                          </div>
-                        )
-                        : null}
-                      <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.mode.label')}>
-                        <button
-                          type="button"
-                          className={chartMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                          aria-pressed={chartMode === 'interval'}
-                          data-label={t('chart.mode.interval')}
-                          onClick={() => setChartMode('interval')}
-                        >
-                          {t('chart.mode.interval')}
-                        </button>
-                        <button
-                          type="button"
-                          className={chartMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                          aria-pressed={chartMode === 'cumulative'}
-                          data-label={t('chart.mode.cumulative')}
-                          onClick={() => setChartMode('cumulative')}
-                        >
-                          {t('chart.mode.cumulative')}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                  <TrendChart
-                    height={172}
-                    rows={summary.byDay}
-                    mode={chartMode}
-                    metric={effectiveMetric}
-                    view={view}
-                    costAvailable={canPlotCost}
-                    hiddenBuckets={hiddenBuckets}
-                    highlightModel={activeModelHighlight}
-                    peakSlots={summary.peakSchedule?.slots}
-                    onActiveChange={setScrub}
-                    t={t}
-                    {...(effectiveAxis === 'sequence' && activeRequestSequence !== undefined
-                      ? { sequence: activeRequestSequence }
-                      : activeRequestSeries !== undefined ? { requests: activeRequestSeries } : {})}
-                    {...summary.byDay.length === 1 ? { hours: summary.byHour } : {}}
-                  />
-                  {sortedModels.length > 0
-                    ? (
-                      <div className={styles['modelBand']} role="region" aria-label={t('byModel.title')} data-model-band="true">
-                        {sortedModels.length === 1
-                          ? (() => {
-                            const row = sortedModels[0]!
-                            return (
-                              <div className={styles['modelSingleRow']}>
-                                <span className={styles['modelSingleLeft']}>
-                                  <span className={styles['modelSingleLabel']}>{t('chart.modelBand.singleLabel')}</span>
-                                  <span className={styles['modelIdentity']}>
-                                    <span className={styles['modelName']}>{row.model}</span>
-                                    {summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
-                                    <ModelAssociationBadge model={row.model} t={t} />
-                                  </span>
-                                </span>
-                                <span className={styles['modelSingleRight']}>
-                                  <RequestsCell
-                                    requests={row.totals.requests}
-                                    failures={row.totals.failures ?? 0}
-                                    failuresByCode={row.totals.failuresByCode}
-                                    t={t}
-                                  />
-                                  <HitRateText totals={row.totals} />
-                                  <span className={styles['modelCost']}>
-                                    {canPlotCost && !summary.unpricedModels.includes(row.model) ? formatCost(row.cost, view) : '—'}
-                                  </span>
-                                </span>
-                              </div>
-                            )
-                          })()
-                          : (
-                            <>
-                              <div className={styles['modelBandHead']}>
-                                <span>
-                                  <span className={styles['modelBandTitle']}>{t('chart.modelBand.title')}</span>
-                                  <span className={styles['modelBandHint']}>
-                                    {t('chart.modelBand.countHint', { count: String(sortedModels.length) })}
-                                  </span>
-                                </span>
-                                {activeModelHighlight !== null
-                                  ? (
-                                    <button
-                                      type="button"
-                                      className={styles['modelBandClear']}
-                                      onClick={() => setSelectedModel(null)}
-                                    >
-                                      {t('chart.modelBand.clear')}
-                                    </button>
-                                  )
-                                  : null}
-                              </div>
-                              {shareTotal > 0
-                                ? (
-                                  <div className={styles['modelBarTrack']} aria-hidden="true">
-                                    {sortedModels.map((row, idx) => {
-                                      const pct = Math.max(0, Math.min(100, (totalTokens(row.totals) / shareTotal) * 100))
-                                      const dimmed = activeModelHighlight !== null && activeModelHighlight !== row.model
-                                      return (
-                                        <button
-                                          key={row.model}
-                                          type="button"
-                                          tabIndex={-1}
-                                          title={`${row.model} · ${t('byModel.share', { pct: String(Math.round(pct)) })}`}
-                                          className={dimmed
-                                            ? `${styles['modelBarSeg']} ${modelColorClass(idx)} ${styles['modelBarSegDim']}`
-                                            : `${styles['modelBarSeg']} ${modelColorClass(idx)}`}
-                                          style={{ width: `${pct.toFixed(1)}%` }}
-                                          onClick={() => toggleModelHighlight(row.model)}
-                                        />
-                                      )
-                                    })}
-                                  </div>
-                                )
-                                : null}
-                              <div className={styles['modelList']}>
-                                {sortedModels.map((row, idx) => {
-                                  const tok = totalTokens(row.totals)
-                                  const pct = shareTotal > 0 ? Math.round((tok / shareTotal) * 100) : 0
-                                  const isSelected = activeModelHighlight === row.model
-                                  const isDimmed = activeModelHighlight !== null && !isSelected
-                                  const rowClass = [
-                                    styles['modelRow'],
-                                    isSelected ? styles['modelRowSelected'] : '',
-                                    isDimmed ? styles['modelRowDim'] : '',
-                                  ].filter(Boolean).join(' ')
-                                  return (
-                                    <div
-                                      key={row.model}
-                                      className={rowClass}
-                                      data-model-row={row.model}
-                                      data-selected={isSelected ? 'true' : undefined}
-                                      onClick={event => {
-                                        if ((event.target as HTMLElement).closest('button') !== null) return
-                                        toggleModelHighlight(row.model)
-                                      }}
-                                    >
-                                      <span className={styles['modelRowLeft']}>
-                                        <span className={`${styles['modelSwatch']} ${modelColorClass(idx)}`} aria-hidden="true" />
-                                        <span className={styles['modelIdentity']}>
-                                          <span className={styles['modelName']}>{row.model}</span>
-                                          {summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
-                                          <ModelAssociationBadge model={row.model} t={t} />
-                                        </span>
-                                      </span>
-                                      <span className={styles['modelRowMetrics']}>
-                                        <span className={styles['modelPct']} title={t('byModel.share', { pct: String(pct) })}>{pct}%</span>
-                                        <RequestsCell
-                                          requests={row.totals.requests}
-                                          failures={row.totals.failures ?? 0}
-                                          failuresByCode={row.totals.failuresByCode}
-                                          t={t}
-                                        />
-                                        <span className={styles['modelTokens']}>{formatTokens(tok)}</span>
-                                        <HitRateText totals={row.totals} />
-                                        <span className={styles['modelCost']}>
-                                          {canPlotCost && !summary.unpricedModels.includes(row.model) ? formatCost(row.cost, view) : '—'}
-                                        </span>
-                                      </span>
-                                    </div>
-                                  )
-                                })}
-                              </div>
-                            </>
-                          )}
-                      </div>
-                    )
-                    : null}
-                </section>
-              )
-            })()}
+            <SessionTrendPanel
+              summary={summary}
+              view={view}
+              chartMode={chartMode}
+              chartMetric={chartMetric}
+              chartAxis={chartAxis}
+              includeAux={includeAux}
+              hiddenBuckets={hiddenBuckets}
+              selectedModel={selectedModel}
+              revealClass={revealClass}
+              onChartModeChange={setChartMode}
+              onChartMetricChange={setChartMetric}
+              onChartAxisChange={setChartAxis}
+              onToggleIncludeAux={handleToggleIncludeAux}
+              onToggleModelHighlight={handleToggleModelHighlight}
+              onClearModelHighlight={handleClearModelHighlight}
+              t={t}
+            />
           </>
         )}
       {summary.requestDetails !== undefined && (
@@ -1239,23 +1343,7 @@ export function UsageView({
           hasRequests={hasAnyRequests}
           isTreeScope={scope === 'tree'}
           expandSignal={healthExpandSignal}
-          {...focusId === sessionId && typeof inspectCall === 'function'
-            ? {
-                onInspectCall: (callId: string, seq?: number): void => {
-                  const token = inspectTokenRef.current + 1
-                  inspectTokenRef.current = token
-                  if (seq !== undefined && typeof ensureHistoryThrough === 'function') {
-                    void Promise.resolve(ensureHistoryThrough(seq))
-                      .catch(() => undefined)
-                      .finally(() => {
-                        if (inspectTokenRef.current === token) inspectCall(callId)
-                      })
-                  } else {
-                    inspectCall(callId)
-                  }
-                },
-              }
-            : {}}
+          {...canInspectCall ? { onInspectCall: handleInspectCall } : {}}
           t={t}
         />
       )}

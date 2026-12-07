@@ -10,7 +10,7 @@
  * @module token-usage/client/TrendChart
  */
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AuxKind, BucketCosts, DailySlot, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
@@ -54,7 +54,15 @@ const RIGHT_AVG = 56
 const X_LABELS = 22
 const HIT_TARGET_FLOOR = 6
 const TOOLTIP_MAX_WIDTH = 260
+/** Suppress passive scroll-sweep hover updates briefly after ancestor scrolls. */
+const SCROLL_HOVER_QUIET_MS = 120
 const DEFAULT_VIEW: CurrencyView = { symbol: '￥', rate: 1 }
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
 
 /** All four buckets in display order (input, output, cacheRead, cacheWrite). */
 export const BUCKET_DISPLAY_ORDER: readonly BucketKey[] = [
@@ -347,32 +355,7 @@ function tipOf(
   return mode === 'cumulative' ? t('chart.cumulativePoint', params) : t('chart.pointLabel', params)
 }
 
-/**
- * Render the token / cost trend chart. Interval mode draws Plan A rounded
- * stacked bars (or amber cost bars) with an effective mean reference line;
- * cumulative mode draws a Fritsch-Carlson monotone spline with adaptive
- * light/dark gradient wash.
- */
-export function TrendChart({
-  rows,
-  hours,
-  requests,
-  sequence,
-  from,
-  to,
-  mode = 'interval',
-  metric = 'tokens',
-  view = DEFAULT_VIEW,
-  costAvailable = true,
-  hiddenBuckets,
-  highlightModel,
-  peakSlots,
-  showAverage = true,
-  height = HEIGHT,
-  onDayClick,
-  onActiveChange,
-  t,
-}: {
+export interface TrendChartProps {
   rows: readonly UsageDayRow[]
   hours?: readonly UsageHourRow[]
   requests?: readonly RequestPoint[]
@@ -393,11 +376,41 @@ export function TrendChart({
   onDayClick?: (day: string) => void
   onActiveChange?: (summary: TrendActiveSummary | null) => void
   t: TranslateNS<'token-usage'>
-}): ReactNode {
+}
+
+/**
+ * Render the token / cost trend chart. Interval mode draws Plan A rounded
+ * stacked bars (or amber cost bars) with an effective mean reference line;
+ * cumulative mode draws a Fritsch-Carlson monotone spline with adaptive
+ * light/dark gradient wash.
+ */
+function TrendChartInner({
+  rows,
+  hours,
+  requests,
+  sequence,
+  from,
+  to,
+  mode = 'interval',
+  metric = 'tokens',
+  view = DEFAULT_VIEW,
+  costAvailable = true,
+  hiddenBuckets,
+  highlightModel,
+  peakSlots,
+  showAverage = true,
+  height = HEIGHT,
+  onDayClick,
+  onActiveChange,
+  t,
+}: TrendChartProps): ReactNode {
   const isLight = useIsLightMode()
   const gradientId = useId()
   const [active, setActive] = useState<number | null>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
+  const svgRectRef = useRef<DOMRect | null>(null)
+  const lastScrollAtRef = useRef<number>(-Infinity)
+  const keyboardFocusRef = useRef(false)
   const [width, setWidth] = useState(WIDTH)
 
   const effectiveMetric: TrendChartMetric = metric === 'cost' && costAvailable ? 'cost' : 'tokens'
@@ -407,9 +420,10 @@ export function TrendChart({
   const maxSequencePoints = mode === 'interval'
     ? maxSequenceBars(width - leftMargin - (showAverage ? RIGHT_AVG : RIGHT_DEFAULT))
     : undefined
-  const base = buildChartPoints({ rows, hours, requests, sequence, maxSequencePoints, from, to })
-
-  const series = base === null ? null : (mode === 'cumulative' ? cumulateSeries(base) : base)
+  const series = useMemo(() => {
+    const base = buildChartPoints({ rows, hours, requests, sequence, maxSequencePoints, from, to })
+    return base === null ? null : (mode === 'cumulative' ? cumulateSeries(base) : base)
+  }, [rows, hours, requests, sequence, maxSequencePoints, from, to, mode])
   const points: readonly ChartPoint[] = series?.points ?? []
   const hasSeries = series !== null && points.length > 0
 
@@ -425,13 +439,45 @@ export function TrendChart({
     }
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(entries => {
+      svgRectRef.current = null
       const next = Math.round(entries[0]?.contentRect.width ?? 0)
       setWidth(current => (next > 0 && Math.abs(next - current) > 1 ? next : current))
     })
     observer.observe(el)
     return () => observer.disconnect()
   }, [hasSeries])
-  const values = points.map(point => pointValueOf(point, effectiveMetric, hiddenBuckets))
+
+  // Dismiss hover scrub and suppress scroll-sweep mouseenter/mousemove storms
+  // while an ancestor scroll container is actively moving the chart under the cursor.
+  useEffect(() => {
+    if (!hasSeries || typeof window === 'undefined') return
+    const onScroll = (event: Event): void => {
+      const svg = svgRef.current
+      if (svg === null) return
+      const target = event.target
+      if (
+        target !== document
+        && target !== window
+        && !(target instanceof Node && target.contains(svg))
+      ) {
+        return
+      }
+      lastScrollAtRef.current = nowMs()
+      svgRectRef.current = null
+      if (!keyboardFocusRef.current) {
+        setActive(current => (current === null ? current : null))
+      }
+    }
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    return () => {
+      window.removeEventListener('scroll', onScroll, { capture: true })
+    }
+  }, [hasSeries])
+
+  const values = useMemo(
+    () => points.map(point => pointValueOf(point, effectiveMetric, hiddenBuckets)),
+    [points, effectiveMetric, hiddenBuckets],
+  )
 
   const activePointForEffect = active !== null && active < points.length ? points[active] ?? null : null
   const activeLabel = activePointForEffect?.full ?? null
@@ -463,86 +509,185 @@ export function TrendChart({
     setActive(current => (current !== null && current >= points.length ? null : current))
   }, [points.length])
 
-  if (series === null || points.length === 0) {
-    return <p className={styles['empty']}>{t('chart.empty')}</p>
-  }
+  const geometry = useMemo(() => {
+    if (series === null || points.length === 0) return null
+    const maxValue = Math.max(...values, 0)
+    const { top, ticks } = tickValues(maxValue)
+    const avgValue = mode === 'interval' && showAverage ? effectiveAverage(values) : null
+    const rightMargin = avgValue !== null ? RIGHT_AVG : RIGHT_DEFAULT
+    const innerHeight = height - TOP - BOTTOM - X_LABELS
+    const yAt = (value: number): number => TOP + innerHeight - (value / top) * innerHeight
+    const yZero = yAt(0)
 
-  const maxValue = Math.max(...values, 0)
-  const { top, ticks } = tickValues(maxValue)
-  const avgValue = mode === 'interval' && showAverage ? effectiveAverage(values) : null
-  const rightMargin = avgValue !== null ? RIGHT_AVG : RIGHT_DEFAULT
-  const innerHeight = height - TOP - BOTTOM - X_LABELS
-  const y = (value: number): number => TOP + innerHeight - (value / top) * innerHeight
-  const yZero = y(0)
+    // Interval mode centers bars inside padded slots; cumulative mode uses the
+    // continuous curve scale across [leftMargin, width - rightMargin].
+    const curveScale = scaleSeries(series, leftMargin, width - rightMargin)
+    const bars = barLayout(series, leftMargin, width - rightMargin)
+    const xs = mode === 'interval' ? bars.xs : curveScale.xs
+    const ys = values.map(value => yAt(value))
+    const radius = dotRadius(points.length)
 
-  // Interval mode centers bars inside padded slots; cumulative mode uses the
-  // continuous curve scale across [leftMargin, width - rightMargin].
-  const curveScale = scaleSeries(series, leftMargin, width - rightMargin)
-  const bars = barLayout(series, leftMargin, width - rightMargin)
-  const xs = mode === 'interval' ? bars.xs : curveScale.xs
-  const ys = values.map(value => y(value))
-  const radius = dotRadius(points.length)
-  const activePoint = active === null ? null : points[active] ?? null
-  const activeValue = active === null ? 0 : (values[active] ?? 0)
+    const temporalGaps = series.mode === 'temporal' ? gapAfter(series.points) : undefined
+    const temporalXEnds = series.mode === 'temporal' ? (curveScale.xEnds ?? curveScale.xs) : undefined
+    const seriesHasCostBreakdown = points.some(hasCostBreakdown)
+    const useStackedCumulative = mode === 'cumulative'
+      && (effectiveMetric === 'tokens' ? points.some(hasBucketBreakdown) : seriesHasCostBreakdown)
+    const bandValue = (point: ChartPoint, key: BucketKey): number =>
+      effectiveMetric === 'cost' ? (point[COST_BUCKET_BY_TOKEN[key]] ?? 0) : (point[key] ?? 0)
 
-  const temporalGaps = series.mode === 'temporal' ? gapAfter(series.points) : undefined
-  const temporalXEnds = series.mode === 'temporal' ? (curveScale.xEnds ?? curveScale.xs) : undefined
-  const seriesHasCostBreakdown = points.some(hasCostBreakdown)
-  const useStackedCumulative = mode === 'cumulative'
-    && (effectiveMetric === 'tokens' ? points.some(hasBucketBreakdown) : seriesHasCostBreakdown)
-  const bandValueOf = (point: ChartPoint, key: BucketKey): number =>
-    effectiveMetric === 'cost' ? (point[COST_BUCKET_BY_TOKEN[key]] ?? 0) : (point[key] ?? 0)
+    const stackedBands: {
+      key: BucketKey
+      color: string
+      bandPath: string
+      strokePath: string
+      upperYs: number[]
+      isTop: boolean
+    }[] = []
+    if (useStackedCumulative) {
+      const activeKeys = STACK_BUCKET_ORDER.filter(
+        key => hiddenBuckets?.has(key) !== true && points.some(point => bandValue(point, key) > 0),
+      )
+      let prevAcc = points.map(() => 0)
+      for (let bi = 0; bi < activeKeys.length; bi += 1) {
+        const key = activeKeys[bi]!
+        const nextAcc = points.map((point, idx) => prevAcc[idx]! + bandValue(point, key))
+        const lowerYs = prevAcc.map(yAt)
+        const upperYs = nextAcc.map(yAt)
+        const { bandPath, strokePath } = smoothStackedBandPath({
+          xs: curveScale.xs,
+          upperYs,
+          lowerYs,
+          yZero,
+          gaps: temporalGaps,
+          xEnds: temporalXEnds,
+          hold: 'previous',
+        })
+        stackedBands.push({
+          key,
+          color: bucketColorValue(key),
+          bandPath,
+          strokePath,
+          upperYs,
+          isTop: bi === activeKeys.length - 1,
+        })
+        prevAcc = nextAcc
+      }
+    }
 
-  const stackedBands: {
-    key: BucketKey
-    color: string
-    bandPath: string
-    strokePath: string
-    upperYs: number[]
-    isTop: boolean
-  }[] = []
-  if (useStackedCumulative) {
-    const activeKeys = STACK_BUCKET_ORDER.filter(
-      key => hiddenBuckets?.has(key) !== true && points.some(point => bandValueOf(point, key) > 0),
-    )
-    let prevAcc = points.map(() => 0)
-    for (let bi = 0; bi < activeKeys.length; bi += 1) {
-      const key = activeKeys[bi]!
-      const nextAcc = points.map((point, idx) => prevAcc[idx]! + bandValueOf(point, key))
-      const lowerYs = prevAcc.map(y)
-      const upperYs = nextAcc.map(y)
-      const { bandPath, strokePath } = smoothStackedBandPath({
+    const linePath = mode === 'cumulative' && (!useStackedCumulative || stackedBands.length === 0)
+      ? smoothSeriesPath({
         xs: curveScale.xs,
-        upperYs,
-        lowerYs,
+        ys,
         yZero,
         gaps: temporalGaps,
         xEnds: temporalXEnds,
         hold: 'previous',
       })
-      stackedBands.push({
-        key,
-        color: bucketColorValue(key),
-        bandPath,
-        strokePath,
-        upperYs,
-        isTop: bi === activeKeys.length - 1,
-      })
-      prevAcc = nextAcc
+      : ''
+    const area = mode === 'cumulative' && linePath !== '' ? areaPath(linePath, curveScale.xs, yZero) : ''
+
+    const hasAnyFailures = points.some(point => (point.failures ?? 0) > 0)
+    const hasAnyCompactions = points.some(point => (point.compactions ?? 0) > 0)
+    const hasAnyAuxMarkers = points.some(point => point.isAux !== true && (point.auxDetails?.length ?? 0) > 0)
+    const hasAnyPeakCost = points.some(point => (point.peakCost ?? 0) > 0)
+    const splitPeakCost = effectiveMetric === 'cost' && !seriesHasCostBreakdown && hasAnyPeakCost
+    const peakBands = computePeakBandRanges({
+      series,
+      mode,
+      peakSlots,
+      leftEdge: leftMargin,
+      rightEdge: width - rightMargin,
+      barWidth: bars.barWidth,
+    })
+
+    const barSegments = mode === 'interval'
+      ? points.map((point, index) => stackedBarSegments({
+        point,
+        metric: effectiveMetric,
+        x: xs[index]! - bars.barWidth / 2,
+        width: bars.barWidth,
+        yZero,
+        innerHeight,
+        top,
+        hiddenBuckets,
+        splitPeakCost,
+      }))
+      : null
+
+    const hitExtents = points.map((_, index) => {
+      if (points.length === 1) return { start: leftMargin, width: width - leftMargin - rightMargin }
+      const center = xs[index]!
+      const before = index === 0 ? undefined : xs[index - 1]!
+      const after = index === points.length - 1 ? undefined : xs[index + 1]!
+      const toPrev = before === undefined ? bars.colWidth / 2 : (center - before) / 2
+      const toNext = after === undefined ? bars.colWidth / 2 : (after - center) / 2
+      const halfLeft = Math.max(toPrev, HIT_TARGET_FLOOR)
+      const halfRight = Math.max(toNext, HIT_TARGET_FLOOR)
+      const start = Math.max(leftMargin, center - halfLeft)
+      const end = Math.min(width - rightMargin, center + halfRight)
+      return { start, width: Math.max(HIT_TARGET_FLOOR * 2, end - start) }
+    })
+
+    const xAxisLabels = labelIndices(xs, points.map(point => point.label))
+
+    return {
+      top,
+      ticks,
+      avgValue,
+      rightMargin,
+      innerHeight,
+      y: yAt,
+      yZero,
+      bars,
+      xs,
+      radius,
+      useStackedCumulative,
+      stackedBands,
+      linePath,
+      area,
+      hasAnyFailures,
+      hasAnyCompactions,
+      hasAnyAuxMarkers,
+      splitPeakCost,
+      peakBands,
+      barSegments,
+      hitExtents,
+      xAxisLabels,
     }
+  }, [series, points, values, mode, effectiveMetric, showAverage, height, width, leftMargin, hiddenBuckets, peakSlots])
+
+  if (series === null || points.length === 0 || geometry === null) {
+    return <p className={styles['empty']}>{t('chart.empty')}</p>
   }
 
-  const linePath = mode === 'cumulative' && (!useStackedCumulative || stackedBands.length === 0)
-    ? smoothSeriesPath({
-      xs: curveScale.xs,
-      ys,
-      yZero,
-      gaps: temporalGaps,
-      xEnds: temporalXEnds,
-      hold: 'previous',
-    })
-    : ''
-  const area = mode === 'cumulative' && linePath !== '' ? areaPath(linePath, curveScale.xs, yZero) : ''
+  const {
+    ticks,
+    avgValue,
+    rightMargin,
+    innerHeight,
+    y,
+    yZero,
+    bars,
+    xs,
+    radius,
+    useStackedCumulative,
+    stackedBands,
+    linePath,
+    area,
+    hasAnyFailures,
+    hasAnyCompactions,
+    hasAnyAuxMarkers,
+    splitPeakCost,
+    peakBands,
+    barSegments,
+    hitExtents,
+    xAxisLabels,
+  } = geometry
+
+  const activePoint = active === null ? null : points[active] ?? null
+  const activeValue = active === null ? 0 : (values[active] ?? 0)
+  const bandValueOf = (point: ChartPoint, key: BucketKey): number =>
+    effectiveMetric === 'cost' ? (point[COST_BUCKET_BY_TOKEN[key]] ?? 0) : (point[key] ?? 0)
 
   const chartAria = mode === 'cumulative'
     ? t('chart.ariaCumulative')
@@ -552,37 +697,23 @@ export function TrendChart({
         ? t('chart.ariaRequests')
         : hours !== undefined ? t('chart.ariaHour') : t('chart.aria')
 
-  const hasAnyFailures = points.some(point => (point.failures ?? 0) > 0)
-  const hasAnyCompactions = points.some(point => (point.compactions ?? 0) > 0)
-  const hasAnyAuxMarkers = points.some(point => point.isAux !== true && (point.auxDetails?.length ?? 0) > 0)
-  const hasAnyPeakCost = points.some(point => (point.peakCost ?? 0) > 0)
-  const splitPeakCost = effectiveMetric === 'cost' && !seriesHasCostBreakdown && hasAnyPeakCost
-  const peakBands = computePeakBandRanges({
-    series,
-    mode,
-    peakSlots,
-    leftEdge: leftMargin,
-    rightEdge: width - rightMargin,
-    barWidth: bars.barWidth,
-  })
+  const isScrollQuiet = (): boolean => nowMs() - lastScrollAtRef.current < SCROLL_HOVER_QUIET_MS
 
-  const hitExtent = (index: number): { start: number; width: number } => {
-    if (points.length === 1) return { start: leftMargin, width: width - leftMargin - rightMargin }
-    const center = xs[index]!
-    const before = index === 0 ? undefined : xs[index - 1]!
-    const after = index === points.length - 1 ? undefined : xs[index + 1]!
-    const toPrev = before === undefined ? bars.colWidth / 2 : (center - before) / 2
-    const toNext = after === undefined ? bars.colWidth / 2 : (after - center) / 2
-    const halfLeft = Math.max(toPrev, HIT_TARGET_FLOOR)
-    const halfRight = Math.max(toNext, HIT_TARGET_FLOOR)
-    const start = Math.max(leftMargin, center - halfLeft)
-    const end = Math.min(width - rightMargin, center + halfRight)
-    return { start, width: Math.max(HIT_TARGET_FLOOR * 2, end - start) }
+  const handleSvgMouseEnter = (event: MouseEvent<SVGSVGElement>): void => {
+    if (isScrollQuiet()) return
+    svgRectRef.current = event.currentTarget.getBoundingClientRect()
+  }
+
+  const handleSvgMouseLeave = (): void => {
+    svgRectRef.current = null
+    keyboardFocusRef.current = false
+    setActive(current => (current === null ? current : null))
   }
 
   const handleMouseMove = (event: MouseEvent<SVGSVGElement>): void => {
-    if (points.length <= 1) return
-    const rect = event.currentTarget.getBoundingClientRect()
+    if (points.length <= 1 || isScrollQuiet()) return
+    const rect = svgRectRef.current ?? event.currentTarget.getBoundingClientRect()
+    svgRectRef.current = rect
     if (rect.width <= 0) return
     const svgX = ((event.clientX - rect.left) / rect.width) * width
     let closest = 0
@@ -594,7 +725,8 @@ export function TrendChart({
         closest = i
       }
     }
-    setActive(closest)
+    keyboardFocusRef.current = false
+    setActive(current => (current === closest ? current : closest))
   }
 
   const handlePointActivate = (point: ChartPoint): void => {
@@ -701,8 +833,9 @@ export function TrendChart({
         data-theme={isLight ? 'light' : 'dark'}
         data-chart-mode={mode}
         data-chart-metric={effectiveMetric}
+        onMouseEnter={handleSvgMouseEnter}
         onMouseMove={handleMouseMove}
-        onMouseLeave={() => setActive(null)}
+        onMouseLeave={handleSvgMouseLeave}
       >
         {mode === 'cumulative'
           ? (
@@ -795,21 +928,11 @@ export function TrendChart({
           : null}
 
         {/* Interval mode: Plan A rounded stacked bars */}
-        {mode === 'interval'
+        {mode === 'interval' && barSegments !== null
           ? (
             <g data-bars="true">
               {points.map((point, index) => {
-                const segs = stackedBarSegments({
-                  point,
-                  metric: effectiveMetric,
-                  x: xs[index]! - bars.barWidth / 2,
-                  width: bars.barWidth,
-                  yZero,
-                  innerHeight,
-                  top,
-                  hiddenBuckets,
-                  splitPeakCost,
-                })
+                const segs = barSegments[index]!
                 if (segs.length === 0) return null
                 const modelMuted = highlightModel !== undefined && highlightModel !== null && highlightModel !== ''
                   && !(point.models?.includes(highlightModel) ?? false)
@@ -1043,7 +1166,7 @@ export function TrendChart({
 
         {/* Keyboard-accessible per-point hit columns */}
         {points.map((point, index) => {
-          const hit = hitExtent(index)
+          const hit = hitExtents[index]!
           const clickable = onDayClick !== undefined && point.drillDay !== undefined
           return (
             <rect
@@ -1057,9 +1180,19 @@ export function TrendChart({
               role="button"
               tabIndex={0}
               className={clickable ? `${styles['hit']} ${styles['hitClickable']}` : styles['hit']}
-              onMouseEnter={() => setActive(index)}
-              onFocus={() => setActive(index)}
-              onBlur={() => setActive(current => current === index ? null : current)}
+              onMouseEnter={() => {
+                if (isScrollQuiet()) return
+                keyboardFocusRef.current = false
+                setActive(current => (current === index ? current : index))
+              }}
+              onFocus={() => {
+                keyboardFocusRef.current = true
+                setActive(current => (current === index ? current : index))
+              }}
+              onBlur={() => {
+                keyboardFocusRef.current = false
+                setActive(current => current === index ? null : current)
+              }}
               onClick={() => handlePointActivate(point)}
               onKeyDown={event => handleKeyDown(event, point)}
             />
@@ -1067,7 +1200,7 @@ export function TrendChart({
         })}
 
         {/* Non-overlapping x-axis labels */}
-        {labelIndices(xs, points.map(point => point.label)).map(index => (
+        {xAxisLabels.map(index => (
           <text
             key={index}
             x={xs[index]}
@@ -1274,3 +1407,5 @@ export function TrendChart({
     </div>
   )
 }
+
+export const TrendChart = memo(TrendChartInner)

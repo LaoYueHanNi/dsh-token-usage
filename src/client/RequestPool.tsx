@@ -20,7 +20,7 @@
  * @module token-usage/client/RequestPool
  */
 
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -438,7 +438,7 @@ function latestGlowClassOf(detail: RequestDetailView): string {
  * zero completed requests but one waiting must still show the area, with
  * the waiting row in it.
  */
-export function RequestPoolSections({ details, focusId, view, staleAt, compactionRois, compactionCurrency = null, revealFade = false, t }: RequestPoolProps): ReactNode {
+export const RequestPoolSections = memo(function RequestPoolSections({ details, focusId, view, staleAt, compactionRois, compactionCurrency = null, revealFade = false, t }: RequestPoolProps): ReactNode {
   const { items, limit, activeCount } = details
   const latest = items[0]
   const history = items.slice(1)
@@ -500,7 +500,7 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
     const box = wrapRef.current
     const cls = styles['scrolling']
     if (box === null || cls === undefined) return
-    box.classList.add(cls)
+    if (!box.classList.contains(cls)) box.classList.add(cls)
     window.clearTimeout(wrapTimer.current)
     wrapTimer.current = window.setTimeout(() => {
       box.classList.remove(cls)
@@ -700,4 +700,4 @@ export function RequestPoolSections({ details, focusId, view, staleAt, compactio
       {poolTable}
     </>
   )
-}
+})

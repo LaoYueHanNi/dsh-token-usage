@@ -215,22 +215,45 @@ function DetailPopover(props: {
       : rect.top - gap - popH
     const top = Math.max(margin, Math.min(preferredTop, vh - popH - margin))
 
-    setCoords({ left, top })
+    setCoords(prev => (
+      Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
+        ? prev
+        : { left, top }
+    ))
   }, [anchor])
 
   useLayoutEffect(() => {
     updatePosition()
-    const onReflow = () => updatePosition()
-    window.addEventListener('resize', onReflow)
-    window.addEventListener('scroll', onReflow, true)
+    let rafId: number | null = null
+    const scheduleReflow = (): void => {
+      if (typeof window.requestAnimationFrame !== 'function') {
+        updatePosition()
+        return
+      }
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        updatePosition()
+      })
+    }
+    const onScroll = (event: Event): void => {
+      const target = event.target
+      if (target instanceof Node && popoverRef.current?.contains(target)) return
+      scheduleReflow()
+    }
+    window.addEventListener('resize', scheduleReflow)
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
     let observer: ResizeObserver | undefined
     if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
-      observer = new ResizeObserver(onReflow)
+      observer = new ResizeObserver(scheduleReflow)
       observer.observe(popoverRef.current)
     }
     return () => {
-      window.removeEventListener('resize', onReflow)
-      window.removeEventListener('scroll', onReflow, true)
+      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId)
+      }
+      window.removeEventListener('resize', scheduleReflow)
+      window.removeEventListener('scroll', onScroll, { capture: true })
       observer?.disconnect()
     }
   }, [updatePosition, payload.id, payload.entries.length])

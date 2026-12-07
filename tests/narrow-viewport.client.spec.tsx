@@ -474,4 +474,21 @@ describe('narrow viewport (<= 390px) clamping & layout', () => {
     expect(compiledCostPill).toContain('text-overflow:ellipsis')
     expect(compiledCostPill).toMatch(/@media \(width<=480px\)\{(?:[^{}]|\{[^{}]*\})*peakLabel\{display:none\}/)
   })
+
+  it('keeps scroll-path GPU budgets clean: no surface box-shadow transition, opaque scroller, containment, and no chart/peak backdrop-filter', () => {
+    const surfaceCss = readClientCss('surface.module.css')
+    expect(surfaceCss).not.toMatch(/transition:[^;]*box-shadow/)
+    expect(surfaceCss).not.toMatch(/\.surface:hover\s*\{[^}]*box-shadow:/s)
+
+    const usageViewCss = readClientCss('UsageView.module.css')
+    expect(usageViewCss).toMatch(/\.root\s*\{[^}]*background:\s*var\(--dsw-alias-bg-base\);/s)
+    expect(usageViewCss).toMatch(/\.trendPanel\s*\{[^}]*contain:\s*layout style;/s)
+    expect(usageViewCss).toMatch(/\.poolSection\s*\{[^}]*contain:\s*layout style;/s)
+
+    const trendCss = readClientCss('TrendChart.module.css')
+    expect(trendCss).not.toContain('backdrop-filter')
+
+    const statCardCss = readClientCss('StatCard.module.css')
+    expect(statCardCss).not.toContain('backdrop-filter')
+  })
 })

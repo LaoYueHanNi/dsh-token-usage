@@ -159,6 +159,7 @@
    * card without relying on a cross-file container-name (CSS Modules hash
    * container names per stylesheet). */
   container-type: inline-size;
+  contain: layout style;
   display: flex;
   flex-direction: column;
   gap: 12px;

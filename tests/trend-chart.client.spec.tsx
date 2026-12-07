@@ -577,4 +577,50 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     const costGeo = snapshotXGeometry()
     expect(costGeo).toEqual(tokenGeo)
   })
+
+  it('dismisses hover scrub on ancestor scroll and suppresses passive scroll-sweep re-triggers', () => {
+    const onActiveChange = vi.fn()
+    const { container } = render(
+      <div data-testid="scroller">
+        <TrendChart rows={SAMPLE_ROWS} onActiveChange={onActiveChange} t={t} />
+      </div>,
+    )
+    const scroller = screen.getByTestId('scroller')
+    const hits = container.querySelectorAll('rect[role="button"]')
+
+    fireEvent.mouseEnter(hits[0]!)
+    expect(container.querySelector('[data-trend-tooltip="true"]')).not.toBeNull()
+
+    // Ancestor scroll immediately clears the active tooltip and silences
+    // subsequent passive hover events within the quiet window.
+    fireEvent.scroll(scroller)
+    expect(container.querySelector('[data-trend-tooltip="true"]')).toBeNull()
+
+    fireEvent.mouseEnter(hits[1]!)
+    expect(container.querySelector('[data-trend-tooltip="true"]')).toBeNull()
+  })
+
+  it('caches SVG bounds during continuous mousemove instead of forcing per-event reflow', () => {
+    const { container } = render(<TrendChart rows={SAMPLE_ROWS} t={t} />)
+    const svg = container.querySelector('svg') as SVGSVGElement
+    const rectSpy = vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 190,
+      width: 800,
+      height: 190,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect)
+
+    fireEvent.mouseEnter(svg)
+    fireEvent.mouseMove(svg, { clientX: 120 })
+    fireEvent.mouseMove(svg, { clientX: 380 })
+    fireEvent.mouseMove(svg, { clientX: 640 })
+
+    // Measured once on mouseEnter and reused across all subsequent mouseMove ticks.
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+  })
 })

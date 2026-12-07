@@ -370,26 +370,57 @@ function PeakCostPillInner({
       : rect.top - PEAK_POPOVER_GAP - popH
     const top = Math.max(PEAK_POPOVER_MARGIN, Math.min(preferredTop, vh - popH - PEAK_POPOVER_MARGIN))
 
-    setCoords({ left, top, placement: preferBelow ? 'bottom' : 'top' })
+    const placement = preferBelow ? 'bottom' : 'top'
+    setCoords(prev => (
+      Math.abs(prev.left - left) < 0.5
+      && Math.abs(prev.top - top) < 0.5
+      && prev.placement === placement
+        ? prev
+        : { left, top, placement }
+    ))
   }, [])
 
   useLayoutEffect(() => {
     if (!open) return
     updatePosition()
-    const onReflow = (): void => { updatePosition() }
-    window.addEventListener('resize', onReflow)
-    window.addEventListener('scroll', onReflow, true)
+    let rafId: number | null = null
+    const scheduleReflow = (): void => {
+      if (typeof window.requestAnimationFrame !== 'function') {
+        updatePosition()
+        return
+      }
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        updatePosition()
+      })
+    }
+    const onScroll = (event: Event): void => {
+      const target = event.target
+      if (target instanceof Node && popoverRef.current?.contains(target)) return
+      if (!pinned && !focused) {
+        cancelClose()
+        setHovered(false)
+        return
+      }
+      scheduleReflow()
+    }
+    window.addEventListener('resize', scheduleReflow)
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
     let observer: ResizeObserver | undefined
     if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
-      observer = new ResizeObserver(onReflow)
+      observer = new ResizeObserver(scheduleReflow)
       observer.observe(popoverRef.current)
     }
     return () => {
-      window.removeEventListener('resize', onReflow)
-      window.removeEventListener('scroll', onReflow, true)
+      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId)
+      }
+      window.removeEventListener('resize', scheduleReflow)
+      window.removeEventListener('scroll', onScroll, { capture: true })
       observer?.disconnect()
     }
-  }, [open, updatePosition, breakdown, totalCost])
+  }, [open, pinned, focused, cancelClose, updatePosition, breakdown, totalCost])
 
   useEffect(() => {
     if (!open) return

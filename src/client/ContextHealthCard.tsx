@@ -12,7 +12,7 @@
  * @module token-usage/client/ContextHealthCard
  */
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -156,26 +156,54 @@ function CompactionTriggerLabel(props: {
       : rect.bottom + gap
     const top = Math.max(margin, Math.min(preferredTop, vh - popH - margin))
 
-    setCoords({ left, top })
+    setCoords(prev => (
+      Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
+        ? prev
+        : { left, top }
+    ))
   }, [])
 
   useLayoutEffect(() => {
     if (!open) return
     updatePosition()
-    const onReflow = () => updatePosition()
-    window.addEventListener('resize', onReflow)
-    window.addEventListener('scroll', onReflow, true)
+    let rafId: number | null = null
+    const scheduleReflow = (): void => {
+      if (typeof window.requestAnimationFrame !== 'function') {
+        updatePosition()
+        return
+      }
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        updatePosition()
+      })
+    }
+    const onScroll = (event: Event): void => {
+      const target = event.target
+      if (target instanceof Node && popoverRef.current?.contains(target)) return
+      if (!pinned && !focused) {
+        cancelClose()
+        setHovered(false)
+        return
+      }
+      scheduleReflow()
+    }
+    window.addEventListener('resize', scheduleReflow)
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
     let observer: ResizeObserver | undefined
     if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
-      observer = new ResizeObserver(onReflow)
+      observer = new ResizeObserver(scheduleReflow)
       observer.observe(popoverRef.current)
     }
     return () => {
-      window.removeEventListener('resize', onReflow)
-      window.removeEventListener('scroll', onReflow, true)
+      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId)
+      }
+      window.removeEventListener('resize', scheduleReflow)
+      window.removeEventListener('scroll', onScroll, { capture: true })
       observer?.disconnect()
     }
-  }, [open, updatePosition, composition])
+  }, [open, pinned, focused, cancelClose, updatePosition, composition])
 
   useEffect(() => {
     if (!open) return
@@ -623,7 +651,7 @@ export function CompactionRoiInline(props: {
  * Addition #3: Standalone context burden & orthogonal health card placed
  * immediately below the live request pool.
  */
-export function ContextHealthCard(props: {
+export const ContextHealthCard = memo(function ContextHealthCard(props: {
   snapshot: SessionContextHealthSnapshot | undefined
   hasRequests: boolean
   isTreeScope: boolean
@@ -1296,4 +1324,4 @@ export function ContextHealthCard(props: {
       </div>
     </section>
   )
-}
+})

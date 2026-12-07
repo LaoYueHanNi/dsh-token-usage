@@ -106,10 +106,6 @@
   pointer-events: none;
 }
 
-.barGroup {
-  transition: opacity 0.14s ease;
-}
-
 .barGroupDim {
   opacity: var(--dtu-bar-dim);
 }
@@ -128,7 +124,6 @@
 
 .barSeg {
   fill-opacity: var(--dtu-bar-alpha);
-  transition: fill-opacity 0.14s ease;
 }
 
 .barGroupActive .barSeg {
@@ -245,7 +240,6 @@
   border-radius: 9px;
   border: 1px solid var(--dsw-alias-border-l2);
   background: color-mix(in srgb, var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-1)) 96%, transparent);
-  backdrop-filter: blur(10px);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 12%, rgba(0, 0, 0, 0.28));
   color: var(--dsw-alias-label-primary);
   font-size: 11px;

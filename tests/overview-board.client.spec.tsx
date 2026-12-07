@@ -217,6 +217,20 @@ describe('OverviewBoard', () => {
     // Escape dismisses the open popover.
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('tooltip')).toBeNull()
+
+    // Hover-opened popover dismisses immediately on external scroll so scrolling
+    // never runs per-frame positioning, while click-pinned popover stays open.
+    fireEvent.mouseEnter(pill)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.scroll(window)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.click(pill)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.scroll(window)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('omits peak cost pill when no peak usage exists or costs are unavailable', () => {
