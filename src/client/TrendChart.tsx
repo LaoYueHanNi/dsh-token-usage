@@ -589,6 +589,15 @@ function TrendChartInner({
     const hasAnyFailures = points.some(point => (point.failures ?? 0) > 0)
     const hasAnyCompactions = points.some(point => (point.compactions ?? 0) > 0)
     const hasAnyAuxMarkers = points.some(point => point.isAux !== true && (point.auxDetails?.length ?? 0) > 0)
+    const hasAnyAdvisoryAccepted = points.some(point =>
+      point.advisories?.some(item => item.outcome === 'accepted') === true,
+    )
+    const hasAnyAdvisoryDeclined = points.some(point =>
+      point.advisories?.some(item => item.outcome === 'declined') === true,
+    )
+    const hasAnyAdvisoryIgnored = points.some(point =>
+      point.advisories?.some(item => item.outcome !== 'accepted' && item.outcome !== 'declined') === true,
+    )
     const hasAnyPeakCost = points.some(point => (point.peakCost ?? 0) > 0)
     const splitPeakCost = effectiveMetric === 'cost' && !seriesHasCostBreakdown && hasAnyPeakCost
     const peakBands = computePeakBandRanges({
@@ -648,6 +657,9 @@ function TrendChartInner({
       hasAnyFailures,
       hasAnyCompactions,
       hasAnyAuxMarkers,
+      hasAnyAdvisoryAccepted,
+      hasAnyAdvisoryDeclined,
+      hasAnyAdvisoryIgnored,
       splitPeakCost,
       peakBands,
       barSegments,
@@ -677,6 +689,9 @@ function TrendChartInner({
     hasAnyFailures,
     hasAnyCompactions,
     hasAnyAuxMarkers,
+    hasAnyAdvisoryAccepted,
+    hasAnyAdvisoryDeclined,
+    hasAnyAdvisoryIgnored,
     splitPeakCost,
     peakBands,
     barSegments,
@@ -1110,15 +1125,30 @@ function TrendChartInner({
           )
           : null}
 
-        {/* Baseline event markers: compaction amber triangle, failure red dot & aux cyan diamond */}
-        {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers
+        {/* Baseline event markers: compaction amber triangle, failure red dot, aux cyan diamond,
+            and active-compaction advisory markers (green square / purple hollow square / muted ring) */}
+        {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers || hasAnyAdvisoryAccepted || hasAnyAdvisoryDeclined || hasAnyAdvisoryIgnored
           ? (
             <g pointerEvents="none" data-event-markers="true">
               {points.map((point, index) => {
-                const markers: ('compaction' | 'failure' | 'aux')[] = []
+                const markers: (
+                  | 'compaction'
+                  | 'failure'
+                  | 'aux'
+                  | 'advisory-accepted'
+                  | 'advisory-declined'
+                  | 'advisory-ignored'
+                )[] = []
                 if ((point.compactions ?? 0) > 0) markers.push('compaction')
                 if ((point.failures ?? 0) > 0) markers.push('failure')
                 if (point.isAux !== true && (point.auxDetails?.length ?? 0) > 0) markers.push('aux')
+                if (point.advisories !== undefined && point.advisories.length > 0) {
+                  if (point.advisories.some(item => item.outcome === 'accepted')) markers.push('advisory-accepted')
+                  if (point.advisories.some(item => item.outcome === 'declined')) markers.push('advisory-declined')
+                  if (point.advisories.some(item => item.outcome !== 'accepted' && item.outcome !== 'declined')) {
+                    markers.push('advisory-ignored')
+                  }
+                }
                 if (markers.length === 0) return null
                 const cx = xs[index]!
                 const my = yZero + 6.5
@@ -1148,12 +1178,52 @@ function TrendChartInner({
                           />
                         )
                       }
+                      if (kind === 'aux') {
+                        return (
+                          <polygon
+                            key="aux"
+                            points={`${mx.toFixed(1)},${(my - 2.7).toFixed(1)} ${(mx + 2.7).toFixed(1)},${my.toFixed(1)} ${mx.toFixed(1)},${(my + 2.7).toFixed(1)} ${(mx - 2.7).toFixed(1)},${my.toFixed(1)}`}
+                            className={styles['markerAux']}
+                            data-marker="aux"
+                          />
+                        )
+                      }
+                      if (kind === 'advisory-accepted') {
+                        return (
+                          <rect
+                            key="advisory-accepted"
+                            x={mx - 2.4}
+                            y={my - 2.4}
+                            width={4.8}
+                            height={4.8}
+                            rx={1}
+                            className={styles['markerAdvisoryAccepted']}
+                            data-marker="advisory-accepted"
+                          />
+                        )
+                      }
+                      if (kind === 'advisory-declined') {
+                        return (
+                          <rect
+                            key="advisory-declined"
+                            x={mx - 2.3}
+                            y={my - 2.3}
+                            width={4.6}
+                            height={4.6}
+                            rx={1}
+                            className={styles['markerAdvisoryDeclined']}
+                            data-marker="advisory-declined"
+                          />
+                        )
+                      }
                       return (
-                        <polygon
-                          key="aux"
-                          points={`${mx.toFixed(1)},${(my - 2.7).toFixed(1)} ${(mx + 2.7).toFixed(1)},${my.toFixed(1)} ${mx.toFixed(1)},${(my + 2.7).toFixed(1)} ${(mx - 2.7).toFixed(1)},${my.toFixed(1)}`}
-                          className={styles['markerAux']}
-                          data-marker="aux"
+                        <circle
+                          key="advisory-ignored"
+                          cx={mx}
+                          cy={my}
+                          r={2.2}
+                          className={styles['markerAdvisoryIgnored']}
+                          data-marker="advisory-ignored"
                         />
                       )
                     })}
@@ -1343,6 +1413,34 @@ function TrendChartInner({
                   </div>
                 )
                 : null}
+              {activePoint.advisories !== undefined && activePoint.advisories.length > 0
+                ? (
+                  <div className={styles['tipAdvisoryList']} data-advisory-tooltip="true">
+                    {activePoint.advisories.slice(0, 3).map(adv => {
+                      const cls = adv.outcome === 'accepted'
+                        ? styles['tipAlertAdvisoryAccepted']
+                        : adv.outcome === 'declined'
+                          ? styles['tipAlertAdvisoryDeclined']
+                          : styles['tipAlertAdvisoryIgnored']
+                      const glyph = adv.outcome === 'accepted' ? '■' : adv.outcome === 'declined' ? '□' : '○'
+                      const levelText = t(adv.level === 'critical' ? 'advisory.level.critical' : 'advisory.level.warn')
+                      const outcomeText = t(`advisory.outcome.${adv.outcome}`)
+                      const reasonPart = adv.reason !== undefined && adv.reason !== ''
+                        ? t('advisory.reasonSuffix', { reason: adv.reason })
+                        : ''
+                      const savedPart = adv.savedTokens !== undefined && adv.savedTokens > 0
+                        ? ` · -${formatTokens(adv.savedTokens)}`
+                        : ''
+                      return (
+                        <div key={adv.id} className={cls}>
+                          {glyph} {t('chart.tooltip.advisory', { level: levelText, outcome: outcomeText })}
+                          {reasonPart}{savedPart}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+                : null}
               {canDrill
                 ? <div className={styles['tipDrillHint']}>{t('chart.tooltip.drillHint')}</div>
                 : null}
@@ -1352,7 +1450,7 @@ function TrendChartInner({
         : null}
 
       {/* Compact marker & peak legend when any event, peak band, or split cost bar exists */}
-      {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers || peakBands.length > 0 || (mode === 'interval' && splitPeakCost)
+      {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers || hasAnyAdvisoryAccepted || hasAnyAdvisoryDeclined || hasAnyAdvisoryIgnored || peakBands.length > 0 || (mode === 'interval' && splitPeakCost)
         ? (
           <div className={styles['markerFoot']}>
             {mode === 'interval' && splitPeakCost
@@ -1398,6 +1496,30 @@ function TrendChartInner({
                 <span className={styles['markerItem']}>
                   <span className={styles['markerDiamond']} aria-hidden="true" />
                   {t('chart.legend.aux')}
+                </span>
+              )
+              : null}
+            {hasAnyAdvisoryAccepted
+              ? (
+                <span className={styles['markerItem']} data-legend-advisory-accepted="true">
+                  <span className={styles['markerSwatchAdvAccepted']} aria-hidden="true" />
+                  {t('chart.legend.advisoryAccepted')}
+                </span>
+              )
+              : null}
+            {hasAnyAdvisoryDeclined
+              ? (
+                <span className={styles['markerItem']} data-legend-advisory-declined="true">
+                  <span className={styles['markerSwatchAdvDeclined']} aria-hidden="true" />
+                  {t('chart.legend.advisoryDeclined')}
+                </span>
+              )
+              : null}
+            {hasAnyAdvisoryIgnored
+              ? (
+                <span className={styles['markerItem']} data-legend-advisory-ignored="true">
+                  <span className={styles['markerSwatchAdvIgnored']} aria-hidden="true" />
+                  {t('chart.legend.advisoryIgnored')}
                 </span>
               )
               : null}

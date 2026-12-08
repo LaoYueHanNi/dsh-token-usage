@@ -196,6 +196,36 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+/* Quiet caption in the title/Beta gap. Same weight as the budget "leave empty" note:
+ * no chip, border, or warning color, so it does not read as a banner. */
+.betaNotice {
+  margin-inline-start: auto;
+  max-width: min(28em, 52%);
+  font-size: 11px;
+  line-height: 1.45;
+  font-weight: 400;
+  text-align: end;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.betaNoticeLink {
+  color: inherit;
+  text-decoration-line: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+}
+
+.betaNoticeLink:hover,
+.betaNoticeLink:focus-visible {
+  text-decoration-color: currentColor;
+}
+
+.betaNoticeLink:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
 .codeTag {
   flex: none;
   border-radius: 999px;
@@ -509,4 +539,34 @@
 .budgetWarnInput {
   width: 68px;
   font-variant-numeric: tabular-nums;
+}
+
+/* Context-health & tiered active-compaction Beta block. */
+.contextHealthSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.nestedToggles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-left: 6px;
+  padding-left: 12px;
+  border-left: 2px solid var(--dsw-alias-border-l2);
+  transition: opacity .16s;
+}
+
+.nestedTogglesDisabled {
+  opacity: 0.58;
+}
+
+.nestedSectionLead {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-tertiary);
 }

@@ -20,7 +20,7 @@
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { Context, Volatile } from '@deepseek-ai/cordis'
+import { Service, type Context, type Volatile } from '@deepseek-ai/cordis'
 // Type-only: pulls the ctx.settings declaration merge (SettingsForms:
 // configure/describe) and the `loader/volatile-update` event declaration
 // into this program.
@@ -61,14 +61,21 @@ import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, c
 import { createExportRoute } from './export-route.ts'
 import { createTokenUsageStatsTool } from './agent-tool.ts'
 import { connectionAdmissionOf } from './route-admission.ts'
-import { ContextHealthService, type SessionEventLike } from './context-health-service.ts'
+import { patchRollupContextHealth } from './rollup.ts'
+import type { SessionEventLike } from './context-health-service.ts'
 import { WORKING_SET_GRACE_MAX, WORKING_SET_GRACE_MIN } from './context-health.ts'
+import type {
+  ContextHealthProvider,
+  LegacyContextHealthConfig,
+  TokenUsageCoreService,
+} from './context-health/contract.ts'
+import type { UsageRecord } from './usage-record.ts'
 import { hasConfiguredBudget, validateBudgetConfig } from './budget.ts'
 import { BudgetGuard, createBudgetExceededError } from './budget-guard.ts'
 import {
   BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
   REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN, currencyOfRegion, resolveRequestPoolLimit,
-  type BudgetConfig, type ContextHealthConfig, type CostState, type DirectoryGuardView, type FullSyncView,
+  type BudgetConfig, type ContextHealthConfig, type ContextHealthRollupSummary, type CostState, type DirectoryGuardView, type DisplayCurrency, type FullSyncView,
 } from './wire.ts'
 
 /**
@@ -476,6 +483,58 @@ export function directoryGuard(proposed: string | undefined, guard: SectionGuard
   return { blocked: guard.interactingSessions > 0, interactingSessions: guard.interactingSessions }
 }
 
+const MAX_LIVE_RECORD_SESSIONS = 64
+const MAX_LIVE_RECORDS_PER_SESSION = 400
+
+class TokenUsageCoreHostService extends Service implements TokenUsageCoreService {
+  constructor(
+    ctx: Context,
+    private readonly impl: TokenUsageCoreService,
+  ) {
+    super(ctx, 'tokenUsageCore')
+  }
+
+  getDataDir(): string {
+    return this.impl.getDataDir()
+  }
+
+  getCurrency(): DisplayCurrency {
+    return this.impl.getCurrency()
+  }
+
+  getSessionMetaStore(): SessionMetaStore | undefined {
+    return this.impl.getSessionMetaStore()
+  }
+
+  getPricingContext() {
+    return this.impl.getPricingContext()
+  }
+
+  getSessionLiveRecords(sessionId: string): Promise<readonly UsageRecord[]> {
+    return this.impl.getSessionLiveRecords(sessionId)
+  }
+
+  isSessionStreaming(sessionId: string): boolean {
+    return this.impl.isSessionStreaming(sessionId)
+  }
+
+  persistSessionContextHealth(sessionId: string, summary: ContextHealthRollupSummary): Promise<void> {
+    return this.impl.persistSessionContextHealth(sessionId, summary)
+  }
+
+  getLegacyContextHealthConfig(): LegacyContextHealthConfig {
+    return this.impl.getLegacyContextHealthConfig()
+  }
+
+  registerContextHealthProvider(provider: ContextHealthProvider): () => void {
+    return this.impl.registerContextHealthProvider(provider)
+  }
+
+  onInvalidated(listener: () => void): () => void {
+    return this.impl.onInvalidated(listener)
+  }
+}
+
 export function apply(ctx: Context, config: Config = {}) {
   validateConfig(config)
   // The plugin's named logger: every diagnostic joins the framework's log
@@ -531,8 +590,51 @@ export function apply(ctx: Context, config: Config = {}) {
   // ctx.fiber.config in place (no reload), so every read goes through the
   // fiber first and falls back to the apply argument only off-fiber.
   const currentConfig = (): Config => (ctx.fiber?.config as Config | undefined) ?? config
-  const isContextHealthEnabled = (): boolean => readVolatile(currentConfig().contextHealthEnabled) === true
+  let contextHealthProvider: ContextHealthProvider | undefined
+  const invalidationListeners = new Set<() => void>()
+  const notifyInvalidated = (): void => {
+    contextHealthProvider?.clear()
+    for (const listener of [...invalidationListeners]) {
+      try {
+        listener()
+      } catch (error: unknown) {
+        logger.warn('[token-usage] invalidation listener failed:', error)
+      }
+    }
+  }
+  const isContextHealthEnabled = (): boolean => contextHealthProvider?.isEnabled() === true
   const isAgentToolEnabled = (): boolean => readVolatile(currentConfig().agentToolEnabled) === true
+  // Synchronous in-memory live usage buffer per session (bounded LRU):
+  // bridges the gap between `session/event` observation and `UsageLog`'s async
+  // JSONL append queue so `agent/pre-step` reads never lag by one step.
+  const liveSessionRecords = new Map<string, UsageRecord[]>()
+  const bufferLiveRecord = (record: UsageRecord): void => {
+    const sid = record.sessionId
+    if (sid === '') return
+    let bucket = liveSessionRecords.get(sid)
+    if (bucket === undefined) {
+      bucket = []
+      liveSessionRecords.set(sid, bucket)
+      while (liveSessionRecords.size > MAX_LIVE_RECORD_SESSIONS) {
+        const oldest = liveSessionRecords.keys().next().value
+        if (oldest === undefined) break
+        liveSessionRecords.delete(oldest)
+      }
+    } else {
+      // Refresh LRU order.
+      liveSessionRecords.delete(sid)
+      liveSessionRecords.set(sid, bucket)
+    }
+    const existingIdx = bucket.findIndex(item => item.requestId === record.requestId)
+    if (existingIdx >= 0) {
+      bucket[existingIdx] = record
+    } else {
+      bucket.push(record)
+      if (bucket.length > MAX_LIVE_RECORDS_PER_SESSION) {
+        bucket.splice(0, bucket.length - MAX_LIVE_RECORDS_PER_SESSION)
+      }
+    }
+  }
   // The section source, as a thunk: reads see the current resolution at
   // call time, so both the pricing region and the data directory follow a
   // stored edit the moment the loader commits it.
@@ -659,7 +761,8 @@ export function apply(ctx: Context, config: Config = {}) {
       const moved = await log.refileByEventDay()
       current = { dir: nextDir, log, meta: new SessionMetaStore(nextDir, logger), names: new ProviderNameStore(nextDir, logger) }
       associations.directoryChanged()
-      contextHealthService.clear()
+      liveSessionRecords.clear()
+      notifyInvalidated()
       budgetGuard.clear()
       clearRecordCache(previous.dir)
       if (moved > 0) invalidateDerivedState(nextDir)
@@ -782,15 +885,17 @@ export function apply(ctx: Context, config: Config = {}) {
    * 409 so the card can keep its button disabled.
    */
   const buildHistoricalHealthEvaluator = async (dir: string) => {
+    const provider = contextHealthProvider
+    if (provider === undefined || !provider.isEnabled()) return undefined
     const pricing = await readPricingContext(dir, logger)
     const currency = currencyOfRegion(effectiveInput().pricingRegion)
     const costState: CostState = pricing.available ? 'ready' : 'pricing-unavailable'
     return ({ sessionId, events, records, agentPreset }: {
       sessionId: string
       events: readonly SessionEvent[]
-      records: readonly import('./usage-record.ts').UsageRecord[]
+      records: readonly UsageRecord[]
       agentPreset?: string
-    }) => contextHealthService.evaluateHistoricalSession({
+    }) => provider.evaluateHistoricalSession({
       sessionId,
       events: events as unknown as readonly SessionEventLike[],
       records,
@@ -924,16 +1029,61 @@ export function apply(ctx: Context, config: Config = {}) {
   requestObserver.attachSessions(ctx)
   ctx.effect(() => () => requestObserver.dispose(), 'token-usage: live request observer dispose')
 
-  const contextHealthService = new ContextHealthService({
-    ctx,
-    currentDir,
-    currentMeta: () => current?.meta,
-    currency: () => currencyOfRegion(effectiveInput().pricingRegion),
-    config: () => currentConfig().contextHealth,
-    isSessionStreaming: sessionId => requestObserver.snapshot([sessionId]).attempts.some(
-      attempt => (attempt.state === 'waiting' || attempt.state === 'streaming') && attempt.auxKind === undefined,
-    ),
-    logger,
+  const isSessionStreaming = (sessionId: string): boolean => requestObserver.snapshot([sessionId]).attempts.some(
+    attempt => (attempt.state === 'waiting' || attempt.state === 'streaming') && attempt.auxKind === undefined,
+  )
+
+  const getSessionLiveRecords = async (sessionId: string): Promise<readonly UsageRecord[]> => {
+    const dir = currentDir()
+    const diskAll = await readCachedRecords(dir, undefined, logger).catch(() => [] as readonly UsageRecord[])
+    const diskSession = diskAll.filter(r => r.sessionId === sessionId)
+    const mem = liveSessionRecords.get(sessionId)
+    if (mem === undefined || mem.length === 0) return diskSession
+    const byId = new Map<string, UsageRecord>()
+    for (const row of diskSession) byId.set(row.requestId, row)
+    for (const row of mem) byId.set(row.requestId, row)
+    return [...byId.values()].sort((a, b) => a.time - b.time)
+  }
+
+  new TokenUsageCoreHostService(ctx, {
+    getDataDir: currentDir,
+    getCurrency: () => currencyOfRegion(effectiveInput().pricingRegion),
+    getSessionMetaStore: () => current?.meta,
+    getPricingContext: () => readPricingContext(currentDir(), logger),
+    getSessionLiveRecords,
+    isSessionStreaming,
+    persistSessionContextHealth: async (sessionId, summary) => {
+      const target = current
+      const dir = target?.dir ?? currentDir()
+      if (target?.meta !== undefined) {
+        await target.meta.upsert(sessionId, { contextHealth: summary }).catch((error: unknown) => {
+          logger.warn('[token-usage] context health session-meta upsert failed:', error)
+        })
+      }
+      await patchRollupContextHealth(dir, sessionId, summary, logger).catch((error: unknown) => {
+        logger.warn('[token-usage] context health rollup patch failed:', error)
+      })
+    },
+    getLegacyContextHealthConfig: (): LegacyContextHealthConfig => {
+      const cfg = currentConfig()
+      const enabled = readVolatile(cfg.contextHealthEnabled)
+      return {
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(cfg.contextHealth !== undefined ? { config: cfg.contextHealth } : {}),
+      }
+    },
+    registerContextHealthProvider: (provider: ContextHealthProvider) => {
+      contextHealthProvider = provider
+      return () => {
+        if (contextHealthProvider === provider) {
+          contextHealthProvider = undefined
+        }
+      }
+    },
+    onInvalidated: (listener: () => void) => {
+      invalidationListeners.add(listener)
+      return () => { invalidationListeners.delete(listener) }
+    },
   })
 
   const budgetGuard = new BudgetGuard({
@@ -1085,6 +1235,7 @@ export function apply(ctx: Context, config: Config = {}) {
                 ...(options.provider !== undefined && options.provider !== '' ? { provider: options.provider } : {}),
               })
               if (row.provider !== undefined) rememberProviderNames([row.provider])
+              bufferLiveRecord(row)
               void recordAndRefreshBudget(target.log, row)
             }
           }
@@ -1257,7 +1408,7 @@ export function apply(ctx: Context, config: Config = {}) {
             .catch(error => logger.warn('[token-usage] team mode upsert failed:', error))
         }
       } else if (eventType === 'agent-preset/selected') {
-        contextHealthService.clear()
+        notifyInvalidated()
       }
       // Web searches settle outside the model-call fold: the tracker pairs
       // `tool/call` + the recorded search rounds + `tool/result` and emits at
@@ -1350,28 +1501,33 @@ export function apply(ctx: Context, config: Config = {}) {
         if (record.provider !== undefined) rememberProviderNames([record.provider])
         // Fire-and-forget: the log serializes appends and reports its own failures.
         const decorated = requestObserver.decorateRecord(record)
+        bufferLiveRecord(decorated)
         const recorded = current !== undefined ? recordAndRefreshBudget(current.log, decorated) : undefined
-        const isSubagentSession = (session as { header?: { origin?: string } }).header?.origin === 'subagent'
-        if (event.type === 'assistant/message' && isContextHealthEnabled() && !isSubagentSession) {
+        const header = (session as { header?: { origin?: string; delegationDepth?: number } }).header
+        const isRootMain = header?.origin === undefined && (header?.delegationDepth ?? 0) === 0
+        if (event.type === 'assistant/message' && isContextHealthEnabled() && isRootMain) {
+          const provider = contextHealthProvider
           void (recorded ?? Promise.resolve()).then(async () => {
-            const liveDir = current?.dir
-            if (liveDir === undefined) return
-            const all = await readCachedRecords(liveDir, undefined, logger)
-            await contextHealthService.onSessionSettled(session, all)
+            if (provider === undefined || !provider.isEnabled()) return
+            const liveRecords = await getSessionLiveRecords(session.id)
+            await provider.onSessionSettled(session, liveRecords)
           }).catch((error: unknown) => {
             logger.warn('[token-usage] context health settlement refresh failed:', error)
           })
         }
-      } else if (event.type === 'compaction/end' && isContextHealthEnabled()
-        && (session as { header?: { origin?: string } }).header?.origin !== 'subagent') {
-        void (async () => {
-          const liveDir = current?.dir
-          if (liveDir === undefined) return
-          const all = await readCachedRecords(liveDir, undefined, logger)
-          await contextHealthService.onSessionSettled(session, all)
-        })().catch((error: unknown) => {
-          logger.warn('[token-usage] context health compaction refresh failed:', error)
-        })
+      } else if (event.type === 'compaction/end' && isContextHealthEnabled()) {
+        const header = (session as { header?: { origin?: string; delegationDepth?: number } }).header
+        const isRootMain = header?.origin === undefined && (header?.delegationDepth ?? 0) === 0
+        const provider = contextHealthProvider
+        if (isRootMain && provider !== undefined) {
+          void (async () => {
+            if (!provider.isEnabled()) return
+            const liveRecords = await getSessionLiveRecords(session.id)
+            await provider.onSessionSettled(session, liveRecords)
+          })().catch((error: unknown) => {
+            logger.warn('[token-usage] context health compaction refresh failed:', error)
+          })
+        }
       }
     })
 
@@ -1498,7 +1654,9 @@ export function apply(ctx: Context, config: Config = {}) {
             capability: 'lifecycle',
           }),
           contextHealthEnabled: isContextHealthEnabled,
-          contextHealth: input => contextHealthService.getSnapshot(input),
+          contextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),
+          sessionAdvisories: sessionIds => contextHealthProvider?.getSessionAdvisories?.(sessionIds) ?? Promise.resolve([]),
+          globalAdvisoryOverview: options => contextHealthProvider?.getGlobalAdvisoryOverview?.(options) ?? Promise.resolve(undefined),
           budgetConfig: () => readVolatile(currentConfig().budget),
         }),
       ), 'token-usage: stats route')
@@ -1556,7 +1714,7 @@ export function apply(ctx: Context, config: Config = {}) {
       providerNames: () => current?.names.read() ?? Promise.resolve({}),
       budgetConfig: () => readVolatile(currentConfig().budget),
       contextHealthEnabled: isContextHealthEnabled,
-      contextHealth: input => contextHealthService.getSnapshot(input),
+      contextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),
       logger,
     })
     const sync = (): void => {
@@ -1599,7 +1757,7 @@ export function apply(ctx: Context, config: Config = {}) {
   // re-syncs the pricing mirror.
   startFromSource()
   ctx.on('loader/volatile-update', () => {
-    contextHealthService.clear()
+    notifyInvalidated()
     start()
     requestSync()
     refreshBudgetGuardIfNeeded()
@@ -1607,6 +1765,6 @@ export function apply(ctx: Context, config: Config = {}) {
   })
   // Drop cached context-health snapshots whenever HMR reloads modules/patches.
   ;(ctx.on as (event: string, listener: () => void) => void)('hmr/reload', () => {
-    contextHealthService.clear()
+    notifyInvalidated()
   })
 }

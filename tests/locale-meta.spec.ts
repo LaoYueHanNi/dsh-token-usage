@@ -256,3 +256,59 @@ describe('quota 子组件本地化与图标契约', () => {
     expect(runtime.resolveText(text)).toEqual(readQuotaMeta('en'))
   })
 })
+
+describe('context-health 子组件本地化、导出与 bundle 契约', () => {
+  const chLocaleDir = join(localeDir, 'context-health')
+  const readChMeta = (id: string): Meta =>
+    JSON.parse(readFileSync(join(chLocaleDir, `${id}.json`), 'utf8')).meta ?? {}
+
+  const chLocalizedText = (): Record<string, Meta> => {
+    const text: Record<string, Meta> = {}
+    for (const file of readdirSync(chLocaleDir).filter((f) => f.endsWith('.json'))) {
+      const id = basename(file, '.json')
+      if (!LOCALE_ID_PATTERN.test(id)) continue
+      const meta = readChMeta(id)
+      if (meta.title) text[id] = { ...text[id], title: meta.title }
+      if (meta.description) text[id] = { ...text[id], description: meta.description }
+    }
+    return text
+  }
+
+  it('exports 放行 ./context-health、./context-health/locale/*.json 与 ./context-health/icon，且 cordis.patch.yml 默认注册子组件', () => {
+    expect(pkg.exports['./context-health']).toEqual({
+      types: './lib/context-health/plugin.d.ts',
+      default: './lib/context-health/plugin.js',
+    })
+    expect(pkg.exports['./context-health/locale/*.json']).toBe('./locale/context-health/*.json')
+    expect(pkg.exports['./context-health/icon']).toBe('./icon.svg')
+
+    const patchYml = readFileSync(join(repoRoot, 'cordis.patch.yml'), 'utf8')
+    expect(patchYml).toContain('id: token-usage-context-health')
+    expect(patchYml).toContain("name: '@laoyuehanni/dsh-token-usage/context-health'")
+  })
+
+  it('locale/context-health 下包含 en.json 与 zh.json 且 meta 字段完整、语言匹配', () => {
+    const jsonFiles = readdirSync(chLocaleDir).filter((f) => f.endsWith('.json'))
+    expect(jsonFiles.map((f) => basename(f, '.json')).sort()).toEqual(['en', 'zh'])
+    const en = readChMeta('en')
+    const zh = readChMeta('zh')
+    expect(typeof en.title).toBe('string')
+    expect(en.title).not.toBe('')
+    expect(typeof en.description).toBe('string')
+    expect(en.description).not.toBe('')
+    expect(`${en.title} ${en.description}`).not.toMatch(/[\u4e00-\u9fa5]/u)
+    expect(typeof zh.title).toBe('string')
+    expect(zh.title).not.toBe('')
+    expect(typeof zh.description).toBe('string')
+    expect(zh.description).not.toBe('')
+  })
+
+  it('LocaleRuntime 按当前界面语言解析 context-health 子组件标题与说明', () => {
+    const text = chLocalizedText()
+    const runtime = new LocaleRuntime({ emit() {} }, undefined, undefined)
+    runtime.setLocale('zh')
+    expect(runtime.resolveText(text)).toEqual(readChMeta('zh'))
+    runtime.setLocale('en')
+    expect(runtime.resolveText(text)).toEqual(readChMeta('en'))
+  })
+})

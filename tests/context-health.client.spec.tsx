@@ -1378,7 +1378,7 @@ describe('UsageView — R2-b context composition breakdown UI', () => {
     expect(container.querySelector('[class*="breakdownPaneHighlight"]')).toBeNull()
   })
 
-  it('5a. explains all four latest-base-shift reasons with signed token deltas', () => {
+  it('5a. explains all six latest-base-shift reasons, previews concrete items inline, and opens a click detail popover', () => {
     const withShift = (shift: ContextStaticShift | undefined) =>
       makeR2bSnapshot({
         level: 'ok',
@@ -1391,8 +1391,26 @@ describe('UsageView — R2-b context composition breakdown UI', () => {
     const { rerender } = render(cardElement(withShift(undefined)))
     expect(screen.queryByText(/最近变动/)).toBeNull()
 
-    rerender(cardElement(withShift({ reason: 'tools-changed', seq: 40, deltaTokens: 1_200, toolCountDelta: 3 })))
-    expect(screen.getByText(fill(zh['contextHealth.shift.toolsChangedWithCount'], { countDelta: '+3', tokenDelta: '+1.2K' }))).toBeTruthy()
+    rerender(cardElement(withShift({
+      reason: 'tools-changed',
+      seq: 40,
+      deltaTokens: 1_200,
+      toolCountDelta: 2,
+      items: [
+        { action: 'add', label: 'compact_context', deltaTokens: 700 },
+        { action: 'add', label: 'mcp__github__search', deltaTokens: 500 },
+      ],
+    })))
+    const toolsBtn = screen.getByRole('button', { name: /最近变动：可用工具 \+2 个（\+1\.2K）/ })
+    expect(toolsBtn.textContent).toContain('+compact_context, +mcp__github__search')
+    // Click opens detail popover listing every changed tool and its signed delta.
+    fireEvent.click(toolsBtn)
+    const dialog = screen.getByRole('dialog', { name: zh['contextHealth.shift.detailTitle.toolsChanged'] })
+    expect(dialog.textContent).toContain('compact_context')
+    expect(dialog.textContent).toContain('+700')
+    expect(dialog.textContent).toContain('mcp__github__search')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
 
     rerender(cardElement(withShift({ reason: 'tools-changed', seq: 41, deltaTokens: -800, toolCountDelta: -2 })))
     expect(screen.getByText(fill(zh['contextHealth.shift.toolsChangedWithCount'], { countDelta: MINUS + '2', tokenDelta: MINUS + '800' }))).toBeTruthy()
@@ -1403,10 +1421,40 @@ describe('UsageView — R2-b context composition breakdown UI', () => {
     rerender(cardElement(withShift({ reason: 'system-changed', seq: 43, deltaTokens: 2_500 })))
     expect(screen.getByText(fill(zh['contextHealth.shift.systemChanged'], { tokenDelta: '+2.5K' }))).toBeTruthy()
 
-    rerender(cardElement(withShift({ reason: 'skill-injected', seq: 44, deltaTokens: 3_200 })))
+    rerender(cardElement(withShift({
+      reason: 'skill-injected',
+      seq: 44,
+      deltaTokens: 3_200,
+      items: [{ action: 'add', label: 'oyw-commit-style', deltaTokens: 3_200 }],
+    })))
+    expect(screen.getByText(fill(zh['contextHealth.shift.skillInjectedNamed'], { names: 'oyw-commit-style', tokenDelta: '+3.2K' }))).toBeTruthy()
+
+    rerender(cardElement(withShift({ reason: 'skill-injected', seq: 45, deltaTokens: 3_200 })))
     expect(screen.getByText(fill(zh['contextHealth.shift.skillInjected'], { tokenDelta: '+3.2K' }))).toBeTruthy()
 
-    rerender(cardElement(withShift({ reason: 'compaction', seq: 45, deltaTokens: -42_000 })))
+    rerender(cardElement(withShift({
+      reason: 'skill-catalog-changed',
+      seq: 46,
+      deltaTokens: 600,
+      items: [
+        { action: 'add', label: 'new-skill' },
+        { action: 'remove', label: 'old-skill' },
+      ],
+    })))
+    const catalogBtn = screen.getByRole('button', { name: /最近变动：技能清单已更新（\+600）/ })
+    expect(catalogBtn.textContent).toContain('+new-skill')
+    expect(catalogBtn.textContent).toContain(`${MINUS}old-skill`)
+
+    rerender(cardElement(withShift({
+      reason: 'instructions-changed',
+      seq: 47,
+      deltaTokens: 900,
+      items: [{ action: 'add', label: 'packages/foo/AGENTS.md' }],
+    })))
+    const rulesBtn = screen.getByRole('button', { name: /最近变动：项目规范已更新（\+900）/ })
+    expect(rulesBtn.textContent).toContain('+packages/foo/AGENTS.md')
+
+    rerender(cardElement(withShift({ reason: 'compaction', seq: 48, deltaTokens: -42_000 })))
     expect(screen.getByText(fill(zh['contextHealth.shift.compaction'], { tokenDelta: MINUS + '42K' }))).toBeTruthy()
 
     rerender(cardElement(withShift(undefined)))

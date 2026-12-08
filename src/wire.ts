@@ -423,6 +423,9 @@ export interface RequestPoint {
   /** Auxiliary call breakdown attached to this point (folded from nearby bypass
    * calls in main-only mode, or merged across folded bars in include-aux mode). */
   auxDetails?: readonly RequestAuxDetail[]
+  /** Active-compaction advisory/decision events anchored to this point/bucket
+   * (baseline markers + hover tooltip details). */
+  advisories?: readonly RequestAdvisoryMarker[]
 }
 
 /** Per-child row the usage tab's subagent table reads (no chart / pricing). */
@@ -1669,12 +1672,27 @@ export interface DynamicContextBreakdown {
   summaryCount: number
 }
 
-/** Why the static base (or a large injected block) last jumped significantly. */
+/** Why the static base (or a live injected block) last jumped significantly. */
 export type ContextStaticShiftReason =
   | 'tools-changed'
   | 'system-changed'
   | 'skill-injected'
+  | 'skill-catalog-changed'
+  | 'instructions-changed'
   | 'compaction'
+
+/** Direction of one concrete change item inside {@link ContextStaticShift}. */
+export type ContextStaticShiftItemAction = 'add' | 'remove' | 'update'
+
+/** One concrete metadata-only item explaining what changed in a static shift
+ * (tool name, system section name, skill name, or instruction file path). */
+export interface ContextStaticShiftItem {
+  action: ContextStaticShiftItemAction
+  /** Sanitized single-line identifier or path (never prompt/file/schema body). */
+  label: string
+  /** Optional signed token delta for this item (when measurable). */
+  deltaTokens?: number
+}
 
 /** The latest significant base change — the explanation for a sudden input jump
  * or a broken prefix cache. */
@@ -1686,6 +1704,10 @@ export interface ContextStaticShift {
   deltaTokens: number
   /** Tool count delta (e.g. +14 / -6); carried only for `tools-changed`. */
   toolCountDelta?: number
+  /** Concrete metadata-only items that changed (added/removed/updated names or paths). */
+  items?: readonly ContextStaticShiftItem[]
+  /** Total changed item count before capping `items`, when greater than `items.length`. */
+  totalItemCount?: number
 }
 
 /** Second-level context composition detail. Pure statistical metadata: it never
@@ -1928,6 +1950,93 @@ export interface GlobalAbnormalSessionRow {
   lastTime: number
 }
 
+/** Outcome of one active-compaction advisory interaction with the model. */
+export type ContextAdvisoryOutcome =
+  | 'pending'
+  | 'accepted'
+  | 'declined'
+  | 'ignored'
+  | 'turn-ended'
+  | 'advisory-only'
+
+/** Execution status after the model accepted compaction. */
+export type ContextAdvisoryCompactionStatus =
+  | 'scheduled'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped'
+
+/** Severity level of an active-compaction advisory. */
+export type ContextAdvisoryLevel = 'warn' | 'critical'
+
+/** Compact advisory event marker attached to a trend chart point or bucket. */
+export interface RequestAdvisoryMarker {
+  id: string
+  ts: number
+  level: ContextAdvisoryLevel
+  triggerReason: string
+  occupancyPct: number
+  outcome: ContextAdvisoryOutcome
+  reason?: string
+  savedTokens?: number
+}
+
+/** Inline advisory & model-decision view embedded under its corresponding request in RequestPool. */
+export interface RequestAdvisoryView {
+  id: string
+  ts: number
+  level: ContextAdvisoryLevel
+  triggerReason: string
+  occupancyPct: number
+  activeTokens: number
+  outcome: ContextAdvisoryOutcome
+  reason?: string
+  retainMode?: 'normal' | 'aggressive'
+  cooldownSteps?: number
+  compactionStatus?: ContextAdvisoryCompactionStatus
+  savedTokens?: number
+  proactive?: true
+}
+
+/** One row in the global Context Checkup advisory interaction table. */
+export interface GlobalAdvisoryRow {
+  id: string
+  ts: number
+  sessionId: string
+  sessionTitle?: string
+  cwd?: string
+  model?: string
+  level: ContextAdvisoryLevel
+  triggerReason: string
+  occupancyPct: number
+  activeTokens: number
+  outcome: ContextAdvisoryOutcome
+  reason?: string
+  retainMode?: 'normal' | 'aggressive'
+  cooldownSteps?: number
+  compactionStatus?: ContextAdvisoryCompactionStatus
+  savedTokens?: number
+  proactive?: true
+}
+
+/** Aggregated active-compaction advisory KPIs & recent rows for the global Context Checkup tab. */
+export interface GlobalAdvisoryOverview {
+  total: number
+  warnCount: number
+  criticalCount: number
+  accepted: number
+  declined: number
+  ignored: number
+  /** Advisories closed cleanly because the model ended the turn with a plain-text reply (excluded from `ignored` and `acceptanceRate`). */
+  turnEnded?: number
+  advisoryOnly: number
+  pending: number
+  /** Accepted / (accepted + declined + ignored), null when denominator is 0. */
+  acceptanceRate: number | null
+  totalSavedTokens: number
+  rows: readonly GlobalAdvisoryRow[]
+}
+
 /** Whole-scope global context health aggregation derived from persisted session
  * summaries before the session list top-N truncation. */
 export interface GlobalContextHealthOverview {
@@ -1956,6 +2065,8 @@ export interface GlobalContextHealthOverview {
   abnormalSessions: readonly GlobalAbnormalSessionRow[]
   /** Total number of abnormal (`warn` + `critical`) sessions in the window. */
   abnormalTotalCount: number
+  /** Active-compaction advisory/decision interaction summary for the active filter window. */
+  advisories?: GlobalAdvisoryOverview
 }
 
 /** Whether a persisted session context health summary carries a reliable
@@ -2151,6 +2262,8 @@ export interface RequestDetailView {
   peakMultiplier?: number
   pricingStatus: 'priced' | 'unpriced' | 'unknown'
   cache: RequestDetailCache
+  /** Active-compaction advisory & model decision anchored to this main request (when present). */
+  advisory?: RequestAdvisoryView
 }
 
 /**

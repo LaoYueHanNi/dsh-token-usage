@@ -7,7 +7,7 @@
  * @module token-usage/client/trend-chart/points
  */
 
-import type { AuxKind, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow } from '../../wire.ts'
+import type { AuxKind, RequestAdvisoryMarker, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow } from '../../wire.ts'
 import { daySeries, hourSeries } from '../day.ts'
 import type { DayPoint, HourPoint } from '../day.ts'
 import { bucketSeries, sequenceSeries } from './bucket.ts'
@@ -63,6 +63,8 @@ export interface ChartPoint {
   auxKind?: AuxKind
   /** Auxiliary call breakdown attached to this point (baseline diamond + tooltip). */
   auxDetails?: readonly RequestAuxDetail[]
+  /** Active-compaction advisory markers anchored to this point/bucket (baseline + tooltip). */
+  advisories?: readonly RequestAdvisoryMarker[]
   /** Calendar day key (`YYYY-MM-DD`) when the bar represents one whole day
    * and can drill into a single-day 24h view. */
   drillDay?: string
@@ -206,6 +208,7 @@ export function buildChartPoints(input: BuildPointsInput): ChartSeries | null {
         ...(point.isAux === true ? { isAux: true } : {}),
         ...(point.auxKind !== undefined ? { auxKind: point.auxKind } : {}),
         ...(point.auxDetails !== undefined && point.auxDetails.length > 0 ? { auxDetails: point.auxDetails } : {}),
+        ...(point.advisories !== undefined && point.advisories.length > 0 ? { advisories: point.advisories } : {}),
       }
     })
     return { mode: 'equidistant', kind: 'sequence', points }
@@ -245,6 +248,7 @@ export function buildChartPoints(input: BuildPointsInput): ChartSeries | null {
           ...(bucket.isAux === true ? { isAux: true } : {}),
           ...(bucket.auxKind !== undefined ? { auxKind: bucket.auxKind } : {}),
           ...(bucket.auxDetails !== undefined && bucket.auxDetails.length > 0 ? { auxDetails: bucket.auxDetails } : {}),
+          ...(bucket.advisories !== undefined && bucket.advisories.length > 0 ? { advisories: bucket.advisories } : {}),
         })),
       }
     }
@@ -354,6 +358,7 @@ function bucketsOf(requests: readonly RequestPoint[]): TrendBucket[] {
       ...(point.isAux === true ? { isAux: true } : {}),
       ...(point.auxKind !== undefined ? { auxKind: point.auxKind } : {}),
       ...(point.auxDetails !== undefined && point.auxDetails.length > 0 ? { auxDetails: [...point.auxDetails] } : {}),
+      ...(point.advisories !== undefined && point.advisories.length > 0 ? { advisories: [...point.advisories] } : {}),
     }))
   }
   return bucketSeries(requests)

@@ -647,6 +647,37 @@ export function CompactionRoiInline(props: {
   )
 }
 
+/** Result returned by a one-click manual `/compact` trigger from the health card. */
+export interface ManualCompactResult {
+  readonly ok: boolean
+  readonly error?: string
+}
+
+/**
+ * Whether the current health snapshot warrants offering a direct one-click
+ * manual `/compact` action in the card footer.
+ *
+ * Offered whenever the footer explicitly recommends `/compact` (pressure
+ * approaching auto-compaction, high-pressure + cache-miss multiplier, or
+ * stale-tool rot at >= 40% pressure) and the snapshot is not streaming-stale.
+ */
+export function shouldOfferManualCompact(snapshot: SessionContextHealthSnapshot | undefined): boolean {
+  if (snapshot === undefined || snapshot.isStreamingStale) return false
+  if (snapshot.level === 'ok') return false
+  switch (snapshot.triggerReason) {
+    case 'axis-pressure':
+    case 'multiplier-pressure-x-locality':
+      return true
+    case 'axis-rot':
+      return snapshot.axes.pressure.effectivePressure >= LOW_PRESSURE_ROT_ADVICE_THRESHOLD
+    case 'healthy':
+    case 'materiality-gated':
+    case 'axis-locality':
+    case 'compaction-page-fault':
+      return false
+  }
+}
+
 /**
  * Addition #3: Standalone context burden & orthogonal health card placed
  * immediately below the live request pool.
@@ -659,9 +690,14 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
   expandSignal: number
   /** Optional host callback to jump to a tool call inside the official Trajectory view and open its details drawer. */
   onInspectCall?: (callId: string, seq?: number) => void
+  /**
+   * Optional callback to execute `/compact` on the active root session.
+   * Omitted whenever the session is busy/running, is a subagent, or lacks a live command seam.
+   */
+  onCompactNow?: () => Promise<ManualCompactResult>
   t: TranslateNS<'token-usage'>
 }): ReactNode {
-  const { snapshot, hasRequests, isTreeScope, expandSignal, onInspectCall, t } = props
+  const { snapshot, hasRequests, isTreeScope, expandSignal, onInspectCall, onCompactNow, t } = props
   const level = snapshot?.level ?? 'ok'
   const hasStaleItems = (snapshot?.axes.rot.topStaleItems.length ?? 0) > 0
 
@@ -672,6 +708,13 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
   const [flash, setFlash] = useState(false)
   const [breakdownOpen, setBreakdownOpen] = useState(() => defaultBreakdownOpen(snapshot))
   const [highlightColumn, setHighlightColumn] = useState<BreakdownColumn | null>(null)
+  const [compacting, setCompacting] = useState(false)
+  const [compactError, setCompactError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   // Preserve manual expand/collapse toggles within the same session; only reset
   // unconditionally on session switch, or auto-sync untouched panels on severity change.
@@ -718,7 +761,12 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
       setFormulaOpen(false)
       setBreakdownOpen(defaultBreakdownOpen(snapshot))
       setHighlightColumn(null)
+      setCompacting(false)
+      setCompactError(null)
       return
+    }
+    if (snapshot.level === 'ok' && compactError !== null) {
+      setCompactError(null)
     }
     if (prevLevelRef.current !== snapshot.level) {
       prevLevelRef.current = snapshot.level
@@ -728,7 +776,34 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
     // An untouched panel follows the heavy-base threshold upward only, so an
     // auto-expanded panel never collapses under the reader; a manual toggle wins.
     if (!userToggledBreakdownRef.current && defaultBreakdownOpen(snapshot)) setBreakdownOpen(true)
-  }, [snapshot, clearHighlightTimer])
+  }, [snapshot, clearHighlightTimer, compactError])
+
+  const handleCompactNow = useCallback(async () => {
+    if (compacting || onCompactNow === undefined) return
+    setCompacting(true)
+    setCompactError(null)
+    try {
+      const result = await onCompactNow()
+      if (!mountedRef.current) return
+      if (!result.ok) {
+        setCompactError(
+          result.error !== undefined && result.error.trim() !== ''
+            ? t('contextHealth.footer.compactError', { message: result.error.trim() })
+            : t('contextHealth.footer.compactUnavailable'),
+        )
+      }
+    } catch (error: unknown) {
+      if (!mountedRef.current) return
+      const msg = error instanceof Error ? error.message : String(error)
+      setCompactError(
+        msg.trim() !== ''
+          ? t('contextHealth.footer.compactError', { message: msg.trim() })
+          : t('contextHealth.footer.compactUnavailable'),
+      )
+    } finally {
+      if (mountedRef.current) setCompacting(false)
+    }
+  }, [compacting, onCompactNow, t])
 
   // Expand 3-axis diagnostics & briefly highlight border on top pill jump.
   useEffect(() => {
@@ -1309,18 +1384,37 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
 
       {/* Footer action advice */}
       <div className={styles['footer']}>
-        <span className={`${styles['advice']} ${adviceToneClass}`}>{adviceTextOf(snapshot, t)}</span>
-        <Tooltip
-          label={t('contextHealth.footer.basisTooltip', { tau: String(axes.rot.graceTurnsTau) })}
-          side="top"
-          align="end"
-          maxWidth={340}
-          portal
-        >
-          <span className={styles['basis']} tabIndex={0}>
-            {t('contextHealth.footer.basis')}
-          </span>
-        </Tooltip>
+        <div className={styles['footerMain']}>
+          <span className={`${styles['advice']} ${adviceToneClass}`}>{adviceTextOf(snapshot, t)}</span>
+          {compactError !== null && (
+            <span className={styles['compactError']} role="alert">{compactError}</span>
+          )}
+        </div>
+        <div className={styles['footerActions']}>
+          {(compacting || (onCompactNow !== undefined && shouldOfferManualCompact(snapshot))) && (
+            <button
+              type="button"
+              className={`${styles['compactNowBtn']} ${level === 'critical' ? (styles['compactNowBtnCritical'] ?? '') : (styles['compactNowBtnWarn'] ?? '')}`}
+              title={t('contextHealth.footer.compactNowTitle')}
+              disabled={compacting}
+              aria-busy={compacting || undefined}
+              onClick={() => { void handleCompactNow() }}
+            >
+              {compacting ? t('contextHealth.footer.compacting') : t('contextHealth.footer.compactNow')}
+            </button>
+          )}
+          <Tooltip
+            label={t('contextHealth.footer.basisTooltip', { tau: String(axes.rot.graceTurnsTau) })}
+            side="top"
+            align="end"
+            maxWidth={340}
+            portal
+          >
+            <span className={styles['basis']} tabIndex={0}>
+              {t('contextHealth.footer.basis')}
+            </span>
+          </Tooltip>
+        </div>
       </div>
     </section>
   )

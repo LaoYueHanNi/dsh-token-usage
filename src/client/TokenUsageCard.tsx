@@ -28,6 +28,9 @@ import {
 import { pricingTableChanged } from './pricing-associations.ts'
 import css from './TokenUsageCard.module.css'
 
+/** Public issues list. Viewing does not require a GitHub login; opening a new issue still does. */
+const CONTEXT_HEALTH_ISSUE_URL = 'https://github.com/LaoYueHanNi/dsh-token-usage/issues'
+
 /** The view the Plugins page asks for under `plugins.bundle.config`. */
 export interface PluginConfigViewProps {
   /** `summary` renders the one-liner; `page` renders the form. */
@@ -76,6 +79,10 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   }
   const migrating = state.migration !== undefined
   const lockInput = !state.writable || migrating
+  const lockHealthInput = !state.contextHealthWritable || migrating
+  const contextHealthChecked = state.contextHealthDraft ?? state.contextHealthEnabled
+  const activeCompactionChecked = state.activeCompactionDraft ?? state.activeCompactionEnabled
+  const lockActiveCompaction = lockHealthInput || !contextHealthChecked
   const lockDiscard = !state.dirty || state.saving || migrating
   const lockSave = lockDiscard || state.requestPoolLimitInvalid || state.budget.invalid
   const budgetCurrency = state.budget.currency
@@ -282,20 +289,72 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
               </label>
               <p className={css.hint}>{t('card.settingsSectionEnabled.hint')}</p>
             </div>
-            <div className={css.field}>
-              <label className={css.pinRow} htmlFor="token-usage-card-context-health">
-                <input
-                  id="token-usage-card-context-health"
-                  type="checkbox"
-                  className={css.pinCheck}
-                  checked={state.contextHealthDraft ?? state.contextHealthEnabled}
-                  disabled={lockInput}
-                  onChange={event => { props.editContextHealth(event.target.checked) }}
-                />
-                <span className={css.fieldLabel}>{t('card.contextHealthEnabled.label')}</span>
+            <div className={css.contextHealthSection}>
+              <div className={css.budgetHead}>
+                <span className={css.budgetTitle}>
+                  {t('card.contextHealthSection.title')}
+                </span>
+                {state.contextHealthSubcomponentAvailable
+                  ? (
+                    <span className={css.betaNotice}>
+                      {t('card.contextHealthSection.previewBefore')}
+                      <a
+                        className={css.betaNoticeLink}
+                        href={CONTEXT_HEALTH_ISSUE_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t('card.contextHealthSection.previewIssue')}
+                      </a>
+                      {t('card.contextHealthSection.previewAfter')}
+                    </span>
+                  )
+                  : null}
                 <span className={css.betaBadge}>{t('card.betaBadge')}</span>
-              </label>
-              <p className={css.hint}>{t('card.contextHealthEnabled.hint')}</p>
+              </div>
+              {state.contextHealthSubcomponentAvailable
+                ? (
+                  <>
+                    <div className={css.field}>
+                      <label className={css.pinRow} htmlFor="token-usage-card-context-health">
+                        <input
+                          id="token-usage-card-context-health"
+                          type="checkbox"
+                          className={css.pinCheck}
+                          checked={contextHealthChecked}
+                          disabled={lockHealthInput}
+                          onChange={event => { props.editContextHealth(event.target.checked) }}
+                        />
+                        <span className={css.fieldLabel}>{t('card.contextHealthEnabled.label')}</span>
+                      </label>
+                      <p className={css.hint}>{t('card.contextHealthEnabled.hint')}</p>
+                    </div>
+                    <div className={contextHealthChecked ? css.nestedToggles : `${css.nestedToggles} ${css.nestedTogglesDisabled}`}>
+                      <p className={css.nestedSectionLead}>
+                        {t(contextHealthChecked ? 'card.activeCompaction.lead' : 'card.activeCompaction.requiresHealth')}
+                      </p>
+                      <div className={css.field}>
+                        <label className={css.pinRow} htmlFor="token-usage-card-active-compaction">
+                          <input
+                            id="token-usage-card-active-compaction"
+                            type="checkbox"
+                            className={css.pinCheck}
+                            checked={activeCompactionChecked}
+                            disabled={lockActiveCompaction}
+                            onChange={event => { props.editActiveCompaction(event.target.checked) }}
+                          />
+                          <span className={css.fieldLabel}>{t('card.activeCompaction.enabled.label')}</span>
+                          <span className={css.codeTag}>compact_context</span>
+                          <span className={css.codeTag}>defer_compaction</span>
+                        </label>
+                        <p className={css.hint}>{t('card.activeCompaction.enabled.hint')}</p>
+                      </div>
+                    </div>
+                  </>
+                )
+                : (
+                  <p className={css.note} role="status">{t('card.contextHealthSection.subcomponentDisabled')}</p>
+                )}
             </div>
             <div className={css.field}>
               <label className={css.pinRow} htmlFor="token-usage-card-agent-tool">

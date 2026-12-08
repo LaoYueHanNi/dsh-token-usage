@@ -35,20 +35,27 @@ import {
   classifySurfaceNode,
   detectCompactionShift,
   detectInjectedSkillShift,
+  detectInstructionsShift,
+  detectSkillCatalogShift,
   detectSystemShift,
   detectToolsShift,
   estimateHeuristicTokens,
   extractInjectedDetailFacts,
   observeHeaderTools,
+  observeSystemShift,
   parseHeaderToolDefs,
+  scaleStaticShift,
   selectLastStaticShift,
+  type AgentInstructionsObservation,
   type CompositionDynamicFacts,
   type CompositionHeuristicBuckets,
   type CompositionSystemFacts,
   type HeaderToolsObservation,
   type InjectedDetailFact,
   type RawToolDefItem,
+  type SkillCatalogObservation,
   type SystemSectionFact,
+  type SystemShiftObservation,
 } from './context-composition.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { costOf, readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
@@ -169,6 +176,16 @@ export interface ExtractedSessionContextFacts {
   latestMaxTokens?: number
   /** Last positive `contextWindow` reported on a durable `request/context` event. */
   latestContextWindow?: number
+  /** Total main assistant requests observed in this session log. */
+  mainTurnCount: number
+  /** Main-step index of the latest committed `compaction/end`, or null when none. */
+  lastCompactionMainTurn: number | null
+  /** Main-step index of the latest `token-usage-context-advisory` injection, or null when none. */
+  lastAdvisoryMainTurn: number | null
+  /** Severity of the latest `token-usage-context-advisory` injection, or null when none. */
+  lastAdvisoryLevel: 'warn' | 'critical' | null
+  /** Count of `token-usage-context-advisory` injections since the latest committed compaction. */
+  advisoriesSinceLastCompaction: number
 }
 
 /** Second-level composition facts of one session's live surface. */
@@ -302,6 +319,10 @@ export function extractSessionContextFacts(
   let lastSeq = -1
   let mainTurnCount = 0
   let userTurnCount = 0
+  let lastCompactionMainTurn: number | null = null
+  let lastAdvisoryMainTurn: number | null = null
+  let lastAdvisoryLevel: 'warn' | 'critical' | null = null
+  let advisoriesSinceLastCompaction = 0
   let latestPromptTokens = 0
   let latestModel: string | undefined
   let latestProvider: string | undefined
@@ -310,7 +331,9 @@ export function extractSessionContextFacts(
   let latestHeaderTools: unknown
   let hasHeaderTools = false
   let previousHeaderTools: HeaderToolsObservation | undefined
-  let previousSystemTokens: number | undefined
+  let previousSystemShift: SystemShiftObservation | undefined
+  let previousSkillCatalog: SkillCatalogObservation | undefined
+  let previousInstructions: AgentInstructionsObservation | undefined
   const staticShiftCandidates: ContextStaticShift[] = []
   let latestCompactionEndSeq = -1
   let pendingPostRewrite = false
@@ -371,13 +394,36 @@ export function extractSessionContextFacts(
         latestContextWindow = Math.round(data.contextWindow)
       }
     } else if (event.type === 'system/message') {
-      const systemTokens = estimateHeuristicTokens(data?.message ?? data)
-      const shift = detectSystemShift(previousSystemTokens, systemTokens, event.seq)
+      const observation = observeSystemShift(data)
+      const shift = detectSystemShift(previousSystemShift, observation, event.seq)
       if (shift !== undefined) staticShiftCandidates.push(shift)
-      if (systemTokens > 0) previousSystemTokens = systemTokens
+      if (observation.tokens > 0) previousSystemShift = observation
     } else if (event.type === 'user/message') {
-      const shift = detectInjectedSkillShift(event, event.seq)
-      if (shift !== undefined) staticShiftCandidates.push(shift)
+      const officialNodeTokens = nodeTokensBySeq?.get(event.seq)
+      const shiftOpts = officialNodeTokens !== undefined ? { officialNodeTokens } : undefined
+      const skillShift = detectInjectedSkillShift(event, event.seq, shiftOpts)
+      if (skillShift !== undefined) staticShiftCandidates.push(skillShift)
+      const catalogResult = detectSkillCatalogShift(previousSkillCatalog, event, event.seq, shiftOpts)
+      previousSkillCatalog = catalogResult.next
+      if (catalogResult.shift !== undefined) staticShiftCandidates.push(catalogResult.shift)
+      const instructionsResult = detectInstructionsShift(previousInstructions, event, event.seq, shiftOpts)
+      previousInstructions = instructionsResult.next
+      if (instructionsResult.shift !== undefined) staticShiftCandidates.push(instructionsResult.shift)
+      const source = asRecord(data?.source) ?? asRecord(asRecord(data?.message)?.source)
+      if (source?.kind === 'token-usage-context-advisory') {
+        const summary = typeof source.summary === 'string' ? source.summary.toLowerCase() : ''
+        // Only track advisory reminders (skip failure-correction notices whose summary mentions failed/skipped).
+        if (!summary.includes('failed') && !summary.includes('skipped')) {
+          const level: 'warn' | 'critical' = summary.includes('critical') ? 'critical' : 'warn'
+          lastAdvisoryMainTurn = mainTurnCount
+          if (level === 'critical' && lastAdvisoryLevel !== 'critical') {
+            advisoriesSinceLastCompaction = 1
+          } else {
+            advisoriesSinceLastCompaction += 1
+          }
+          lastAdvisoryLevel = level
+        }
+      }
     } else if (event.type === 'tool/call') {
       const toolName = typeof data?.name === 'string'
         ? data.name
@@ -452,6 +498,9 @@ export function extractSessionContextFacts(
       const failed = typeof data?.error === 'string' && data.error !== ''
       if (!failed) {
         latestCompactionEndSeq = event.seq
+        lastCompactionMainTurn = mainTurnCount
+        lastAdvisoryLevel = null
+        advisoriesSinceLastCompaction = 0
         pendingPostRewrite = true
         if (pendingCompaction !== undefined) {
           const compactionShift = detectCompactionShift(event.seq, pendingCompaction.shadowedTokenCount)
@@ -698,6 +747,11 @@ export function extractSessionContextFacts(
     ...(latestProvider !== undefined ? { latestProvider } : {}),
     ...(latestMaxTokens !== undefined ? { latestMaxTokens } : {}),
     ...(latestContextWindow !== undefined ? { latestContextWindow } : {}),
+    mainTurnCount,
+    lastCompactionMainTurn,
+    lastAdvisoryMainTurn,
+    lastAdvisoryLevel,
+    advisoriesSinceLastCompaction,
   }
 }
 
@@ -1126,8 +1180,29 @@ interface CacheEntry {
   recordCount: number
   isStreamingStale: boolean
   snapshot: SessionContextHealthSnapshot
+  activeToolItems: readonly ActiveToolResultItem[]
+  mainTurnCount: number
+  lastCompactionMainTurn: number | null
+  lastAdvisoryMainTurn: number | null
+  lastAdvisoryLevel: 'warn' | 'critical' | null
+  advisoriesSinceLastCompaction: number
+  compactionRetainRatio: number
+  compactionRetainTokens?: number
   modelSwitchCount?: number
   modelTrail?: ModelSwitchSegment[]
+}
+
+/** Policy-ready live evaluation context for active compaction gating. */
+export interface LiveContextHealthPolicyContext {
+  snapshot: SessionContextHealthSnapshot
+  activeToolItems: readonly ActiveToolResultItem[]
+  mainTurnCount: number
+  lastCompactionMainTurn: number | null
+  lastAdvisoryMainTurn: number | null
+  lastAdvisoryLevel: 'warn' | 'critical' | null
+  advisoriesSinceLastCompaction: number
+  compactionRetainRatio: number
+  compactionRetainTokens?: number
 }
 
 /** Options wiring {@link ContextHealthService} into the host runtime. */
@@ -1138,6 +1213,8 @@ export interface ContextHealthServiceOptions {
   currency: () => DisplayCurrency
   config: () => Partial<ContextHealthConfig> | undefined
   isSessionStreaming: (sessionId: string) => boolean
+  /** Optional persistence sink (delegated to `tokenUsageCore` by the sub-component). */
+  persistRollup?: (sessionId: string, summary: ContextHealthRollupSummary) => Promise<void>
   logger?: LoggerLike
 }
 
@@ -1205,11 +1282,45 @@ export class ContextHealthService {
     costState: CostState
   }): Promise<SessionContextHealthSnapshot | undefined> {
     const liveSession = this.findLiveSession(input.sessionId)
-    const snapshot = await this.computeForSession({ ...input, liveSession })
-    if (snapshot !== undefined) {
-      void this.persistIfMissingOrStale(input.sessionId, snapshot)
+    const entry = await this.computeEntryForSession({ ...input, liveSession })
+    if (entry !== undefined) {
+      void this.persistIfMissingOrStale(input.sessionId, entry.snapshot)
     }
-    return snapshot
+    return entry?.snapshot
+  }
+
+  /**
+   * Read or compute the policy-ready live context for one root main session
+   * (used in `agent/pre-step` after O(1) short-circuit checks pass).
+   */
+  async getLivePolicyContext(input: {
+    session: Session
+    records: readonly UsageRecord[]
+    pricing: PricingContext
+    currency: DisplayCurrency
+    costState: CostState
+  }): Promise<LiveContextHealthPolicyContext | undefined> {
+    const entry = await this.computeEntryForSession({
+      sessionId: input.session.id,
+      liveSession: input.session,
+      records: input.records,
+      pricing: input.pricing,
+      currency: input.currency,
+      costState: input.costState,
+      bypassStreamingLru: true,
+    })
+    if (entry === undefined) return undefined
+    return {
+      snapshot: entry.snapshot,
+      activeToolItems: entry.activeToolItems,
+      mainTurnCount: entry.mainTurnCount,
+      lastCompactionMainTurn: entry.lastCompactionMainTurn,
+      lastAdvisoryMainTurn: entry.lastAdvisoryMainTurn,
+      lastAdvisoryLevel: entry.lastAdvisoryLevel,
+      advisoriesSinceLastCompaction: entry.advisoriesSinceLastCompaction,
+      compactionRetainRatio: entry.compactionRetainRatio,
+      ...(entry.compactionRetainTokens !== undefined ? { compactionRetainTokens: entry.compactionRetainTokens } : {}),
+    }
   }
 
   /**
@@ -1255,7 +1366,8 @@ export class ContextHealthService {
 
   private findLiveSession(sessionId: string): Session | undefined {
     try {
-      const sessions = this.options.ctx.sessions
+      const sessions = (this.options.ctx.get?.('sessions' as never) as Context['sessions'] | undefined)
+        ?? this.options.ctx.sessions
       if (typeof sessions?.list === 'function') {
         return sessions.list().find(item => item.id === sessionId)
       }
@@ -1439,9 +1551,17 @@ export class ContextHealthService {
       const val = asRecord(headerLike)?.agentPreset
       return typeof val === 'string' && val !== '' ? val : undefined
     }
+    const readPersistence = (): Context['sessionPersistence'] | undefined => {
+      try {
+        return (this.options.ctx.get?.('sessionPersistence' as never) as Context['sessionPersistence'] | undefined)
+          ?? this.options.ctx.sessionPersistence
+      } catch {
+        return undefined
+      }
+    }
     const statHeaderPreset = async (): Promise<string | undefined> => {
       try {
-        const persistence = this.options.ctx.sessionPersistence
+        const persistence = readPersistence()
         if (typeof persistence?.stat === 'function') {
           const snap = await persistence.stat(sessionId as SessionId)
           return readPresetField(snap?.header)
@@ -1477,7 +1597,7 @@ export class ContextHealthService {
     }
     // 2. Persisted session log via `ctx.sessionPersistence.load` (test twin) or `open` (standard DSH).
     try {
-      const persistence = this.options.ctx.sessionPersistence
+      const persistence = readPersistence()
       const legacyLoader = persistence as {
         load?: (id: string) => Promise<{ events?: readonly SessionEventLike[]; meta?: unknown; header?: unknown } | null | undefined>
       } | undefined
@@ -1534,6 +1654,19 @@ export class ContextHealthService {
     costState: CostState
     bypassStreamingLru?: boolean
   }): Promise<SessionContextHealthSnapshot | undefined> {
+    const entry = await this.computeEntryForSession(input)
+    return entry?.snapshot
+  }
+
+  private async computeEntryForSession(input: {
+    sessionId: string
+    liveSession: Session | undefined
+    records: readonly UsageRecord[]
+    pricing: PricingContext
+    currency: DisplayCurrency
+    costState: CostState
+    bypassStreamingLru?: boolean
+  }): Promise<CacheEntry | undefined> {
     const sessionRecords = input.records.filter(r => r.sessionId === input.sessionId)
     const isStreamingStale = this.options.isSessionStreaming(input.sessionId)
     const resolvedCfg = resolveContextHealthConfig(this.options.config())
@@ -1553,8 +1686,8 @@ export class ContextHealthService {
       if (sameKey && isStreamingStale) {
         this.touchLru(input.sessionId, cached)
         return cached.isStreamingStale === isStreamingStale
-          ? cached.snapshot
-          : { ...cached.snapshot, isStreamingStale }
+          ? cached
+          : { ...cached, isStreamingStale, snapshot: { ...cached.snapshot, isStreamingStale } }
       }
       if (sameKey && liveSeq !== undefined && cached.lastSeq === liveSeq) {
         const quickRoute = resolveEffectiveRoute(input.liveSession, {}, sessionRecords)
@@ -1562,8 +1695,8 @@ export class ContextHealthService {
         if (cached.policyFingerprint === fingerprintHostPolicy(quickProj)) {
           this.touchLru(input.sessionId, cached)
           return cached.isStreamingStale === isStreamingStale
-            ? cached.snapshot
-            : { ...cached.snapshot, isStreamingStale }
+            ? cached
+            : { ...cached, isStreamingStale, snapshot: { ...cached.snapshot, isStreamingStale } }
         }
       }
     }
@@ -1593,11 +1726,11 @@ export class ContextHealthService {
       && cached.recordCount === sessionRecords.length) {
       this.touchLru(input.sessionId, cached)
       return cached.isStreamingStale === isStreamingStale
-        ? cached.snapshot
-        : { ...cached.snapshot, isStreamingStale }
+        ? cached
+        : { ...cached, isStreamingStale, snapshot: { ...cached.snapshot, isStreamingStale } }
     }
 
-    const { snapshot, modelSwitchCount, modelTrail } = this.computeSnapshotFromEvents({
+    const computed = this.computeSnapshotFromEvents({
       sessionId: input.sessionId,
       events,
       sessionRecords,
@@ -1609,7 +1742,7 @@ export class ContextHealthService {
       resolvedCfg,
     })
 
-    this.putLru(input.sessionId, {
+    const entry: CacheEntry = {
       lastSeq: lastEventSeq,
       pricingFingerprint: input.pricing.fingerprint,
       configFingerprint,
@@ -1618,12 +1751,21 @@ export class ContextHealthService {
       costState: input.costState,
       recordCount: sessionRecords.length,
       isStreamingStale,
-      snapshot,
-      modelSwitchCount,
-      modelTrail,
-    })
+      snapshot: computed.snapshot,
+      activeToolItems: computed.activeToolItems,
+      mainTurnCount: computed.mainTurnCount,
+      lastCompactionMainTurn: computed.lastCompactionMainTurn,
+      lastAdvisoryMainTurn: computed.lastAdvisoryMainTurn,
+      lastAdvisoryLevel: computed.lastAdvisoryLevel,
+      advisoriesSinceLastCompaction: computed.advisoriesSinceLastCompaction,
+      compactionRetainRatio: hostProj.compactionRetainRatio ?? DEFAULT_COMPACTION_RETAIN_RATIO,
+      ...(hostProj.compactionRetainTokens !== undefined ? { compactionRetainTokens: hostProj.compactionRetainTokens } : {}),
+      modelSwitchCount: computed.modelSwitchCount,
+      modelTrail: computed.modelTrail,
+    }
+    this.putLru(input.sessionId, entry)
 
-    return snapshot
+    return entry
   }
 
   private computeSnapshotFromEvents(input: {
@@ -1636,7 +1778,17 @@ export class ContextHealthService {
     currency: DisplayCurrency
     costState: CostState
     resolvedCfg: ReturnType<typeof resolveContextHealthConfig>
-  }): { snapshot: SessionContextHealthSnapshot; modelSwitchCount: number; modelTrail: ModelSwitchSegment[] } {
+  }): {
+    snapshot: SessionContextHealthSnapshot
+    activeToolItems: readonly ActiveToolResultItem[]
+    mainTurnCount: number
+    lastCompactionMainTurn: number | null
+    lastAdvisoryMainTurn: number | null
+    lastAdvisoryLevel: 'warn' | 'critical' | null
+    advisoriesSinceLastCompaction: number
+    modelSwitchCount: number
+    modelTrail: ModelSwitchSegment[]
+  } {
     const { events, sessionRecords, hostProj, isStreamingStale, resolvedCfg } = input
     const lastEventSeq = events.length > 0 ? (events[events.length - 1]?.seq ?? -1) : -1
     // Chronological records for this session.
@@ -1772,6 +1924,44 @@ export class ContextHealthService {
     })
     const buckets = composition.buckets
 
+    // Align heuristic static-shift token deltas onto the same normalized basis
+    // used by the breakdown below so banner deltas match breakdown rows.
+    let alignedBreakdown = composition.breakdown
+    const rawShift = composition.breakdown.lastStaticShift
+    if (rawShift !== undefined && composition.breakdown.staticBasis === 'official-projection') {
+      let shiftScale = 1
+      if (rawShift.reason === 'tools-changed') {
+        const hTools = facts.compositionFacts.heuristic.toolsDefTokens
+        const officialTools = composition.breakdown.fixed.tools.tokens
+        if (hTools > 0 && officialTools > 0) {
+          shiftScale = officialTools / hTools
+        }
+      } else if (rawShift.reason === 'system-changed') {
+        const hSystem = facts.compositionFacts.heuristic.systemTokens
+        const officialSystem = composition.breakdown.fixed.system.tokens
+        if (hSystem > 0 && officialSystem > 0) {
+          shiftScale = officialSystem / hSystem
+        }
+      } else if (
+        rawShift.reason === 'skill-injected'
+        || rawShift.reason === 'skill-catalog-changed'
+        || rawShift.reason === 'instructions-changed'
+      ) {
+        const dynamicRawSum = facts.compositionFacts.dynamic.conversationTokens
+          + facts.compositionFacts.dynamic.summaryTokens
+          + facts.compositionFacts.dynamic.injectedByCategory.reduce((sum, item) => sum + item.tokens, 0)
+        if (dynamicRawSum > 0 && buckets.conversationAndInjectedTokens > 0) {
+          shiftScale = buckets.conversationAndInjectedTokens / dynamicRawSum
+        }
+      }
+      if (shiftScale !== 1) {
+        alignedBreakdown = {
+          ...composition.breakdown,
+          lastStaticShift: scaleStaticShift(rawShift, shiftScale),
+        }
+      }
+    }
+
     const fallbackWindow = activeTokens > 200_000
       ? 1_048_576
       : activeTokens > 128_000
@@ -1833,7 +2023,7 @@ export class ContextHealthService {
         compactionHeadroomTokens,
         outputReserveTokens,
         buckets,
-        breakdown: composition.breakdown,
+        breakdown: alignedBreakdown,
       },
       compactionRetainRatio: hostProj.compactionRetainRatio ?? DEFAULT_COMPACTION_RETAIN_RATIO,
       ...(hostProj.compactionRetainTokens !== undefined ? { compactionRetainTokens: hostProj.compactionRetainTokens } : {}),
@@ -1842,7 +2032,17 @@ export class ContextHealthService {
       compactions,
       config: resolvedCfg,
     })
-    return { snapshot, modelSwitchCount, modelTrail }
+    return {
+      snapshot,
+      activeToolItems: facts.activeToolItems,
+      mainTurnCount: facts.mainTurnCount,
+      lastCompactionMainTurn: facts.lastCompactionMainTurn,
+      lastAdvisoryMainTurn: facts.lastAdvisoryMainTurn,
+      lastAdvisoryLevel: facts.lastAdvisoryLevel,
+      advisoriesSinceLastCompaction: facts.advisoriesSinceLastCompaction,
+      modelSwitchCount,
+      modelTrail,
+    }
   }
 
   private async persistIfMissingOrStale(
@@ -1905,6 +2105,10 @@ export class ContextHealthService {
       modelSwitchCount: resolvedSwitches,
       modelTrail: resolvedTrail,
     })
+    if (this.options.persistRollup !== undefined) {
+      await this.options.persistRollup(sessionId, summary)
+      return summary
+    }
     if (metaStore !== undefined) {
       await metaStore.upsert(sessionId, { contextHealth: summary }).catch((error: unknown) => {
         this.logger.warn('[token-usage] context health session-meta upsert failed:', error)

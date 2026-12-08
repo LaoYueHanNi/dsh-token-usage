@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Context checkup & active compaction (Beta)",
+    "description": "Provides single-session and global context health diagnostics (prefix locality, stale tool drag, occupancy pressure, and compaction break-even), plus opt-in root-session active compaction tools and tiered anti-rot reminders (all off by default in plugin settings). Disable this component to turn off all context diagnostics and write hooks while keeping full token billing and analytics."
+  }
+}

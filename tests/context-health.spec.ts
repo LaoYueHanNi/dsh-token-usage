@@ -1653,29 +1653,99 @@ describe('R2-a: second-level context composition breakdown', () => {
     })
   })
 
-  it('tracks tools-changed, system-changed and skill-injected shifts without cold-start noise', () => {
+  it('tracks tools-changed, system-changed, skill-injected, catalog and instructions shifts without cold-start noise', () => {
     const base: SessionEventLike[] = [
       { seq: 0, type: 'request/header', data: { header: { tools: [{ name: 'read' }] } } },
       { seq: 1, type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [{ type: 'text', text: 'a'.repeat(4_000) }] } } },
-      { seq: 2, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: 'hi' } },
-      { seq: 3, type: 'request/header', data: { header: { tools: [{ name: 'read' }, { name: 'bash' }, { name: 'mcp__github__search' }] } } },
-      { seq: 4, type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [{ type: 'text', text: 'b'.repeat(8_000) }] } } },
-      { seq: 5, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'skill-invocation' }, content: [{ type: 'text', text: 's'.repeat(8_000) }] } },
+      {
+        seq: 2,
+        type: 'user/message',
+        surfaceOp: 'append',
+        data: {
+          source: {
+            kind: 'skill-catalog',
+            form: 'catalog',
+            entries: [{ name: 'commit-style', description: 'desc'.repeat(500) }],
+          },
+          content: [{ type: 'text', text: 'catalog '.repeat(400) }],
+        },
+      },
+      {
+        seq: 3,
+        type: 'user/message',
+        surfaceOp: 'append',
+        data: {
+          source: {
+            kind: 'agent-instructions',
+            baseline: true,
+            changes: [{ action: 'set', path: 'AGENTS.md' }],
+          },
+          content: [{ type: 'text', text: 'rules '.repeat(400) }],
+        },
+      },
+      { seq: 4, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: 'hi' } },
+      { seq: 5, type: 'request/header', data: { header: { tools: [{ name: 'read' }, { name: 'bash' }, { name: 'mcp__github__search' }] } } },
+      { seq: 6, type: 'system/message', surfaceOp: 'append', data: { message: { role: 'system', content: [{ type: 'text', text: 'b'.repeat(8_000) }] } } },
+      {
+        seq: 7,
+        type: 'user/message',
+        surfaceOp: 'append',
+        data: {
+          source: { kind: 'skill-catalog', form: 'catalog', update: true, entries: [{ name: 'commit-style' }, { name: 'new-skill' }] },
+          content: [{ type: 'text', text: 'catalog update' }],
+        },
+      },
+      {
+        seq: 8,
+        type: 'user/message',
+        surfaceOp: 'append',
+        data: {
+          source: { kind: 'agent-instructions', changes: [{ action: 'set', path: 'packages/sub/AGENTS.md' }] },
+          content: [{ type: 'text', text: 'nested rules' }],
+        },
+      },
+      {
+        seq: 9,
+        type: 'user/message',
+        surfaceOp: 'append',
+        data: {
+          source: { kind: 'skill-invocation', name: 'oyw-commit-style' },
+          content: [{ type: 'text', text: 's'.repeat(8_000) }],
+        },
+      },
     ]
 
-    // Cold start: the first header and the first system message only set the baseline.
-    expect(extractSessionContextFacts('s-shift', base.slice(0, 3)).compositionFacts.lastStaticShift).toBeUndefined()
-    expect(extractSessionContextFacts('s-shift', base.slice(0, 4)).compositionFacts.lastStaticShift).toMatchObject({
+    // Cold start: initial tools, system prompt, skill catalog and baseline AGENTS.md only set baselines.
+    expect(extractSessionContextFacts('s-shift', base.slice(0, 5)).compositionFacts.lastStaticShift).toBeUndefined()
+    expect(extractSessionContextFacts('s-shift', base.slice(0, 6)).compositionFacts.lastStaticShift).toMatchObject({
       reason: 'tools-changed',
-      seq: 3,
+      seq: 5,
       toolCountDelta: 2,
+      items: expect.arrayContaining([
+        expect.objectContaining({ action: 'add', label: 'bash' }),
+        expect.objectContaining({ action: 'add', label: 'mcp__github__search' }),
+      ]),
     })
-    expect(extractSessionContextFacts('s-shift', base.slice(0, 5)).compositionFacts.lastStaticShift).toMatchObject({
+    expect(extractSessionContextFacts('s-shift', base.slice(0, 7)).compositionFacts.lastStaticShift).toMatchObject({
       reason: 'system-changed',
-      seq: 4,
+      seq: 6,
+    })
+    expect(extractSessionContextFacts('s-shift', base.slice(0, 8)).compositionFacts.lastStaticShift).toMatchObject({
+      reason: 'skill-catalog-changed',
+      seq: 7,
+      items: [{ action: 'add', label: 'new-skill' }],
+    })
+    expect(extractSessionContextFacts('s-shift', base.slice(0, 9)).compositionFacts.lastStaticShift).toMatchObject({
+      reason: 'instructions-changed',
+      seq: 8,
+      items: [{ action: 'add', label: 'packages/sub/AGENTS.md' }],
     })
     const latest = extractSessionContextFacts('s-shift', base).compositionFacts.lastStaticShift
-    expect(latest).toMatchObject({ reason: 'skill-injected', seq: 5 })
+    expect(latest).toMatchObject({
+      reason: 'skill-injected',
+      seq: 9,
+      items: [expect.objectContaining({ action: 'add', label: 'oyw-commit-style' })],
+    })
     expect(latest!.deltaTokens).toBeGreaterThanOrEqual(500)
   })
 

@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 432" width="980" height="432" role="img" aria-label="DSH Agent Loop 插件介入闭环图">
+  <defs>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06" />
+    </filter>
+    <filter id="focus-shadow" x="-4%" y="-6%" width="108%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0D9488" flood-opacity="0.14" />
+    </filter>
+    <marker id="arrow-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B" />
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0D9488" />
+    </marker>
+  </defs>
+
+  <style>
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    }
+  </style>
+
+  <!-- 画布背景卡片 -->
+  <rect x="1" y="1" width="978" height="430" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2" />
+
+  <!-- 顶部标题与图例栏 -->
+  <text x="26" y="31" font-size="16" font-weight="700" fill="#0F172A">DSH Agent Loop 插件介入闭环</text>
+  <text x="26" y="49" font-size="11.5" fill="#64748B">dsh-token-usage 主组件与 context-health 子组件在单轮步进循环中的介入位置与核心动作</text>
+
+  <!-- 图例 -->
+  <g transform="translate(526, 20)">
+    <rect x="0" y="0" width="96" height="24" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1" />
+    <circle cx="14" cy="12" r="4" fill="#64748B" />
+    <text x="24" y="16" font-size="11.5" font-weight="500" fill="#334155">宿主原生</text>
+
+    <rect x="104" y="0" width="136" height="24" rx="12" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1" />
+    <circle cx="118" cy="12" r="4" fill="#2563EB" />
+    <text x="128" y="16" font-size="11.5" font-weight="600" fill="#1D4ED8">主组件（记账/预算）</text>
+
+    <rect x="248" y="0" width="180" height="24" rx="12" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1" />
+    <circle cx="262" cy="12" r="4" fill="#0D9488" />
+    <text x="272" y="16" font-size="11.5" font-weight="600" fill="#0F766E">子组件（仅根主会话）</text>
+  </g>
+
+  <line x1="24" y1="60" x2="956" y2="60" stroke="#E2E8F0" stroke-width="1" />
+
+  <!-- 阶段 0：环外入场（启动 / 重载 / 热切） -->
+  <g filter="url(#card-shadow)">
+    <rect x="28" y="72" width="668" height="32" rx="16" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.3" />
+    <circle cx="45" cy="88" r="4.5" fill="#0D9488" />
+    <text x="56" y="92.5" font-size="12" font-weight="700" fill="#0F766E">0. 启动 / 重载 / 热切配置：</text>
+    <text x="208" y="92.5" font-size="11.5" fill="#115E59">根主会话挂载 compact_context（重载按 requestHeader 补回；热关闭仅软禁用保缓存）</text>
+  </g>
+
+  <!-- 入场箭头 0 -> 1 -->
+  <path d="M 134 104 L 134 126" fill="none" stroke="#0D9488" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-teal)" />
+
+  <!-- 主循环轨道淡虚线背景 -->
+  <rect x="24" y="118" width="932" height="246" rx="20" fill="#FFFFFF" fill-opacity="0.55" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="6 5" />
+  <text x="490" y="258" text-anchor="middle" font-size="12" font-weight="600" fill="#94A3B8">
+    单轮对话内的步进循环（有工具调用则继续下一轮步进）
+  </text>
+
+  <!-- 主循环连接线（顺时针 1 -> 2 -> 3 -> 4 -> 5 -> 1） -->
+  <!-- 1 -> 2 -->
+  <path d="M 234 184 L 260 184" fill="none" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrow-gray)" />
+  <!-- 2 -> 3 -->
+  <path d="M 664 184 L 688 184" fill="none" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrow-gray)" />
+  <!-- 3 -> 4 -->
+  <path d="M 816 232 L 816 266" fill="none" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrow-gray)" />
+  <!-- 4 -> 5 -->
+  <path d="M 664 314 L 580 314" fill="none" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrow-gray)" />
+  <!-- 5 -> 1 回环 -->
+  <path d="M 262 314 L 134 314 Q 112 314 112 292 L 112 238" fill="none" stroke="#0D9488" stroke-width="2.1" marker-end="url(#arrow-teal)" />
+  <rect x="38" y="256" width="148" height="24" rx="12" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.1" />
+  <text x="112" y="272" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F766E">下一步（兑现预约压缩）</text>
+
+  <!-- 出口：无工具调用结束本轮 -->
+  <path d="M 622 314 L 622 369" fill="none" stroke="#64748B" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-gray)" />
+  <rect x="468" y="372" width="308" height="22" rx="11" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1" />
+  <text x="622" y="387" text-anchor="middle" font-size="11.5" fill="#475569">无工具调用 → 宿主写入 turn/end 结束本轮</text>
+
+  <!-- 节点 1：步前准备（宿主） -->
+  <g filter="url(#card-shadow)">
+    <rect x="40" y="132" width="194" height="100" rx="12" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.4" />
+    <rect x="40" y="132" width="194" height="28" rx="12" fill="#F1F5F9" />
+    <rect x="40" y="148" width="194" height="12" fill="#F1F5F9" />
+    <text x="54" y="151" font-size="12.5" font-weight="700" fill="#1E293B">1. 步前准备（宿主）</text>
+    <text x="54" y="178" font-size="11.5" fill="#475569">• 先快照本步工具表</text>
+    <text x="54" y="196" font-size="11.5" fill="#475569">• 拼装 System Prompt</text>
+    <text x="54" y="218" font-size="11.5" font-weight="600" fill="#0F766E">→ 重载补挂须早于此步</text>
+  </g>
+
+  <!-- 节点 2：agent/pre-step 核心介入站 -->
+  <g filter="url(#focus-shadow)">
+    <rect x="264" y="126" width="398" height="114" rx="12" fill="#FFFFFF" stroke="#0D9488" stroke-width="2" />
+    <rect x="264" y="126" width="398" height="30" rx="12" fill="#CCFBF1" />
+    <rect x="264" y="144" width="398" height="12" fill="#CCFBF1" />
+    <rect x="276" y="131" width="60" height="20" rx="10" fill="#0D9488" />
+    <text x="306" y="145" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">核心介入</text>
+    <text x="344" y="146" font-size="13" font-weight="700" fill="#0F172A">2. agent/pre-step 步间调度（子组件）</text>
+    <text x="278" y="173" font-size="11.5" font-weight="600" fill="#334155">先 await next() 让宿主门禁 / 自动摘要 / 纯剪枝先跑，再分流：</text>
+    <text x="278" y="191" font-size="11.5" fill="#475569">• 宿主已摘要（无错 compaction/end）→ 消费预约并放行，绝不重压</text>
+    <text x="278" y="209" font-size="11.5" fill="#0F766E">• 上步预约了 compact_context → 调宿主原生 compactRegion 压缩</text>
+    <text x="278" y="227" font-size="11.5" fill="#0F766E">• 仅纯剪枝 → 不强压，按残余压力分级提醒（常规 75%/90% 提醒）</text>
+  </g>
+
+  <!-- 节点 3：llm/stream 模型调用 -->
+  <g filter="url(#card-shadow)">
+    <rect x="692" y="132" width="248" height="100" rx="12" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.5" />
+    <rect x="692" y="132" width="248" height="28" rx="12" fill="#DBEAFE" />
+    <rect x="692" y="148" width="248" height="12" fill="#DBEAFE" />
+    <text x="706" y="151" font-size="12.5" font-weight="700" fill="#1E3A8A">3. llm/stream 模型调用</text>
+    <text x="706" y="178" font-size="11.5" font-weight="600" fill="#1D4ED8">• 主组件：超预算同步硬拦截</text>
+    <text x="706" y="196" font-size="11.5" fill="#475569">• 放行 compaction 与旁路 aux 调用</text>
+    <text x="706" y="214" font-size="11.5" fill="#475569">• 观测首字耗时，为旁路调用记账</text>
+  </g>
+
+  <!-- 节点 4：session/event 结算观测 -->
+  <g filter="url(#card-shadow)">
+    <rect x="668" y="270" width="272" height="84" rx="12" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.5" />
+    <rect x="668" y="270" width="272" height="26" rx="12" fill="#DBEAFE" />
+    <rect x="668" y="284" width="272" height="12" fill="#DBEAFE" />
+    <text x="682" y="288" font-size="12.5" font-weight="700" fill="#1E3A8A">4. session/event 结算观测</text>
+    <text x="682" y="313" font-size="11.5" font-weight="600" fill="#1D4ED8">• 主组件：写内存热账单 + 异步记账/体检</text>
+    <text x="682" y="333" font-size="11.5" font-weight="600" fill="#0F766E">• 子组件：记步数 / 压缩冷却 / 清理意图</text>
+  </g>
+
+  <!-- 节点 5：tools.execute 工具执行 -->
+  <g filter="url(#card-shadow)">
+    <rect x="266" y="270" width="310" height="84" rx="12" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.6" />
+    <rect x="266" y="270" width="310" height="26" rx="12" fill="#CCFBF1" />
+    <rect x="266" y="284" width="310" height="12" fill="#CCFBF1" />
+    <text x="280" y="288" font-size="12.5" font-weight="700" fill="#134E4A">5. tools.execute 工具执行</text>
+    <text x="280" y="313" font-size="11.5" font-weight="600" fill="#0F766E">• 若调 compact_context：仅登记预约意图</text>
+    <text x="280" y="333" font-size="11.5" fill="#475569">• 绝不在工具期改写 surface，留到下一步压缩</text>
+  </g>
+
+  <!-- 底部不变量角注 -->
+  <text x="26" y="416" font-size="11.5" fill="#64748B">
+    隔离边界：子代理（subagent）与旁路会话（side）直接透传，不挂载 compact_context 也不注入提醒；上下文溢出恢复（agent/request-error）完全交由宿主处理。
+  </text>
+</svg>

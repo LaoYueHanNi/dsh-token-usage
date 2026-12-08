@@ -17,12 +17,17 @@ import {
   classifyToolDefName,
   detectCompactionShift,
   detectInjectedSkillShift,
+  detectInstructionsShift,
+  detectSkillCatalogShift,
   detectSystemShift,
   detectToolsShift,
   estimateHeuristicTokens,
+  estimateUserMessageTokens,
   extractInjectedDetailFacts,
   observeHeaderTools,
+  observeSystemShift,
   parseHeaderToolDefs,
+  scaleStaticShift,
   selectLastStaticShift,
   type BuildContextCompositionInput,
   type BuildContextCompositionResult,
@@ -672,16 +677,32 @@ describe('buildContextComposition — five conservation invariants on every path
 })
 
 describe('static shift detection', () => {
-  it('ignores the cold-start baseline and reports later significant jumps', () => {
+  it('ignores the cold-start baseline and reports later significant jumps with concrete changed items', () => {
     const small = observeHeaderTools([{ name: 'read' }])
     const large = observeHeaderTools(SAMPLE_TOOLS)
     expect(detectToolsShift(undefined, large, 1)).toBeUndefined()
-    expect(detectToolsShift(small, large, 5)).toEqual({
+    const toolShift = detectToolsShift(small, large, 5)
+    expect(toolShift).toMatchObject({
       reason: 'tools-changed',
       seq: 5,
       deltaTokens: large.tokens - small.tokens,
       toolCountDelta: SAMPLE_TOOLS.length - 1,
     })
+    expect(toolShift?.items?.length).toBe(SAMPLE_TOOLS.length - 1)
+    expect(toolShift?.items?.every(item => item.action === 'add' && (item.deltaTokens ?? 0) > 0)).toBe(true)
+    expect(toolShift?.items?.map(item => item.label)).toContain('mcp__github__list_issues')
+
+    // Removing a tool records `remove` with a negative delta.
+    const removed = detectToolsShift(
+      observeHeaderTools([{ name: 'read' }, { name: 'legacy_tool', description: 'old' }]),
+      observeHeaderTools([{ name: 'read' }]),
+      6,
+    )
+    expect(removed?.items).toEqual([
+      expect.objectContaining({ action: 'remove', label: 'legacy_tool' }),
+    ])
+    expect((removed?.items?.[0]?.deltaTokens ?? 0)).toBeLessThan(0)
+
     // Same count and a sub-threshold token delta is not a significant shift.
     const tinyDelta = detectToolsShift(
       { tokens: 1_000, count: 2 },
@@ -694,34 +715,165 @@ describe('static shift detection', () => {
     expect(detectSystemShift(9_000, 9_100, 3)).toBeUndefined()
     expect(detectSystemShift(9_000, 9_800, 3)).toEqual({ reason: 'system-changed', seq: 3, deltaTokens: 800 })
     expect(detectSystemShift(9_000, 0, 3)).toBeUndefined()
+
+    // Structured system/message observation reports concrete section changes.
+    const sysPrev = observeSystemShift({
+      message: {
+        source: {
+          sections: [
+            { name: 'identity', state: 'active', contentIndex: 0 },
+            { name: 'legacy-guide', state: 'active', contentIndex: 1 },
+          ],
+        },
+        content: [{ type: 'text', text: 'a'.repeat(2_000) }, { type: 'text', text: 'b'.repeat(400) }],
+      },
+    })
+    const sysNext = observeSystemShift({
+      message: {
+        source: {
+          sections: [
+            { name: 'identity', state: 'active', contentIndex: 0 },
+            { name: 'workspace-policy', state: 'active', contentIndex: 1 },
+          ],
+        },
+        content: [{ type: 'text', text: 'a'.repeat(2_000) }, { type: 'text', text: 'c'.repeat(4_000) }],
+      },
+    })
+    const sysShift = detectSystemShift(sysPrev, sysNext, 8)
+    expect(sysShift).toMatchObject({ reason: 'system-changed', seq: 8 })
+    expect(sysShift?.items).toEqual([
+      expect.objectContaining({ action: 'add', label: 'workspace-policy' }),
+      expect.objectContaining({ action: 'remove', label: 'legacy-guide' }),
+    ])
   })
 
-  it('reports large skill / workspace-instruction injections and compactions', () => {
-    const big = { type: 'user/message', data: { source: { kind: 'skill-invocation' }, content: 'x'.repeat(8_000) } }
+  it('reports concrete skill loads, skips cold-start catalog/instructions, and tracks mid-session updates', () => {
+    const big = {
+      type: 'user/message',
+      data: {
+        source: { kind: 'skill-invocation', name: 'oyw-commit-style' },
+        content: 'x'.repeat(8_000),
+      },
+    }
     expect(detectInjectedSkillShift(big, 4)).toEqual({
       reason: 'skill-injected',
       seq: 4,
-      deltaTokens: estimateHeuristicTokens(big.data),
+      deltaTokens: estimateUserMessageTokens(big.data),
+      items: [{ action: 'add', label: 'oyw-commit-style', deltaTokens: estimateUserMessageTokens(big.data) }],
     })
     expect(detectInjectedSkillShift({ type: 'user/message', data: { source: { kind: 'user' }, content: 'x'.repeat(8_000) } }, 4))
       .toBeUndefined()
     expect(detectInjectedSkillShift({ type: 'user/message', data: { source: { kind: 'skill-invocation' }, content: 'tiny' } }, 4))
       .toBeUndefined()
     expect(detectInjectedSkillShift({ type: 'assistant/message', data: {} }, 4)).toBeUndefined()
+    // Cold-start skill-catalog and agent-instructions are no longer misreported as `skill-injected`.
+    expect(detectInjectedSkillShift({
+      type: 'user/message',
+      data: {
+        source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'a', description: 'd'.repeat(4_000) }] },
+        content: 'c'.repeat(4_000),
+      },
+    }, 1)).toBeUndefined()
+    expect(detectInjectedSkillShift({
+      type: 'user/message',
+      data: {
+        source: { kind: 'agent-instructions', baseline: true, changes: [{ action: 'set', path: 'AGENTS.md' }] },
+        content: 'r'.repeat(4_000),
+      },
+    }, 2)).toBeUndefined()
+
+    // Skill catalog: first cold-start catalog only establishes baseline; mid-session update reports added/removed skills.
+    const coldCatalog = detectSkillCatalogShift(undefined, {
+      type: 'user/message',
+      data: {
+        source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'commit-style' }, { name: 'old-skill' }] },
+        content: 'catalog'.repeat(400),
+      },
+    }, 1)
+    expect(coldCatalog.shift).toBeUndefined()
+    expect(coldCatalog.next?.names.has('commit-style')).toBe(true)
+
+    const updatedCatalog = detectSkillCatalogShift(coldCatalog.next, {
+      type: 'user/message',
+      data: {
+        source: {
+          kind: 'skill-catalog',
+          form: 'catalog',
+          update: true,
+          entries: [{ name: 'commit-style' }, { name: 'new-skill' }],
+        },
+        content: 'updated catalog',
+      },
+    }, 6)
+    expect(updatedCatalog.shift).toMatchObject({
+      reason: 'skill-catalog-changed',
+      seq: 6,
+      items: [
+        { action: 'add', label: 'new-skill' },
+        { action: 'remove', label: 'old-skill' },
+      ],
+    })
+
+    // Workspace instructions: first startup baseline only establishes state; subsequent batch reports changed paths.
+    const coldRules = detectInstructionsShift(undefined, {
+      type: 'user/message',
+      data: {
+        source: { kind: 'agent-instructions', baseline: true, changes: [{ action: 'set', path: 'AGENTS.md' }] },
+        content: 'rules'.repeat(600),
+      },
+    }, 2)
+    expect(coldRules.shift).toBeUndefined()
+
+    const updatedRules = detectInstructionsShift(coldRules.next, {
+      type: 'user/message',
+      data: {
+        source: {
+          kind: 'agent-instructions',
+          changes: [
+            { action: 'set', path: 'packages/foo/AGENTS.md' },
+            { action: 'replace', path: 'AGENTS.md' },
+            { action: 'remove', path: 'old/AGENTS.md' },
+          ],
+        },
+        content: 'delta rules',
+      },
+    }, 7)
+    expect(updatedRules.shift).toMatchObject({
+      reason: 'instructions-changed',
+      seq: 7,
+      items: [
+        { action: 'add', label: 'packages/foo/AGENTS.md' },
+        { action: 'remove', label: 'old/AGENTS.md' },
+        { action: 'update', label: 'AGENTS.md' },
+      ],
+    })
+
+    // Official basis scaling keeps sign and scales item deltas proportionally.
+    const scaled = scaleStaticShift({
+      reason: 'tools-changed',
+      seq: 5,
+      deltaTokens: 1_000,
+      toolCountDelta: 1,
+      items: [{ action: 'add', label: 'compact_context', deltaTokens: 1_000 }],
+    }, 0.5)
+    expect(scaled.deltaTokens).toBe(500)
+    expect(scaled.items?.[0]?.deltaTokens).toBe(500)
 
     expect(detectCompactionShift(9, 0)).toBeUndefined()
     expect(detectCompactionShift(9, 45_000)).toEqual({ reason: 'compaction', seq: 9, deltaTokens: -45_000 })
   })
 
-  it('keeps the latest shift and drops a skill injection a later compaction already replaced', () => {
+  it('keeps the latest shift and drops dynamic-injection shifts a later compaction already replaced', () => {
     const candidates = [
       { reason: 'tools-changed' as const, seq: 2, deltaTokens: 900, toolCountDelta: 3 },
       { reason: 'skill-injected' as const, seq: 6, deltaTokens: 3_000 },
+      { reason: 'skill-catalog-changed' as const, seq: 7, deltaTokens: 1_200 },
+      { reason: 'instructions-changed' as const, seq: 8, deltaTokens: 800 },
       { reason: 'compaction' as const, seq: 9, deltaTokens: -40_000 },
     ]
-    expect(selectLastStaticShift(candidates, 9)).toEqual(candidates[2])
-    expect(selectLastStaticShift(candidates.slice(0, 2), 9)).toEqual(candidates[0])
-    expect(selectLastStaticShift(candidates, -1)).toEqual(candidates[2])
+    expect(selectLastStaticShift(candidates, 9)).toEqual(candidates[4])
+    expect(selectLastStaticShift(candidates.slice(0, 4), 9)).toEqual(candidates[0])
+    expect(selectLastStaticShift(candidates, -1)).toEqual(candidates[4])
     expect(selectLastStaticShift([], -1)).toBeUndefined()
   })
 })

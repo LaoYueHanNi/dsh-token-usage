@@ -61,10 +61,23 @@ export interface ContextHealthFeatureSource {
   subscribe(listener: () => void): () => void
 }
 
+/** Resolved active-compaction switch stored under `token-usage-context-health`. */
+export interface ActiveCompactionSectionValue {
+  enabled?: boolean
+  toolEnabled?: boolean
+  advisoryEnabled?: boolean
+}
+
+/** Resolved settings section of the `token-usage-context-health` sub-component. */
+export interface ContextHealthSectionValue {
+  contextHealthEnabled?: boolean
+  activeCompaction?: ActiveCompactionSectionValue
+}
+
 /** Placeholder target while the configForms service has not mounted (or its
  * describe mirror does not serve this namespace yet); the card renders
  * nothing and never throws. */
-export function createFallbackTarget(): CardFormTarget<SectionValue> {
+export function createFallbackTarget<T = SectionValue>(): CardFormTarget<T> {
   return {
     getSnapshot: () => ({
       status: 'unavailable',
@@ -89,6 +102,7 @@ export interface SectionValue {
   sidebarPinned?: boolean
   settingsSectionEnabled?: boolean
   contextHealthEnabled?: boolean
+  activeCompaction?: ActiveCompactionSectionValue
   agentToolEnabled?: boolean
   requestPoolLimit?: number
   budget?: BudgetConfig
@@ -268,10 +282,18 @@ export interface CardState {
   /** Staged settings-section toggle; undefined while untouched. A staged edit
    * shows in the checkbox and commits only on save. */
   settingsSectionDraft: boolean | undefined
+  /** Whether the `token-usage-context-health` sub-component is enabled and served. */
+  contextHealthSubcomponentAvailable: boolean
+  /** Whether the `token-usage-context-health` settings document accepts writes. */
+  contextHealthWritable: boolean
   /** Whether the Beta Context Checkup features are enabled (default false). */
   contextHealthEnabled: boolean
   /** Staged Context Checkup toggle; undefined while untouched. */
   contextHealthDraft: boolean | undefined
+  /** Whether root-session active compaction collaboration (`compact_context` + `defer_compaction` + tiered advisories) is enabled (default false). */
+  activeCompactionEnabled: boolean
+  /** Staged active-compaction collaboration toggle; undefined while untouched. */
+  activeCompactionDraft: boolean | undefined
   /** Whether the Agent read-only stats tool (`token_usage_stats`) is enabled (default false). */
   agentToolEnabled: boolean
   /** Staged Agent tool toggle; undefined while untouched. */
@@ -315,6 +337,8 @@ export interface CardActions {
   editSettingsSection: (value: boolean) => void
   /** Stage the Beta Context Checkup toggle; it commits only on save. */
   editContextHealth: (value: boolean) => void
+  /** Stage the unified active-compaction collaboration toggle; commits on save. */
+  editActiveCompaction: (value: boolean) => void
   /** Stage the Agent usage tool toggle; it commits only on save. */
   editAgentTool: (value: boolean) => void
   /** Stage draft text for the request-pool display cap ('' restores default). */
@@ -352,6 +376,8 @@ export class CardForm {
   private draftSettingsSection: boolean | undefined
   /** Staged Beta Context Checkup toggle; undefined while untouched. */
   private draftContextHealth: boolean | undefined
+  /** Staged unified active-compaction toggle; undefined while untouched. */
+  private draftActiveCompaction: boolean | undefined
   /** Staged Agent usage tool toggle; undefined while untouched. */
   private draftAgentTool: boolean | undefined
   /** Staged request-pool cap text; undefined while untouched. */
@@ -365,11 +391,16 @@ export class CardForm {
   private pollTimer: ReturnType<typeof setInterval> | undefined
 
   /**
-   * @param target - the configuration source backing the card (a ConfigForm).
+   * @param target - the configuration source backing the main `token-usage` namespace.
+   * @param contextHealthTarget - optional configuration source backing the `token-usage-context-health` sub-component.
    */
-  constructor(private readonly target: CardFormTarget<SectionValue>) {
+  constructor(
+    private readonly target: CardFormTarget<SectionValue>,
+    private readonly contextHealthTarget?: CardFormTarget<ContextHealthSectionValue>,
+  ) {
     this.snapshotValue = this.project()
     target.subscribe(() => { this.publish() })
+    contextHealthTarget?.subscribe(() => { this.publish() })
     // A relocation another surface started (or one left over from a boot)
     // shows its progress here too.
     void this.pollMigration()
@@ -410,6 +441,12 @@ export class CardForm {
       },
       editContextHealth: (value) => {
         this.draftContextHealth = value
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
+      editActiveCompaction: (value) => {
+        this.draftActiveCompaction = value
         this.failed = false
         this.refusal = undefined
         this.publish()
@@ -456,6 +493,7 @@ export class CardForm {
           && this.draftPinned === undefined
           && this.draftSettingsSection === undefined
           && this.draftContextHealth === undefined
+          && this.draftActiveCompaction === undefined
           && this.draftAgentTool === undefined
           && this.draftPoolLimit === undefined
           && Object.keys(this.budgetDrafts).length === 0
@@ -464,6 +502,7 @@ export class CardForm {
         this.draftPinned = undefined
         this.draftSettingsSection = undefined
         this.draftContextHealth = undefined
+        this.draftActiveCompaction = undefined
         this.draftAgentTool = undefined
         this.draftPoolLimit = undefined
         this.budgetDrafts = {}
@@ -498,7 +537,21 @@ export class CardForm {
     // can still be switched from the card.
     const pinEdit = this.draftPinned
     const sectionEdit = this.draftSettingsSection
-    const contextHealthEdit = this.draftContextHealth
+    const chAvailable = this.isContextHealthSubcomponentAvailable()
+    const chEffective = this.effectiveContextHealthEnabled()
+    const contextHealthEdit = chAvailable && this.draftContextHealth !== undefined && this.draftContextHealth !== chEffective
+      ? this.draftContextHealth
+      : undefined
+    const activeEffective = this.effectiveActiveCompactionEnabled()
+    const activeChanged = chAvailable && this.draftActiveCompaction !== undefined
+      && this.draftActiveCompaction !== activeEffective
+    const nextActiveCompaction: ActiveCompactionSectionValue | undefined = activeChanged
+      ? {
+        enabled: this.draftActiveCompaction!,
+        toolEnabled: this.draftActiveCompaction!,
+        advisoryEnabled: this.draftActiveCompaction!,
+      }
+      : undefined
     const agentToolEffective = this.snapshot().value?.agentToolEnabled === true
     const agentToolEdit = this.draftAgentTool !== undefined && this.draftAgentTool !== agentToolEffective
       ? this.draftAgentTool
@@ -518,6 +571,7 @@ export class CardForm {
         && pinEdit === undefined
         && sectionEdit === undefined
         && contextHealthEdit === undefined
+        && nextActiveCompaction === undefined
         && agentToolAction === undefined
         && poolEdit === undefined
         && !budgetState.dirty)
@@ -557,7 +611,9 @@ export class CardForm {
       }
       if (pinEdit !== undefined) await this.target.set('sidebarPinned', pinEdit)
       if (sectionEdit !== undefined) await this.target.set('settingsSectionEnabled', sectionEdit)
-      if (contextHealthEdit !== undefined) await this.target.set('contextHealthEnabled', contextHealthEdit)
+      const chWriteTarget = this.contextHealthWriteTarget()
+      if (contextHealthEdit !== undefined) await chWriteTarget.set('contextHealthEnabled', contextHealthEdit)
+      if (nextActiveCompaction !== undefined) await chWriteTarget.set('activeCompaction', nextActiveCompaction)
       if (agentToolAction === 'set-true') await this.target.set('agentToolEnabled', true)
       else if (agentToolAction === 'set-false') await this.target.set('agentToolEnabled', false)
       else if (agentToolAction === 'unset') await this.target.unset('agentToolEnabled')
@@ -577,7 +633,18 @@ export class CardForm {
       }
       if (pinEdit !== undefined && this.storedValue('sidebarPinned') !== pinEdit) landed = false
       if (sectionEdit !== undefined && this.storedValue('settingsSectionEnabled') !== sectionEdit) landed = false
-      if (contextHealthEdit !== undefined && this.storedValue('contextHealthEnabled') !== contextHealthEdit) landed = false
+      if (contextHealthEdit !== undefined && this.contextHealthStoredValue('contextHealthEnabled') !== contextHealthEdit) {
+        landed = false
+      }
+      if (nextActiveCompaction !== undefined) {
+        const storedActive = this.contextHealthStoredValue('activeCompaction')
+        if (!isPlainRecord(storedActive)
+          || storedActive['enabled'] !== nextActiveCompaction.enabled
+          || storedActive['toolEnabled'] !== nextActiveCompaction.toolEnabled
+          || storedActive['advisoryEnabled'] !== nextActiveCompaction.advisoryEnabled) {
+          landed = false
+        }
+      }
       if (agentToolAction === 'set-true' && this.storedValue('agentToolEnabled') !== true) landed = false
       else if (agentToolAction === 'set-false' && this.storedValue('agentToolEnabled') !== false) landed = false
       else if (agentToolAction === 'unset' && this.stored('agentToolEnabled')) landed = false
@@ -603,6 +670,7 @@ export class CardForm {
       this.draftPinned = undefined
       this.draftSettingsSection = undefined
       this.draftContextHealth = undefined
+      this.draftActiveCompaction = undefined
       this.draftAgentTool = undefined
       if (poolChanged) this.draftPoolLimit = undefined
       if (budgetState.dirty) this.budgetDrafts = {}
@@ -680,6 +748,52 @@ export class CardForm {
 
   private snapshot(): CardFormTargetSnapshot<SectionValue> {
     return this.target.getSnapshot()
+  }
+
+  private contextHealthWriteTarget(): CardFormTarget<ContextHealthSectionValue> {
+    return this.contextHealthTarget ?? (this.target as unknown as CardFormTarget<ContextHealthSectionValue>)
+  }
+
+  private isContextHealthSubcomponentAvailable(): boolean {
+    if (this.contextHealthTarget === undefined) return true
+    return this.contextHealthTarget.getSnapshot().status === 'ready'
+  }
+
+  private isContextHealthWritable(): boolean {
+    if (this.contextHealthTarget === undefined) return this.snapshot().writable
+    const snap = this.contextHealthTarget.getSnapshot()
+    return snap.status === 'ready' && snap.writable
+  }
+
+  private effectiveContextHealthEnabled(): boolean {
+    if (this.contextHealthTarget !== undefined) {
+      const snap = this.contextHealthTarget.getSnapshot()
+      if (snap.status !== 'ready') return false
+      if (snap.value?.contextHealthEnabled !== undefined) {
+        return snap.value.contextHealthEnabled === true
+      }
+      return this.snapshot().value?.contextHealthEnabled === true
+    }
+    return this.snapshot().value?.contextHealthEnabled === true
+  }
+
+  private effectiveActiveCompactionEnabled(): boolean {
+    const raw = this.contextHealthTarget !== undefined
+      ? (() => {
+        const snap = this.contextHealthTarget.getSnapshot()
+        return snap.status === 'ready' ? snap.value?.activeCompaction : undefined
+      })()
+      : this.snapshot().value?.activeCompaction
+    if (raw === undefined) return false
+    if (raw.enabled !== undefined) return raw.enabled === true
+    return raw.toolEnabled === true || raw.advisoryEnabled === true
+  }
+
+  private contextHealthStoredValue(field: string): unknown {
+    const rawUser = this.contextHealthTarget !== undefined
+      ? this.contextHealthTarget.getSnapshot().user
+      : this.snapshot().user
+    return isPlainRecord(rawUser) ? rawUser[field] : undefined
   }
 
   /** The raw user layer narrowed to a record; the wire answer is `unknown`. */
@@ -889,7 +1003,10 @@ export class CardForm {
     const snapshot = this.snapshot()
     const pinnedEffective = snapshot.value?.sidebarPinned === true
     const sectionEffective = snapshot.value?.settingsSectionEnabled !== false
-    const contextHealthEffective = snapshot.value?.contextHealthEnabled === true
+    const contextHealthSubcomponentAvailable = this.isContextHealthSubcomponentAvailable()
+    const contextHealthWritable = this.isContextHealthWritable()
+    const contextHealthEffective = this.effectiveContextHealthEnabled()
+    const activeCompactionEffective = this.effectiveActiveCompactionEnabled()
     const agentToolEffective = snapshot.value?.agentToolEnabled === true
     const poolEffective = this.effectivePoolLimit()
     const poolText = this.draftPoolLimit ?? poolEffective
@@ -940,8 +1057,12 @@ export class CardForm {
       pinnedDraft: this.draftPinned,
       settingsSectionEnabled: sectionEffective,
       settingsSectionDraft: this.draftSettingsSection,
+      contextHealthSubcomponentAvailable,
+      contextHealthWritable,
       contextHealthEnabled: contextHealthEffective,
-      contextHealthDraft: this.draftContextHealth,
+      contextHealthDraft: contextHealthSubcomponentAvailable ? this.draftContextHealth : undefined,
+      activeCompactionEnabled: activeCompactionEffective,
+      activeCompactionDraft: contextHealthSubcomponentAvailable ? this.draftActiveCompaction : undefined,
       agentToolEnabled: agentToolEffective,
       agentToolDraft: this.draftAgentTool,
       requestPoolLimitText: poolText,
@@ -953,7 +1074,8 @@ export class CardForm {
       dirty: textDirty
         || (this.draftPinned !== undefined && this.draftPinned !== pinnedEffective)
         || (this.draftSettingsSection !== undefined && this.draftSettingsSection !== sectionEffective)
-        || (this.draftContextHealth !== undefined && this.draftContextHealth !== contextHealthEffective)
+        || (contextHealthSubcomponentAvailable && this.draftContextHealth !== undefined && this.draftContextHealth !== contextHealthEffective)
+        || (contextHealthSubcomponentAvailable && this.draftActiveCompaction !== undefined && this.draftActiveCompaction !== activeCompactionEffective)
         || (this.draftAgentTool !== undefined && this.draftAgentTool !== agentToolEffective)
         || poolDirty
         || budgetEval.dirty,

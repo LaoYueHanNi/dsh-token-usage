@@ -167,6 +167,22 @@
   fill: light-dark(#0891b2, #22d3ee);
 }
 
+.markerAdvisoryAccepted {
+  fill: var(--dsw-alias-state-success-primary, #16a34a);
+}
+
+.markerAdvisoryDeclined {
+  fill: none;
+  stroke: light-dark(#7c3aed, #c084fc);
+  stroke-width: 1.5;
+}
+
+.markerAdvisoryIgnored {
+  fill: none;
+  stroke: var(--dsw-alias-label-tertiary, #8c8c8c);
+  stroke-width: 1.4;
+}
+
 .dot {
   fill: var(--dsw-alias-label-primary);
 }
@@ -423,6 +439,37 @@
   background: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 12%, transparent);
 }
 
+.tipAdvisoryList {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.tipAlertAdvisoryAccepted {
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 13%, transparent);
+}
+
+.tipAlertAdvisoryDeclined {
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: light-dark(#7c3aed, #c084fc);
+  background: color-mix(in srgb, light-dark(#7c3aed, #c084fc) 13%, transparent);
+}
+
+.tipAlertAdvisoryIgnored {
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 12%, transparent);
+}
+
 .tipDrillHint {
   margin-top: 5px;
   font-size: 10px;
@@ -542,6 +589,29 @@
   height: 6.5px;
   clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
   background: light-dark(#0891b2, #22d3ee);
+}
+
+.markerSwatchAdvAccepted {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 1.5px;
+  background: var(--dsw-alias-state-success-primary, #16a34a);
+}
+
+.markerSwatchAdvDeclined {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 1.5px;
+  border: 1.6px solid light-dark(#7c3aed, #c084fc);
+  box-sizing: border-box;
+}
+
+.markerSwatchAdvIgnored {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  border: 1.5px solid var(--dsw-alias-label-tertiary, #8c8c8c);
+  box-sizing: border-box;
 }
 
 .markerSwatchPeak {

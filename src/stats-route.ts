@@ -24,8 +24,14 @@ import { projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets, sequenceSeries } from './trend-bucket.ts'
 import { evaluateBudgetSnapshot, hasConfiguredBudget, localDayAndMonthKeys } from './budget.ts'
 import { computeActivityInsights } from './activity-insights.ts'
+import {
+  attachAdvisoriesToRequestDetails,
+  attachAdvisoriesToRequestPoints,
+  type ContextAdvisoryRecord,
+} from './context-health/advisory-log.ts'
+import type { SessionMeta } from './session-meta.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
+import type { ActivePeakSchedule, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -201,6 +207,16 @@ export interface StatsRouteOptions {
     currency: DisplayCurrency
     costState: CostedSummary['costState']
   }) => Promise<SessionContextHealthSnapshot | undefined>
+  /** Optional session-scoped active-compaction advisory ledger reader (`fields=session`). */
+  sessionAdvisories?: (sessionIds: readonly string[]) => Promise<readonly ContextAdvisoryRecord[]>
+  /** Optional global active-compaction advisory aggregation reader (`scope=whole`). */
+  globalAdvisoryOverview?: (options: {
+    from?: string
+    to?: string
+    model?: string
+    projectSessionIds?: ReadonlySet<string>
+    meta?: ReadonlyMap<string, SessionMeta> | Readonly<Record<string, SessionMeta>>
+  }) => Promise<GlobalAdvisoryOverview | undefined>
   /** Reads the live spending-budget config per request so updates take effect without rebuilding the route. */
   budgetConfig?: () => BudgetConfig | undefined
 }
@@ -676,14 +692,29 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           : null
         const contextHealthSyncedAt = syncState?.contextHealthSyncedAt
         const contextHealthSynced = contextHealthSyncedAt !== undefined
-        const contextHealthOverview = healthEnabled && allSessionRows !== undefined
-          ? buildGlobalContextHealthOverview(allSessionRows, {
-            displayCurrency: currency,
-            usdExchangeRate,
-            canonical,
-            contextHealthSynced,
-            ...(contextHealthSyncedAt !== undefined ? { contextHealthSyncedAt } : {}),
+        const globalAdvisoryOverview = healthEnabled && allSessionRows !== undefined && options.globalAdvisoryOverview !== undefined
+          ? await options.globalAdvisoryOverview({
+            ...(filter.from !== undefined ? { from: filter.from } : {}),
+            ...(filter.to !== undefined ? { to: filter.to } : {}),
+            ...(filter.model !== undefined ? { model: filter.model } : {}),
+            ...(loaded.projectSessionIds !== undefined ? { projectSessionIds: new Set(loaded.projectSessionIds) } : {}),
+            meta,
+          }).catch((error: unknown) => {
+            logger.warn('[token-usage] global advisory overview computation failed:', error)
+            return undefined
           })
+          : undefined
+        const contextHealthOverview = healthEnabled && allSessionRows !== undefined
+          ? {
+            ...buildGlobalContextHealthOverview(allSessionRows, {
+              displayCurrency: currency,
+              usdExchangeRate,
+              canonical,
+              contextHealthSynced,
+              ...(contextHealthSyncedAt !== undefined ? { contextHealthSyncedAt } : {}),
+            }),
+            ...(globalAdvisoryOverview !== undefined ? { advisories: globalAdvisoryOverview } : {}),
+          }
           : undefined
         // Strip the granular cells from the whole-scope payload: the client
         // renders the folded rows, and sending the cells would duplicate
@@ -722,7 +753,16 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             })
           })()
           : undefined
-        const requestDetails = scoped !== undefined && filter.fields === 'session'
+        const sessionAdvisories = healthEnabled
+          && scoped !== undefined
+          && filter.fields === 'session'
+          && options.sessionAdvisories !== undefined
+          ? await options.sessionAdvisories(filter.sessionIds).catch((error: unknown) => {
+            logger.warn('[token-usage] session advisories read failed:', error)
+            return [] as readonly ContextAdvisoryRecord[]
+          })
+          : ([] as readonly ContextAdvisoryRecord[])
+        const rawRequestDetails = scoped !== undefined && filter.fields === 'session'
           ? buildSessionRequestDetails({
             records: scoped,
             live: liveObserver?.snapshot(filter.sessionIds, asOf) ?? { attempts: [], activeCount: 0 },
@@ -737,6 +777,12 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             ...(options.requestPoolLimit !== undefined ? { limit: options.requestPoolLimit() } : {}),
           })
           : undefined
+        const requestDetails = rawRequestDetails !== undefined && sessionAdvisories.length > 0
+          ? {
+            ...rawRequestDetails,
+            items: attachAdvisoriesToRequestDetails(rawRequestDetails.items, sessionAdvisories),
+          }
+          : rawRequestDetails
         const timing = scoped !== undefined && filter.fields !== 'chip'
           ? aggregateRequestTiming(scoped)
           : undefined
@@ -768,9 +814,16 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return undefined
           })
           : undefined
-        const splitSeries = scoped !== undefined && filter.fields !== 'chip'
+        const rawSplitSeries = scoped !== undefined && filter.fields !== 'chip'
           ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, summary.costState === 'ready' ? context : undefined)
           : undefined
+        const splitSeries = rawSplitSeries !== undefined && sessionAdvisories.length > 0
+          ? {
+            ...rawSplitSeries,
+            all: attachAdvisoriesToRequestPoints(rawSplitSeries.all, sessionAdvisories),
+            main: attachAdvisoriesToRequestPoints(rawSplitSeries.main, sessionAdvisories),
+          }
+          : rawSplitSeries
         // Active peak/off-peak schedule for session-scoped surfaces (CostPill &
         // TrendChart peak bands): prefer the latest main-conversation model so
         // bypass auxiliary calls (e.g. session-title) never shadow the active

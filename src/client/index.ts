@@ -37,6 +37,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * A bundle's own configuration on the Plugins page, keyed by package name.
      */
     'plugins.bundle.config': { kind: 'keyed'; scope: 'root'; owner: { readonly view: 'summary' | 'page' } }
+    /**
+     * Per-tool Chat conversation row view, keyed by wire tool name (`ui-tool`).
+     */
+    'tool.call.toolview': { kind: 'keyed'; scope: 'session'; owner: Record<string, unknown> }
+    /**
+     * Keyed Chat conversation node renderer (`ui-chat`).
+     */
+    'conversation.chat.node': { kind: 'keyed'; scope: 'session'; owner: Record<string, unknown> }
   }
 }
 // Type-only: pulls the ui-conversation SlotMap merge ('conversation.view')
@@ -68,10 +76,17 @@ interface WorkspacesLike {
 }
 import {
   CardForm, createFallbackTarget,
-  type CardFormTarget, type ContextHealthFeatureSource, type SectionValue,
+  type CardFormTarget, type ContextHealthFeatureSource, type ContextHealthSectionValue, type SectionValue,
 } from './card-form.ts'
 export type { ContextHealthFeatureSource }
 import { CostPill } from './CostPill.tsx'
+import {
+  CompactContextToolRow,
+  ContextAdvisoryNodeView,
+  DeferCompactionToolRow,
+  type ContextAdvisoryChatNodeData,
+} from './CompactionToolRows.tsx'
+import type { ManualCompactResult } from './ContextHealthCard.tsx'
 import { PanellistMoreEntry } from './PanellistMoreEntry.tsx'
 import { PanellistPinEntry } from './PanellistPinEntry.tsx'
 import { QuotaButton, type ModelSelectionSource } from './QuotaButton.tsx'
@@ -87,6 +102,9 @@ import { en, NS, zh } from './locales.ts'
  */
 const TOKEN_USAGE_NS = 'token-usage'
 
+/** Settings namespace of the context-health & active-compaction sub-component. */
+const CONTEXT_HEALTH_NS = 'token-usage-context-health'
+
 /**
  * Main-panel id shared by the sidebar "More" menu row and the page it
  * opens. The `main` slot's key domain is open (keyed); the branded
@@ -100,6 +118,7 @@ const USAGE_PANEL_ID = 'token-usage' as MainPanelId
  * fallback for a host that keyed it by package instead.
  */
 const CONFIG_FORM_KEYS = [TOKEN_USAGE_NS, '@laoyuehanni/dsh-token-usage'] as const
+const CONTEXT_HEALTH_FORM_KEYS = [CONTEXT_HEALTH_NS, '@laoyuehanni/dsh-token-usage/context-health'] as const
 
 /** Minimal describe-mirror face: the served namespaces, subscription, first read. */
 interface DescribeMirrorLike {
@@ -132,6 +151,19 @@ const resolveConfigFormsTarget = (forms: ConfigFormsLike): CardFormTarget<Sectio
   if (namespaces === undefined) return undefined
   const served = CONFIG_FORM_KEYS.find(key => namespaces.some(row => row.ns === key))
   return served === undefined ? undefined : forms.get<SectionValue>(served)
+}
+
+const resolveContextHealthTarget = (
+  forms: ConfigFormsLike,
+): { ready: boolean; target?: CardFormTarget<ContextHealthSectionValue> } => {
+  const namespaces = typeof forms.describe === 'function'
+    ? forms.describe()?.getSnapshot()?.view?.namespaces
+    : undefined
+  if (namespaces === undefined) return { ready: false }
+  const served = CONTEXT_HEALTH_FORM_KEYS.find(key => namespaces.some(row => row.ns === key))
+  return served === undefined
+    ? { ready: true }
+    : { ready: true, target: forms.get<ContextHealthSectionValue>(served) }
 }
 
 /** Minimal SyncedConfig reference face (DSH 0.2.2+ @deepseek-ai/dsh-client-config). */
@@ -240,19 +272,36 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   // (keyed by the entry id the describe mirror actually serves; see
   // resolveConfigFormsTarget). Before the service mounts, the placeholder
   // target keeps the card inert instead of throwing.
-  const lookupCurrentTarget = (): CardFormTarget<SectionValue> | undefined => {
+  const lookupCurrentTargets = (): {
+    main?: CardFormTarget<SectionValue>
+    contextHealth?: CardFormTarget<ContextHealthSectionValue>
+    contextHealthMirrorReady: boolean
+  } => {
     const configForms = ctx.get('configForms') as ConfigFormsLike | undefined
     if (configForms && typeof configForms.get === 'function') {
-      return resolveConfigFormsTarget(configForms)
+      const ch = resolveContextHealthTarget(configForms)
+      return {
+        ...(resolveConfigFormsTarget(configForms) !== undefined ? { main: resolveConfigFormsTarget(configForms)! } : {}),
+        ...(ch.target !== undefined ? { contextHealth: ch.target } : {}),
+        contextHealthMirrorReady: ch.ready,
+      }
     }
-    return undefined
+    return { contextHealthMirrorReady: false }
   }
 
-  const initialTarget = lookupCurrentTarget()
-  let activeTarget: CardFormTarget<SectionValue> = initialTarget ?? createFallbackTarget()
+  const initialTargets = lookupCurrentTargets()
+  let activeTarget: CardFormTarget<SectionValue> = initialTargets.main ?? createFallbackTarget<SectionValue>()
+  const fallbackContextHealthTarget = createFallbackTarget<ContextHealthSectionValue>()
+  let activeContextHealthTarget: CardFormTarget<ContextHealthSectionValue> = initialTargets.contextHealth ?? fallbackContextHealthTarget
+  let contextHealthSubcomponentSeen = initialTargets.contextHealth !== undefined
+  let contextHealthSubcomponentMissingAfterSeen = false
   const targetListeners = new Set<() => void>()
+  const contextHealthTargetListeners = new Set<() => void>()
   let unsubActive: (() => void) | undefined = activeTarget.subscribe(() => {
     for (const listener of targetListeners) listener()
+  })
+  let unsubActiveContextHealth: (() => void) | undefined = activeContextHealthTarget.subscribe(() => {
+    for (const listener of contextHealthTargetListeners) listener()
   })
 
   const switchTarget = (next: CardFormTarget<SectionValue>): void => {
@@ -263,6 +312,16 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       for (const listener of targetListeners) listener()
     })
     for (const listener of targetListeners) listener()
+  }
+
+  const switchContextHealthTarget = (next: CardFormTarget<ContextHealthSectionValue>): void => {
+    if (next === activeContextHealthTarget) return
+    unsubActiveContextHealth?.()
+    activeContextHealthTarget = next
+    unsubActiveContextHealth = activeContextHealthTarget.subscribe(() => {
+      for (const listener of contextHealthTargetListeners) listener()
+    })
+    for (const listener of contextHealthTargetListeners) listener()
   }
 
   ctx.inject(['configForms'], (configCtx) => {
@@ -276,6 +335,17 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       const resolve = (): void => {
         const target = resolveConfigFormsTarget(forms)
         if (target !== undefined) switchTarget(target)
+        const ch = resolveContextHealthTarget(forms)
+        if (ch.ready) {
+          if (ch.target !== undefined) {
+            contextHealthSubcomponentSeen = true
+            contextHealthSubcomponentMissingAfterSeen = false
+            switchContextHealthTarget(ch.target)
+          } else {
+            if (contextHealthSubcomponentSeen) contextHealthSubcomponentMissingAfterSeen = true
+            switchContextHealthTarget(fallbackContextHealthTarget)
+          }
+        }
       }
       resolve()
       void mirror?.ensure?.()
@@ -294,15 +364,38 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     unset: (field) => activeTarget.unset(field),
   }
 
+  const dynamicContextHealthTarget: CardFormTarget<ContextHealthSectionValue> = {
+    getSnapshot: () => activeContextHealthTarget.getSnapshot(),
+    subscribe: (listener) => {
+      contextHealthTargetListeners.add(listener)
+      return () => { contextHealthTargetListeners.delete(listener) }
+    },
+    set: (field, value) => activeContextHealthTarget.set(field, value),
+    unset: (field) => activeContextHealthTarget.unset(field),
+  }
+
   const pinnedRef = hasSyncedRef(config?.sidebarPinned) ? config.sidebarPinned : undefined
   const sectionRef = hasSyncedRef(config?.settingsSectionEnabled) ? config.settingsSectionEnabled : undefined
   const contextHealthRef = hasSyncedRef(config?.contextHealthEnabled) ? config.contextHealthEnabled : undefined
 
-  const readContextHealthEnabled = (): boolean => (
-    contextHealthRef !== undefined
-      ? contextHealthRef.get()
-      : activeTarget.getSnapshot().value?.contextHealthEnabled
-  ) === true
+  const readContextHealthEnabled = (): boolean => {
+    const chSnap = activeContextHealthTarget.getSnapshot()
+    if (chSnap.status === 'ready') {
+      if (chSnap.value?.contextHealthEnabled !== undefined) {
+        return chSnap.value.contextHealthEnabled === true
+      }
+      const legacy = contextHealthRef !== undefined
+        ? contextHealthRef.get()
+        : activeTarget.getSnapshot().value?.contextHealthEnabled
+      return legacy === true
+    }
+    if (contextHealthSubcomponentMissingAfterSeen) return false
+    return (
+      contextHealthRef !== undefined
+        ? contextHealthRef.get()
+        : activeTarget.getSnapshot().value?.contextHealthEnabled
+    ) === true
+  }
   let currentContextHealthEnabled = readContextHealthEnabled()
   const contextHealthListeners = new Set<() => void>()
   const notifyContextHealth = (): void => {
@@ -350,6 +443,35 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       await session.loadThrough(seq).catch(() => undefined)
     }
   }
+  const compactSession = async (targetSessionId: SessionId): Promise<ManualCompactResult> => {
+    const sessions = getSessions() as {
+      binding?: (id: SessionId) => {
+        session?: {
+          command?: (line: string) => Promise<
+            | { ok: true; value: { matched: boolean } }
+            | { ok: false; error?: { message?: string } }
+          >
+        }
+      } | undefined
+    } | undefined
+    const session = sessions?.binding?.(targetSessionId)?.session
+    if (typeof session?.command !== 'function') {
+      return { ok: false }
+    }
+    try {
+      const result = await session.command('/compact')
+      if (!result.ok) {
+        const message = result.error?.message
+        return message !== undefined ? { ok: false, error: message } : { ok: false }
+      }
+      if (!result.value.matched) {
+        return { ok: false }
+      }
+      return { ok: true }
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
   ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'usage',
@@ -358,6 +480,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     locale: NS,
     inject: (sessionId: SessionId) => ({
       ensureHistoryThrough: (seq: number) => ensureHistoryThrough(sessionId, seq),
+      compactSession: () => compactSession(sessionId),
       contextHealthFeature,
     }),
   }, UsageView))
@@ -411,6 +534,110 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     locale: NS,
     inject: () => ({ modelDirectory }),
   }, QuotaButton))
+
+  // Custom Chat rows for root-session active compaction tools: displays consent /
+  // short deferral reason right on the collapsed 24px row while degrading gracefully
+  // on older shells that do not declare `tool.call.toolview`.
+  ctx.slots.inject('tool.call.toolview', () => {
+    const disposeCompact = ctx.slots.register({
+      name: 'tool.call.toolview',
+      key: 'compact_context',
+      locale: NS,
+    }, CompactContextToolRow as never)
+    const disposeDefer = ctx.slots.register({
+      name: 'tool.call.toolview',
+      key: 'defer_compaction',
+      locale: NS,
+    }, DeferCompactionToolRow as never)
+    return () => {
+      disposeCompact()
+      disposeDefer()
+    }
+  })
+
+  // Custom localized Chat row for `token-usage-context-advisory` notices:
+  // exclusively claims our own `user/message` events on the `chat` target
+  // (leaving Trajectory untouched) and renders them via `conversation.chat.node`
+  // so the row follows the active UI locale without exposing internal `source.kind`
+  // or raw English parameters. Older shells without `uiConversation.events` or
+  // `conversation.chat.node` gracefully fall back to the host `ContextInjectionRow`.
+  const ADVISORY_NODE_KIND = 'token-usage-context-advisory'
+  ctx.slots.inject('conversation.chat.node', () => {
+    const disposeView = ctx.slots.register({
+      name: 'conversation.chat.node',
+      key: ADVISORY_NODE_KIND,
+      locale: NS,
+    }, ContextAdvisoryNodeView as never)
+    const convFork = ctx.inject(['uiConversation'], (convCtx) => {
+      const uiConversation = (convCtx as unknown as {
+        uiConversation?: {
+          events?: {
+            register?: (definition: unknown) => () => void
+          }
+        }
+      }).uiConversation
+      if (typeof uiConversation?.events?.register !== 'function') return
+      convCtx.effect(() => uiConversation.events!.register!({
+        kind: ADVISORY_NODE_KIND,
+        target: 'chat',
+        match: (event: unknown) => {
+          const ev = event as {
+            type?: unknown
+            surfaceOp?: unknown
+            data?: { id?: unknown; source?: { kind?: unknown } }
+          }
+          if (ev?.type !== 'user/message' || ev.surfaceOp !== 'append') return null
+          if (ev.data?.source?.kind !== ADVISORY_NODE_KIND) return null
+          return {
+            id: String(ev.data.id ?? ''),
+            role: 'start',
+            exclusive: true,
+          }
+        },
+        start: (_context: unknown, match: {
+          event: {
+            seq: number
+            time: number
+            data: {
+              content: readonly { readonly type?: string; readonly text?: string }[]
+              source: unknown
+            }
+          }
+        }): ContextAdvisoryChatNodeData => ({
+          seq: match.event.seq,
+          time: match.event.time,
+          content: match.event.data.content,
+          source: match.event.data.source,
+        }),
+        update: (context: { state: ContextAdvisoryChatNodeData }) => context.state,
+        buildViewNode: (context: {
+          key: string
+          id: string
+          state?: ContextAdvisoryChatNodeData
+          start?: { location?: unknown }
+          matches?: readonly { location?: unknown }[]
+        }) => {
+          if (context.state === undefined) return null
+          const location = context.start?.location ?? context.matches?.[0]?.location ?? { kind: 'unresolved' }
+          return {
+            key: context.key,
+            kind: ADVISORY_NODE_KIND,
+            id: context.id,
+            target: 'chat',
+            anchorSeq: context.state.seq,
+            location,
+            visibility: 'visible',
+            groupTree: undefined,
+            data: context.state,
+          }
+        },
+      }), 'token-usage: localized chat advisory node definition')
+    })
+    return () => {
+      void convFork.dispose()
+      disposeView()
+    }
+  })
 
   // The two sidebar entries are mutually exclusive — exactly one exists at
   // any time. The `sidebarPinned` volatile setting picks which: while it
@@ -494,7 +721,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     const unsubContextHealth = contextHealthRef?.subscribe(notifyContextHealth)
     const fallbackToTarget = pinnedRef === undefined || sectionRef === undefined
     if (fallbackToTarget) targetListeners.add(syncEntries)
-    if (contextHealthRef === undefined) targetListeners.add(notifyContextHealth)
+    targetListeners.add(notifyContextHealth)
+    contextHealthTargetListeners.add(notifyContextHealth)
     syncEntries()
     notifyContextHealth()
     return () => {
@@ -502,7 +730,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       unsubSection?.()
       unsubContextHealth?.()
       if (fallbackToTarget) targetListeners.delete(syncEntries)
-      if (contextHealthRef === undefined) targetListeners.delete(notifyContextHealth)
+      targetListeners.delete(notifyContextHealth)
+      contextHealthTargetListeners.delete(notifyContextHealth)
       if (settingsSectionDisposer !== undefined) {
         const dispose = settingsSectionDisposer
         settingsSectionDisposer = undefined
@@ -523,7 +752,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
 
   // The Plugins page dispatches keyed configuration for bundles through
   // `plugins.bundle.config` (keyed by the bundle's package name).
-  const form = new CardForm(dynamicTarget)
+  const form = new CardForm(dynamicTarget, dynamicContextHealthTarget)
   const store = form.bind()
   ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
     name: 'plugins.bundle.config',

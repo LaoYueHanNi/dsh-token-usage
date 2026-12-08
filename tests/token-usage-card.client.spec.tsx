@@ -614,6 +614,9 @@ describe('TokenUsageCard', () => {
     const checkbox = screen.getByLabelText(/上下文体检/) as HTMLInputElement
     expect(checkbox.checked).toBe(false)
     expect(screen.getByText('Beta')).not.toBeNull()
+    expect(screen.getByText(/在上下文体检或压缩中遇到问题/)).not.toBeNull()
+    expect(screen.getByRole('link', { name: t('card.contextHealthSection.previewIssue') }).getAttribute('href'))
+      .toBe('https://github.com/LaoYueHanNi/dsh-token-usage/issues')
 
     fireEvent.click(checkbox)
     expect(checkbox.checked).toBe(true)
@@ -719,5 +722,100 @@ describe('TokenUsageCard', () => {
     const readOnlyScope = new FakeScope({ ...ready({}), writable: false })
     render(<TokenUsageCard {...propsOf(readOnlyScope)} view="page" />)
     expect((screen.getByLabelText(/启用 Agent 用量查询工具/) as HTMLInputElement).disabled).toBe(true)
+  })
+
+  it('binds contextHealthEnabled & tiered activeCompaction switches to the sub-component namespace and gates them on contextHealthEnabled', async () => {
+    const fetch = vi.fn(async () => Response.json({ version: 12, updatedAt: 1, models: 3, aliasPatterns: 1, usdExchangeRate: 7 }))
+    vi.stubGlobal('fetch', fetch)
+
+    const mainScope = new FakeScope(ready({}))
+    const chScope = new FakeScope(ready({
+      value: {
+        contextHealthEnabled: false,
+        activeCompaction: { toolEnabled: true, advisoryEnabled: false },
+      } as unknown as SectionValue,
+    }))
+    const form = new CardForm(
+      mainScope as unknown as SettingsScope<SectionValue>,
+      chScope as unknown as SettingsScope<SectionValue>,
+    )
+    const store = form.bind()
+    const useTokenUsageCard = <T,>(selector: (s: CardState) => T): T => {
+      const [, force] = useState(0)
+      useEffect(() => store.subscribe(() => { force(v => v + 1) }), [])
+      return selector(store.getSnapshot())
+    }
+    render(
+      <TokenUsageCard
+        view="page"
+        t={t}
+        useTokenUsageCard={useTokenUsageCard as TokenUsageCardProps['useTokenUsageCard']}
+        {...form.actions()}
+        pickDirectory={async () => null}
+      />,
+    )
+
+    const healthBox = screen.getByLabelText(/上下文体检/) as HTMLInputElement
+    const activeBox = screen.getByLabelText(/允许模型主动压缩上下文/) as HTMLInputElement
+
+    // When contextHealthEnabled is off, the unified active-compaction switch is disabled
+    // while inheriting legacy `toolEnabled: true` as checked.
+    expect(healthBox.checked).toBe(false)
+    expect(activeBox.checked).toBe(true)
+    expect(activeBox.disabled).toBe(true)
+
+    // Turning on contextHealthEnabled unlocks the unified switch; toggling & saving writes
+    // the unified + legacy-compatible payload to chScope, not mainScope.
+    fireEvent.click(healthBox)
+    expect(activeBox.disabled).toBe(false)
+    fireEvent.click(activeBox)
+    expect(activeBox.checked).toBe(false)
+    // Staged checkboxes must not block pricing sync.
+    expect((screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement).disabled).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() => {
+      expect(chScope.set).toHaveBeenCalledWith('contextHealthEnabled', true)
+      expect(chScope.set).toHaveBeenCalledWith('activeCompaction', {
+        enabled: false,
+        toolEnabled: false,
+        advisoryEnabled: false,
+      })
+      expect(mainScope.set).not.toHaveBeenCalled()
+      expect(screen.queryByText(t('card.unsaved'))).toBeNull()
+    })
+  })
+
+  it('shows a read-only collapsed notice when the context-health sub-component is disabled', () => {
+    const mainScope = new FakeScope(ready({}))
+    const disabledChScope = new FakeScope({
+      status: 'unavailable',
+      writable: false,
+      value: undefined,
+      base: {},
+      user: undefined,
+      revision: 0,
+      mode: 'host',
+    })
+    const form = new CardForm(
+      mainScope as unknown as SettingsScope<SectionValue>,
+      disabledChScope as unknown as SettingsScope<SectionValue>,
+    )
+    const store = form.bind()
+    const useTokenUsageCard = <T,>(selector: (s: CardState) => T): T => selector(store.getSnapshot())
+    render(
+      <TokenUsageCard
+        view="page"
+        t={t}
+        useTokenUsageCard={useTokenUsageCard as TokenUsageCardProps['useTokenUsageCard']}
+        {...form.actions()}
+        pickDirectory={async () => null}
+      />,
+    )
+
+    expect(screen.queryByLabelText(/上下文体检/)).toBeNull()
+    expect(screen.queryByLabelText(/允许模型主动压缩上下文/)).toBeNull()
+    expect(screen.queryByText(/欢迎试用/)).toBeNull()
+    expect(screen.getByText(t('card.contextHealthSection.subcomponentDisabled'))).not.toBeNull()
   })
 })

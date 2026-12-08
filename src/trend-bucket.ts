@@ -6,7 +6,7 @@
  * @module token-usage/trend-bucket
  */
 
-import type { AuxKind, RequestAuxDetail, RequestPoint } from './wire.ts'
+import type { AuxKind, RequestAdvisoryMarker, RequestAuxDetail, RequestPoint } from './wire.ts'
 
 /** One time bucket of the request-mode trend: requests folded by time span. */
 export interface TrendBucket {
@@ -35,6 +35,7 @@ export interface TrendBucket {
   isAux?: true
   auxKind?: AuxKind
   auxDetails?: RequestAuxDetail[]
+  advisories?: RequestAdvisoryMarker[]
 }
 
 /**
@@ -91,6 +92,22 @@ export function mergeAuxDetails(
   return out
 }
 
+/** Merge advisory markers in chronological order, deduplicating by advisory `id`. */
+export function mergeAdvisoryMarkers(
+  target: RequestAdvisoryMarker[] | undefined,
+  incoming: readonly RequestAdvisoryMarker[] | undefined,
+): RequestAdvisoryMarker[] | undefined {
+  if (incoming === undefined || incoming.length === 0) return target
+  const out = target ?? []
+  const seen = new Set(out.map(item => item.id))
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    out.push({ ...item })
+  }
+  return out
+}
+
 /** Merge optional detail fields from a RequestPoint into a mutable target. */
 function mergeDetails(target: {
   inputTokens?: number
@@ -110,6 +127,7 @@ function mergeDetails(target: {
   isAux?: true
   auxKind?: AuxKind
   auxDetails?: RequestAuxDetail[]
+  advisories?: RequestAdvisoryMarker[]
 }, source: RequestPoint, isFirst: boolean): void {
   if (
     source.inputTokens !== undefined
@@ -164,6 +182,10 @@ function mergeDetails(target: {
   const mergedAux = mergeAuxDetails(target.auxDetails, source.auxDetails)
   if (mergedAux !== undefined && mergedAux.length > 0) {
     target.auxDetails = mergedAux
+  }
+  const mergedAdv = mergeAdvisoryMarkers(target.advisories, source.advisories)
+  if (mergedAdv !== undefined && mergedAdv.length > 0) {
+    target.advisories = mergedAdv
   }
 }
 
@@ -261,6 +283,7 @@ export function sequenceSeries(
       isAux?: true
       auxKind?: AuxKind
       auxDetails?: RequestAuxDetail[]
+      advisories?: RequestAdvisoryMarker[]
     } = {}
     for (let i = 0; i < slice.length; i += 1) {
       const point = slice[i]!
@@ -287,6 +310,7 @@ export function sequenceSeries(
       ...(details.isAux === true ? { isAux: true } : {}),
       ...(details.auxKind !== undefined ? { auxKind: details.auxKind } : {}),
       ...(details.auxDetails !== undefined && details.auxDetails.length > 0 ? { auxDetails: details.auxDetails } : {}),
+      ...(details.advisories !== undefined && details.advisories.length > 0 ? { advisories: details.advisories } : {}),
     })
   }
   return out
@@ -320,5 +344,6 @@ export function pointsOfBuckets(buckets: readonly TrendBucket[]): RequestPoint[]
     ...(bucket.isAux === true ? { isAux: true } : {}),
     ...(bucket.auxKind !== undefined ? { auxKind: bucket.auxKind } : {}),
     ...(bucket.auxDetails !== undefined && bucket.auxDetails.length > 0 ? { auxDetails: bucket.auxDetails } : {}),
+    ...(bucket.advisories !== undefined && bucket.advisories.length > 0 ? { advisories: bucket.advisories } : {}),
   }))
 }

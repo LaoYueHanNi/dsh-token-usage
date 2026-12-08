@@ -198,4 +198,29 @@ describe('configForms client binding', () => {
     expect(registeredKeys).toContain('@laoyuehanni/dsh-token-usage')
     expect(cardStoreOf(slots, '@laoyuehanni/dsh-token-usage').getSnapshot().available).toBe(false)
   })
+
+  it('tracks the token-usage-context-health sub-component namespace dynamically in the card store', async () => {
+    const { ctx, slots } = createClientApp()
+    const mirror = new MockDescribeMirror()
+    new MockConfigForms(ctx, mirror)
+
+    client.apply(ctx)
+    await new Promise(resolve => { setTimeout(resolve, 0) })
+
+    // Serve only main namespace -> sub-component reported unavailable.
+    mirror.serve(['token-usage'])
+    const store = cardStoreOf(slots, '@laoyuehanni/dsh-token-usage') as {
+      getSnapshot: () => { available: boolean; contextHealthSubcomponentAvailable: boolean }
+    }
+    expect(store.getSnapshot().available).toBe(true)
+    expect(store.getSnapshot().contextHealthSubcomponentAvailable).toBe(false)
+
+    // Enable sub-component -> card store flips contextHealthSubcomponentAvailable to true live.
+    mirror.serve(['token-usage', 'token-usage-context-health'])
+    expect(store.getSnapshot().contextHealthSubcomponentAvailable).toBe(true)
+
+    // Disable sub-component again -> flips back to false.
+    mirror.serve(['token-usage'])
+    expect(store.getSnapshot().contextHealthSubcomponentAvailable).toBe(false)
+  })
 })

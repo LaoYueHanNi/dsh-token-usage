@@ -34,6 +34,10 @@
       "types": "./lib/quota/plugin.d.ts",
       "default": "./lib/quota/plugin.js"
     },
+    "./context-health": {
+      "types": "./lib/context-health/plugin.d.ts",
+      "default": "./lib/context-health/plugin.js"
+    },
     "./client": {
       "types": "./lib/client/index.d.ts",
       "default": "./lib/client.js"
@@ -41,7 +45,9 @@
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./quota/locale/*.json": "./locale/quota/*.json",
-    "./quota/icon": "./icon.svg"
+    "./quota/icon": "./icon.svg",
+    "./context-health/locale/*.json": "./locale/context-health/*.json",
+    "./context-health/icon": "./icon.svg"
   },
   "files": [
     "lib",

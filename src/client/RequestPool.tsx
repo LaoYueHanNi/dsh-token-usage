@@ -28,7 +28,7 @@ import { CompactionRoiInline } from './ContextHealthCard.tsx'
 import type { CurrencyView } from './format.ts'
 import { bandOf, formatCost, formatRequestRate, formatRequestRateExact, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
 import { bandClassOf } from './HitRateText.tsx'
-import type { CompactionAttributionItem, CompactionRoiRecord, RequestDetailCache, RequestDetailView, SessionRequestDetails } from '../wire.ts'
+import type { CompactionAttributionItem, CompactionRoiRecord, RequestAdvisoryView, RequestDetailCache, RequestDetailView, SessionRequestDetails } from '../wire.ts'
 import type { ConversationStatus } from '../wire.ts'
 import styles from './UsageView.module.css'
 import healthStyles from './ContextHealthCard.module.css'
@@ -335,6 +335,89 @@ function noticeOf(
   return diagnostic === '' ? undefined : one(diagnostic, 'neutral')
 }
 
+function advisoryTriggerLabel(trigger: string, t: TranslateNS<'token-usage'>): string {
+  switch (trigger) {
+    case 'host-prune-only': return t('advisory.trigger.host-prune-only')
+    case 'intra-turn-step-rot': return t('advisory.trigger.intra-turn-step-rot')
+    case 'axis-rot': return t('advisory.trigger.axis-rot')
+    case 'axis-pressure': return t('advisory.trigger.axis-pressure')
+    case 'multiplier-pressure-x-locality': return t('advisory.trigger.multiplier-pressure-x-locality')
+    case 'model-initiated': return t('advisory.trigger.model-initiated')
+    case 'model-deferred': return t('advisory.trigger.model-deferred')
+    default: return trigger
+  }
+}
+
+/** Inline companion strip for an active-compaction advisory & model decision anchored to a main request. */
+function RequestAdvisoryInline({
+  advisory,
+  t,
+}: {
+  advisory: RequestAdvisoryView
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const levelClass = advisory.level === 'critical'
+    ? healthStyles['advLevelCritical']
+    : healthStyles['advLevelWarn']
+  const outcomeClass = advisory.outcome === 'accepted'
+    ? healthStyles['advOutcomeAccepted']
+    : advisory.outcome === 'declined'
+      ? healthStyles['advOutcomeDeclined']
+      : healthStyles['advOutcomeMuted']
+  const glyphClass = advisory.outcome === 'accepted'
+    ? healthStyles['advGlyphAccepted']
+    : advisory.outcome === 'declined'
+      ? healthStyles['advGlyphDeclined']
+      : healthStyles['advGlyphMuted']
+
+  const tailParts: string[] = []
+  if (advisory.outcome === 'accepted') {
+    if (advisory.compactionStatus === 'succeeded' && advisory.savedTokens !== undefined && advisory.savedTokens > 0) {
+      tailParts.push(t('advisory.tail.saved', { tokens: formatTokens(advisory.savedTokens) }))
+    } else if (advisory.compactionStatus === 'failed') {
+      tailParts.push(t('advisory.tail.failed'))
+    } else if (advisory.compactionStatus === 'skipped') {
+      tailParts.push(t('advisory.tail.skipped'))
+    } else {
+      tailParts.push(t('advisory.tail.scheduled', { mode: advisory.retainMode ?? 'normal' }))
+    }
+  } else if (advisory.outcome === 'declined' && advisory.cooldownSteps !== undefined && advisory.cooldownSteps > 0) {
+    tailParts.push(t('advisory.tail.cooldown', { steps: String(advisory.cooldownSteps) }))
+  } else if (advisory.outcome === 'ignored') {
+    tailParts.push(t('advisory.tail.ignored'))
+  } else if (advisory.outcome === 'turn-ended') {
+    tailParts.push(t('advisory.tail.turnEnded'))
+  } else if (advisory.outcome === 'advisory-only') {
+    tailParts.push(t('advisory.tail.advisoryOnly'))
+  }
+
+  return (
+    <div className={healthStyles['advInline']} data-request-advisory={advisory.outcome}>
+      <span className={healthStyles['advLead']} aria-hidden="true">↳</span>
+      <span className={`${healthStyles['advGlyph']} ${glyphClass}`} aria-hidden="true" />
+      <span className={`${healthStyles['advLevel']} ${levelClass}`}>
+        {t(advisory.level === 'critical' ? 'advisory.inline.critical' : 'advisory.inline.warn')}
+      </span>
+      <span className={healthStyles['advTrigger']}>
+        {advisoryTriggerLabel(advisory.triggerReason, t)}
+        {advisory.occupancyPct > 0 ? ` · ${String(advisory.occupancyPct)}%` : ''}
+      </span>
+      <span className={healthStyles['advArrow']} aria-hidden="true">→</span>
+      <span className={`${healthStyles['advOutcome']} ${outcomeClass}`}>
+        {t(`advisory.outcome.${advisory.outcome}`)}
+      </span>
+      {advisory.reason !== undefined && advisory.reason !== '' && (
+        <span className={healthStyles['advReason']} title={advisory.reason}>
+          {t('chatTool.quote', { text: advisory.reason })}
+        </span>
+      )}
+      {tailParts.length > 0 && (
+        <span className={healthStyles['advTail']}>{tailParts.join(' · ')}</span>
+      )}
+    </div>
+  )
+}
+
 /** Fixed-layout column floors in px, in table order (origin, state, time,
  * model, cache hit, input, output, cache read, first token, latency, speed,
  * cost): each is the smallest width that column's content ever needs, so
@@ -410,6 +493,13 @@ function PoolRow({
         <tr className={healthStyles['roiRow']}>
           <td colSpan={colCount}>
             <CompactionRoiInline roi={roi} currency={roiCurrency} t={t} />
+          </td>
+        </tr>
+      )}
+      {detail.advisory !== undefined && (
+        <tr className={healthStyles['roiRow']}>
+          <td colSpan={colCount}>
+            <RequestAdvisoryInline advisory={detail.advisory} t={t} />
           </td>
         </tr>
       )}
@@ -619,6 +709,11 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
                       </div>
                     )
                   })()}
+                  {latest.advisory !== undefined && (
+                    <div style={{ marginTop: 8 }}>
+                      <RequestAdvisoryInline advisory={latest.advisory} t={t} />
+                    </div>
+                  )}
                 </div>
               )
             })()

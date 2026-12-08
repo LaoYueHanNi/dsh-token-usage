@@ -50,7 +50,7 @@ import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import { ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
 import { HitRateText } from './HitRateText.tsx'
-import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, ContextHealthPill } from './ContextHealthCard.tsx'
+import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, ContextHealthPill, type ManualCompactResult } from './ContextHealthCard.tsx'
 import { RequestPoolSections } from './RequestPool.tsx'
 import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, hasScopedRunningSession, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
 import type { SubagentRow } from './session-stats.ts'
@@ -91,6 +91,8 @@ export interface UsageViewProps {
   inspectCall?: ((callId: string) => void) | undefined
   /** Optional session-controller helper that pages older history through `seq` so Trajectory can focus & open details. */
   ensureHistoryThrough?: ((seq: number) => Promise<void> | void) | undefined
+  /** Optional host callback to execute `/compact` on the active root session. */
+  compactSession?: (() => Promise<ManualCompactResult>) | undefined
   /** Explicit Beta Context Checkup override (defaults to `false`). */
   contextHealthEnabled?: boolean | undefined
   /** Live-subscribed Beta Context Checkup feature source injected by the client plugin entry. */
@@ -715,6 +717,7 @@ export function UsageView({
   sessionId,
   inspectCall,
   ensureHistoryThrough,
+  compactSession,
   contextHealthEnabled,
   contextHealthFeature,
   t,
@@ -814,6 +817,23 @@ export function UsageView({
 
   const hasRuntimeSignal = useSession !== undefined
   const liveSessionRunning = (useSession ?? USE_SESSION_FALLBACK)(snapshot => snapshot?.running)
+  const liveSessionBusy = (useSession ?? USE_SESSION_FALLBACK)((snapshot) => {
+    if (snapshot === undefined) return false
+    if (snapshot.running === true) return true
+    const extra = snapshot as {
+      pendingSubmissions?: readonly unknown[]
+      awaitingFirstTurn?: boolean
+      removed?: boolean
+    }
+    return (Array.isArray(extra.pendingSubmissions) && extra.pendingSubmissions.length > 0)
+      || extra.awaitingFirstTurn === true
+      || extra.removed === true
+  })
+  const liveIsSubagent = (useSession ?? USE_SESSION_FALLBACK)((snapshot) => {
+    if (snapshot === undefined) return false
+    const extra = snapshot as { subagent?: unknown }
+    return extra.subagent !== undefined && extra.subagent !== null
+  })
   const byId = useSessions(state => state.byId)
   // Build the child index once per mirror churn and share it across the
   // three tree helpers — directSubagentIds / subtreeIds / per-row nested
@@ -998,6 +1018,21 @@ export function UsageView({
   const hasActive = activeCount > 0
   const hasStreaming = liveReadySummary?.requestDetails?.items.some(item => item.state === 'streaming') ?? false
   const isPollActive = hasActive || scopedRunning
+  const canCompactNow = compactSession !== undefined
+    && focusId === sessionId
+    && !liveIsSubagent
+    && !liveSessionBusy
+    && !scopedRunning
+    && !hasActive
+  const handleCompactNow = useCallback(async (): Promise<ManualCompactResult> => {
+    if (compactSession === undefined) return { ok: false }
+    const result = await compactSession()
+    if (result.ok) {
+      deleteUsageViewCache(focusId, scope)
+      setRetryToken(token => token + 1)
+    }
+    return result
+  }, [compactSession, focusId, scope])
   // The subagent table's rows: the mirror's local children (drillable) with
   // the host roster's names / labels merged in, then the roster's external
   // children. The roster rides the same read as the figures, so a settled
@@ -1344,6 +1379,7 @@ export function UsageView({
           isTreeScope={scope === 'tree'}
           expandSignal={healthExpandSignal}
           {...canInspectCall ? { onInspectCall: handleInspectCall } : {}}
+          {...canCompactNow ? { onCompactNow: handleCompactNow } : {}}
           t={t}
         />
       )}

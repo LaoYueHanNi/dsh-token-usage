@@ -14,17 +14,288 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
+  ContextAdvisoryOutcome,
   ContextHealthTriggerReason,
   DisplayCurrency,
   GlobalAbnormalSessionRow,
+  GlobalAdvisoryOverview,
+  GlobalAdvisoryRow,
   GlobalContextHealthOverview,
 } from '../wire.ts'
-import { formatTokens } from './format.ts'
+import { formatTimeOfDay, formatTokens } from './format.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import shared from './PricingDialog.module.css'
 import styles from './GlobalContextHealthPanel.module.css'
 
 type AbnormalFilter = 'all' | 'critical' | 'warn'
+type AdvisoryOutcomeFilter = 'all' | 'accepted' | 'declined' | 'ignored' | 'turn-ended' | 'advisory-only'
+
+function advisoryTriggerText(trigger: string, t: TranslateNS<'token-usage'>): string {
+  switch (trigger) {
+    case 'host-prune-only': return t('advisory.trigger.host-prune-only')
+    case 'intra-turn-step-rot': return t('advisory.trigger.intra-turn-step-rot')
+    case 'axis-rot': return t('advisory.trigger.axis-rot')
+    case 'axis-pressure': return t('advisory.trigger.axis-pressure')
+    case 'multiplier-pressure-x-locality': return t('advisory.trigger.multiplier-pressure-x-locality')
+    case 'model-initiated': return t('advisory.trigger.model-initiated')
+    case 'model-deferred': return t('advisory.trigger.model-deferred')
+    default: return trigger
+  }
+}
+
+function formatAdvisoryStamp(ts: number): string {
+  const date = new Date(ts)
+  const now = new Date()
+  const sameDay = date.getFullYear() === now.getFullYear()
+    && date.getMonth() === now.getMonth()
+    && date.getDate() === now.getDate()
+  if (sameDay) return formatTimeOfDay(ts)
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  return `${mm}-${dd} ${formatTimeOfDay(ts)}`
+}
+
+function advisoryResultText(row: GlobalAdvisoryRow, t: TranslateNS<'token-usage'>): { text: string; tone: 'success' | 'muted' } {
+  if (row.outcome === 'accepted') {
+    if (row.compactionStatus === 'succeeded' && row.savedTokens !== undefined && row.savedTokens > 0) {
+      return { text: t('advisory.tail.saved', { tokens: formatTokens(row.savedTokens) }), tone: 'success' }
+    }
+    if (row.compactionStatus === 'failed') return { text: t('advisory.tail.failed'), tone: 'muted' }
+    if (row.compactionStatus === 'skipped') return { text: t('advisory.tail.skipped'), tone: 'muted' }
+    return { text: t('advisory.tail.scheduled', { mode: row.retainMode ?? 'normal' }), tone: 'muted' }
+  }
+  if (row.outcome === 'declined' && row.cooldownSteps !== undefined && row.cooldownSteps > 0) {
+    return { text: t('advisory.tail.cooldown', { steps: String(row.cooldownSteps) }), tone: 'muted' }
+  }
+  if (row.outcome === 'advisory-only') return { text: t('advisory.tail.advisoryOnly'), tone: 'muted' }
+  if (row.outcome === 'turn-ended') return { text: t('advisory.tail.turnEnded'), tone: 'muted' }
+  if (row.outcome === 'ignored') return { text: t('advisory.tail.ignored'), tone: 'muted' }
+  return { text: t('advisory.outcome.pending'), tone: 'muted' }
+}
+
+const ADVISORY_PAGE_SIZE = 10
+
+function GlobalAdvisorySection({
+  advisories,
+  compact,
+  canOpen,
+  onSessionOpen,
+  t,
+}: {
+  advisories: GlobalAdvisoryOverview
+  compact: boolean
+  canOpen: (sessionId: string) => boolean
+  onSessionOpen?: ((sessionId: string) => void) | undefined
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const [filter, setFilter] = useState<AdvisoryOutcomeFilter>('all')
+  const [page, setPage] = useState(1)
+
+  useEffect(() => {
+    setPage(1)
+  }, [filter, advisories.total])
+
+  if (compact && advisories.total === 0) return null
+
+  const filtered = useMemo(() => {
+    if (filter === 'all') return advisories.rows
+    return advisories.rows.filter(row => row.outcome === filter)
+  }, [advisories.rows, filter])
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / ADVISORY_PAGE_SIZE))
+  const currentPage = Math.min(page, totalPages)
+  const visible = filtered.slice((currentPage - 1) * ADVISORY_PAGE_SIZE, currentPage * ADVISORY_PAGE_SIZE)
+  const acceptPctText = advisories.acceptanceRate !== null
+    ? `${String(Math.round(advisories.acceptanceRate * 100))}%`
+    : '—'
+
+  const filterChips: readonly { key: AdvisoryOutcomeFilter; label: string; count: number }[] = [
+    { key: 'all', label: t('globalContext.advisories.filter.all'), count: advisories.total },
+    { key: 'accepted', label: t('advisory.outcome.accepted'), count: advisories.accepted },
+    { key: 'declined', label: t('advisory.outcome.declined'), count: advisories.declined },
+    { key: 'ignored', label: t('advisory.outcome.ignored'), count: advisories.ignored },
+    ...((advisories.turnEnded ?? 0) > 0
+      ? [{ key: 'turn-ended' as const, label: t('advisory.outcome.turn-ended'), count: advisories.turnEnded ?? 0 }]
+      : []),
+    ...(advisories.advisoryOnly > 0
+      ? [{ key: 'advisory-only' as const, label: t('advisory.outcome.advisory-only'), count: advisories.advisoryOnly }]
+      : []),
+  ]
+
+  const badgeToneClass = (outcome: ContextAdvisoryOutcome): string => {
+    if (outcome === 'accepted') return styles['advBadgeAccepted'] ?? ''
+    if (outcome === 'declined') return styles['advBadgeDeclined'] ?? ''
+    return styles['advBadgeMuted'] ?? ''
+  }
+
+  return (
+    <div className={styles['advisorySection']} data-global-advisory-section>
+      <div className={styles['advisoryHead']}>
+        <div className={styles['advisoryTitleGroup']}>
+          <span className={styles['advisoryTitle']}>{t('globalContext.advisories.title')}</span>
+          <span className={styles['advisorySub']}>{t('globalContext.advisories.subtitle')}</span>
+        </div>
+        {advisories.total > 0 && (
+          <div className={styles['advisoryFilters']} role="group" aria-label={t('globalContext.advisories.title')}>
+            {filterChips.map(chip => (
+              <button
+                key={chip.key}
+                type="button"
+                className={filter === chip.key ? `${styles['advFilterBtn']} ${styles['advFilterBtnActive']}` : styles['advFilterBtn']}
+                aria-pressed={filter === chip.key}
+                onClick={() => setFilter(chip.key)}
+              >
+                {chip.label} ({chip.count})
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className={styles['advKpiGrid']}>
+        <div className={styles['advKpiCard']}>
+          <span className={styles['advKpiLabel']}>{t('globalContext.advisories.kpi.total')}</span>
+          <div className={styles['advKpiValueRow']}>
+            <strong className={styles['advKpiValue']}>{advisories.total.toLocaleString()}</strong>
+            <span className={styles['advKpiMeta']}>
+              {t('globalContext.advisories.kpi.split', {
+                warn: String(advisories.warnCount),
+                critical: String(advisories.criticalCount),
+              })}
+            </span>
+          </div>
+        </div>
+        <div className={styles['advKpiCard']}>
+          <span className={styles['advKpiLabel']}>{t('globalContext.advisories.kpi.accepted')}</span>
+          <div className={styles['advKpiValueRow']}>
+            <strong className={`${styles['advKpiValue']} ${styles['advToneAccepted']}`}>{advisories.accepted.toLocaleString()}</strong>
+            <span className={styles['advKpiMeta']}>
+              {t('globalContext.advisories.kpi.rate', { rate: acceptPctText })}
+            </span>
+          </div>
+        </div>
+        <div className={styles['advKpiCard']}>
+          <span className={styles['advKpiLabel']}>{t('globalContext.advisories.kpi.declined')}</span>
+          <div className={styles['advKpiValueRow']}>
+            <strong className={`${styles['advKpiValue']} ${styles['advToneDeclined']}`}>{advisories.declined.toLocaleString()}</strong>
+            <span className={styles['advKpiMeta']}>
+              {t('globalContext.advisories.kpi.ignoredCount', { count: String(advisories.ignored) })}
+            </span>
+          </div>
+        </div>
+        <div className={styles['advKpiCard']}>
+          <span className={styles['advKpiLabel']}>{t('globalContext.advisories.kpi.saved')}</span>
+          <div className={styles['advKpiValueRow']}>
+            <strong className={styles['advKpiValue']}>
+              {advisories.totalSavedTokens > 0 ? formatTokens(advisories.totalSavedTokens) : '—'}
+            </strong>
+            <span className={styles['advKpiMeta']}>tokens</span>
+          </div>
+        </div>
+      </div>
+
+      {visible.length === 0
+        ? (
+          <div className={styles['advEmpty']}>
+            {t(advisories.total === 0 ? 'globalContext.advisories.empty' : 'globalContext.advisories.emptyFilter')}
+          </div>
+        )
+        : (
+          <>
+            <div className={styles['advTableWrap']}>
+              <table className={styles['advTable']} aria-label={t('globalContext.advisories.title')}>
+                <thead>
+                  <tr>
+                    <th>{t('globalContext.advisories.col.time')}</th>
+                    <th>{t('globalContext.advisories.col.session')}</th>
+                    <th>{t('globalContext.advisories.col.trigger')}</th>
+                    <th>{t('globalContext.advisories.col.decision')}</th>
+                    <th>{t('globalContext.advisories.col.reason')}</th>
+                    <th className={styles['advColRight']}>{t('globalContext.advisories.col.result')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map(row => {
+                    const openable = canOpen(row.sessionId)
+                    const label = row.sessionTitle ?? shortSessionId(row.sessionId)
+                    const res = advisoryResultText(row, t)
+                    return (
+                      <tr key={row.id}>
+                        <td className={styles['advMono']}>{formatAdvisoryStamp(row.ts)}</td>
+                        <td className={styles['advSessionCell']}>
+                          {openable
+                            ? (
+                              <button
+                                type="button"
+                                className={styles['advSessionBtn']}
+                                title={label}
+                                onClick={() => onSessionOpen?.(row.sessionId)}
+                              >
+                                {label}
+                              </button>
+                            )
+                            : <span title={label}>{label}</span>}
+                        </td>
+                        <td>
+                          <span className={row.level === 'critical' ? styles['advLevelCritical'] : styles['advLevelWarn']}>
+                            {t(row.level === 'critical' ? 'advisory.level.critical' : 'advisory.level.warn')}
+                          </span>
+                          <span className={styles['advTriggerSub']}>
+                            {' · '}{advisoryTriggerText(row.triggerReason, t)}
+                            {row.occupancyPct > 0 ? ` · ${String(row.occupancyPct)}%` : ''}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`${styles['advBadge']} ${badgeToneClass(row.outcome)}`}>
+                            {t(`advisory.outcome.${row.outcome}`)}
+                          </span>
+                        </td>
+                        <td className={styles['advReasonCell']} title={row.reason ?? undefined}>
+                          {row.reason !== undefined && row.reason !== '' ? row.reason : '—'}
+                        </td>
+                        <td className={res.tone === 'success' ? `${styles['advColRight']} ${styles['advToneAccepted']} ${styles['advMono']}` : `${styles['advColRight']} ${styles['advMuted']}`}>
+                          {res.text}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {totalPages > 1 && (
+              <div className={styles['pagination']}>
+                <span className={styles['paginationInfo']}>
+                  {t('globalContext.list.rangeSummary', {
+                    from: String((currentPage - 1) * ADVISORY_PAGE_SIZE + 1),
+                    to: String((currentPage - 1) * ADVISORY_PAGE_SIZE + visible.length),
+                    total: String(filtered.length),
+                  })}
+                </span>
+                <div className={styles['paginationControls']}>
+                  <button
+                    type="button"
+                    className={styles['pageBtn']}
+                    disabled={currentPage <= 1}
+                    onClick={() => setPage(p => Math.max(1, p - 1))}
+                  >
+                    {t('globalContext.list.prevPage')}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles['pageBtn']}
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                  >
+                    {t('globalContext.list.nextPage')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+    </div>
+  )
+}
 
 /** Issue-cause filter dedicated to the global Context Analysis view. */
 export type ContextReasonFilter =
@@ -934,6 +1205,15 @@ export function GlobalContextHealthPanel({
                 </>
               )}
       </div>
+      {overview?.advisories !== undefined && (
+        <GlobalAdvisorySection
+          advisories={overview.advisories}
+          compact={compact}
+          canOpen={canOpen}
+          onSessionOpen={onSessionOpen}
+          t={t}
+        />
+      )}
       {switchDialogRow !== null && (
         <ModelSwitchTrailDialog
           row={switchDialogRow}

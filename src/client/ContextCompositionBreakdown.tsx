@@ -25,6 +25,9 @@ import type {
   ContextCompositionBreakdown,
   ContextCompositionSnapshot,
   ContextStaticShift,
+  ContextStaticShiftItem,
+  ContextStaticShiftItemAction,
+  ContextStaticShiftReason,
   InjectedContextCategory,
   ToolDefGroupItem,
 } from '../wire.ts'
@@ -117,19 +120,288 @@ function injectedCategoryLabelOf(category: InjectedContextCategory, t: Translate
   }
 }
 
+/** Max items previewed inline inside {@link LastStaticShiftBanner}. */
+const MAX_INLINE_SHIFT_ITEMS = 2
+
+/** Max characters per item label in the inline shift banner preview (full text lives in popover). */
+const MAX_INLINE_SHIFT_LABEL_CHARS = 36
+
+function shiftActionSymbol(action: ContextStaticShiftItemAction): string {
+  switch (action) {
+    case 'add': return '+'
+    case 'remove': return '−'
+    case 'update': return '~'
+    default: {
+      const neverAction: never = action
+      return neverAction
+    }
+  }
+}
+
+function shiftActionLabel(action: ContextStaticShiftItemAction, t: TranslateNS<'token-usage'>): string {
+  switch (action) {
+    case 'add': return t('contextHealth.shift.action.add')
+    case 'remove': return t('contextHealth.shift.action.remove')
+    case 'update': return t('contextHealth.shift.action.update')
+    default: {
+      const neverAction: never = action
+      return neverAction
+    }
+  }
+}
+
+function shiftDetailTitleOf(reason: ContextStaticShiftReason, t: TranslateNS<'token-usage'>): string {
+  switch (reason) {
+    case 'tools-changed': return t('contextHealth.shift.detailTitle.toolsChanged')
+    case 'system-changed': return t('contextHealth.shift.detailTitle.systemChanged')
+    case 'skill-injected': return t('contextHealth.shift.detailTitle.skillInjected')
+    case 'skill-catalog-changed': return t('contextHealth.shift.detailTitle.skillCatalogChanged')
+    case 'instructions-changed': return t('contextHealth.shift.detailTitle.instructionsChanged')
+    case 'compaction': return t('contextHealth.shift.detailTitle.compaction')
+    default: {
+      const neverReason: never = reason
+      return neverReason
+    }
+  }
+}
+
+function shortenInlineLabel(label: string): string {
+  if (label.length <= MAX_INLINE_SHIFT_LABEL_CHARS) return label
+  const normalized = label.replace(/\\/g, '/')
+  if (normalized.includes('/')) {
+    const parts = normalized.split('/').filter(Boolean)
+    if (parts.length >= 2) {
+      const tail = `…/${parts.slice(-2).join('/')}`
+      if (tail.length <= MAX_INLINE_SHIFT_LABEL_CHARS) return tail
+    }
+    const last = parts[parts.length - 1]
+    if (last !== undefined && last.length + 2 <= MAX_INLINE_SHIFT_LABEL_CHARS) {
+      return `…/${last}`
+    }
+  }
+  return `${label.slice(0, MAX_INLINE_SHIFT_LABEL_CHARS - 1)}…`
+}
+
+function formatInlineShiftItems(
+  items: readonly ContextStaticShiftItem[],
+  totalItemCount: number | undefined,
+  t: TranslateNS<'token-usage'>,
+  withActionPrefix: boolean,
+): string {
+  const preview = items.slice(0, MAX_INLINE_SHIFT_ITEMS).map((item) => {
+    const label = shortenInlineLabel(item.label)
+    return withActionPrefix ? `${shiftActionSymbol(item.action)}${label}` : label
+  })
+  const total = Math.max(items.length, totalItemCount ?? items.length)
+  const extra = total - preview.length
+  if (extra > 0) {
+    return `${preview.join(', ')} ${t('contextHealth.shift.moreItems', { count: String(extra) })}`
+  }
+  return preview.join(', ')
+}
+
 /**
- * One-line explanation of the latest significant static-base change. Rendered
- * independently of the detail panel's fold state, right below the main legend.
+ * Click-triggered popover showing every concrete added/removed/updated item
+ * inside a {@link ContextStaticShift}. Shares the visual language and dismissal
+ * semantics of {@link DetailPopover}.
+ */
+function ShiftDetailPopover(props: {
+  anchor: HTMLElement
+  shift: ContextStaticShift
+  popoverId: string
+  onClose: () => void
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const { anchor, shift, popoverId, onClose, t } = props
+  const items = shift.items ?? []
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 12, top: 12 })
+
+  const updatePosition = useCallback(() => {
+    const rect = anchor.getBoundingClientRect()
+    const vw = window.innerWidth || 1024
+    const vh = window.innerHeight || 768
+    const margin = 12
+    const gap = 6
+    const popRect = popoverRef.current?.getBoundingClientRect()
+    const popW = popRect !== undefined && popRect.width > 0 ? popRect.width : Math.min(380, vw - margin * 2)
+    const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 240
+
+    const preferredLeft = rect.left
+    const left = Math.max(margin, Math.min(preferredLeft, vw - popW - margin))
+
+    const spaceBelow = vh - rect.bottom - margin - gap
+    const spaceAbove = rect.top - margin - gap
+    const preferredTop = spaceBelow >= popH || spaceBelow >= spaceAbove
+      ? rect.bottom + gap
+      : rect.top - gap - popH
+    const top = Math.max(margin, Math.min(preferredTop, vh - popH - margin))
+
+    setCoords(prev => (
+      Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
+        ? prev
+        : { left, top }
+    ))
+  }, [anchor])
+
+  useLayoutEffect(() => {
+    updatePosition()
+    let rafId: number | null = null
+    const scheduleReflow = (): void => {
+      if (typeof window.requestAnimationFrame !== 'function') {
+        updatePosition()
+        return
+      }
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        updatePosition()
+      })
+    }
+    const onScroll = (event: Event): void => {
+      const target = event.target
+      if (target instanceof Node && popoverRef.current?.contains(target)) return
+      scheduleReflow()
+    }
+    window.addEventListener('resize', scheduleReflow)
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
+      observer = new ResizeObserver(scheduleReflow)
+      observer.observe(popoverRef.current)
+    }
+    return () => {
+      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId)
+      }
+      window.removeEventListener('resize', scheduleReflow)
+      window.removeEventListener('scroll', onScroll, { capture: true })
+      observer?.disconnect()
+    }
+  }, [updatePosition, shift.seq, items.length])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target === null) return
+      if (anchor.contains(target) || popoverRef.current?.contains(target)) return
+      onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [anchor, onClose])
+
+  const title = shiftDetailTitleOf(shift.reason, t)
+  const totalCount = Math.max(items.length, shift.totalItemCount ?? items.length)
+  const omittedCount = Math.max(0, totalCount - items.length)
+  const hasDeltas = items.some(item => item.deltaTokens !== undefined)
+
+  const actionClass = (action: ContextStaticShiftItemAction): string => {
+    if (action === 'add') return styles['shiftActionAdd'] ?? ''
+    if (action === 'remove') return styles['shiftActionRemove'] ?? ''
+    return styles['shiftActionUpdate'] ?? ''
+  }
+
+  const dialog = (
+    <div
+      ref={popoverRef}
+      id={popoverId}
+      role="dialog"
+      aria-label={title}
+      className={styles['detailPopover']}
+      style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+    >
+      <div className={styles['detailPopHead']}>
+        <div className={styles['detailPopTitleGroup']}>
+          <span className={styles['detailPopTitle']}>{title}</span>
+          <span className={styles['detailPopMeta']}>
+            {`· ${t('contextHealth.breakdown.popoverCount', { count: String(totalCount) })}`}
+          </span>
+        </div>
+        <div className={styles['detailPopHeadRight']}>
+          <span className={styles['detailPopTotal']}>{formatSignedTokens(shift.deltaTokens)}</span>
+          <button
+            type="button"
+            className={styles['detailPopClose']}
+            aria-label={t('contextHealth.breakdown.popoverClose')}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      <div className={styles['detailPopList']}>
+        {items.map((item, idx) => (
+          <div
+            key={`${item.action}-${item.label}-${String(idx)}`}
+            className={hasDeltas ? styles['detailPopRowDelta'] : styles['detailPopRowPlain']}
+          >
+            <span
+              className={`${styles['shiftActionBadge'] ?? ''} ${actionClass(item.action)}`}
+              title={shiftActionLabel(item.action, t)}
+              aria-label={shiftActionLabel(item.action, t)}
+            >
+              {shiftActionSymbol(item.action)}
+            </span>
+            <span
+              className={`${styles['detailPopLabel'] ?? ''} ${styles['detailPopMono'] ?? ''}`}
+              title={item.label}
+            >
+              {item.label}
+            </span>
+            {hasDeltas && (
+              <span className={styles['bdSubNumCol']}>
+                {item.deltaTokens !== undefined ? formatSignedTokens(item.deltaTokens) : '—'}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {omittedCount > 0 && (
+        <div className={styles['detailPopFoot']}>
+          {t('contextHealth.breakdown.popoverOmitted', { count: String(omittedCount) })}
+        </div>
+      )}
+    </div>
+  )
+
+  return typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog
+}
+
+/**
+ * One-line explanation of the latest significant static-base or live-injection
+ * change. Rendered independently of the detail panel's fold state, right below
+ * the main legend. When concrete changed items are available, previews them
+ * inline and opens a click-triggered detail popover for the full list.
  */
 export function LastStaticShiftBanner(props: {
   shift: ContextStaticShift
   t: TranslateNS<'token-usage'>
 }): ReactNode {
   const { shift, t } = props
+  const popoverId = useId()
+  const [openAnchor, setOpenAnchor] = useState<HTMLElement | null>(null)
+  const items = shift.items
+  const hasItems = items !== undefined && items.length > 0
+
+  useEffect(() => {
+    setOpenAnchor(null)
+  }, [shift.seq, shift.reason])
+
   const tokenDelta = formatSignedTokens(shift.deltaTokens)
   const countDelta = shift.toolCountDelta
 
   let text: string
+  let inlineDetail: string | undefined
   switch (shift.reason) {
     case 'tools-changed':
       text = countDelta !== undefined && countDelta !== 0
@@ -138,12 +410,27 @@ export function LastStaticShiftBanner(props: {
             tokenDelta,
           })
         : t('contextHealth.shift.toolsChanged', { tokenDelta })
+      if (hasItems) inlineDetail = formatInlineShiftItems(items, shift.totalItemCount, t, true)
       break
     case 'system-changed':
       text = t('contextHealth.shift.systemChanged', { tokenDelta })
+      if (hasItems) inlineDetail = formatInlineShiftItems(items, shift.totalItemCount, t, true)
       break
     case 'skill-injected':
-      text = t('contextHealth.shift.skillInjected', { tokenDelta })
+      text = hasItems
+        ? t('contextHealth.shift.skillInjectedNamed', {
+            names: formatInlineShiftItems(items, shift.totalItemCount, t, false),
+            tokenDelta,
+          })
+        : t('contextHealth.shift.skillInjected', { tokenDelta })
+      break
+    case 'skill-catalog-changed':
+      text = t('contextHealth.shift.skillCatalogChanged', { tokenDelta })
+      if (hasItems) inlineDetail = formatInlineShiftItems(items, shift.totalItemCount, t, true)
+      break
+    case 'instructions-changed':
+      text = t('contextHealth.shift.instructionsChanged', { tokenDelta })
+      if (hasItems) inlineDetail = formatInlineShiftItems(items, shift.totalItemCount, t, true)
       break
     case 'compaction':
       text = t('contextHealth.shift.compaction', { tokenDelta })
@@ -157,12 +444,64 @@ export function LastStaticShiftBanner(props: {
   const toneClass = shift.deltaTokens > 0
     ? (styles['shiftBannerGrow'] ?? '')
     : (styles['shiftBannerNeutral'] ?? '')
+  const isOpen = hasItems && openAnchor !== null
+
+  const body = (
+    <>
+      <span className={styles['shiftDot']} aria-hidden="true" />
+      <span className={styles['shiftText']}>
+        {text}
+        {inlineDetail !== undefined && (
+          <>
+            {' · '}
+            <span className={styles['shiftDetailSummary']}>{inlineDetail}</span>
+          </>
+        )}
+      </span>
+      {hasItems && (
+        <span
+          className={`${styles['shiftChevron'] ?? ''} ${isOpen ? (styles['shiftChevronOpen'] ?? '') : ''}`}
+          aria-hidden="true"
+        >
+          ›
+        </span>
+      )}
+    </>
+  )
+
+  if (!hasItems) {
+    return (
+      <div className={`${styles['shiftBanner'] ?? ''} ${toneClass}`}>
+        {body}
+      </div>
+    )
+  }
 
   return (
-    <div className={`${styles['shiftBanner'] ?? ''} ${toneClass}`}>
-      <span className={styles['shiftDot']} aria-hidden="true" />
-      <span className={styles['shiftText']}>{text}</span>
-    </div>
+    <>
+      <button
+        type="button"
+        className={`${styles['shiftBanner'] ?? ''} ${styles['shiftBannerInteractive'] ?? ''} ${toneClass}`}
+        aria-expanded={isOpen}
+        aria-haspopup="dialog"
+        aria-controls={isOpen ? popoverId : undefined}
+        onClick={(event) => {
+          const el = event.currentTarget
+          setOpenAnchor(prev => (prev !== null ? null : el))
+        }}
+      >
+        {body}
+      </button>
+      {isOpen && (
+        <ShiftDetailPopover
+          anchor={openAnchor}
+          shift={shift}
+          popoverId={popoverId}
+          onClose={() => setOpenAnchor(null)}
+          t={t}
+        />
+      )}
+    </>
   )
 }
 

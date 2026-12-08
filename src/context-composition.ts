@@ -21,6 +21,8 @@ import type {
   ContextCompositionBreakdown,
   ContextCompositionSnapshot,
   ContextStaticShift,
+  ContextStaticShiftItem,
+  ContextStaticShiftItemAction,
   DynamicContextBreakdown,
   HeavyToolDefItem,
   InjectedContextCategory,
@@ -33,6 +35,9 @@ import type {
 
 /** Smallest estimated jump that counts as a significant static base change. */
 export const MIN_STATIC_SHIFT_TOKENS = 500
+
+/** Upper bound of concrete changed items carried by {@link ContextStaticShift.items}. */
+export const MAX_STATIC_SHIFT_ITEMS = 40
 
 /** Upper bound of the heaviest-tool list carried by {@link ToolsDefBreakdown}. */
 export const MAX_TOP_TOOL_DEFS = 5
@@ -565,6 +570,29 @@ function userMessageSource(data: Record<string, unknown> | undefined): {
 }
 
 /**
+ * Estimate heuristic tokens of a `user/message` payload without double-counting
+ * structured `source` metadata (e.g. `skill-catalog.entries` or `changes`).
+ */
+export function estimateUserMessageTokens(data: Record<string, unknown> | undefined): number {
+  if (data === undefined) return 0
+  const message = asRecord(data.message)
+  if (message?.content !== undefined) return estimateHeuristicTokens(message.content)
+  if (data.content !== undefined) return estimateHeuristicTokens(data.content)
+  if (message !== undefined) {
+    if ('source' in message) {
+      const { source: _ignored, ...rest } = message
+      return estimateHeuristicTokens(rest)
+    }
+    return estimateHeuristicTokens(message)
+  }
+  if ('source' in data) {
+    const { source: _ignored, ...rest } = data
+    return estimateHeuristicTokens(rest)
+  }
+  return estimateHeuristicTokens(data)
+}
+
+/**
  * Classify one live surface node into its first-level buckets and its dynamic
  * sub-bucket (conversation / injected category / compaction summary).
  *
@@ -630,7 +658,7 @@ export function classifySurfaceNode(event: ContextSurfaceEventLike): SurfaceNode
     return summaryNode(estimateHeuristicTokens(data?.message ?? data?.summary ?? data))
   }
   if (type === 'user/message') {
-    const tokens = estimateHeuristicTokens(data)
+    const tokens = estimateUserMessageTokens(data)
     const { kind, form } = userMessageSource(data)
     if (kind === 'compact-checkpoint') return summaryNode(tokens)
     if (kind === '' || kind === 'user') return conversationNode(tokens)
@@ -704,15 +732,83 @@ export function allocateSurfaceNode(
   return { buckets, dynamic }
 }
 
+/** Sort order for shift item actions on ties: additions first, then removals, then updates. */
+const SHIFT_ACTION_ORDER: Record<ContextStaticShiftItemAction, number> = {
+  add: 0,
+  remove: 1,
+  update: 2,
+}
+
+function finalizeShiftItems(items: readonly ContextStaticShiftItem[]): {
+  items?: readonly ContextStaticShiftItem[]
+  totalItemCount?: number
+} {
+  if (items.length === 0) return {}
+  const sorted = items.slice().sort((left, right) => {
+    const absDelta = Math.abs(right.deltaTokens ?? 0) - Math.abs(left.deltaTokens ?? 0)
+    if (absDelta !== 0) return absDelta
+    const actionDiff = SHIFT_ACTION_ORDER[left.action] - SHIFT_ACTION_ORDER[right.action]
+    if (actionDiff !== 0) return actionDiff
+    return left.label < right.label ? -1 : left.label > right.label ? 1 : 0
+  })
+  const capped = sorted.slice(0, MAX_STATIC_SHIFT_ITEMS)
+  return {
+    items: capped,
+    ...(sorted.length > capped.length ? { totalItemCount: sorted.length } : {}),
+  }
+}
+
+function diffWeightedNamedMap(
+  previous: ReadonlyMap<string, number>,
+  current: ReadonlyMap<string, number>,
+  updateThreshold: number,
+): ContextStaticShiftItem[] {
+  const items: ContextStaticShiftItem[] = []
+  let hasAddOrRemove = false
+  for (const [name, currWeight] of current) {
+    if (!previous.has(name)) {
+      hasAddOrRemove = true
+      items.push({ action: 'add', label: name, deltaTokens: currWeight })
+    }
+  }
+  for (const [name, prevWeight] of previous) {
+    if (!current.has(name)) {
+      hasAddOrRemove = true
+      items.push({ action: 'remove', label: name, deltaTokens: -prevWeight })
+    }
+  }
+  const effectiveUpdateThreshold = hasAddOrRemove ? Math.max(updateThreshold, 200) : updateThreshold
+  for (const [name, currWeight] of current) {
+    const prevWeight = previous.get(name)
+    if (prevWeight === undefined) continue
+    const diff = currWeight - prevWeight
+    if (Math.abs(diff) >= effectiveUpdateThreshold) {
+      items.push({ action: 'update', label: name, deltaTokens: diff })
+    }
+  }
+  return items
+}
+
 /** Heuristic observation of one `request/header.tools` value. */
 export interface HeaderToolsObservation {
   tokens: number
   count: number
+  /** Optional sanitized per-tool heuristic weights for exact change attribution. */
+  tools?: ReadonlyMap<string, number>
 }
 
 /** Measure a `request/header.tools` value for shift detection. */
 export function observeHeaderTools(tools: unknown): HeaderToolsObservation {
-  return { tokens: estimateHeuristicTokens(tools), count: countToolDefs(tools) }
+  const parsed = parseHeaderToolDefs(tools)
+  const map = new Map<string, number>()
+  for (const item of parsed) {
+    map.set(item.name, (map.get(item.name) ?? 0) + item.weight)
+  }
+  return {
+    tokens: estimateHeuristicTokens(tools),
+    count: countToolDefs(tools),
+    ...(map.size > 0 ? { tools: map } : {}),
+  }
 }
 
 /**
@@ -729,7 +825,44 @@ export function detectToolsShift(
   const toolCountDelta = current.count - previous.count
   if (Math.abs(deltaTokens) < MIN_STATIC_SHIFT_TOKENS && toolCountDelta === 0) return undefined
   if (deltaTokens === 0 && toolCountDelta === 0) return undefined
-  return { reason: 'tools-changed', seq, deltaTokens, toolCountDelta }
+  const rawItems = previous.tools !== undefined || current.tools !== undefined
+    ? diffWeightedNamedMap(
+        previous.tools ?? new Map<string, number>(),
+        current.tools ?? new Map<string, number>(),
+        50,
+      )
+    : []
+  return {
+    reason: 'tools-changed',
+    seq,
+    deltaTokens,
+    toolCountDelta,
+    ...finalizeShiftItems(rawItems),
+  }
+}
+
+/** Heuristic observation of one `system/message` for shift detection. */
+export interface SystemShiftObservation {
+  tokens: number
+  /** Optional sanitized active section weights for section-level attribution. */
+  sections?: ReadonlyMap<string, number>
+}
+
+/** Measure a `system/message` payload for shift detection. */
+export function observeSystemShift(data: unknown): SystemShiftObservation {
+  const analysis = analyzeSystemNode(data)
+  let sections: Map<string, number> | undefined
+  if (analysis.sections !== undefined && analysis.sections.length > 0) {
+    sections = new Map<string, number>()
+    for (const sec of analysis.sections) {
+      if (sec.name === '') continue
+      sections.set(sec.name, (sections.get(sec.name) ?? 0) + nonNegativeInt(sec.weight))
+    }
+  }
+  return {
+    tokens: analysis.tokens,
+    ...(sections !== undefined && sections.size > 0 ? { sections } : {}),
+  }
 }
 
 /**
@@ -737,31 +870,232 @@ export function detectToolsShift(
  * `system/message`. The first observed message is the cold-start baseline.
  */
 export function detectSystemShift(
-  previousTokens: number | undefined,
-  currentTokens: number,
+  previous: number | SystemShiftObservation | undefined,
+  current: number | SystemShiftObservation,
   seq: number,
 ): ContextStaticShift | undefined {
-  if (previousTokens === undefined || currentTokens <= 0) return undefined
-  const deltaTokens = currentTokens - previousTokens
+  if (previous === undefined) return undefined
+  const prevTokens = typeof previous === 'number' ? previous : previous.tokens
+  const currTokens = typeof current === 'number' ? current : current.tokens
+  if (currTokens <= 0) return undefined
+  const deltaTokens = currTokens - prevTokens
   if (Math.abs(deltaTokens) < MIN_STATIC_SHIFT_TOKENS) return undefined
-  return { reason: 'system-changed', seq, deltaTokens }
+  const prevSections = typeof previous === 'number' ? undefined : previous.sections
+  const currSections = typeof current === 'number' ? undefined : current.sections
+  const rawItems = prevSections !== undefined || currSections !== undefined
+    ? diffWeightedNamedMap(
+        prevSections ?? new Map<string, number>(),
+        currSections ?? new Map<string, number>(),
+        50,
+      )
+    : []
+  return {
+    reason: 'system-changed',
+    seq,
+    deltaTokens,
+    ...finalizeShiftItems(rawItems),
+  }
+}
+
+/** Optional token-basis override when detecting a dynamic injection shift. */
+export interface InjectedShiftOptions {
+  /** Official host per-node token count when available. */
+  officialNodeTokens?: number | undefined
+}
+
+function resolveInjectedNodeTokens(
+  data: Record<string, unknown> | undefined,
+  options?: InjectedShiftOptions,
+): number {
+  if (
+    options?.officialNodeTokens !== undefined
+    && Number.isFinite(options.officialNodeTokens)
+    && options.officialNodeTokens > 0
+  ) {
+    return Math.round(options.officialNodeTokens)
+  }
+  return estimateUserMessageTokens(data)
 }
 
 /**
- * Detect a large skill / workspace-instruction injection on a `user/message`
- * (skill invocation, agent instructions or skill catalog).
+ * Detect a concrete skill-body load on a `user/message` (`source.kind === 'skill-invocation'`).
+ * Cold-start catalogs (`skill-catalog`) and baseline workspace rules (`agent-instructions`)
+ * are tracked separately so initial session setup never masquerades as a skill load.
  */
 export function detectInjectedSkillShift(
   event: ContextSurfaceEventLike,
   seq: number,
+  options?: InjectedShiftOptions,
 ): ContextStaticShift | undefined {
   if (event.type !== 'user/message') return undefined
   const data = asRecord(event.data)
   const { kind } = userMessageSource(data)
-  if (kind !== 'skill-invocation' && kind !== 'agent-instructions' && kind !== 'skill-catalog') return undefined
-  const tokens = estimateHeuristicTokens(data)
+  if (kind !== 'skill-invocation') return undefined
+  const tokens = resolveInjectedNodeTokens(data, options)
   if (tokens < MIN_STATIC_SHIFT_TOKENS) return undefined
-  return { reason: 'skill-injected', seq, deltaTokens: tokens }
+  const source = asRecord(data?.source) ?? asRecord(asRecord(data?.message)?.source)
+  const name = typeof source?.name === 'string' ? sanitizeSingleLine(source.name, MAX_TOOL_NAME_CHARS) : ''
+  const items: ContextStaticShiftItem[] = name !== ''
+    ? [{ action: 'add', label: name, deltaTokens: tokens }]
+    : []
+  return {
+    reason: 'skill-injected',
+    seq,
+    deltaTokens: tokens,
+    ...finalizeShiftItems(items),
+  }
+}
+
+/** Observed skill-catalog baseline for detecting mid-session catalog updates. */
+export interface SkillCatalogObservation {
+  tokens: number
+  names: ReadonlySet<string>
+}
+
+/**
+ * Track `skill-catalog` messages across a session. The initial cold-start
+ * catalog only establishes the baseline; subsequent updates report concrete
+ * added/removed skill names.
+ */
+export function detectSkillCatalogShift(
+  previous: SkillCatalogObservation | undefined,
+  event: ContextSurfaceEventLike,
+  seq: number,
+  options?: InjectedShiftOptions,
+): { next: SkillCatalogObservation | undefined; shift?: ContextStaticShift } {
+  if (event.type !== 'user/message') return { next: previous }
+  const data = asRecord(event.data)
+  const { kind, form } = userMessageSource(data)
+  if (kind !== 'skill-catalog' && form !== 'catalog') return { next: previous }
+
+  const source = asRecord(data?.source) ?? asRecord(asRecord(data?.message)?.source)
+  const rawEntries = Array.isArray(source?.entries) ? source.entries : []
+  const names = new Set<string>()
+  for (const raw of rawEntries) {
+    const entry = asRecord(raw)
+    if (entry === undefined || typeof entry.name !== 'string') continue
+    const label = sanitizeSingleLine(entry.name, MAX_TOOL_NAME_CHARS)
+    if (label !== '') names.add(label)
+  }
+  const tokens = resolveInjectedNodeTokens(data, options)
+  const next: SkillCatalogObservation = { tokens, names }
+
+  // Cold-start baseline: initial skill catalog is never reported as a recent shift.
+  if (previous === undefined && source?.update !== true) {
+    return { next }
+  }
+
+  const items: ContextStaticShiftItem[] = []
+  if (previous !== undefined) {
+    for (const name of names) {
+      if (!previous.names.has(name)) items.push({ action: 'add', label: name })
+    }
+    for (const name of previous.names) {
+      if (!names.has(name)) items.push({ action: 'remove', label: name })
+    }
+  } else {
+    for (const name of names) {
+      items.push({ action: 'update', label: name })
+    }
+  }
+
+  if (items.length === 0 && tokens < MIN_STATIC_SHIFT_TOKENS) {
+    return { next }
+  }
+  return {
+    next,
+    shift: {
+      reason: 'skill-catalog-changed',
+      seq,
+      deltaTokens: tokens,
+      ...finalizeShiftItems(items),
+    },
+  }
+}
+
+/** Observed `agent-instructions` baseline state for detecting mid-session rule changes. */
+export interface AgentInstructionsObservation {
+  seenBaseline: true
+  paths: ReadonlySet<string>
+}
+
+/**
+ * Track `agent-instructions` (`AGENTS.md`) injections across a session. The
+ * initial startup baseline only establishes state; mid-session nested/edited/
+ * removed instruction batches report the exact changed file paths.
+ */
+export function detectInstructionsShift(
+  previous: AgentInstructionsObservation | undefined,
+  event: ContextSurfaceEventLike,
+  seq: number,
+  options?: InjectedShiftOptions,
+): { next: AgentInstructionsObservation | undefined; shift?: ContextStaticShift } {
+  if (event.type !== 'user/message') return { next: previous }
+  const data = asRecord(event.data)
+  const { kind } = userMessageSource(data)
+  if (kind !== 'agent-instructions') return { next: previous }
+
+  const source = asRecord(data?.source) ?? asRecord(asRecord(data?.message)?.source)
+  const rawChanges = Array.isArray(source?.changes) ? source.changes : []
+  const nextPaths = new Set<string>(source?.baseline === true ? [] : (previous?.paths ?? []))
+  const items: ContextStaticShiftItem[] = []
+  for (const raw of rawChanges) {
+    const change = asRecord(raw)
+    if (change === undefined || typeof change.path !== 'string') continue
+    const label = sanitizeSingleLine(change.path, MAX_DETAIL_PATH_CHARS)
+    if (label === '') continue
+    if (change.action === 'remove') {
+      nextPaths.delete(label)
+      items.push({ action: 'remove', label })
+    } else if (change.action === 'replace') {
+      nextPaths.add(label)
+      items.push({ action: 'update', label })
+    } else {
+      nextPaths.add(label)
+      items.push({ action: 'add', label })
+    }
+  }
+
+  const next: AgentInstructionsObservation = { seenBaseline: true, paths: nextPaths }
+  // Cold-start baseline: the first workspace instructions message is never reported as a shift.
+  if (previous === undefined && source?.baseline !== false) {
+    return { next }
+  }
+
+  const tokens = resolveInjectedNodeTokens(data, options)
+  if (items.length === 0 && tokens < MIN_STATIC_SHIFT_TOKENS) {
+    return { next }
+  }
+  return {
+    next,
+    shift: {
+      reason: 'instructions-changed',
+      seq,
+      deltaTokens: tokens,
+      ...finalizeShiftItems(items),
+    },
+  }
+}
+
+/** Scale a heuristic static shift's token deltas onto an official projection basis. */
+export function scaleStaticShift(shift: ContextStaticShift, scale: number): ContextStaticShift {
+  if (!Number.isFinite(scale) || scale <= 0 || Math.abs(scale - 1) < 0.01) return shift
+  const scaleSigned = (value: number): number => {
+    if (value === 0) return 0
+    const scaled = Math.round(value * scale)
+    return scaled === 0 ? (value > 0 ? 1 : -1) : scaled
+  }
+  const deltaTokens = scaleSigned(shift.deltaTokens)
+  const items = shift.items?.map(item => (
+    item.deltaTokens !== undefined
+      ? { ...item, deltaTokens: scaleSigned(item.deltaTokens) }
+      : item
+  ))
+  return {
+    ...shift,
+    deltaTokens,
+    ...(items !== undefined ? { items } : {}),
+  }
 }
 
 /** Build the compaction shift of one successful `compaction/end`. */
@@ -775,8 +1109,10 @@ export function detectCompactionShift(
 }
 
 /**
- * Pick the latest significant shift. A skill injection that a later compaction
- * already replaced is no longer part of the live surface and is dropped.
+ * Pick the latest significant shift. Any dynamic-injection shift (skill load,
+ * skill catalog update, or workspace instruction change) that a later
+ * compaction already replaced is no longer part of the live surface and is
+ * dropped.
  */
 export function selectLastStaticShift(
   candidates: readonly ContextStaticShift[],
@@ -784,7 +1120,10 @@ export function selectLastStaticShift(
 ): ContextStaticShift | undefined {
   let best: ContextStaticShift | undefined
   for (const candidate of candidates) {
-    if (candidate.reason === 'skill-injected' && candidate.seq <= latestCompactionEndSeq) continue
+    const isDynamicInjection = candidate.reason === 'skill-injected'
+      || candidate.reason === 'skill-catalog-changed'
+      || candidate.reason === 'instructions-changed'
+    if (isDynamicInjection && candidate.seq <= latestCompactionEndSeq) continue
     if (best === undefined || candidate.seq >= best.seq) best = candidate
   }
   return best

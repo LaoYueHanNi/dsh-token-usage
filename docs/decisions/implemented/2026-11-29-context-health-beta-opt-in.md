@@ -8,6 +8,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中 `contextHealthEnabled` 的配置命名空间与生命周期归属已于 2026-12-07 由 [DR: 上下文体检子组件化、主动压缩协同与全链路透明化观测（Beta）](../implemented/2026-12-07-context-health-subcomponent-and-active-compaction.md) 部分取代：上下文体检与新建的主动压缩统一开关迁至独立子组件 `token-usage-context-health` 命名空间，主插件 `token-usage` 仅保留旧字段校验与只读兼容继承桥；默认关闭与全链路门控语义保持不变。
+
 在保留既有上下文体检数据模型与存储兼容性的前提下，增加单一 Beta 总开关默认关闭并同时门控前后端两个分析入口：
 
 1. **配置契约与默认关闭语义（`src/index.ts`、`src/client/card-form.ts`、`src/client/index.ts`）**：
