@@ -6,6 +6,8 @@ import { readRollup, writeRollup, ROLLUP_AGGREGATE_FORMAT } from '../src/rollup.
 import { clearRecordCache, readCachedRecords } from '../src/record-cache.ts'
 import { RECENT_LIMIT, attachCosts, buildSummary, filterRecordsBySessions, filterSummary, mergeSummaries, readAllRecords, requestSeriesOf, requestSeriesSplitOf, summarizeRecords, summaryForSessions } from '../src/stats.ts'
 import { coerceCloudPricing, pricingContextOf } from '../src/pricing.ts'
+import { SessionMetaStore } from '../src/session-meta.ts'
+import { loadCostedStats } from '../src/stats-query.ts'
 import type { RateResolver } from '../src/stats.ts'
 import type { PricingTable } from '../src/wire.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
@@ -1658,5 +1660,282 @@ describe('four-bucket cost split across attachCosts and requestSeriesSplitOf', (
     const noPricing = requestSeriesSplitOf(records, undefined, undefined, undefined, undefined, unavailableCtx)
     expect(noPricing.all[0]!.inputCost).toBeUndefined()
     expect(noPricing.main[0]!.inputCost).toBeUndefined()
+  })
+})
+
+describe('provider-keyed byHour, rollup v5 rebuild, and excludedCostProviders', () => {
+  it('splits, merges, and filters byHour rows by provider route key', () => {
+    const t = new Date(2026, 0, 15, 10, 0).getTime()
+    const t2 = new Date(2026, 0, 16, 10, 0).getTime()
+    const records: UsageRecord[] = [
+      record(t, 'deepseek-chat', { input: 100 }, undefined, 'zai-coding-cn'),
+      record(t + 1_000, 'deepseek-chat', { input: 200 }, undefined, 'deepseek-official'),
+      record(t + 2_000, 'deepseek-chat', { input: 300 }),
+      record(t2, 'deepseek-chat', { input: 400 }, undefined, 'zai-coding-cn'),
+    ]
+    const merged = mergeSummaries(
+      summarizeRecords(records.slice(0, 2)),
+      summarizeRecords(records.slice(2)),
+    )
+    expect(merged).toEqual(summarizeRecords(records))
+    expect(merged.byHour.map(row => [row.hour, row.provider, row.totals.inputTokens])).toEqual([
+      ['2026-01-15T10', undefined, 300],
+      ['2026-01-15T10', 'deepseek-official', 200],
+      ['2026-01-15T10', 'zai-coding-cn', 100],
+      ['2026-01-16T10', 'zai-coding-cn', 400],
+    ])
+    const filtered = filterSummary({ dataDir: '/x', ...merged }, '2026-01-15', '2026-01-15')
+    expect(filtered.byHour.map(row => row.provider)).toEqual([undefined, 'deepseek-official', 'zai-coding-cn'])
+  })
+
+  it('rebuilds a format-4 rollup to format 5 so byHour and auxRows backfill provider route keys', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-v5-'))
+    const frozenAt = new Date(2026, 0, 15, 10).getTime()
+    const today = (): Date => new Date(2026, 0, 16, 12)
+    const frozenRecords: UsageRecord[] = [
+      record(frozenAt, 'deepseek-chat', { input: 100 }, undefined, 'zai-coding-cn'),
+      record(frozenAt + 1_000, 'deepseek-chat', { input: 200 }, undefined, 'deepseek-official'),
+      {
+        requestId: 'aux:auto-review:1',
+        time: frozenAt + 2_000,
+        sessionId: '',
+        model: 'deepseek-chat',
+        kind: 'aux',
+        auxKind: 'auto-review',
+        provider: 'zai-coding-cn',
+        usage: { inputTokens: 50, outputTokens: 10 },
+      },
+    ]
+    await writeFile(join(dir, 'usage-2026-01-15.jsonl'), frozenRecords.map(r => JSON.stringify(r)).join('\n') + '\n')
+    await writeFile(join(dir, 'usage-2026-01-16.jsonl'), JSON.stringify(record(new Date(2026, 0, 16, 12).getTime(), 'deepseek-chat')) + '\n')
+    const legacy = summarizeRecords(frozenRecords)
+    // Strip provider from byHour & auxRows to simulate format-4 rollup.
+    const v4 = {
+      upto: '2026-01-15',
+      ...legacy,
+      byHour: legacy.byHour.map(({ provider: _p, ...rest }) => rest),
+      auxRows: legacy.auxRows.map(({ provider: _p, ...rest }) => rest),
+      aggregateFormat: 4,
+      sourceFiles: ['usage-2026-01-15.jsonl'],
+    }
+    await writeFile(join(dir, 'rollup.json'), JSON.stringify(v4))
+
+    const summary = await buildSummary(dir, today)
+    expect(summary.byHour.filter(r => r.hour === '2026-01-15T10').map(r => r.provider)).toEqual([
+      'deepseek-official',
+      'zai-coding-cn',
+    ])
+    expect(summary.auxRows.map(r => r.provider)).toEqual(['zai-coding-cn'])
+    const stored = await readRollup(dir)
+    expect(stored?.aggregateFormat).toBe(5)
+    expect(stored?.byHour.map(r => r.provider)).toEqual(['deepseek-official', 'zai-coding-cn'])
+    expect(stored?.auxRows.map(r => r.provider)).toEqual(['zai-coding-cn'])
+  })
+
+  it('zeroes all billed dimensions for excluded providers, keeps tokens/reference cost, and excludes peakBreakdown/unpricedModels cleanly', () => {
+    const peakTime = Date.UTC(2026, 0, 15, 2) // 10:00 Beijing (weekday peak)
+    const offTime = Date.UTC(2026, 0, 15, 12) // 20:00 Beijing (off-peak)
+    const pricing: PricingTable = {
+      'glm-5': {
+        base: { inputPerMillion: 1, outputPerMillion: 2, cacheReadPerMillion: 0.5 },
+        contextTiers: [],
+        dailySlots: [{
+          label: 'peak',
+          windows: [{ startMinute: 540, endMinute: 720 }],
+          daysOfWeek: [1, 2, 3, 4, 5],
+          rates: { inputPerMillion: 3, outputPerMillion: 6, cacheReadPerMillion: 1 },
+        }],
+        timeRules: [],
+      },
+      'deepseek-chat': {
+        base: { inputPerMillion: 2, outputPerMillion: 4 },
+        contextTiers: [],
+        dailySlots: [],
+        timeRules: [],
+      },
+    }
+    const records: UsageRecord[] = [
+      // Excluded provider hits peak slot on glm-5: catalog ref = 1M*3 = ¥3.
+      { ...record(peakTime, 'glm-5', { input: 1_000_000, output: 0 }, undefined, 'zai-coding-cn'), sessionId: 's-excluded' },
+      // Unattributed ('') on glm-5 off-peak: MUST NOT be excluded, billed = 1M*1 = ¥1.
+      { ...record(offTime, 'glm-5', { input: 1_000_000, output: 0 }), sessionId: 's-unattributed' },
+      // Billed named provider on deepseek-chat: 1M*2 = ¥2.
+      { ...record(offTime + 1_000, 'deepseek-chat', { input: 1_000_000, output: 0 }, undefined, 'deepseek-official'), sessionId: 's-billed' },
+      // Excluded provider aux call on deepseek-chat: catalog ref = 0.5M*2 = ¥1, excluded from aux.cost.
+      {
+        requestId: 'aux:auto-review:1',
+        time: offTime + 2_000,
+        sessionId: '',
+        model: 'deepseek-chat',
+        kind: 'aux',
+        auxKind: 'auto-review',
+        provider: 'zai-coding-cn',
+        usage: { inputTokens: 500_000, outputTokens: 0 },
+      },
+      // Unpriced model appearing ONLY under excluded provider: must NOT enter unpricedModels.
+      { ...record(offTime + 3_000, 'sub-only-unpriced', { input: 100 }, undefined, 'zai-coding-cn'), sessionId: 's-excluded' },
+      // Unpriced model appearing under both excluded and billed providers: MUST enter unpricedModels.
+      { ...record(offTime + 4_000, 'mixed-unpriced', { input: 100 }, undefined, 'zai-coding-cn'), sessionId: 's-excluded' },
+      { ...record(offTime + 5_000, 'mixed-unpriced', { input: 100 }, undefined, 'deepseek-official'), sessionId: 's-billed' },
+    ]
+    const raw = {
+      dataDir: '/x',
+      ...summarizeRecords(records, rec => {
+        if (rec.model === 'glm-5' && rec.time === peakTime) return { ruleStart: 0, ruleEnd: 0, tier: 0, slot: 0 }
+        return { ruleStart: 0, ruleEnd: 0, tier: 0, slot: -1 }
+      }),
+    }
+
+    // Empty exclusion produces no exclusion fields at all.
+    const baseline = attachCosts(raw, pricing, new Map(), undefined, new Set())
+    expect('excludedCost' in baseline).toBe(false)
+    expect('excludedProviderCount' in baseline).toBe(false)
+    expect(baseline.totalCost).toBeCloseTo(7, 12) // 3 + 1 + 2 + 1
+    expect(baseline.peakBreakdown).toBeDefined()
+
+    // Exclude zai-coding-cn AND unused 'kimi-coding' (and empty string '' which must be ignored).
+    const excludedSet = new Set(['zai-coding-cn', 'kimi-coding', ''])
+    const costed = attachCosts(raw, pricing, new Map(), undefined, excludedSet)
+
+    expect(costed.totalCost).toBeCloseTo(3, 12) // ¥1 (glm-5 '') + ¥2 (deepseek-official)
+    expect(costed.excludedCost).toBeCloseTo(4, 12) // ¥3 (glm-5 peak) + ¥1 (aux deepseek-chat)
+    expect(costed.excludedProviderCount).toBe(1) // only zai-coding-cn appeared in window
+    expect(costed.bucketCosts).toEqual({
+      inputCost: 3,
+      outputCost: 0,
+      cacheReadCost: 0,
+      cacheWriteCost: 0,
+    })
+    // Peak request was on excluded provider only -> peakBreakdown must be omitted.
+    expect(costed.peakBreakdown).toBeUndefined()
+    expect(costed.byDay[0]!.cost).toBeCloseTo(3, 12)
+    expect(costed.byDay[0]!.peakCost).toBeUndefined()
+
+    // byHour zeroes excluded provider's hour row & omits peakCost, preserves tokens.
+    const excludedHourRow = costed.byHour.find(h => h.model === 'glm-5' && h.provider === 'zai-coding-cn')!
+    expect(excludedHourRow.totals.inputTokens).toBe(1_000_000)
+    expect(excludedHourRow.cost).toBe(0)
+    expect(excludedHourRow.inputCost).toBe(0)
+    expect(excludedHourRow.peakCost).toBeUndefined()
+
+    // bySession zeroes excluded provider cells.
+    expect(costed.bySession.filter(c => c.sessionId === 's-excluded').every(c => c.cost === 0)).toBe(true)
+    expect(costed.bySession.find(c => c.sessionId === 's-unattributed')!.cost).toBeCloseTo(1, 12)
+
+    // aux preserves tokens but zeroes cost for excluded provider.
+    expect(costed.aux.total.inputTokens).toBe(500_000)
+    expect(costed.aux.cost).toBe(0)
+
+    // byProvider: excluded keeps reference excludedCost & costExcluded: true; '' is never excluded.
+    const byProv = Object.fromEntries(costed.byProvider.map(r => [r.provider, r]))
+    expect(byProv['zai-coding-cn']).toMatchObject({ cost: 0, costExcluded: true, excludedCost: 4 })
+    expect(byProv['']).toMatchObject({ cost: 1 })
+    expect(byProv['']!.costExcluded).toBeUndefined()
+    expect(byProv['deepseek-official']).toMatchObject({ cost: 2 })
+
+    // byModel: mixed glm-5, mixed deepseek-chat, pure excluded sub-only-unpriced (no excludedCost since unpriced).
+    const byMod = Object.fromEntries(costed.byModel.map(r => [r.model, r]))
+    expect(byMod['glm-5']).toMatchObject({ cost: 1, excludedCost: 3 })
+    expect(byMod['glm-5']!.allCostExcluded).toBeUndefined()
+    expect(byMod['deepseek-chat']).toMatchObject({ cost: 2, excludedCost: 1 })
+    expect(byMod['sub-only-unpriced']).toMatchObject({ cost: 0, allCostExcluded: true })
+    expect(byMod['sub-only-unpriced']!.excludedCost).toBeUndefined()
+    expect(costed.unpricedModels).toEqual(['mixed-unpriced'])
+
+    // When pricing is unavailable, omit excludedCost but keep excludedProviderCount & costExcluded.
+    const unready = attachCosts({ ...raw, costState: 'pricing-unavailable' }, pricing, new Map(), undefined, excludedSet)
+    expect('excludedCost' in unready).toBe(false)
+    expect(unready.excludedProviderCount).toBe(1)
+    expect(unready.byProvider.find(p => p.provider === 'zai-coding-cn')?.costExcluded).toBe(true)
+    expect(unready.byProvider.find(p => p.provider === 'zai-coding-cn')?.excludedCost).toBeUndefined()
+  })
+
+  it('zeroes cost, buckets, and peak flags for excluded providers in requestSeriesSplitOf while conserving mainCost = totalCost - auxCost', () => {
+    const feed = coerceCloudPricing({
+      version: 1,
+      updatedAt: 1,
+      currency: 'RMB',
+      models: [{
+        modelId: 'glm-5',
+        inputCostPerMillion: 1,
+        outputCostPerMillion: 2,
+        dailySlots: [{
+          label: 'peak',
+          windows: [{ startMinute: 540, endMinute: 720 }],
+          daysOfWeek: [1, 2, 3, 4, 5],
+          inputCostPerMillion: 3,
+          outputCostPerMillion: 6,
+        }],
+      }],
+    })
+    const ctx = pricingContextOf(feed)
+    const peakTime = Date.UTC(2026, 0, 15, 2) // weekday peak UTC+8 10:00
+    const records: UsageRecord[] = [
+      // Excluded main request during peak: must zero cost & clear peak/peakCost.
+      record(peakTime, 'glm-5', { input: 1_000_000, output: 0 }, undefined, 'zai-coding-cn'),
+      // Billed main request during peak: cost ¥3, peak: true.
+      record(peakTime + 1_000, 'glm-5', { input: 1_000_000, output: 0 }, undefined, 'deepseek-official'),
+      // Excluded aux request: cost 0.
+      {
+        requestId: 'aux-excluded',
+        time: peakTime + 2_000,
+        sessionId: 's1',
+        model: 'glm-5',
+        kind: 'aux',
+        auxKind: 'session-title',
+        provider: 'zai-coding-cn',
+        usage: { inputTokens: 1_000_000, outputTokens: 0 },
+      },
+      // Billed aux request: cost ¥3.
+      {
+        requestId: 'aux-billed',
+        time: peakTime + 3_000,
+        sessionId: 's1',
+        model: 'glm-5',
+        kind: 'aux',
+        auxKind: 'auto-review',
+        provider: 'deepseek-official',
+        usage: { inputTokens: 1_000_000, outputTokens: 0 },
+      },
+    ]
+
+    const split = requestSeriesSplitOf(records, undefined, undefined, undefined, ctx.canonical, ctx, new Set(['zai-coding-cn']))
+    expect(split.all).toHaveLength(4)
+    expect(split.all[0]).toMatchObject({ cost: 0, inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 })
+    expect(split.all[0]!.peak).toBeUndefined()
+    expect(split.all[0]!.peakCost).toBeUndefined()
+
+    expect(split.all[1]).toMatchObject({ cost: 3, peak: true, peakCost: 3 })
+    expect(split.all[2]).toMatchObject({ isAux: true, cost: 0 })
+    expect(split.all[3]).toMatchObject({ isAux: true, cost: 3 })
+
+    expect(split.auxSummary).toEqual({ count: 2, tokens: 2_000_000, cost: 3 })
+    const allTotalCost = split.all.reduce((sum, p) => sum + (p.cost ?? 0), 0)
+    const mainTotalCost = split.main.reduce((sum, p) => sum + (p.cost ?? 0), 0)
+    expect(mainTotalCost).toBeCloseTo(allTotalCost - split.auxSummary!.cost!, 12)
+  })
+
+  it('passes excludedCostProviders through loadCostedStats', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-query-excl-'))
+    const day = '2026-01-15'
+    const at = new Date(2026, 0, 15, 10).getTime()
+    await writeFile(join(dir, `usage-${day}.jsonl`), [
+      JSON.stringify(record(at, 'deepseek-chat', { input: 1_000_000 }, undefined, 'zai-coding-cn')),
+      JSON.stringify(record(at + 1_000, 'deepseek-chat', { input: 1_000_000 }, undefined, 'deepseek-official')),
+    ].join('\n') + '\n')
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      currency: 'RMB',
+      usdExchangeRate: 7,
+      models: [{ modelId: 'deepseek-chat', inputCostPerMillion: 2, outputCostPerMillion: 4 }],
+    }))
+    const loaded = await loadCostedStats({
+      dataDir: dir,
+      isCurrentDir: () => true,
+      metaStoreOf: d => new SessionMetaStore(d),
+      excludedCostProviders: new Set(['zai-coding-cn']),
+    })
+    expect(loaded.summary.totalCost).toBeCloseTo(2, 12)
+    expect(loaded.summary.excludedCost).toBeCloseTo(2, 12)
+    expect(loaded.summary.excludedProviderCount).toBe(1)
   })
 })

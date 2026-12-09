@@ -25,10 +25,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
 import { hasReliableContextLoss, MIN_PERF_SAMPLES, sortSessionRowsByLoss } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
+import { ExcludedCostValue } from './ExcludedCostText.tsx'
 import { dayKeyOf, totalTokens } from './day.ts'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatSpeed, formatTokens, formatTtft, hitRateDisplay, providerLabel } from './format.ts'
@@ -290,6 +291,10 @@ export interface UsageRowsProps {
   onToggleModel?: ((model: string) => void) | undefined
   /** Plain click on a priced model's name: open the price dialog. */
   onModelName?: ((model: string) => void) | undefined
+  /** Server-reported unpriced models excluding models that only appeared under excluded-cost providers. */
+  unpricedModels?: readonly string[] | undefined
+  /** Provider rows only: immediate serialized toggle for `excludedCostProviders`; omitted when read-only/unavailable. */
+  onToggleProviderCost?: ((providerKey: string, includeInCost: boolean) => Promise<boolean> | void) | undefined
 }
 
 /**
@@ -315,8 +320,39 @@ export function UsageRows({
   onSessionOpen,
   onToggleModel,
   onModelName,
+  unpricedModels,
+  onToggleProviderCost,
 }: UsageRowsProps): ReactNode {
   const ctrlHeld = useCtrlHeld()
+  const [pendingProviders, setPendingProviders] = useState<ReadonlySet<string>>(() => new Set())
+  const [optimisticExcluded, setOptimisticExcluded] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  // Drop optimistic overrides once refreshed provider rows land from the host.
+  useEffect(() => {
+    if (optimisticExcluded.size === 0 || providerRows === undefined) return
+    setOptimisticExcluded(prev => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Map(prev)
+      for (const [key, expectedExcluded] of prev) {
+        if (pendingProviders.has(key)) continue
+        const row = providerRows.find(item => item.provider === key)
+        if (row === undefined || (row.costExcluded === true) === expectedExcluded) {
+          next.delete(key)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [providerRows, pendingProviders, optimisticExcluded.size])
+  const unpricedSet = useMemo(
+    () => (unpricedModels !== undefined ? new Set(unpricedModels) : undefined),
+    [unpricedModels],
+  )
   // Scrollbar fade: add the class on scroll, drop it 800ms after the last
   // event; the timer dies with the component.
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -512,6 +548,7 @@ export function UsageRows({
             if (kind === 'model') {
               const model = row as CostedModelRow
               const rules = pricing?.[model.model]
+              const isUnpriced = unpricedSet !== undefined ? unpricedSet.has(model.model) : rules === undefined
               const filterJump = ctrlHeld && onToggleModel !== undefined
               // Under the performance view a row that cannot rank honestly
               // (too few streaming samples, or no timing) drops its bar and
@@ -542,7 +579,7 @@ export function UsageRows({
                           </button>
                         )
                         : <span className={styles['nameText']}>{model.model}</span>}
-                      {rules !== undefined ? null : <UnpricedModelTag model={model.model} t={t} />}
+                      {isUnpriced ? <UnpricedModelTag model={model.model} t={t} /> : null}
                       <ModelAssociationBadge model={model.model} t={t} />
                     </span>
                   </span>
@@ -579,15 +616,33 @@ export function UsageRows({
                   {perfMode ? perfCell(model.perf) : numsCell(model.totals)}
                   {perfMode
                     ? null
-                    : <span className={styles['rowCost']}>{rules !== undefined ? costText(model.cost) : '—'}</span>}
+                    : costsAvailable(costState) && model.allCostExcluded === true
+                      ? (
+                        <span className={`${styles['rowCost']} ${styles['rowCostExcluded']}`}>
+                          <ExcludedCostValue excludedCost={model.excludedCost} view={view} t={t} compact />
+                        </span>
+                      )
+                      : <span className={styles['rowCost']}>{rules !== undefined ? costText(model.cost) : '—'}</span>}
                 </div>
               )
             }
             if (kind === 'provider') {
               const provider = row as CostedProviderRow
               const unattributed = provider.provider === ''
+              const displayName = unattributed ? t('byProvider.unattributed') : providerLabel(provider.provider, providerNames)
+              const showSwitch = !unattributed && onToggleProviderCost !== undefined
+              const optimistic = optimisticExcluded.get(provider.provider)
+              const costExcluded = optimistic ?? (provider.costExcluded === true)
+              const included = !costExcluded
+              const isPending = pendingProviders.has(provider.provider)
+              const effectiveExcludedCost = provider.excludedCost ?? (costExcluded && provider.cost > 0 ? provider.cost : undefined)
+              const effectiveDisplayCost = costExcluded ? 0 : (provider.cost > 0 ? provider.cost : (provider.excludedCost ?? 0))
               return (
-                <div className={styles['row']} role="listitem" key={unattributed ? '\u0000' : provider.provider}>
+                <div
+                  className={showSwitch ? `${styles['row']} ${styles['rowWithSwitch']}` : styles['row']}
+                  role="listitem"
+                  key={unattributed ? '\u0000' : provider.provider}
+                >
                   <span
                     className={unattributed ? `${styles['rowName']} ${styles['nameDim']}` : styles['rowName']}
                     title={unattributed ? undefined : provider.provider}
@@ -608,7 +663,7 @@ export function UsageRows({
                             </Tooltip>
                           </span>
                         )
-                        : <span className={styles['nameText']}>{providerLabel(provider.provider, providerNames)}</span>}
+                        : <span className={styles['nameText']}>{displayName}</span>}
                     </span>
                   </span>
                   <span className={styles['track']}>
@@ -622,7 +677,78 @@ export function UsageRows({
                       : null}
                   </span>
                   {numsCell(provider.totals)}
-                  <span className={styles['rowCost']}>{costText(provider.cost)}</span>
+                  {!unattributed && costExcluded
+                    ? (
+                      <span className={`${styles['rowCost']} ${styles['rowCostExcluded']}`}>
+                        <ExcludedCostValue
+                          excludedCost={effectiveExcludedCost}
+                          available={costsAvailable(costState)}
+                          view={view}
+                          t={t}
+                          compact
+                        />
+                      </span>
+                    )
+                    : <span className={styles['rowCost']}>{costText(effectiveDisplayCost)}</span>}
+                  {showSwitch
+                    ? (
+                      <label className={included ? `${styles['costSwitch']} ${styles['costSwitchOn']}` : styles['costSwitch']}>
+                        <Switch
+                          className={styles['compactSwitch']}
+                          checked={included}
+                          label={t('providerCost.toggleAria', { provider: displayName })}
+                          disabled={isPending}
+                          onChange={nextInclude => {
+                            if (isPending) return
+                            const nextExcluded = !nextInclude
+                            setPendingProviders(prev => {
+                              const next = new Set(prev)
+                              next.add(provider.provider)
+                              return next
+                            })
+                            setOptimisticExcluded(prev => {
+                              const next = new Map(prev)
+                              next.set(provider.provider, nextExcluded)
+                              return next
+                            })
+                            void Promise.resolve(onToggleProviderCost(provider.provider, nextInclude))
+                              .then(result => {
+                                if (!mountedRef.current) return
+                                if (result === false) {
+                                  setOptimisticExcluded(prev => {
+                                    if (!prev.has(provider.provider)) return prev
+                                    const next = new Map(prev)
+                                    next.delete(provider.provider)
+                                    return next
+                                  })
+                                }
+                              })
+                              .catch(() => {
+                                if (!mountedRef.current) return
+                                setOptimisticExcluded(prev => {
+                                  if (!prev.has(provider.provider)) return prev
+                                  const next = new Map(prev)
+                                  next.delete(provider.provider)
+                                  return next
+                                })
+                              })
+                              .finally(() => {
+                                if (!mountedRef.current) return
+                                setPendingProviders(prev => {
+                                  if (!prev.has(provider.provider)) return prev
+                                  const next = new Set(prev)
+                                  next.delete(provider.provider)
+                                  return next
+                                })
+                              })
+                          }}
+                        />
+                        <span className={styles['costSwitchLabel']} aria-hidden="true">
+                          {t('providerCost.toggleLabel')}
+                        </span>
+                      </label>
+                    )
+                    : null}
                 </div>
               )
             }

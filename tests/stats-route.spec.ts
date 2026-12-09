@@ -8,6 +8,10 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import * as plugin from '../src/index.ts'
 import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, createPricingRoute, createStatsRoute, DIR_GUARD_PATH, FULL_SYNC_PATH, isSameOriginFetch, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from '../src/stats-route.ts'
 import { ASSOCIATIONS_PATH, currencyOfRegion } from '../src/wire.ts'
+import { localDayAndMonthKeys } from '../src/budget.ts'
+import { EXPORT_PATH } from '../src/export-route.ts'
+import { TOKEN_USAGE_STATS_TOOL_NAME } from '../src/agent-tool.ts'
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { PRICING_SYNC_PATH } from '../src/wire.ts'
 import { createPricingSyncRoute } from '../src/stats-route.ts'
 import { AssociationError } from '../src/pricing-associations.ts'
@@ -1228,6 +1232,110 @@ describe('plugin webServer wiring', () => {
     expect(JSON.parse(body).total.requests).toBe(1)
     expect(JSON.parse(body).recent[0]).toMatchObject({ requestId: 'm1', model: 'deepseek-chat' })
   })
+
+  it('wires effectiveExcludedCostProviders into stats route, export route, and agent tool with live volatile updates', async () => {
+    const fetch = vi.fn(async () => new Response('', { status: 404 }))
+    vi.stubGlobal('fetch', fetch)
+
+    class MockTools extends Service {
+      readonly definitions = new Map<string, ToolDefinition>()
+      constructor(context: Context) { super(context, 'tools') }
+      register(def: ToolDefinition): () => void {
+        this.definitions.set(def.name, def)
+        return () => { this.definitions.delete(def.name) }
+      }
+    }
+
+    const next = new Context()
+    await next.plugin(MockWebServer)
+    await next.plugin(MockConnection)
+    await next.plugin(MockTools)
+    await next.plugin(class extends Service {
+      constructor(context: Context) { super(context, 'sessions') }
+      list() { return [] }
+    })
+    await next.plugin(class extends Service {
+      constructor(context: Context) { super(context, 'sessionPersistence') }
+      async list() { return [] }
+    })
+    await next.plugin(class extends Service {
+      constructor(context: Context) { super(context, 'commands') }
+      register() { return () => {} }
+    })
+
+    const dataDir = join(home, 'token-usage')
+    await next.plugin(plugin, {
+      agentToolEnabled: true,
+      excludedCostProviders: ['sub-plan'],
+    })
+    ctx = next
+
+    const { day } = localDayAndMonthKeys(Date.now())
+    const [y, m, d] = day.split('-').map(Number) as [number, number, number]
+    const timeMs = new Date(y, m - 1, d, 12, 0, 0, 0).getTime()
+
+    await writeFile(join(dataDir, 'pricing.ccsa.json'), JSON.stringify({
+      version: 1,
+      updatedAt: 1,
+      currency: 'RMB',
+      models: [{ modelId: 'deepseek-chat', inputCostPerMillion: 2, outputCostPerMillion: 8 }],
+    }))
+    await writeFile(join(dataDir, `usage-${day}.jsonl`), [
+      JSON.stringify({ requestId: 'r1', sessionId: 's1', time: timeMs, model: 'deepseek-chat', provider: 'sub-plan', usage: { inputTokens: 1_000_000, outputTokens: 0 } }),
+      JSON.stringify({ requestId: 'r2', sessionId: 's1', time: timeMs + 1000, model: 'deepseek-chat', provider: 'payg-api', usage: { inputTokens: 1_000_000, outputTokens: 0 } }),
+    ].join('\n') + '\n')
+
+    const routes = (next.webServer as unknown as MockWebServer).routes
+    await vi.waitFor(() => {
+      expect(routes.find(r => r.path === STATS_PATH)).toBeDefined()
+      expect(routes.find(r => r.path === EXPORT_PATH)).toBeDefined()
+    })
+    const statsRoute = routes.find(r => r.path === STATS_PATH)!
+    const exportRoute = routes.find(r => r.path === EXPORT_PATH)!
+    const tool = (next.get('tools') as unknown as MockTools).definitions.get(TOKEN_USAGE_STATS_TOOL_NAME)!
+    expect(tool).toBeDefined()
+
+    const execCtx: ToolRunContext = {
+      callId: 'c1' as ToolRunContext['callId'],
+      rootCallId: 'c1' as ToolRunContext['rootCallId'],
+      name: TOKEN_USAGE_STATS_TOOL_NAME,
+      arguments: {},
+      token: Symbol('tok') as ToolRunContext['token'],
+      signal: new AbortController().signal,
+      deferContext: () => {},
+      concludeTurn: () => {},
+    }
+
+    // 1. Initial config excludes sub-plan across all 3 consumers
+    const s1 = fakeResponse()
+    await statsRoute.handler(fakeRequest({ url: STATS_PATH }), s1.res)
+    expect(JSON.parse(s1.captured.body)).toMatchObject({ totalCost: 2, excludedCost: 2, excludedProviderCount: 1 })
+
+    const e1 = fakeResponse()
+    await exportRoute.handler(fakeRequest({ url: `${EXPORT_PATH}?kind=provider&lang=en` }), e1.res)
+    expect(e1.captured.body).toContain('sub-plan,sub-plan,1,0,1000000,1000000,0,0,0,0.0,Not included,0.0000')
+
+    const t1 = await tool.execute({ range: 'all', groupBy: 'provider' }, execCtx) as Record<string, unknown>
+    expect(t1).toMatchObject({ excludedProviders: ['sub-plan'], totals: { cost: 2, excludedCost: 2 } })
+
+    // 2. Live volatile update clears excludedCostProviders -> all 3 consumers immediately restore full cost
+    const runtime = next.registry.get(plugin) as { fibers?: Iterable<{ config?: plugin.Config }> } | undefined
+    const fiber = runtime?.fibers ? Array.from(runtime.fibers)[0] : undefined
+    if (fiber) fiber.config = { ...fiber.config, excludedCostProviders: [] }
+    next.emit('loader/volatile-update', [['excludedCostProviders']])
+
+    const s2 = fakeResponse()
+    await statsRoute.handler(fakeRequest({ url: STATS_PATH }), s2.res)
+    expect(JSON.parse(s2.captured.body).totalCost).toBe(4)
+
+    const e2 = fakeResponse()
+    await exportRoute.handler(fakeRequest({ url: `${EXPORT_PATH}?kind=provider&lang=en` }), e2.res)
+    expect(e2.captured.body).toContain('sub-plan,sub-plan,1,0,1000000,1000000,0,0,0,0.0,Included,2.0000')
+
+    const t2 = await tool.execute({ range: 'all' }, execCtx) as Record<string, unknown>
+    expect(t2.totals).toMatchObject({ cost: 4 })
+    expect('excludedProviders' in t2).toBe(false)
+  })
 })
 
 describe('createStatsRoute session table', () => {
@@ -1751,5 +1859,286 @@ describe('createStatsRoute session table', () => {
     expect('activity' in sessionPayload).toBe(false)
     const chipPayload = await get(`${STATS_PATH}?root=root-a&scope=subtree&fields=chip`)
     expect('activity' in chipPayload).toBe(false)
+  })
+
+  it('applies excludedCostProviders across whole/session/chip/full/children/budget/requestDetails/series/peakSchedule without affecting activity or contextHealth, and serves fields=providers', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-route-excl-'))
+    const nowMs = Date.now()
+    const { day: today } = localDayAndMonthKeys(nowMs)
+    const [y, m, d] = today.split('-').map(Number) as [number, number, number]
+    const todayNoon = new Date(y, m - 1, d, 12, 0, 0, 0).getTime()
+    const todayPeak = Date.UTC(y, m - 1, d, 7, 0, 0) // 15:00 UTC+8
+    // Keep all records inside the same local day `today` so budget daily window matches deterministically.
+    const tBase = Math.abs(todayPeak - todayNoon) < 43_200_000 ? todayPeak : todayNoon
+
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      version: 1,
+      updatedAt: 1,
+      currency: 'RMB',
+      usdExchangeRate: 8,
+      models: [
+        {
+          modelId: 'deepseek-v4-flash',
+          inputCostPerMillion: 1,
+          outputCostPerMillion: 4,
+          dailySlots: [{
+            label: 'peak',
+            windows: [{ startMinute: 0, endMinute: 1440 }],
+            inputCostPerMillion: 2,
+            outputCostPerMillion: 8,
+          }],
+        },
+        {
+          modelId: 'sub-only-peak',
+          inputCostPerMillion: 2,
+          outputCostPerMillion: 8,
+          dailySlots: [{
+            label: 'peak',
+            windows: [{ startMinute: 0, endMinute: 1440 }],
+            inputCostPerMillion: 4,
+            outputCostPerMillion: 16,
+          }],
+        },
+      ],
+    }))
+
+    await writeFile(join(dir, 'sessions.json'), JSON.stringify({
+      'root-mix': {
+        title: 'Mixed Session',
+        cwd: 'D:/Code/proj-mix',
+        contextHealth: {
+          peakContextTokens: 50_000,
+          avoidableWaste: 1.5,
+          prefixRetention: 0.7,
+          staleDragCost: 0.8,
+          effectivePressure: 0.5,
+          healthLevel: 'warn',
+          currency: 'CNY',
+          pricingReliable: true,
+        },
+      },
+      'child-sub': {
+        parentSession: 'root-mix',
+        origin: 'subagent',
+      },
+      'root-all-sub': {
+        title: 'All Excluded Session',
+        cwd: 'D:/Code/proj-sub',
+      },
+    }))
+
+    const records: UsageRecord[] = [
+      // root-mix: older billed payg record (1M in, 0.5M out -> 2 + 4 = 6 RMB at peak)
+      {
+        requestId: 'mix-payg',
+        sessionId: 'root-mix',
+        time: tBase,
+        model: 'deepseek-v4-flash',
+        provider: 'payg-api',
+        usage: { inputTokens: 1_000_000, outputTokens: 500_000 },
+      },
+      // root-mix: aux excluded record (0.5M in, 0 out -> 2 RMB catalog)
+      {
+        requestId: 'mix-aux-sub',
+        sessionId: 'root-mix',
+        kind: 'aux',
+        auxKind: 'session-title',
+        time: tBase + 1_000,
+        model: 'sub-only-peak',
+        provider: 'sub-plan',
+        usage: { inputTokens: 500_000, outputTokens: 0 },
+      },
+      // root-mix: newer excluded main record (1M in, 0.5M out -> 4 + 8 = 12 RMB catalog)
+      {
+        requestId: 'mix-sub',
+        sessionId: 'root-mix',
+        time: tBase + 2_000,
+        model: 'sub-only-peak',
+        provider: 'sub-plan',
+        usage: { inputTokens: 1_000_000, outputTokens: 500_000 },
+      },
+      // child-sub: excluded subagent record (0.5M in -> 2 RMB catalog)
+      {
+        requestId: 'child-sub-1',
+        sessionId: 'child-sub',
+        time: tBase + 3_000,
+        model: 'sub-only-peak',
+        provider: 'sub-plan',
+        usage: { inputTokens: 500_000, outputTokens: 0 },
+      },
+      // root-all-sub: only excluded provider
+      {
+        requestId: 'all-sub-1',
+        sessionId: 'root-all-sub',
+        time: tBase + 4_000,
+        model: 'sub-only-peak',
+        provider: 'sub-plan',
+        usage: { inputTokens: 500_000, outputTokens: 0 },
+      },
+    ]
+    await writeFile(join(dir, `usage-${today}.jsonl`), `${records.map(r => JSON.stringify(r)).join('\n')}\n`)
+
+    let excluded = new Set(['sub-plan'])
+    const contextHealthMock = vi.fn(async ({ sessionId }: { sessionId: string }) => ({
+      sessionId,
+      computedAt: nowMs,
+      lastSeq: 1,
+      isStreamingStale: false,
+      currency: 'CNY' as const,
+      pricingReliable: true,
+      level: 'warn' as const,
+      materialityGateApplied: false,
+      triggerReason: 'axis-rot' as const,
+      composition: {
+        source: 'official-projection' as const,
+        contextWindow: 128_000,
+        activeTokens: 32_000,
+        compactionTriggerTokens: 96_000,
+        compactionHeadroomTokens: 20_000,
+        outputReserveTokens: 8_192,
+        buckets: {
+          systemAndToolsDefTokens: 8_000,
+          conversationAndInjectedTokens: 20_000,
+          activeReasoningTokens: 1_000,
+          toolCallsAndResultsTokens: 3_000,
+        },
+      },
+      avoidableWaste: { total: 1.5, shareOfSessionCost: 0.25, cacheWasteCost: 0.5, staleDragCost: 1.0, failedRetryCost: 0 },
+      economics: { turnFloorCost: 0.1, tokensToTrigger: 64_000, estimatedTurnsToTrigger: 10, breakEvenTurns: 4, breakEvenBreakdown: null },
+      axes: {
+        locality: { level: 'ok' as const, steadyTurnCount: 3, recentAvgPrefixRetention: 0.8, cacheWasteCost: 0.5 },
+        rot: { level: 'warn' as const, graceTurnsTau: 3, staleCount: 2, staleTokens: 4_000, rotRatio: 0.125, staleTaxRatio: 0.2, staleDragCost: 1.0, topStaleItems: [] },
+        pressure: { level: 'ok' as const, effectivePressure: 0.33, latestCompactionPageFaults: 0 },
+      },
+      compactionRois: [],
+    }))
+
+    const route = createStatsRoute(() => dir, {
+      currency: () => 'CNY',
+      providerNames: async () => ({ 'sub-plan': 'Sub Plan', 'payg-api': 'PayG API' }),
+      budgetConfig: () => ({ daily: { cny: 10 }, monthly: { cny: 50 }, warnRatio: 0.8, hardBlock: true }),
+      contextHealthEnabled: () => true,
+      contextHealth: contextHealthMock,
+      excludedCostProviders: () => excluded,
+    })
+
+    const get = async (url: string): Promise<Record<string, unknown>> => {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url }), res)
+      expect(captured.status).toBe(200)
+      return JSON.parse(captured.body) as Record<string, unknown>
+    }
+
+    // 1. whole scope: sub-plan (12 + 2 + 2 + 2 = 18 RMB) excluded, payg-api (6 RMB) billed
+    const wholeExcluded = await get(STATS_PATH)
+    expect(wholeExcluded.totalCost).toBeCloseTo(6, 12)
+    expect(wholeExcluded.excludedCost).toBeCloseTo(18, 12)
+    expect(wholeExcluded.excludedProviderCount).toBe(1)
+    expect(wholeExcluded.budget).toMatchObject({
+      blocked: false,
+      overall: 'ok',
+      periods: [
+        expect.objectContaining({ period: 'daily', spent: 6, limit: 10, level: 'ok' }),
+        expect.objectContaining({ period: 'monthly', spent: 6, limit: 50, level: 'ok' }),
+      ],
+    })
+    expect((wholeExcluded.contextHealthOverview as { extraLossByCurrency: Array<{ total: number }> }).extraLossByCurrency[0]?.total).toBe(1.5)
+
+    // 2. session scope (root-mix + subtree): child-sub zeroed, requestDetails excluded, peakSchedule skips newer sub-plan to deepseek-v4-flash
+    const sessionExcluded = await get(`${STATS_PATH}?root=root-mix&scope=subtree&fields=session`)
+    expect(sessionExcluded.totalCost).toBeCloseTo(6, 12)
+    expect(sessionExcluded.excludedCost).toBeCloseTo(16, 12) // 12 + 2 + 2
+    expect(sessionExcluded.excludedProviderCount).toBe(1)
+    expect((sessionExcluded.children as Record<string, { totalCost: number }>)['child-sub']?.totalCost).toBe(0)
+    expect(sessionExcluded.peakSchedule).toMatchObject({ model: 'deepseek-v4-flash' })
+    expect(sessionExcluded.auxSummary).toMatchObject({ count: 1, cost: 0 })
+    const series = sessionExcluded.requestSeries as Array<{ cost?: number; peak?: true; peakCost?: number }>
+    expect(series.reduce((sum, p) => sum + (p.cost ?? 0), 0)).toBeCloseTo(6, 12)
+    const pool = (sessionExcluded.requestDetails as SessionRequestDetails).items
+    const excludedItem = pool.find(item => item.id === 'mix-sub')!
+    expect(excludedItem.pricingStatus).toBe('excluded')
+    expect(excludedItem.excludedCost).toBeCloseTo(12, 12)
+    expect(excludedItem.cost).toBeUndefined()
+    expect(excludedItem.peak).toBeUndefined()
+    expect(excludedItem.peakMultiplier).toBeUndefined()
+    const billedItem = pool.find(item => item.id === 'mix-payg')!
+    expect(billedItem.pricingStatus).toBe('priced')
+    expect(billedItem.cost).toBeCloseTo(6, 12)
+    expect(billedItem.peak).toBe(true)
+
+    // 3. chip & full branches on session scope
+    const chipExcluded = await get(`${STATS_PATH}?root=root-mix&scope=subtree&fields=chip`)
+    expect(chipExcluded.totalCost).toBeCloseTo(6, 12)
+    expect(chipExcluded.excludedCost).toBeCloseTo(16, 12)
+    expect(chipExcluded.excludedProviderCount).toBe(1)
+    expect(chipExcluded.peakSchedule).toMatchObject({ model: 'deepseek-v4-flash' })
+
+    const fullExcluded = await get(`${STATS_PATH}?root=root-mix&scope=subtree&fields=full`)
+    expect(fullExcluded.totalCost).toBeCloseTo(6, 12)
+    expect(fullExcluded.excludedCost).toBeCloseTo(16, 12)
+    expect(fullExcluded.excludedProviderCount).toBe(1)
+
+    // 4. All-excluded session -> peakSchedule omitted (returns undefined)
+    const allExcludedChip = await get(`${STATS_PATH}?root=root-all-sub&fields=chip`)
+    expect(allExcludedChip.totalCost).toBe(0)
+    expect(allExcludedChip.excludedCost).toBeCloseTo(2, 12)
+    expect(allExcludedChip.excludedProviderCount).toBe(1)
+    expect(allExcludedChip.peakSchedule).toBeUndefined()
+
+    // 5. Lightweight fields=providers: returns whole-ledger byProvider + providerNames, skips heavy fields even if root is passed
+    const providersOnly = await get(`${STATS_PATH}?root=root-mix&fields=providers`)
+    expect(providersOnly.scope).toBe('whole')
+    expect(providersOnly.providerNames).toEqual({ 'sub-plan': 'Sub Plan', 'payg-api': 'PayG API' })
+    expect(providersOnly.byProvider).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ provider: 'sub-plan', cost: 0, costExcluded: true, excludedCost: 18 }),
+        expect.objectContaining({ provider: 'payg-api', cost: 6 }),
+      ]),
+    )
+    expect('sessionRows' in providersOnly).toBe(false)
+    expect('projectRows' in providersOnly).toBe(false)
+    expect('activity' in providersOnly).toBe(false)
+    expect('contextHealthOverview' in providersOnly).toBe(false)
+    expect('budget' in providersOnly).toBe(false)
+    expect('byDay' in providersOnly).toBe(false)
+    expect('byModel' in providersOnly).toBe(false)
+
+    // 6. When nothing is excluded: excludedCost/excludedProviderCount omitted, while activity & contextHealth remain identical
+    excluded = new Set()
+    const wholeUnexcluded = await get(STATS_PATH)
+    expect('excludedCost' in wholeUnexcluded).toBe(false)
+    expect('excludedProviderCount' in wholeUnexcluded).toBe(false)
+    expect(wholeUnexcluded.budget).toMatchObject({
+      blocked: true,
+      overall: 'exceeded',
+      periods: [
+        expect.objectContaining({ period: 'daily', spent: 24, limit: 10, level: 'exceeded' }),
+        expect.objectContaining({ period: 'monthly', spent: 24, limit: 50, level: 'ok' }),
+      ],
+    })
+    expect(wholeUnexcluded.activity).toEqual(wholeExcluded.activity)
+    expect(wholeUnexcluded.contextHealthOverview).toMatchObject({
+      distribution: (wholeExcluded.contextHealthOverview as { distribution: unknown }).distribution,
+      aggregates: (wholeExcluded.contextHealthOverview as { aggregates: unknown }).aggregates,
+      abnormalSessions: (wholeExcluded.contextHealthOverview as { abnormalSessions: unknown }).abnormalSessions,
+      extraLossByCurrency: [
+        expect.objectContaining({
+          total: 1.5,
+          oldToolReread: 0.8,
+          cacheMissDiff: 0,
+          retry: 0,
+          scannedSessionCost: 22,
+        }),
+      ],
+    })
+
+    const sessionUnexcluded = await get(`${STATS_PATH}?root=root-mix&scope=subtree&fields=session`)
+    expect('excludedCost' in sessionUnexcluded).toBe(false)
+    expect('excludedProviderCount' in sessionUnexcluded).toBe(false)
+    expect(sessionUnexcluded.contextHealth).toEqual(sessionExcluded.contextHealth)
+
+    const chipUnexcluded = await get(`${STATS_PATH}?root=root-mix&scope=subtree&fields=chip`)
+    expect('excludedCost' in chipUnexcluded).toBe(false)
+    expect('excludedProviderCount' in chipUnexcluded).toBe(false)
   })
 })

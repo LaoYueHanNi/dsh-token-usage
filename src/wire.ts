@@ -13,6 +13,82 @@ import type { CompactionAttributionItem } from './compaction-attribution.ts'
 export type { AuxKind, UsageFields, UsageRecord, WebTool } from './usage-record.ts'
 export type { CompactionAttributionItem, CompactionSourceKind } from './compaction-attribution.ts'
 
+/**
+ * Normalize a list of excluded-cost provider route keys: drop non-strings and
+ * empty strings (`''`), deduplicate, and sort lexicographically while preserving
+ * exact route-key characters (whitespace is not trimmed).
+ * @param list - optional raw provider route-key list.
+ * @returns normalized, deduplicated, lexicographically sorted route keys.
+ */
+export function normalizeExcludedCostProviders(list?: readonly string[] | undefined): string[] {
+  if (!Array.isArray(list) || list.length === 0) return []
+  const seen = new Set<string>()
+  for (const item of list) {
+    if (typeof item === 'string' && item !== '') {
+      seen.add(item)
+    }
+  }
+  return [...seen].sort()
+}
+
+/**
+ * Construct a read-only set of excluded-cost provider route keys from a raw list.
+ * @param list - optional raw provider route-key list.
+ * @returns normalized set of non-empty provider route keys.
+ */
+export function excludedCostProviderSet(list?: readonly string[] | undefined): ReadonlySet<string> {
+  return new Set(normalizeExcludedCostProviders(list))
+}
+
+/**
+ * Check whether a record/row's provider route key is excluded from cost calculation.
+ * Missing or empty (`''`) provider keys always return `false`.
+ * @param provider - route key on the record or aggregate cell.
+ * @param excluded - normalized set of excluded provider route keys.
+ * @returns `true` only when `provider` is non-empty and present in `excluded`.
+ */
+export function isProviderCostExcluded(
+  provider: string | undefined,
+  excluded: ReadonlySet<string> | undefined,
+): boolean {
+  if (provider === undefined || provider === '' || excluded === undefined || excluded.size === 0) {
+    return false
+  }
+  return excluded.has(provider)
+}
+
+/**
+ * Compare two excluded-cost provider configurations by their effective normalized
+ * sets (deduplicated, sorted, ignoring empty/non-string entries). Treats `undefined`
+ * and `[]` as equivalent (no excluded providers), suitable for runtime change
+ * detection such as volatile config update checks.
+ *
+ * Use {@link excludedCostProvidersExactEqual} when persistence read-after-write
+ * verification must distinguish `undefined` (unset) from an explicit `[]` override.
+ */
+export function excludedCostProvidersEqual(a: unknown, b: unknown): boolean {
+  const na = Array.isArray(a) ? normalizeExcludedCostProviders(a as readonly string[]) : []
+  const nb = Array.isArray(b) ? normalizeExcludedCostProviders(b as readonly string[]) : []
+  if (na.length !== nb.length) return false
+  for (let i = 0; i < na.length; i += 1) {
+    if (na[i] !== nb[i]) return false
+  }
+  return true
+}
+
+/**
+ * Compare two excluded-cost provider values strictly for settings persistence
+ * read-after-write verification: `undefined` matches only `undefined` (never `[]`),
+ * and arrays must contain only non-empty strings with identical normalized contents.
+ */
+export function excludedCostProvidersExactEqual(a: unknown, b: unknown): boolean {
+  if (a === undefined || b === undefined) return a === b
+  if (!Array.isArray(a) || !Array.isArray(b)) return false
+  if (a.some(item => typeof item !== 'string' || item === '')) return false
+  if (b.some(item => typeof item !== 'string' || item === '')) return false
+  return excludedCostProvidersEqual(a, b)
+}
+
 /** The stats endpoint path, served by the host half's webServer route. */
 export const STATS_PATH = '/token-usage/stats'
 
@@ -50,8 +126,9 @@ export interface PricingSyncResult {
 
 /** How much of the stats payload a consumer asked for. `full` is the
  * settings page's whole CostedSummary; `session` is the usage tab; `chip`
- * is the header strip (totals only). */
-export type StatsFields = 'chip' | 'session' | 'full'
+ * is the header strip (totals only); `providers` is the lightweight whole-ledger
+ * provider list for settings. */
+export type StatsFields = 'chip' | 'session' | 'full' | 'providers'
 
 /**
  * How a session-scoped read describes its range. `self` is the root session
@@ -490,10 +567,12 @@ export interface SubagentRoster {
   children: readonly SubagentIdentity[]
 }
 
-/** One per-hour × per-model aggregation row, keyed by local `YYYY-MM-DDTHH`. */
+/** One per-hour × per-model × per-provider aggregation row, keyed by local `YYYY-MM-DDTHH`. */
 export interface UsageHourRow {
   hour: string
   model: string
+  /** Route key of the requests in this cell; absent when unattributed. */
+  provider?: string
   totals: UsageTotals
   /** Estimated billed cost (¥) of this hour × model row under the active
    * pricing table; attached at the cost layer when pricing is ready. */
@@ -1071,6 +1150,8 @@ export interface UsageAuxRow {
   day: string
   model: string
   rate: RateKey
+  /** Route key of the requests in this cell; absent when unattributed. */
+  provider?: string
   totals: UsageTotals
 }
 
@@ -1258,14 +1339,27 @@ export interface TokenSummary {
   recent: UsageRecord[]
 }
 
-/** A per-model row carrying its billed cost (¥); 0 when the model is unpriced. */
-export type CostedModelRow = UsageModelRow & { cost: number; perf?: ModelPerf }
+/** A per-model row carrying its billed cost (¥); 0 when the model is unpriced or excluded. */
+export type CostedModelRow = UsageModelRow & {
+  cost: number
+  perf?: ModelPerf
+  /** Reference catalog cost (¥) from excluded-cost providers on this model, when present. */
+  excludedCost?: number
+  /** True when every request on this model came from excluded-cost providers. */
+  allCostExcluded?: true
+}
 
 /** A per-provider row carrying its billed cost (¥), folded from the rate
  * rows that carry the same provider key; the unattributed group keeps its
  * own row so the provider table's cost column reconciles with the summary
  * card for free. */
-export type CostedProviderRow = UsageProviderRow & { cost: number }
+export type CostedProviderRow = UsageProviderRow & {
+  cost: number
+  /** Reference catalog cost (¥) when this provider is excluded from billing. */
+  excludedCost?: number
+  /** True when this named provider matches the active excluded-cost provider set. */
+  costExcluded?: true
+}
 
 /** A per-session aggregation cell carrying its billed cost (¥); 0 when the
  * model is unpriced — priced from the same rate identity the per-model cost
@@ -1398,6 +1492,10 @@ export interface CostedSummary extends TokenSummary {
   dataDir: string
   /** Billed cost (¥); unpriced models count 0. Trust only when costState is ready. */
   totalCost: number
+  /** Reference catalog cost (¥) of requests from excluded-cost providers in this window; omitted when none exist or pricing is not ready. */
+  excludedCost?: number
+  /** Number of distinct named providers excluded from billing in this window; omitted when none exist. */
+  excludedProviderCount?: number
   /** Per-bucket billed costs (¥) over the active window when `costState === 'ready'`. */
   bucketCosts?: BucketCosts
   /** Peak vs. off-peak split over the active window; absent when no request hit a peak slot. */
@@ -2254,13 +2352,15 @@ export interface RequestDetailView {
   speedEstimated?: true
   /** 失败行 provider 中立的失败码（LlmFailure.code）。 */
   failureCode?: string
-  /** 本请求计费（¥，wire 币种不变）；未定价时缺失。 */
+  /** 本请求计费（¥，wire 币种不变）；未定价或排除计费时缺失。 */
   cost?: number
+  /** 命中供应商排除计费时保留的目录参考价（¥，wire 币种不变）；未定价或正常计费时缺失。 */
+  excludedCost?: number
   /** 本请求是否命中峰时定价槽位（`rate.slot >= 0`）；仅已定价且命中峰时为 `true`。 */
   peak?: true
   /** 命中的峰时槽位相对谷时的倍率（如 `2` 表示 ×2）；仅 > 1 时携带。 */
   peakMultiplier?: number
-  pricingStatus: 'priced' | 'unpriced' | 'unknown'
+  pricingStatus: 'priced' | 'unpriced' | 'unknown' | 'excluded'
   cache: RequestDetailCache
   /** Active-compaction advisory & model decision anchored to this main request (when present). */
   advisory?: RequestAdvisoryView

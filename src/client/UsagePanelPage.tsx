@@ -18,7 +18,7 @@ import type { ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: pulls the `main` keyed SlotMap key (declared by ui-layout).
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { ContextHealthFeatureSource } from './card-form.ts'
+import type { CardFormTarget, ContextHealthFeatureSource, SectionValue } from './card-form.ts'
 import { TokenUsageSection } from './TokenUsageSection.tsx'
 import css from './UsagePanelPage.module.css'
 
@@ -30,6 +30,8 @@ export type UsagePanelPageProps =
     openSession?: (id: string) => { ok: boolean; reason?: string } | boolean
     /** Open the plugin's settings card so the user can start a historical scan. */
     openPluginSettings?: () => void
+    /** Shared config target backing immediate provider-cost toggles. */
+    configTarget?: CardFormTarget<SectionValue>
     /** Return the main column to the conversation (the page's "close"). */
     returnToConversation?: () => void
     /** Explicit Beta Context Checkup override (defaults to false when neither prop nor feature source enables it). */
@@ -52,6 +54,7 @@ export function UsagePanelPage({
   sessionListed,
   openSession,
   openPluginSettings,
+  configTarget,
   returnToConversation,
   contextHealthEnabled,
   contextHealthFeature,
@@ -67,6 +70,7 @@ export function UsagePanelPage({
             sessionListed={sessionListed}
             openSession={openSession}
             openPluginSettings={openPluginSettings}
+            configTarget={configTarget}
             contextHealthEnabled={contextHealthEnabled}
             contextHealthFeature={contextHealthFeature}
           />

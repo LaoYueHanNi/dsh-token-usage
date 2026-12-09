@@ -74,7 +74,9 @@ import { hasConfiguredBudget, validateBudgetConfig } from './budget.ts'
 import { BudgetGuard, createBudgetExceededError } from './budget-guard.ts'
 import {
   BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
-  REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN, currencyOfRegion, resolveRequestPoolLimit,
+  REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN, currencyOfRegion,
+  excludedCostProviderSet, excludedCostProvidersEqual, normalizeExcludedCostProviders,
+  resolveRequestPoolLimit,
   type BudgetConfig, type ContextHealthConfig, type ContextHealthRollupSummary, type CostState, type DirectoryGuardView, type DisplayCurrency, type FullSyncView,
 } from './wire.ts'
 
@@ -155,6 +157,10 @@ export interface Config {
    * (default `false`). Volatile so toggling in plugin settings takes effect
    * without a reload. */
   agentToolEnabled?: Volatile<boolean | undefined> | boolean
+  /** Provider route keys whose token usage is excluded from billing / cost
+   * calculations (e.g. flat-rate coding-plan subscriptions). Volatile so
+   * settings toggles apply live without a reload. */
+  excludedCostProviders?: Volatile<string[] | undefined> | string[]
 }
 
 /** Composition knobs of the quota feature (cordis.yml level). */
@@ -218,6 +224,7 @@ export const Config: z<any> = z.object({
     hardBlock: z.boolean(),
   }).volatile(),
   agentToolEnabled: z.boolean().volatile(),
+  excludedCostProviders: z.array(z.string()).volatile(),
 })
 
 /** Reject stale or misspelled config keys before defaults can hide them. */
@@ -232,7 +239,8 @@ export function validateConfig(config: Config): void {
     && key !== 'quota'
     && key !== 'contextHealth'
     && key !== 'budget'
-    && key !== 'agentToolEnabled')
+    && key !== 'agentToolEnabled'
+    && key !== 'excludedCostProviders')
   if (unknown !== undefined) {
     throw new Error(`TokenUsageConfig: unknown key "${unknown}"`)
   }
@@ -360,6 +368,13 @@ export function validateConfig(config: Config): void {
     }
   }
   validateBudgetConfig(readVolatile(config.budget))
+  const excludedCostProviders = readVolatile(config.excludedCostProviders)
+  if (excludedCostProviders !== undefined) {
+    if (!Array.isArray(excludedCostProviders)
+        || excludedCostProviders.some(item => typeof item !== 'string' || item.length === 0)) {
+      throw new Error('TokenUsageConfig: "excludedCostProviders" must be an array of non-empty strings')
+    }
+  }
 }
 
 /**
@@ -1086,10 +1101,14 @@ export function apply(ctx: Context, config: Config = {}) {
     },
   })
 
+  const readExcludedCostProviders = (): readonly string[] | undefined => readVolatile(currentConfig().excludedCostProviders)
+  const effectiveExcludedCostProviders = (): ReadonlySet<string> => excludedCostProviderSet(readExcludedCostProviders())
+  let lastExcludedProviders = normalizeExcludedCostProviders(readExcludedCostProviders())
   const budgetGuard = new BudgetGuard({
     dir: currentDir,
     config: () => readVolatile(currentConfig().budget),
     currency: () => currencyOfRegion(effectiveInput().pricingRegion),
+    excludedCostProviders: effectiveExcludedCostProviders,
     logger,
   })
   const refreshBudgetGuardIfNeeded = (): void => {
@@ -1658,6 +1677,7 @@ export function apply(ctx: Context, config: Config = {}) {
           sessionAdvisories: sessionIds => contextHealthProvider?.getSessionAdvisories?.(sessionIds) ?? Promise.resolve([]),
           globalAdvisoryOverview: options => contextHealthProvider?.getGlobalAdvisoryOverview?.(options) ?? Promise.resolve(undefined),
           budgetConfig: () => readVolatile(currentConfig().budget),
+          excludedCostProviders: effectiveExcludedCostProviders,
         }),
       ), 'token-usage: stats route')
       webCtx.effect(() => webCtx.webServer.register(
@@ -1696,6 +1716,7 @@ export function apply(ctx: Context, config: Config = {}) {
           admission,
           currency: () => currencyOfRegion(effectiveInput().pricingRegion),
           providerNames: () => current?.names.read() ?? Promise.resolve({}),
+          excludedCostProviders: effectiveExcludedCostProviders,
           logger,
         }),
       ), 'token-usage: export route')
@@ -1713,6 +1734,7 @@ export function apply(ctx: Context, config: Config = {}) {
       currency: () => currencyOfRegion(effectiveInput().pricingRegion),
       providerNames: () => current?.names.read() ?? Promise.resolve({}),
       budgetConfig: () => readVolatile(currentConfig().budget),
+      excludedCostProviders: effectiveExcludedCostProviders,
       contextHealthEnabled: isContextHealthEnabled,
       contextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),
       logger,
@@ -1757,6 +1779,11 @@ export function apply(ctx: Context, config: Config = {}) {
   // re-syncs the pricing mirror.
   startFromSource()
   ctx.on('loader/volatile-update', () => {
+    const nextExcludedRaw = readExcludedCostProviders()
+    if (!excludedCostProvidersEqual(lastExcludedProviders, nextExcludedRaw)) {
+      lastExcludedProviders = normalizeExcludedCostProviders(nextExcludedRaw)
+      budgetGuard.clear()
+    }
     notifyInvalidated()
     start()
     requestSync()

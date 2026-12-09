@@ -420,6 +420,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       sessionListed,
       openSession,
       openPluginSettings,
+      configTarget: dynamicTarget,
       contextHealthFeature,
       returnToConversation: () => selectMainPanel(null),
     }),
@@ -666,7 +667,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
           order: 50,
           label: () => t('nav.label'),
           locale: NS,
-          inject: () => ({ sessionListed, openSession, openPluginSettings }),
+          inject: () => ({ sessionListed, openSession, openPluginSettings, configTarget: dynamicTarget }),
         }, TokenUsageSection)
       } catch {
         settingsSectionDisposer = undefined

@@ -223,4 +223,45 @@ describe('configForms client binding', () => {
     mirror.serve(['token-usage'])
     expect(store.getSnapshot().contextHealthSubcomponentAvailable).toBe(false)
   })
+
+  it('passes reactive configTarget and openPluginSettings to main and settings.section, never to conversation.view', async () => {
+    const { ctx, slots } = createClientApp()
+    const mirror = new MockDescribeMirror()
+    const forms = new MockConfigForms(ctx, mirror)
+
+    client.apply(ctx)
+    await new Promise(resolve => { setTimeout(resolve, 0) })
+
+    const mainEntry = slots.registered.find(entry => entry.name === 'main')
+    const sectionEntry = slots.registered.find(entry => entry.name === 'settings.section')
+    const usageViewEntry = slots.registered.find(entry => entry.name === 'conversation.view')
+
+    expect(mainEntry).toBeDefined()
+    expect(sectionEntry).toBeDefined()
+    expect(usageViewEntry).toBeDefined()
+
+    const mainFace = mainEntry!.inject!() as { configTarget?: CardFormTarget<SectionValue>; openPluginSettings?: () => void }
+    const sectionFace = sectionEntry!.inject!() as { configTarget?: CardFormTarget<SectionValue>; openPluginSettings?: () => void }
+    const viewFace = (usageViewEntry!.inject as (id: string) => Record<string, unknown>)('sess-1')
+
+    expect(typeof mainFace.openPluginSettings).toBe('function')
+    expect(typeof sectionFace.openPluginSettings).toBe('function')
+    expect(mainFace.configTarget).toBeDefined()
+    expect(sectionFace.configTarget).toBeDefined()
+    expect(viewFace['configTarget']).toBeUndefined()
+
+    // Before mirror serves the namespace, target snapshot is unavailable.
+    expect(mainFace.configTarget!.getSnapshot().status).toBe('unavailable')
+    const listener = vi.fn()
+    const dispose = mainFace.configTarget!.subscribe(listener)
+
+    mirror.serve(['token-usage'])
+    expect(listener).toHaveBeenCalled()
+    expect(mainFace.configTarget!.getSnapshot()).toMatchObject({ status: 'ready', writable: true })
+    expect(sectionFace.configTarget!.getSnapshot()).toMatchObject({ status: 'ready', writable: true })
+
+    await mainFace.configTarget!.set('excludedCostProviders', ['zhipu'])
+    expect(forms.get('token-usage').set).toHaveBeenCalledWith('excludedCostProviders', ['zhipu'])
+    dispose()
+  })
 })

@@ -682,4 +682,124 @@ describe('buildSessionRequestDetails — derived figures', () => {
     expect(offRow.peak).toBeUndefined()
     expect(offRow.peakMultiplier).toBeUndefined()
   })
+
+  it('marks excluded-provider settled requests with pricingStatus=excluded, catalog excludedCost, and no cost/peak/unpriced', () => {
+    const peakRules = {
+      base: { inputPerMillion: 1, outputPerMillion: 4 },
+      contextTiers: [],
+      dailySlots: [{
+        label: '高峰时段',
+        windows: [{ startMinute: 540, endMinute: 720 }],
+        daysOfWeek: [1, 2, 3, 4, 5],
+        rates: { inputPerMillion: 2, outputPerMillion: 8 },
+      }],
+      timeRules: [],
+    }
+    const peakTime = Date.UTC(2026, 0, 15, 2, 0)
+    const excludedCostProviders = new Set(['sub-plan'])
+
+    const details = buildSessionRequestDetails({
+      records: [
+        record({
+          requestId: 'excluded-priced-peak',
+          provider: 'sub-plan',
+          time: peakTime,
+          model: 'deepseek-v4-flash',
+          usage: { inputTokens: 1_000_000, outputTokens: 500_000 },
+        }),
+        record({
+          requestId: 'excluded-unpriced',
+          provider: 'sub-plan',
+          time: peakTime + 10,
+          model: 'unknown-plan-model',
+          usage: { inputTokens: 100_000, outputTokens: 50_000 },
+        }),
+        record({
+          requestId: 'excluded-missing-provider',
+          provider: '',
+          time: peakTime + 20,
+          model: 'deepseek-v4-flash',
+          usage: { inputTokens: 1_000_000, outputTokens: 500_000 },
+        }),
+        record({
+          requestId: 'billed-peak',
+          provider: 'payg-api',
+          time: peakTime + 30,
+          model: 'deepseek-v4-flash',
+          usage: { inputTokens: 1_000_000, outputTokens: 500_000 },
+        }),
+      ],
+      live: {
+        attempts: [
+          live({
+            id: 'excluded-live-streaming',
+            provider: 'sub-plan',
+            state: 'streaming',
+            startedAt: peakTime + 40,
+            usage: undefined,
+          }),
+        ],
+        activeCount: 1,
+      },
+      pricing: {
+        ready: true,
+        rulesOf: model => (model === 'deepseek-v4-flash' ? peakRules : undefined),
+        resolve: () => ({ ruleStart: 0, ruleEnd: 0, tier: 0, slot: 0 }),
+        excludedCostProviders,
+      },
+      asOf: peakTime + 1_000,
+      liveCapability: 'lifecycle',
+    })
+
+    const excludedPriced = details.items.find(item => item.id === 'excluded-priced-peak')!
+    expect(excludedPriced.pricingStatus).toBe('excluded')
+    expect(excludedPriced.excludedCost).toBeCloseTo(6, 12)
+    expect(excludedPriced.cost).toBeUndefined()
+    expect(excludedPriced.peak).toBeUndefined()
+    expect(excludedPriced.peakMultiplier).toBeUndefined()
+
+    const excludedUnpriced = details.items.find(item => item.id === 'excluded-unpriced')!
+    expect(excludedUnpriced.pricingStatus).toBe('excluded')
+    expect(excludedUnpriced.excludedCost).toBeUndefined()
+    expect(excludedUnpriced.cost).toBeUndefined()
+
+    const emptyProvider = details.items.find(item => item.id === 'excluded-missing-provider')!
+    expect(emptyProvider.pricingStatus).toBe('priced')
+    expect(emptyProvider.cost).toBeCloseTo(6, 12)
+
+    const billedPeak = details.items.find(item => item.id === 'billed-peak')!
+    expect(billedPeak.pricingStatus).toBe('priced')
+    expect(billedPeak.cost).toBeCloseTo(6, 12)
+    expect(billedPeak.excludedCost).toBeUndefined()
+    expect(billedPeak.peak).toBe(true)
+    expect(billedPeak.peakMultiplier).toBe(2)
+
+    const streamingExcluded = details.items.find(item => item.id === 'excluded-live-streaming')!
+    expect(streamingExcluded.pricingStatus).toBe('unknown')
+    expect(streamingExcluded.excludedCost).toBeUndefined()
+
+    // When pricing is not ready, excluded provider still reports 'excluded' instead of 'unpriced'.
+    const unready = buildSessionRequestDetails({
+      records: [
+        record({
+          requestId: 'excluded-unready',
+          provider: 'sub-plan',
+          time: peakTime,
+          model: 'deepseek-v4-flash',
+          usage: { inputTokens: 1_000_000, outputTokens: 500_000 },
+        }),
+      ],
+      live: { attempts: [], activeCount: 0 },
+      pricing: {
+        ready: false,
+        rulesOf: () => undefined,
+        resolve: () => ({ ruleStart: 0, ruleEnd: 0, tier: 0, slot: -1 }),
+        excludedCostProviders,
+      },
+      asOf: peakTime + 1_000,
+      liveCapability: 'settled-only',
+    })
+    expect(unready.items[0]!.pricingStatus).toBe('excluded')
+    expect(unready.items[0]!.excludedCost).toBeUndefined()
+  })
 })

@@ -203,6 +203,58 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.rowCostExcluded {
+  width: auto;
+  min-width: 64px;
+  font-weight: 400;
+}
+
+.costSwitch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.costSwitchOn {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.costSwitchLabel {
+  font-size: 11px;
+}
+
+/* Compact size override for DSH native Switch in dense provider rows while
+ * preserving its native theme tokens, colors, round corners, and focus ring. */
+.costSwitch .compactSwitch {
+  width: 24px;
+  height: 14px;
+  padding: 2px;
+}
+
+.costSwitch .compactSwitch > span {
+  width: 10px;
+  height: 10px;
+}
+
+.costSwitch .compactSwitch[aria-checked='true'] > span {
+  transform: translateX(10px);
+}
+
+.rowWithSwitch > .rowName {
+  width: 120px;
+}
+
+.rowWithSwitch > .rowNums {
+  width: 106px;
+}
+
 .srow .rowCost {
   width: auto;
 }
@@ -493,6 +545,14 @@
 
   .rowTop > .rowName {
     grid-column: 1 / -1;
+  }
+
+  .rowWithSwitch {
+    grid-template-columns: minmax(0, 1fr) auto auto !important;
+  }
+
+  .rowWithSwitch > .rowNums {
+    width: auto;
   }
 }
 

@@ -84,6 +84,12 @@ export interface DashboardCardsProps {
   onSessionOpen?: ((id: string) => void) | undefined
   onToggleModel?: ((model: string) => void) | undefined
   onModelName?: ((model: string) => void) | undefined
+  /** Server-reported unpriced models excluding models only appearing under excluded-cost providers. */
+  unpricedModels?: readonly string[] | undefined
+  /** Immediate serialized toggle for provider cost inclusion; omitted when config is read-only/unavailable. */
+  onToggleProviderCost?: ((providerKey: string, includeInCost: boolean) => Promise<boolean> | void) | undefined
+  /** Open the plugin's settings card (used by the Providers card's "All settings" button). */
+  onOpenSettings?: (() => void) | undefined
   /** The overhead card's ref: the metric card's pill scrolls here. */
   overheadCardRef: RefObject<HTMLDivElement>
   /** True while the overhead card flashes (pill just clicked). */
@@ -125,6 +131,9 @@ export function DashboardCards({
   onSessionOpen,
   onToggleModel,
   onModelName,
+  unpricedModels,
+  onToggleProviderCost,
+  onOpenSettings,
   overheadCardRef,
   overheadFlash,
 }: DashboardCardsProps): ReactNode {
@@ -247,28 +256,40 @@ export function DashboardCards({
           t={t}
           onToggleModel={onToggleModel}
           onModelName={onModelName}
+          unpricedModels={unpricedModels}
         />
       </div>
       <div className={PANEL_CLASS}>
         <div className={styles['panelHead']}>
-          <span className={styles['panelTitle']}>
-            {t('board.providers')}
-            <span className={styles['panelCount']}>
-              {/* The unattributed remainder is the difference between the
-                  named routes and the top line, not a route: it never
-                  counts towards the number of providers. */}
-              {providerSort === 'cost'
-                ? t('board.byCost', { count: namedProviderCount.toLocaleString() })
-                : t('board.byTokens', { count: namedProviderCount.toLocaleString() })}
+          <span className={styles['panelHeadLeft']}>
+            <span className={styles['panelTitle']}>
+              {t('board.providers')}
+              <span className={styles['panelCount']}>
+                {/* The unattributed remainder is the difference between the
+                    named routes and the top line, not a route: it never
+                    counts towards the number of providers. */}
+                {providerSort === 'cost'
+                  ? t('board.byCost', { count: namedProviderCount.toLocaleString() })
+                  : t('board.byTokens', { count: namedProviderCount.toLocaleString() })}
+              </span>
             </span>
           </span>
-          <RowSortControl
-            value={providerSort}
-            options={SORT_PROVIDER}
-            onChange={onProviderSortChange}
-            ariaLabel={t('board.providers')}
-            t={t}
-          />
+          <span className={styles['panelHeadRight']}>
+            <RowSortControl
+              value={providerSort}
+              options={SORT_PROVIDER}
+              onChange={onProviderSortChange}
+              ariaLabel={t('board.providers')}
+              t={t}
+            />
+            {onOpenSettings !== undefined
+              ? (
+                <button type="button" className={styles['allSettingsBtn']} onClick={onOpenSettings}>
+                  {t('providerCost.allSettings')}
+                </button>
+              )
+              : null}
+          </span>
         </div>
         <UsageRows
           kind="provider"
@@ -278,6 +299,7 @@ export function DashboardCards({
           costState={costState}
           view={view}
           t={t}
+          onToggleProviderCost={onToggleProviderCost}
         />
       </div>
       <div ref={overheadCardRef} className={overheadFlash ? `${PANEL_CLASS} ${styles['flash']}` : PANEL_CLASS}>

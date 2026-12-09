@@ -2,7 +2,7 @@ import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { readRollup, writeRollup } from '../src/rollup.ts'
+import { readRollup, ROLLUP_AGGREGATE_FORMAT, writeRollup } from '../src/rollup.ts'
 import type { RollupFile } from '../src/rollup.ts'
 import { summarizeRecords } from '../src/stats.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
@@ -163,5 +163,35 @@ describe('readRollup / writeRollup', () => {
       ['s1', 2, 1_700_000_000_002],
       ['s2', 1, 1_700_000_000_001],
     ])
+  })
+
+  it('uses aggregate format 5 and round-trips optional provider on byHour and auxRows', async () => {
+    expect(ROLLUP_AGGREGATE_FORMAT).toBe(5)
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-rollup-'))
+    const t = new Date(2026, 0, 15, 9).getTime()
+    const rollup = rollupWith('2026-01-15', [
+      { ...record(t, 'deepseek-chat'), provider: 'zai-coding-cn' },
+      { ...record(t + 1, 'deepseek-chat') },
+      {
+        requestId: 'aux:auto-review:1',
+        time: t + 2,
+        sessionId: '',
+        model: 'deepseek-chat',
+        kind: 'aux',
+        auxKind: 'auto-review',
+        provider: 'kimi-coding',
+        usage: { inputTokens: 10, outputTokens: 2 },
+      },
+    ])
+    await writeRollup(dir, { ...rollup, aggregateFormat: ROLLUP_AGGREGATE_FORMAT })
+    const loaded = await readRollup(dir)
+    expect(loaded?.byHour.map(row => row.provider)).toEqual([undefined, 'kimi-coding', 'zai-coding-cn'])
+    expect(loaded?.auxRows.map(row => row.provider)).toEqual(['kimi-coding'])
+
+    // Invalid provider type on byHour or auxRows rejects the rollup cleanly.
+    const invalidHour = JSON.parse(await readFile(join(dir, 'rollup.json'), 'utf8')) as { byHour: Record<string, unknown>[] }
+    invalidHour.byHour[0]!.provider = 123
+    await writeFile(join(dir, 'rollup.json'), JSON.stringify(invalidHour))
+    await expect(readRollup(dir)).resolves.toBeNull()
   })
 })

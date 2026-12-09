@@ -11,6 +11,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { CardFormTarget, CardFormTargetSnapshot, SectionValue } from '../src/client/card-form.ts'
 import { formatHitRate, formatTokens, TokenUsageSection, totalTokens } from '../src/client/TokenUsageSection.tsx'
 import { zh } from '../src/client/locales.ts'
 import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
@@ -27,6 +28,21 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
       <div role="alert" onClick={onDone}>{text}</div>
     ),
     IconWarningOutlineRegular: () => <span data-testid="icon-warning" />,
+    Switch: ({ checked, onChange, label, disabled }: {
+      checked: boolean
+      onChange: (next: boolean) => void
+      label: string
+      disabled?: boolean
+    }) => (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => { onChange(!checked) }}
+      />
+    ),
     Tooltip: ({ label, disabled, children }: {
       label: string
       disabled?: boolean
@@ -1445,3 +1461,206 @@ async function waitForCall(fetch: ReturnType<typeof vi.fn>, count: number): Prom
   }
   expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(count)
 }
+
+describe('TokenUsageSection provider cost integration', () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('wires provider switches in page view, opens settings from All settings button, propagates unpricedModels, and shows excluded KPI subline', async () => {
+    let excluded = new Set<string>()
+    let snap: CardFormTargetSnapshot<SectionValue> = {
+      status: 'ready',
+      writable: true,
+      value: {},
+      base: {},
+      user: undefined,
+    }
+    const listeners = new Set<() => void>()
+    const configTarget: CardFormTarget<SectionValue> = {
+      getSnapshot: () => snap,
+      subscribe: (listener) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      set: vi.fn(async (field, value) => {
+        if (field === 'excludedCostProviders' && Array.isArray(value)) {
+          excluded = new Set(value as string[])
+        }
+        snap = {
+          ...snap,
+          user: { ...(snap.user as Record<string, unknown> | undefined), [field]: value },
+          value: { ...snap.value, [field]: value },
+        }
+        for (const listener of listeners) listener()
+        return true
+      }),
+      unset: vi.fn(async (field) => {
+        if (field === 'excludedCostProviders') excluded = new Set()
+        snap = { ...snap, user: undefined, value: {} }
+        for (const listener of listeners) listener()
+        return true
+      }),
+    }
+
+    const fetchMock = vi.fn(async () => {
+      const zhipuExcluded = excluded.has('zhipu-plan')
+      return Response.json({
+        ...SUMMARY,
+        totalCost: zhipuExcluded ? 0.5 : 10.5,
+        ...(zhipuExcluded ? { excludedCost: 10, excludedProviderCount: 1 } : {}),
+        unpricedModels: zhipuExcluded ? [] : ['sub-unpriced'],
+        byModel: [
+          {
+            model: 'deepseek-reasoner',
+            totals: { requests: 1, inputTokens: 100, outputTokens: 60, cacheReadTokens: 40, cacheWriteTokens: 0 },
+            cost: 0.5,
+          },
+          {
+            model: 'sub-unpriced',
+            totals: { requests: 2, inputTokens: 200, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            cost: 0,
+            ...(zhipuExcluded ? { allCostExcluded: true as const } : {}),
+          },
+        ],
+        byProvider: [
+          {
+            provider: 'zhipu-plan',
+            totals: { requests: 2, inputTokens: 200, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            cost: zhipuExcluded ? 0 : 10,
+            ...(zhipuExcluded ? { excludedCost: 10, costExcluded: true as const } : {}),
+          },
+          {
+            provider: 'deepseek-official',
+            totals: { requests: 1, inputTokens: 100, outputTokens: 60, cacheReadTokens: 40, cacheWriteTokens: 0 },
+            cost: 0.5,
+          },
+          {
+            provider: '',
+            totals: { requests: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            cost: 0.01,
+          },
+        ],
+        providerNames: { 'zhipu-plan': '智谱 Coding Plan', 'deepseek-official': 'DeepSeek 官方' },
+      } satisfies UsageSummary)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const openPluginSettings = vi.fn()
+    render(
+      <TokenUsageSection
+        variant="page"
+        close={() => {}}
+        openPluginSettings={openPluginSettings}
+        configTarget={configTarget}
+        t={t}
+      />,
+    )
+
+    const providerList = await screen.findByRole('list', { name: zh['byProvider.title'] })
+    // Initially zero exclusions -> no 「不计入」 text anywhere, and sub-unpriced shows unpriced tag.
+    expect(screen.queryByText(/不计入/)).toBeNull()
+    const modelList = screen.getByRole('list', { name: zh['byModel.title'] })
+    expect(within(modelList).getByText(zh['pricing.unpriced'])).toBeTruthy()
+
+    // Click All settings button
+    fireEvent.click(screen.getByRole('button', { name: zh['providerCost.allSettings'] }))
+    expect(openPluginSettings).toHaveBeenCalledTimes(1)
+
+    // Toggle zhipu-plan switch off -> writes excludedCostProviders and refreshes view.
+    const zhipuSwitch = within(providerList).getByRole('switch', { name: '智谱 Coding Plan：计入费用' })
+    fireEvent.click(zhipuSwitch)
+
+    await waitFor(() => {
+      expect(configTarget.set).toHaveBeenCalledWith('excludedCostProviders', ['zhipu-plan'])
+      expect(screen.getByText('不计入 10.00￥')).toBeTruthy()
+    })
+
+    // Unpriced tag disappears on sub-unpriced because it only appeared under the excluded provider.
+    const updatedModelList = screen.getByRole('list', { name: zh['byModel.title'] })
+    expect(within(updatedModelList).queryByText(zh['pricing.unpriced'])).toBeNull()
+    expect(within(updatedModelList).getByText('不计入')).toBeTruthy()
+  })
+
+  it('refreshes silently in place without unmounting or flashing loading when toggling a provider cost switch', async () => {
+    const excluded = new Set<string>()
+    let userLayer: Record<string, unknown> | undefined
+    const listeners = new Set<() => void>()
+    const configTarget: CardFormTarget<SectionValue> = {
+      getSnapshot: () => ({
+        status: 'ready',
+        writable: true,
+        value: { excludedCostProviders: [...excluded] },
+        user: userLayer,
+      }),
+      subscribe: listener => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      set: vi.fn(async (_field, value) => {
+        excluded.clear()
+        for (const item of value as string[]) excluded.add(item)
+        userLayer = { excludedCostProviders: [...excluded] }
+        for (const l of listeners) l()
+        return true
+      }),
+      unset: vi.fn(async () => true),
+    }
+
+    let releaseSecondFetch: (() => void) | undefined
+    let fetchCount = 0
+    const buildSummary = (): UsageSummary => {
+      const zhipuExcluded = excluded.has('zhipu-plan')
+      return {
+        ...SUMMARY,
+        totalCost: zhipuExcluded ? 0.5 : 10.5,
+        ...(zhipuExcluded ? { excludedCost: 10, excludedProviderCount: 1 } : {}),
+        byProvider: [
+          {
+            provider: 'zhipu-plan',
+            totals: { requests: 2, inputTokens: 200, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            cost: zhipuExcluded ? 0 : 10,
+            ...(zhipuExcluded ? { excludedCost: 10, costExcluded: true as const } : {}),
+          },
+          {
+            provider: 'deepseek-official',
+            totals: { requests: 1, inputTokens: 100, outputTokens: 60, cacheReadTokens: 40, cacheWriteTokens: 0 },
+            cost: 0.5,
+          },
+        ],
+        providerNames: { 'zhipu-plan': '智谱 Coding Plan', 'deepseek-official': 'DeepSeek 官方' },
+      }
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      fetchCount += 1
+      if (fetchCount === 2) {
+        await new Promise<void>(resolve => { releaseSecondFetch = resolve })
+      }
+      return Response.json(buildSummary())
+    }))
+
+    render(<TokenUsageSection variant="page" close={() => {}} configTarget={configTarget} t={t} />)
+    const providerList = await screen.findByRole('list', { name: zh['byProvider.title'] })
+    const zhipuSwitch = within(providerList).getByRole('switch', { name: '智谱 Coding Plan：计入费用' })
+
+    fireEvent.click(zhipuSwitch)
+
+    // While the background refetch is still in flight, the switch flips optimistically
+    // and the existing DOM stays mounted without flashing the loading screen.
+    await waitFor(() => {
+      expect(fetchCount).toBe(2)
+    })
+    expect(screen.queryByText('加载中…')).toBeNull()
+    expect(providerList.isConnected).toBe(true)
+    expect(zhipuSwitch.getAttribute('aria-checked')).toBe('false')
+
+    releaseSecondFetch?.()
+    await waitFor(() => {
+      expect(screen.getByText('不计入 10.00￥')).toBeTruthy()
+    })
+    expect(providerList.isConnected).toBe(true)
+  })
+})

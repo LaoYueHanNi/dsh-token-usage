@@ -122,6 +122,23 @@ describe('summarizeRecords auxiliary dimension', () => {
     expect(filterSummary(scoped, '2026-01-15').auxRows.map(row => row.auxKind)).toEqual(['translation'])
     expect(filterSummary(scoped, undefined, undefined, 'deepseek-flash').auxRows.map(row => row.auxKind)).toEqual(['auto-review'])
   })
+
+  it('splits, merges, and filters auxiliary rows by provider route key', () => {
+    const records: UsageRecord[] = [
+      { ...aux(day(1, 14, 10), 'auto-review', 'deepseek-flash', { input: 100 }), provider: 'zai-coding-cn' },
+      { ...aux(day(1, 14, 11), 'auto-review', 'deepseek-flash', { input: 200 }), provider: 'deepseek-official' },
+      aux(day(1, 15, 10), 'auto-review', 'deepseek-flash', { input: 300 }),
+    ]
+    const merged = mergeSummaries(summarizeRecords(records.slice(0, 2)), summarizeRecords(records.slice(2)))
+    expect(merged).toEqual(summarizeRecords(records))
+    expect(merged.auxRows.map(row => [row.day, row.provider, row.totals.inputTokens])).toEqual([
+      ['2026-01-14', 'deepseek-official', 200],
+      ['2026-01-14', 'zai-coding-cn', 100],
+      ['2026-01-15', undefined, 300],
+    ])
+    const filtered = filterSummary({ dataDir: '/data', ...merged }, '2026-01-14', '2026-01-14')
+    expect(filtered.auxRows.map(row => row.provider)).toEqual(['deepseek-official', 'zai-coding-cn'])
+  })
 })
 
 describe('attachCosts auxiliary layer', () => {
@@ -257,6 +274,22 @@ describe('attachCosts auxiliary layer', () => {
     expect(costed.totalCost).toBe(0)
     expect(costed.aux.cost).toBe(0)
     expect(costed.aux.total.requests).toBe(1)
+  })
+
+  it('zeroes cost of excluded-provider aux rows while retaining their tokens and request counts', () => {
+    const at = day(1, 15, 10)
+    const costed = attachCosts(summaryOf([
+      { ...aux(at, 'auto-review', 'deepseek-flash', { input: 500_000 }), provider: 'zai-coding-cn' },
+      { ...aux(at + 1_000, 'auto-review', 'deepseek-flash', { input: 1_000_000 }), provider: 'deepseek-official' },
+      aux(at + 2_000, 'session-title', 'deepseek-flash', { input: 200_000 }),
+    ]), pricing, new Map(), undefined, new Set(['zai-coding-cn']))
+    expect(costed.aux.total.requests).toBe(3)
+    expect(costed.aux.total.inputTokens).toBe(1_700_000)
+    // Only deepseek-official (¥1.0) and unattributed (¥0.2) are billed; zai-coding-cn (¥0.5) is zeroed.
+    expect(costed.aux.cost).toBeCloseTo(1.2, 12)
+    expect(costed.aux.byKind[0]!.totals.inputTokens).toBe(1_500_000)
+    expect(costed.aux.byKind[0]!.cost).toBeCloseTo(1.0, 12)
+    expect(costed.aux.byKind[0]!.byModel[0]!.cost).toBeCloseTo(1.0, 12)
   })
 })
 

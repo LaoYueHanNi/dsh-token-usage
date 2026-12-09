@@ -45,14 +45,15 @@ export async function withRollupLock<T>(dir: string, task: () => Promise<T>): Pr
  * The aggregate shape this build writes and expects. Bump when a totals
  * dimension gains a field the folding must carry (the timing accumulators
  * behind the performance view made shape 2, its valid latency count made
- * shape 3, and the provider route key on rate/session cells plus the
- * byProvider dimension made shape 4): a stored rollup under an older
+ * shape 3, the provider route key on rate/session cells plus the
+ * byProvider dimension made shape 4, and the provider route key on
+ * byHour/auxRows made shape 5): a stored rollup under an older
  * value — or without the key, the pre-field shape 1 — is discarded and
  * rebuilt from the day files on the next stats read, the same path a
  * pricing-fingerprint change takes. Shape 1 carried every token dimension,
  * so a rebuild only backfills the new accumulators; usage never changes.
  */
-export const ROLLUP_AGGREGATE_FORMAT = 4
+export const ROLLUP_AGGREGATE_FORMAT = 5
 
 /** The rollup file name, exported so callers (e.g. the post-sync
  * invalidation in index.ts) can drop the derived state by one authority. */
@@ -140,6 +141,7 @@ function isHourRow(value: unknown): value is UsageHourRow {
   const row = value as Record<string, unknown>
   return typeof row.hour === 'string' && HOUR_KEY.test(row.hour)
     && typeof row.model === 'string' && isTotals(row.totals)
+    && (row.provider === undefined || typeof row.provider === 'string')
 }
 
 function isModelRow(value: unknown): value is UsageModelRow {
@@ -191,6 +193,7 @@ function isAuxRow(value: unknown): value is UsageAuxRow {
   return isAuxKind(row.auxKind)
     && typeof row.day === 'string' && DAY_KEY.test(row.day)
     && typeof row.model === 'string' && isRateKey(row.rate) && isTotals(row.totals)
+    && (row.provider === undefined || typeof row.provider === 'string')
 }
 
 function isNonNegative(value: unknown): boolean {

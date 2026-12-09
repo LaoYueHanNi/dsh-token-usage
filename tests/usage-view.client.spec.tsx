@@ -13,7 +13,7 @@ import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/clie
 import { UsageView } from '../src/client/UsageView.tsx'
 import { hasScopedRunningSession } from '../src/client/session-stats.ts'
 import { bandClassOf } from '../src/client/HitRateText.tsx'
-import { pricingAssociationsChanged, pricingTableChanged } from '../src/client/pricing-associations.ts'
+import { excludedCostProvidersChanged, pricingAssociationsChanged, pricingTableChanged } from '../src/client/pricing-associations.ts'
 import { USAGE_VIEW_CACHE_MAX_ENTRIES, clearUsageViewCache, getUsageViewCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
 import { buildSessionRequestDetails } from '../src/session-request-details.ts'
 import { zh } from '../src/client/locales.ts'
@@ -2303,5 +2303,99 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('renders muted excluded subline and RequestPool excluded status without switches or hover popovers, and refreshes on excludedCostProvidersChanged', async () => {
+    const excludedDetail = {
+      ...POOL_DETAIL,
+      id: 'req-excluded',
+      requestedModel: 'glm-5',
+      modelId: 'glm-5',
+      cost: undefined,
+      excludedCost: 3.45,
+      pricingStatus: 'excluded' as const,
+      peak: undefined,
+    }
+    const excludedHistoryDetail = {
+      ...POOL_DETAIL,
+      id: 'req-excluded-unpriced',
+      requestedModel: 'unpriced-sub-model',
+      modelId: undefined,
+      cost: undefined,
+      excludedCost: undefined,
+      pricingStatus: 'excluded' as const,
+      peak: undefined,
+    }
+    const excludedSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      totalCost: 0,
+      excludedCost: 3.45,
+      excludedProviderCount: 1,
+      unpricedModels: [],
+      byModel: [
+        { model: 'glm-5', totals: { requests: 10, inputTokens: 120_000, outputTokens: 8_000, cacheReadTokens: 40_000, cacheWriteTokens: 2_000 }, cost: 0, excludedCost: 3.45, allCostExcluded: true },
+      ],
+      requestDetails: {
+        items: [excludedDetail, excludedHistoryDetail],
+        limit: 20,
+        asOf: 1_760_000_002_000,
+        activeCount: 0,
+        liveCapability: 'lifecycle',
+      },
+    }
+    const restoredSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      totalCost: 3.45,
+      requestDetails: {
+        items: [{ ...POOL_DETAIL, cost: 3.45 }],
+        limit: 20,
+        asOf: 1_760_000_003_000,
+        activeCount: 0,
+        liveCapability: 'lifecycle',
+      },
+    }
+
+    let phase = 0
+    const mock = vi.fn(async () => {
+      const payload = phase === 0 ? excludedSummary : restoredSummary
+      return { ok: true, status: 200, json: async () => payload }
+    })
+    vi.stubGlobal('fetch', mock)
+
+    renderView({ liveStats: LIVE_STATS })
+    await waitFor(() => expect(screen.getByText('不计入 3.45￥')).toBeTruthy())
+
+    // UsageView must NEVER render any global provider switches.
+    expect(document.querySelector('[role="switch"]')).toBeNull()
+    // Cost KPI card shows muted 0.00￥ + strikethrough 3.45￥ reference cost.
+    const kpiBand = document.querySelector('[data-kpi-band="true"]')!
+    expect(kpiBand.querySelector('[data-excluded-hero-ref="true"]')?.textContent).toBe('3.45￥')
+    expect(kpiBand.querySelector('[class*="cardValueMuted"]')).not.toBeNull()
+    // Model band shows muted reference cost + 「不计入」, no UnpricedModelTag.
+    const modelBand = document.querySelector('[data-model-band="true"]')!
+    expect(modelBand.textContent).toContain('3.45￥')
+    expect(modelBand.textContent).toContain('不计入')
+    expect(within(modelBand as HTMLElement).queryByText(zh['pricing.unpriced'])).toBeNull()
+
+    // RequestPool latest footer and history table show excluded reference cost / dash + 「不计入」, no PeakCostTag, no unpriced note.
+    const latestRegion = screen.getByRole('region', { name: '最新请求' })
+    expect(latestRegion.textContent).toContain('3.45￥')
+    expect(latestRegion.textContent).toContain('不计入')
+    expect(latestRegion.querySelector('[data-peak-tag="true"]')).toBeNull()
+    expect(latestRegion.textContent).not.toContain(zh['pool.note.unpriced'])
+
+    const historyRegion = screen.getByRole('table', { name: '实时请求' })
+    expect(historyRegion.textContent).toContain('—')
+    expect(historyRegion.textContent).toContain('不计入')
+
+    // Broadcast invalidation event -> clears cache and refetches restored summary.
+    phase = 1
+    act(() => {
+      excludedCostProvidersChanged()
+    })
+    await waitFor(() => {
+      expect(mock).toHaveBeenCalledTimes(2)
+      expect(screen.queryByText('不计入 3.45￥')).toBeNull()
+    })
   })
 })

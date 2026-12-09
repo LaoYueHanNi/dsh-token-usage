@@ -30,7 +30,7 @@ import {
   type ContextAdvisoryRecord,
 } from './context-health/advisory-log.ts'
 import type { SessionMeta } from './session-meta.ts'
-import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
+import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
 import type { ActivePeakSchedule, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
@@ -97,7 +97,7 @@ function readFilters(req: IncomingMessage): RawFilter {
     scope: scopeRule?.scope ?? 'self',
     sessionIds: decodeSessionScope(params),
     childGroups: decodeChildGroups(params),
-    fields: fields === 'chip' || fields === 'session' ? fields : 'full',
+    fields: fields === 'chip' || fields === 'session' || fields === 'providers' ? fields : 'full',
   }
 }
 
@@ -219,6 +219,8 @@ export interface StatsRouteOptions {
   }) => Promise<GlobalAdvisoryOverview | undefined>
   /** Reads the live spending-budget config per request so updates take effect without rebuilding the route. */
   budgetConfig?: () => BudgetConfig | undefined
+  /** Reads the set of provider route keys excluded from cost billing per request. */
+  excludedCostProviders?: () => ReadonlySet<string>
 }
 
 /** Live progress of a data-directory relocation; undefined when none runs. */
@@ -456,6 +458,7 @@ function childBreakdown(
   context: PricingContext,
   costState: CostedSummary['costState'],
   fallback: TokenSummary,
+  excludedCostProviders?: ReadonlySet<string>,
 ): Record<string, ChildUsageSummary> {
   const rows: Record<string, ChildUsageSummary> = {}
   const groups = filter.childGroups
@@ -494,6 +497,7 @@ function childBreakdown(
       pricing,
       canonical,
       context,
+      excludedCostProviders,
     )
     rows[group.id] = {
       total: summary.total,
@@ -538,6 +542,12 @@ function slimSessionPayload(input: {
     sessionIds,
     total: summary.total,
     totalCost: summary.totalCost,
+    ...(summary.excludedProviderCount !== undefined && summary.excludedProviderCount > 0
+      ? {
+        excludedProviderCount: summary.excludedProviderCount,
+        ...(summary.excludedCost !== undefined ? { excludedCost: summary.excludedCost } : {}),
+      }
+      : {}),
     unpricedModels: summary.unpricedModels,
     costState: summary.costState,
     ...(summary.feedVersion !== undefined ? { feedVersion: summary.feedVersion } : {}),
@@ -635,6 +645,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
       try {
         const dataDir = dir()
         const logger = options.logger ?? consoleLogger
+        const excludedCostProviders = options.excludedCostProviders?.()
+        const isProvidersOnly = filter.fields === 'providers'
         const loaded = await loadCostedStats({
           dataDir,
           isCurrentDir: () => dir() === dataDir,
@@ -642,16 +654,32 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           ...(filter.from !== undefined ? { from: filter.from } : {}),
           ...(filter.to !== undefined ? { to: filter.to } : {}),
           ...(filter.model !== undefined ? { model: filter.model } : {}),
-          ...(filter.project !== undefined ? { project: filter.project } : {}),
-          ...(filter.root !== undefined ? { root: filter.root } : {}),
-          scope: filter.scope,
-          includeChildren: filter.fields === 'session',
-          sessionIds: filter.sessionIds,
-          childGroups: filter.childGroups,
-          needAllRecords: filter.root === undefined && filter.sessionIds.length === 0,
+          ...(!isProvidersOnly && filter.project !== undefined ? { project: filter.project } : {}),
+          ...(!isProvidersOnly && filter.root !== undefined ? { root: filter.root } : {}),
+          scope: isProvidersOnly ? 'self' : filter.scope,
+          includeChildren: !isProvidersOnly && filter.fields === 'session',
+          sessionIds: isProvidersOnly ? [] : filter.sessionIds,
+          childGroups: isProvidersOnly ? [] : filter.childGroups,
+          needAllRecords: !isProvidersOnly && filter.root === undefined && filter.sessionIds.length === 0,
+          ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
           logger,
         })
         const { meta, context, resolve, whole, summary, allRecords, scoped } = loaded
+        if (isProvidersOnly) {
+          const providerNames = options.providerNames !== undefined
+            ? await options.providerNames().catch(() => undefined)
+            : undefined
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          })
+          res.end(JSON.stringify({
+            scope: 'whole' as const,
+            byProvider: summary.byProvider,
+            ...(providerNames !== undefined ? { providerNames } : {}),
+          }))
+          return
+        }
         const { table: pricing, canonical, usdExchangeRate } = context
         filter = { ...filter, sessionIds: loaded.sessionIds, childGroups: loaded.childGroups }
         // Display-currency metadata: amounts stay RMB on the wire; the
@@ -721,7 +749,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // every aggregate once more on the wire.
         const { bySession: _cells, ...summaryRest } = summary
         const children = allRecords !== undefined && filter.childGroups.length > 0
-          ? childBreakdown(allRecords, filter, dataDir, resolve, pricing, canonical, context, summary.costState, whole)
+          ? childBreakdown(allRecords, filter, dataDir, resolve, pricing, canonical, context, summary.costState, whole, excludedCostProviders)
           : undefined
         // The live request pool (fields=session only): merge the scoped
         // persisted records with the observer's runtime state — scope filter
@@ -742,6 +770,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
               pricing,
               canonical,
               context,
+              excludedCostProviders,
             )
             return evaluateBudgetSnapshot({
               config: budgetCfg,
@@ -771,6 +800,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
               rulesOf: name => context.ratesForModel(name),
               modelIdOf: name => context.resolveModel(name).modelId ?? name,
               ready: summary.costState === 'ready',
+              ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
             },
             asOf,
             liveCapability: liveObserver?.capability ?? 'settled-only',
@@ -815,7 +845,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           })
           : undefined
         const rawSplitSeries = scoped !== undefined && filter.fields !== 'chip'
-          ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, summary.costState === 'ready' ? context : undefined)
+          ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, summary.costState === 'ready' ? context : undefined, excludedCostProviders)
           : undefined
         const splitSeries = rawSplitSeries !== undefined && sessionAdvisories.length > 0
           ? {
@@ -836,6 +866,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             for (let i = scoped.length - 1; i >= 0; i -= 1) {
               const rec = scoped[i]!
               if (rec.kind === 'web' || rec.kind === 'failure' || rec.failureCode !== undefined) continue
+              if (isProviderCostExcluded(rec.provider, excludedCostProviders)) continue
               const model = effectiveModelOf(rec)
               if (model === '') continue
               if (rec.kind !== 'aux') {
@@ -844,7 +875,9 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
               }
               if (fallbackRaw === '') fallbackRaw = model
             }
-            const chosen = activeRaw !== '' ? activeRaw : (fallbackRaw !== '' ? fallbackRaw : (summary.byModel[0]?.model ?? ''))
+            const chosen = activeRaw !== ''
+              ? activeRaw
+              : (fallbackRaw !== '' ? fallbackRaw : (summary.byModel.find(row => row.allCostExcluded !== true)?.model ?? ''))
             if (chosen === '') return undefined
             const rules = context.ratesForModel(chosen)
             if (rules === undefined) return undefined

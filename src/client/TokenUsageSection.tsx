@@ -21,7 +21,12 @@ import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-pri
 import type { DailySlot, ExportKind, UsageSummary } from '../wire.ts'
 import { activePeakScheduleOf, STATS_PATH } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
-import type { ContextHealthFeatureSource } from './card-form.ts'
+import {
+  toggleExcludedCostProvider,
+  type CardFormTarget,
+  type ContextHealthFeatureSource,
+  type SectionValue,
+} from './card-form.ts'
 import { DateRangePicker } from './DateRangePicker.tsx'
 import { shiftedDayKey } from './day.ts'
 import { ExportMenu } from './ExportMenu.tsx'
@@ -281,6 +286,7 @@ export function TokenUsageSection({
   sessionListed,
   openSession,
   openPluginSettings,
+  configTarget,
   variant,
   contextHealthEnabled,
   contextHealthFeature,
@@ -292,6 +298,8 @@ export function TokenUsageSection({
   openSession?: ((id: string) => boolean | { ok: boolean; reason?: string }) | undefined
   /** Navigate to the plugin's settings card so the user can start a historical scan. */
   openPluginSettings?: (() => void) | undefined
+  /** Shared config target backing immediate provider-cost toggles. */
+  configTarget?: CardFormTarget<SectionValue> | undefined
   /** Hosting surface: the settings panel (default) or the main-column page,
    * which only restyles the title step and lifts the table's height cap. */
   variant?: ('panel' | 'page') | undefined
@@ -314,6 +322,25 @@ export function TokenUsageSection({
     })
   }, [contextHealthFeature])
   const effectiveContextHealthEnabled = contextHealthEnabled === true || subscribedContextHealth
+  const [configWritable, setConfigWritable] = useState(() => {
+    const snap = configTarget?.getSnapshot()
+    return snap?.status === 'ready' && snap.writable === true
+  })
+  useEffect(() => {
+    if (configTarget === undefined) {
+      setConfigWritable(false)
+      return
+    }
+    const sync = (): void => {
+      const snap = configTarget.getSnapshot()
+      setConfigWritable(snap.status === 'ready' && snap.writable === true)
+    }
+    sync()
+    return configTarget.subscribe(sync)
+  }, [configTarget])
+  const onToggleProviderCost = configTarget !== undefined && configWritable
+    ? (providerKey: string, includeInCost: boolean) => toggleExcludedCostProvider(configTarget, providerKey, includeInCost)
+    : undefined
   const rootClass = variant === 'page' ? `${styles['section']} ${styles['pageVariant']}` : styles['section']
   const rootRef = useRef<HTMLDivElement>(null)
   useColorSchemeMirror(rootRef)
@@ -456,7 +483,7 @@ export function TokenUsageSection({
   const [state] = useAsyncResource<UsageSummary>(
     signal => fetchSummary(fetchQuery, signal),
     [fetchQuery, retryToken, effectiveContextHealthEnabled],
-    { silentAfterFirst: false, retryToken },
+    { silentAfterFirst: true, retryToken, scopeKey: fetchQuery },
   )
 
   // While every model is shown, keep the option list from collapsing to
@@ -621,6 +648,8 @@ export function TokenUsageSection({
             <OverviewBoard
               total={total}
               totalCost={state.value.totalCost}
+              excludedCost={state.value.excludedCost}
+              excludedProviderCount={state.value.excludedProviderCount}
               bucketCosts={state.value.bucketCosts}
               peakBreakdown={state.value.peakBreakdown}
               {...(activePeakSlots.length > 0 ? { peakSlots: activePeakSlots } : {})}
@@ -677,6 +706,9 @@ export function TokenUsageSection({
                     : {}}
                   onToggleModel={handleToggleModel}
                   onModelName={setDetailModel}
+                  unpricedModels={state.value.unpricedModels}
+                  onToggleProviderCost={onToggleProviderCost}
+                  onOpenSettings={openPluginSettings}
                   overheadCardRef={overheadCardRef}
                   overheadFlash={overheadFlash}
                 />
@@ -711,6 +743,11 @@ export function TokenUsageSection({
                           />
                         </span>
                         {detailMode === 'model' && <PerfToggle compact pressed={modelPerfView} onToggle={setModelPerfView} t={t} />}
+                        {detailMode === 'provider' && openPluginSettings !== undefined && (
+                          <button type="button" className={styles['allSettingsBtn']} onClick={openPluginSettings}>
+                            {t('providerCost.allSettings')}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -733,6 +770,8 @@ export function TokenUsageSection({
                           t={t}
                           onToggleModel={handleToggleModel}
                           onModelName={setDetailModel}
+                          unpricedModels={state.value.unpricedModels}
+                          onToggleProviderCost={onToggleProviderCost}
                           {...sessionListed !== undefined && openSession !== undefined
                             ? { sessionListed, onSessionOpen: handleOpenSession }
                             : {}}

@@ -34,7 +34,7 @@ describe.skipIf(!built)('client bundle', () => {
       (spec) => {
         if (spec.endsWith('.css')) return {}
         if (spec === '@deepseek-ai/dsh-client-ui-primitives') {
-          return { IconChevronDownOutlineMedium: () => null }
+          return { IconChevronDownOutlineMedium: () => null, Switch: () => null }
         }
         return require(spec)
       },

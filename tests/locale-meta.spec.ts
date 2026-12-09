@@ -14,6 +14,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { en as clientEn, zh as clientZh } from '../src/client/locales.ts'
 
 const repoRoot = join(import.meta.dirname, '..')
 const localeDir = join(repoRoot, 'locale')
@@ -310,5 +311,23 @@ describe('context-health 子组件本地化、导出与 bundle 契约', () => {
     expect(runtime.resolveText(text)).toEqual(readChMeta('zh'))
     runtime.setLocale('en')
     expect(runtime.resolveText(text)).toEqual(readChMeta('en'))
+  })
+})
+
+describe('client dictionary contract', () => {
+  it('zh 与 en 词条键 100% 一一对应，且按供应商费用排除文案使用统一对称术语', () => {
+    expect(Object.keys(clientEn).sort()).toEqual(Object.keys(clientZh).sort())
+    const providerKeys = Object.keys(clientZh).filter(
+      key => key.startsWith('providerCost.') || key.startsWith('card.excludedProviders.'),
+    ) as Array<keyof typeof clientZh>
+    expect(providerKeys.length).toBeGreaterThan(0)
+    for (const key of providerKeys) {
+      expect(clientZh[key]).not.toMatch(/已排除|不记入/u)
+      expect(clientEn[key]).not.toMatch(/[\u4e00-\u9fa5]/u)
+    }
+    expect(clientZh['providerCost.toggleLabel']).toBe('计入费用')
+    expect(clientEn['providerCost.toggleLabel']).toBe('Include in cost')
+    expect(clientZh['providerCost.excludedBadge']).toBe('不计入')
+    expect(clientEn['providerCost.excludedBadge']).toBe('Not included')
   })
 })

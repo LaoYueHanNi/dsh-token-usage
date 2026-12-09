@@ -35,6 +35,8 @@ export interface BudgetGuardDeps {
   config: () => BudgetConfig | undefined
   /** Reads the active display currency. */
   currency: () => DisplayCurrency
+  /** Reads the active set of provider route keys excluded from billing. */
+  excludedCostProviders?: () => ReadonlySet<string>
   /** Diagnostic sink; defaults to console. */
   logger?: LoggerLike
   /** Wall-clock source; defaults to `Date.now`. */
@@ -179,6 +181,7 @@ export class BudgetGuard {
       context.table,
       context.canonical,
       context,
+      this.deps.excludedCostProviders?.(),
     )
     return evaluateBudgetSnapshot({
       config,

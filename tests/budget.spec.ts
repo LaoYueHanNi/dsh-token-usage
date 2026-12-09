@@ -138,6 +138,22 @@ function updateVolatileBudget(ctx: Context, budget: BudgetConfig | undefined): v
   ctx.emit('loader/volatile-update', [['budget']])
 }
 
+function updateVolatileField<K extends keyof plugin.Config>(ctx: Context, key: K, value: plugin.Config[K] | undefined): void {
+  const runtime = ctx.registry.get(plugin) as { fibers?: Iterable<{ config?: plugin.Config }> } | undefined
+  const fiber = runtime?.fibers ? Array.from(runtime.fibers)[0] : undefined
+  if (fiber) {
+    const prev = fiber.config ?? {}
+    if (value === undefined) {
+      const next = { ...prev }
+      delete next[key]
+      fiber.config = next
+    } else {
+      fiber.config = { ...prev, [key]: value }
+    }
+  }
+  ctx.emit('loader/volatile-update', [[String(key)]])
+}
+
 describe('validateBudgetConfig & validateConfig', () => {
   it('accepts valid configurations including zero limits and boundary warnRatio', () => {
     expect(() => validateBudgetConfig(undefined)).not.toThrow()
@@ -706,5 +722,102 @@ describe('BudgetGuard & hard-block integration', () => {
       kind: 'failure',
       failureCode: 'RATE_LIMIT',
     })
+  })
+
+  it('recomputes BudgetGuard watermark excluding excludedCostProviders, unblocks at 0ms on volatile update, and preserves cache on unrelated volatile edits', async () => {
+    const dir = await makeTempDir('token-usage-guard-excl-')
+    const now = new Date()
+    const { day } = localDayAndMonthKeys(now.getTime())
+
+    // ¥10 on zai-coding-cn + ¥2 on deepseek-official = ¥12 total against ¥5 daily limit.
+    await writeFile(join(dir, `usage-${day}.jsonl`), [
+      JSON.stringify({
+        requestId: 'seed-sub',
+        time: now.getTime(),
+        sessionId: 'main-session',
+        model: 'deepseek-chat',
+        provider: 'zai-coding-cn',
+        usage: { inputTokens: 1_000_000, outputTokens: 0 },
+      }),
+      JSON.stringify({
+        requestId: 'seed-api',
+        time: now.getTime() + 1,
+        sessionId: 'main-session',
+        model: 'deepseek-chat',
+        provider: 'deepseek-official',
+        usage: { inputTokens: 200_000, outputTokens: 0 },
+      }),
+    ].join('\n') + '\n')
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      currency: 'RMB',
+      usdExchangeRate: 7,
+      models: [{ modelId: 'deepseek-chat', inputCostPerMillion: 10, outputCostPerMillion: 0 }],
+    }))
+
+    // Unit-level BudgetGuard recomputation with excludedCostProviders callback.
+    let excluded = new Set<string>(['zai-coding-cn'])
+    const unitGuard = new BudgetGuard({
+      dir: () => dir,
+      config: () => ({ daily: { cny: 5 }, hardBlock: true }),
+      currency: () => 'CNY',
+      excludedCostProviders: () => excluded,
+      now: () => now.getTime(),
+    })
+    unitGuard.scheduleRefresh()
+    await unitGuard.waitForIdle()
+    expect(unitGuard.getSnapshot()?.periods[0]?.spent).toBeCloseTo(2, 6)
+    expect(unitGuard.checkBlock({ daily: { cny: 5 }, hardBlock: true }, 'CNY', now.getTime())).toBeUndefined()
+
+    excluded = new Set<string>()
+    unitGuard.clear()
+    unitGuard.scheduleRefresh()
+    await unitGuard.waitForIdle()
+    expect(unitGuard.getSnapshot()?.periods[0]?.spent).toBeCloseTo(12, 6)
+    expect(unitGuard.checkBlock({ daily: { cny: 5 }, hardBlock: true }, 'CNY', now.getTime())?.snapshot.blocked).toBe(true)
+
+    // Full plugin volatile-update integration.
+    const app = new Context()
+    await app.plugin(MockSessionPersistence)
+    await app.plugin(MockSessions)
+    await app.plugin(MockConnection)
+    const llm = new MockLlm(app)
+
+    await app.plugin(plugin, {
+      path: dir,
+      pricingUrl: 'http://127.0.0.1:0/pricing.json',
+      budget: { daily: { cny: 5 }, hardBlock: true },
+    })
+
+    const mainRequest = (): GenerateOptions => ({
+      provider: 'deepseek-official',
+      model: 'deepseek-chat',
+      messages: [],
+      sessionId: 'main-session',
+    } as unknown as GenerateOptions)
+
+    // Initially blocked at ¥12 / ¥5.
+    await vi.waitFor(() => {
+      expect(() => llm.stream(mainRequest())).toThrowError(/今日已用 ¥12\.00/)
+    }, { timeout: 3_000 })
+
+    // Unrelated volatile update (sidebarPinned) MUST NOT clear BudgetGuard cache — still blocks synchronously!
+    updateVolatileField(app, 'sidebarPinned', true)
+    expect(() => llm.stream(mainRequest())).toThrowError(/今日已用 ¥12\.00/)
+
+    // Equivalent empty array [] -> no effective change, MUST NOT clear cache!
+    updateVolatileField(app, 'excludedCostProviders', [])
+    expect(() => llm.stream(mainRequest())).toThrowError(/今日已用 ¥12\.00/)
+
+    // Excluding zai-coding-cn unblocks synchronously at 0ms and recomputes watermark to ¥2.
+    updateVolatileField(app, 'excludedCostProviders', ['zai-coding-cn'])
+    expect(() => llm.stream(mainRequest())).not.toThrow()
+
+    // Re-including zai-coding-cn clears cache and async refresh restores block at ¥12.
+    updateVolatileField(app, 'excludedCostProviders', undefined)
+    await vi.waitFor(() => {
+      expect(() => llm.stream(mainRequest())).toThrowError(/今日已用 ¥12\.00/)
+    }, { timeout: 3_000 })
+
+    app.registry.delete(plugin)
   })
 })

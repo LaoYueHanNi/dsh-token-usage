@@ -1,12 +1,22 @@
 import { useEffect, useRef } from 'react'
 import type { ModelResolution, PricingAssociationsPayload } from '../wire.ts'
+import { clearUsageViewCache } from './usage-view-cache.ts'
 
 const CHANGED_EVENT = 'token-usage:pricing-associations-changed'
 const TABLE_CHANGED_EVENT = 'token-usage:pricing-table-changed'
+const EXCLUDED_COST_PROVIDERS_CHANGED_EVENT = 'token-usage:excluded-cost-providers-changed'
 
 /** All mounted usage views refresh their existing query after a real commit. */
 export function pricingAssociationsChanged(): void { window.dispatchEvent(new Event(CHANGED_EVENT)) }
 export function pricingTableChanged(): void { window.dispatchEvent(new Event(TABLE_CHANGED_EVENT)) }
+
+/** Clear client summary caches and notify all mounted usage views when excluded-cost providers change. */
+export function excludedCostProvidersChanged(): void {
+  clearUsageViewCache()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT))
+  }
+}
 
 export function usePricingAssociationRefresh(refresh: () => void): void {
   const latest = useRef(refresh)
@@ -15,9 +25,11 @@ export function usePricingAssociationRefresh(refresh: () => void): void {
     const changed = (): void => { latest.current() }
     window.addEventListener(CHANGED_EVENT, changed)
     window.addEventListener(TABLE_CHANGED_EVENT, changed)
+    window.addEventListener(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT, changed)
     return () => {
       window.removeEventListener(CHANGED_EVENT, changed)
       window.removeEventListener(TABLE_CHANGED_EVENT, changed)
+      window.removeEventListener(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT, changed)
     }
   }, [])
 }

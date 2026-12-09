@@ -570,3 +570,20 @@
   line-height: 1.4;
   color: var(--dsw-alias-label-tertiary);
 }
+
+/* Compact summary row + trigger button opening the secondary provider billing dialog. */
+.excludedSummaryRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.excludedSummaryText {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}

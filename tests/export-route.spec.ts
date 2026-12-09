@@ -241,4 +241,112 @@ describe('createExportRoute', () => {
     const outLines = captured.body.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
     expect(outLines).toHaveLength(MAX_EXPORT_RECORDS + 1)
   })
+
+  it('zeros excluded provider costs across all 6 CSV kinds while preserving tokens, objective peak, and billing status', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-export-excl-'))
+    const peakTime = Date.UTC(2026, 11, 6, 7, 0, 0) // 15:00 UTC+8 (peak)
+    const offPeakTime = Date.UTC(2026, 11, 6, 15, 0, 0) // 23:00 UTC+8 (off-peak)
+    const dt = new Date(peakTime)
+    const day = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+
+    await writeFile(join(dir, `usage-${day}.jsonl`), [
+      JSON.stringify({
+        requestId: 'r-sub-peak',
+        time: peakTime,
+        sessionId: 'sess-sub',
+        model: 'deepseek-chat',
+        provider: 'sub-plan',
+        usage: { inputTokens: 1_000_000, outputTokens: 500_000 },
+      }),
+      JSON.stringify({
+        requestId: 'r-sub-unpriced',
+        time: peakTime + 1000,
+        sessionId: 'sess-sub',
+        model: 'mystery-model',
+        provider: 'sub-plan',
+        usage: { inputTokens: 100_000, outputTokens: 50_000 },
+      }),
+      JSON.stringify({
+        requestId: 'r-payg',
+        time: offPeakTime,
+        sessionId: 'sess-payg',
+        model: 'deepseek-chat',
+        provider: 'payg-api',
+        usage: { inputTokens: 1_000_000, outputTokens: 0 },
+      }),
+    ].join('\n') + '\n')
+
+    await writeFile(join(dir, 'sessions.json'), JSON.stringify({
+      'sess-sub': { title: 'Sub Session', cwd: 'D:/Code/proj-sub' },
+      'sess-payg': { title: 'Payg Session', cwd: 'D:/Code/proj-payg' },
+    }))
+
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      version: 1,
+      updatedAt: 1_780_000_000,
+      currency: 'RMB',
+      usdExchangeRate: 8,
+      models: [{
+        modelId: 'deepseek-chat',
+        inputCostPerMillion: 2,
+        outputCostPerMillion: 4,
+        dailySlots: [{
+          windows: [{ startMinute: 14 * 60, endMinute: 18 * 60 }],
+          inputCostPerMillion: 4,
+          outputCostPerMillion: 8,
+        }],
+      }],
+    }))
+
+    let excluded = new Set(['sub-plan'])
+    const route = createExportRoute(() => dir, {
+      currency: () => 'CNY',
+      providerNames: async () => ({ 'sub-plan': 'Coding Plan', 'payg-api': 'Official API' }),
+      excludedCostProviders: () => excluded,
+    })
+
+    const fetchCsv = async (url: string): Promise<string[]> => {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url }), res)
+      expect(captured.status).toBe(200)
+      return captured.body.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
+    }
+
+    // 1. provider CSV: sub-plan is Not included and 0.0000; payg-api is Included and 2.0000
+    const providerLinesEn = await fetchCsv(`${EXPORT_PATH}?kind=provider&lang=en`)
+    expect(providerLinesEn).toHaveLength(3)
+    expect(providerLinesEn.find(line => line.startsWith('Coding Plan,sub-plan,'))).toContain(',1650000,1100000,0,0,550000,0.0,Not included,0.0000')
+    expect(providerLinesEn.find(line => line.startsWith('Official API,payg-api,'))).toContain(',1000000,1000000,0,0,0,0.0,Included,2.0000')
+
+    const providerLinesZh = await fetchCsv(`${EXPORT_PATH}?kind=provider&lang=zh`)
+    expect(providerLinesZh.find(line => line.startsWith('Coding Plan,sub-plan,'))).toContain(',不计入,0.0000')
+    expect(providerLinesZh.find(line => line.startsWith('Official API,payg-api,'))).toContain(',计入,2.0000')
+
+    // 2. records CSV: excluded rows show Not included & 0.0000 while keeping objective Peak label
+    const recordLinesEn = await fetchCsv(`${EXPORT_PATH}?kind=records&lang=en`)
+    expect(recordLinesEn).toHaveLength(4)
+    expect(recordLinesEn[1]).toContain(',deepseek-chat,Coding Plan,1500000,1000000,0,0,500000,0.0,Peak,,Not included,0.0000')
+    expect(recordLinesEn[2]).toContain(',mystery-model,Coding Plan,150000,100000,0,0,50000,0.0,,,Not included,0.0000')
+    expect(recordLinesEn[3]).toContain(',deepseek-chat,Official API,1000000,1000000,0,0,0,0.0,Off-peak,,Included,2.0000')
+
+    // 3. daily, project, model, session CSVs all zero excluded provider costs
+    const dailyLines = await fetchCsv(`${EXPORT_PATH}?kind=daily&lang=en`)
+    expect(dailyLines[1]).toBe(`${day},3,0,2650000,2100000,0,0,550000,0.0,0.0,2.0000`)
+
+    const projectLines = await fetchCsv(`${EXPORT_PATH}?kind=project&lang=en`)
+    expect(projectLines.find(line => line.startsWith('proj-sub,'))).toBe('proj-sub,1,2,1650000,1100000,0,0,550000,0.0,0.0000')
+    expect(projectLines.find(line => line.startsWith('proj-payg,'))).toBe('proj-payg,1,1,1000000,1000000,0,0,0,0.0,2.0000')
+
+    const modelLines = await fetchCsv(`${EXPORT_PATH}?kind=model&lang=en`)
+    expect(modelLines.find(line => line.startsWith('deepseek-chat,'))).toContain(',2,0,2500000,2000000,0,0,500000,0.0,,,2.0000')
+
+    const sessionLines = await fetchCsv(`${EXPORT_PATH}?kind=session&lang=en`)
+    expect(sessionLines.find(line => line.startsWith('sess-sub,'))).toContain(',0.0000')
+    expect(sessionLines.find(line => line.startsWith('sess-payg,'))).toContain(',2.0000')
+
+    // Dynamic toggle off restores billed cost without rebuilding the route
+    excluded = new Set()
+    const restoredDaily = await fetchCsv(`${EXPORT_PATH}?kind=daily&lang=en`)
+    expect(restoredDaily[1]).toBe(`${day},3,0,2650000,2100000,0,0,550000,0.0,80.0,10.0000`)
+  })
 })

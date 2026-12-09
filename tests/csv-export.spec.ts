@@ -166,9 +166,19 @@ describe('csv-export', () => {
       { provider: '', totals: { requests: 1, failures: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0 },
     ], { ...baseCtx({ lang: 'en' }), providerNames: { 'ds-main': 'DeepSeek Official' } })
     expect(providerCsv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)).toEqual([
-      'Provider,Route Key,Requests,Failures,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Cost (CNY)',
-      'DeepSeek Official,ds-main,2,0,15,10,0,0,5,0.0,1.0000',
-      'Unattributed,,1,1,0,0,0,0,0,0.0,0.0000',
+      'Provider,Route Key,Requests,Failures,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Billing Status,Cost (CNY)',
+      'DeepSeek Official,ds-main,2,0,15,10,0,0,5,0.0,Included,1.0000',
+      'Unattributed,,1,1,0,0,0,0,0,0.0,Included,0.0000',
+    ])
+
+    const providerZh = exportProviderCsv([
+      { provider: 'sub-plan', totals: { requests: 3, failures: 0, inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0, costExcluded: true },
+      { provider: 'ds-main', totals: { requests: 1, failures: 0, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
+    ], { ...baseCtx({ lang: 'zh' }), providerNames: { 'sub-plan': '包月订阅' } })
+    expect(providerZh.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)).toEqual([
+      '供应商,路由键,请求数,失败数,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),计费状态,费用(CNY)',
+      '包月订阅,sub-plan,3,0,150,100,0,0,50,0.0,不计入,0.0000',
+      'ds-main,ds-main,1,0,15,10,0,0,5,0.0,计入,1.0000',
     ])
   })
 
@@ -199,9 +209,57 @@ describe('csv-export', () => {
     expect(result.truncated).toBe(true)
     const lines = result.csv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
     expect(lines).toHaveLength(MAX_EXPORT_RECORDS + 1)
-    expect(lines[0]).toBe('Time,Kind,Project,Session ID,Session Title,Model,Provider,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Peak/Off-Peak,Latency (ms),Cost (CNY)')
+    expect(lines[0]).toBe('Time,Kind,Project,Session ID,Session Title,Model,Provider,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Peak/Off-Peak,Latency (ms),Billing Status,Cost (CNY)')
     // Oldest kept should be seq = 5; newest kept should be seq = total - 1.
     expect(lines[1]).toContain(',s-5,')
     expect(lines[MAX_EXPORT_RECORDS]).toContain(`,s-${total - 1},`)
+  })
+
+  it('renders Billing Status column in zh and en for excluded records CSV rows', () => {
+    const t = new Date(2026, 11, 6, 10, 0, 0).getTime()
+    const entries: ExportRecordEntry[] = [
+      {
+        record: {
+          requestId: 'r-included',
+          time: t,
+          sessionId: 's1',
+          model: 'deepseek-chat',
+          provider: 'ds-main',
+          usage: { inputTokens: 100, outputTokens: 50 },
+        },
+        project: 'demo',
+        sessionTitle: 'Demo',
+        model: 'deepseek-chat',
+        providerName: 'DeepSeek',
+        isPeak: true,
+        costRmb: 1.5,
+      },
+      {
+        record: {
+          requestId: 'r-excluded',
+          time: t + 1000,
+          sessionId: 's1',
+          model: 'deepseek-chat',
+          provider: 'sub-plan',
+          usage: { inputTokens: 200, outputTokens: 100 },
+        },
+        project: 'demo',
+        sessionTitle: 'Demo',
+        model: 'deepseek-chat',
+        providerName: 'Sub Plan',
+        isPeak: true,
+        costRmb: 0,
+        costExcluded: true,
+      },
+    ]
+
+    const zhLines = exportRecordsCsv(entries, baseCtx({ lang: 'zh' })).csv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
+    expect(zhLines[0]).toBe('时间,类型,项目,会话ID,会话标题,模型,供应商,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),峰谷,延迟(ms),计费状态,费用(CNY)')
+    expect(zhLines[1]).toContain(',峰时,,计入,1.5000')
+    expect(zhLines[2]).toContain(',峰时,,不计入,0.0000')
+
+    const enLines = exportRecordsCsv(entries, baseCtx({ lang: 'en' })).csv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
+    expect(enLines[1]).toContain(',Peak,,Included,1.5000')
+    expect(enLines[2]).toContain(',Peak,,Not included,0.0000')
   })
 })

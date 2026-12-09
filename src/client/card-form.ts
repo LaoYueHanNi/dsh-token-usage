@@ -21,9 +21,11 @@
 import {
   BUDGET_WARN_RATIO_DEFAULT, BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
   DIR_GUARD_PATH, MIGRATION_PATH, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
+  excludedCostProvidersEqual, excludedCostProvidersExactEqual, normalizeExcludedCostProviders,
   type BudgetAmountByCurrency, type BudgetConfig, type BudgetPeriodKind,
   type DirectoryGuardView, type DisplayCurrency,
 } from '../wire.ts'
+import { excludedCostProvidersChanged } from './pricing-associations.ts'
 
 /**
  * Minimal snapshot contract of a configuration form (the host's
@@ -106,6 +108,129 @@ export interface SectionValue {
   agentToolEnabled?: boolean
   requestPoolLimit?: number
   budget?: BudgetConfig
+  excludedCostProviders?: string[]
+}
+
+type ExcludedProviderWrite =
+  | { action: 'set'; value: string[] }
+  | { action: 'unset' }
+
+function hasInheritedExcludedCostProviders(snapshot: CardFormTargetSnapshot<SectionValue>): boolean {
+  const rawBase = (snapshot as { base?: unknown }).base
+  if (isPlainRecord(rawBase)) {
+    return normalizeExcludedCostProviders(rawBase['excludedCostProviders'] as readonly string[] | undefined).length > 0
+  }
+  const userLayer = isPlainRecord(snapshot.user) ? snapshot.user : undefined
+  const hasUserOverride = userLayer !== undefined && Object.hasOwn(userLayer, 'excludedCostProviders')
+  const effList = normalizeExcludedCostProviders(snapshot.value?.excludedCostProviders)
+  if (!hasUserOverride && effList.length > 0) return true
+  const userVal = userLayer?.['excludedCostProviders']
+  return Array.isArray(userVal) && normalizeExcludedCostProviders(userVal).length === 0 && effList.length === 0
+}
+
+function resolveExcludedProviderWrite(
+  snapshot: CardFormTargetSnapshot<SectionValue>,
+  nextList: readonly string[],
+): ExcludedProviderWrite {
+  const normalized = normalizeExcludedCostProviders(nextList)
+  if (normalized.length > 0) return { action: 'set', value: normalized }
+  return hasInheritedExcludedCostProviders(snapshot)
+    ? { action: 'set', value: [] }
+    : { action: 'unset' }
+}
+
+function verifyExcludedProviderWrite(
+  snapshot: CardFormTargetSnapshot<SectionValue>,
+  write: ExcludedProviderWrite,
+): boolean {
+  const userLayer = isPlainRecord(snapshot.user) ? snapshot.user : undefined
+  const hasKey = userLayer !== undefined && Object.hasOwn(userLayer, 'excludedCostProviders')
+  if (write.action === 'unset') return !hasKey
+  return hasKey && excludedCostProvidersExactEqual(userLayer?.['excludedCostProviders'], write.value)
+}
+
+const excludedProviderWriteQueues = new WeakMap<CardFormTarget<SectionValue>, Promise<void>>()
+
+/**
+ * Serialized writer that replaces `excludedCostProviders` on a shared
+ * `ConfigForm` target: queues concurrent writes per target, normalizes keys,
+ * preserves explicit `[]` overrides over inherited layers, verifies read-back,
+ * and broadcasts cache invalidation on verified commits.
+ */
+export function saveExcludedCostProviders(
+  target: CardFormTarget<SectionValue>,
+  nextList: readonly string[],
+): Promise<boolean> {
+  const normalizedNext = normalizeExcludedCostProviders(nextList)
+  const runTask = async (): Promise<boolean> => {
+    const snap = target.getSnapshot()
+    if (snap.status !== 'ready' || !snap.writable) return false
+    const current = normalizeExcludedCostProviders(snap.value?.excludedCostProviders)
+    if (excludedCostProvidersEqual(current, normalizedNext)) return true
+    const write = resolveExcludedProviderWrite(snap, normalizedNext)
+    try {
+      const ok = write.action === 'set'
+        ? await target.set('excludedCostProviders', write.value)
+        : await target.unset('excludedCostProviders')
+      const landed = ok !== false && verifyExcludedProviderWrite(target.getSnapshot(), write)
+      if (landed) excludedCostProvidersChanged()
+      return landed
+    } catch (_writeFailure) {
+      return false
+    }
+  }
+  const tail = excludedProviderWriteQueues.get(target) ?? Promise.resolve()
+  const resultPromise = tail.then(runTask, runTask)
+  excludedProviderWriteQueues.set(target, resultPromise.then(() => undefined, () => undefined))
+  return resultPromise
+}
+
+/**
+ * Serialized immediate toggle writer for `excludedCostProviders` on a shared
+ * `ConfigForm` target: queues concurrent clicks per target, re-reads the latest
+ * snapshot before each mutation, rejects empty route keys, preserves explicit
+ * `[]` overrides over inherited layers, and broadcasts cache invalidation on
+ * verified commits.
+ */
+export function toggleExcludedCostProvider(
+  target: CardFormTarget<SectionValue>,
+  providerKey: string,
+  includeInCost: boolean,
+): Promise<boolean> {
+  if (typeof providerKey !== 'string' || providerKey === '') {
+    return Promise.resolve(false)
+  }
+  const runTask = async (): Promise<boolean> => {
+    const snap = target.getSnapshot()
+    if (snap.status !== 'ready' || !snap.writable) return false
+    const current = normalizeExcludedCostProviders(snap.value?.excludedCostProviders)
+    const next = includeInCost
+      ? current.filter(item => item !== providerKey)
+      : normalizeExcludedCostProviders([...current, providerKey])
+    if (excludedCostProvidersEqual(current, next)) return true
+    const write = resolveExcludedProviderWrite(snap, next)
+    try {
+      const ok = write.action === 'set'
+        ? await target.set('excludedCostProviders', write.value)
+        : await target.unset('excludedCostProviders')
+      const landed = ok !== false && verifyExcludedProviderWrite(target.getSnapshot(), write)
+      if (landed) excludedCostProvidersChanged()
+      return landed
+    } catch (_writeFailure) {
+      return false
+    }
+  }
+  const tail = excludedProviderWriteQueues.get(target) ?? Promise.resolve()
+  const resultPromise = tail.then(runTask, runTask)
+  excludedProviderWriteQueues.set(target, resultPromise.then(() => undefined, () => undefined))
+  return resultPromise
+}
+
+/** Create a serialized toggle callback bound to a single configuration target. */
+export function createExcludedProviderToggleWriter(
+  target: CardFormTarget<SectionValue>,
+): (providerKey: string, includeInCost: boolean) => Promise<boolean> {
+  return (providerKey, includeInCost) => toggleExcludedCostProvider(target, providerKey, includeInCost)
 }
 
 const BUDGET_WARN_PCT_MIN = Math.round(BUDGET_WARN_RATIO_MIN * 100)
@@ -308,6 +433,10 @@ export interface CardState {
   fields: Record<CardField, string>
   /** Spending budget projection synchronized with the active pricing region. */
   budget: BudgetFormState
+  /** Normalized provider route keys currently excluded from billing (effective). */
+  excludedCostProviders: string[]
+  /** Whether the user layer carries an explicit `excludedCostProviders` entry. */
+  excludedCostProvidersOverridden: boolean
   /** Whether saving each field would leave a user-layer entry. */
   overridden: Record<CardField, boolean>
   /** Whether the form holds an edit that a save would write. */
@@ -349,6 +478,8 @@ export interface CardActions {
   editBudgetWarnPct: (text: string) => void
   /** Stage the over-budget pause toggle; commits only on save. */
   editBudgetHardBlock: (value: boolean) => void
+  /** Commit the full excluded-cost provider list from the secondary management dialog. */
+  saveExcludedCostProviders: (nextList: readonly string[]) => Promise<boolean>
   /** Stage a clear for one field, so saving lets it re-inherit the composition layer. */
   clearField: (field: CardField) => void
   /** Write every staged edit, then re-seed from what the Host accepted. */
@@ -481,6 +612,7 @@ export class CardForm {
         this.refusal = undefined
         this.publish()
       },
+      saveExcludedCostProviders: (nextList) => saveExcludedCostProviders(this.target, nextList),
       clearField: (field) => {
         this.drafts[field] = ''
         this.failed = false
@@ -866,6 +998,10 @@ export class CardForm {
     return this.effectiveBudgetConfig()?.hardBlock === true
   }
 
+  private effectiveExcludedCostProviders(): string[] {
+    return normalizeExcludedCostProviders(this.snapshot().value?.excludedCostProviders)
+  }
+
   private evaluateBudgetDrafts(): {
     dirty: boolean
     anyInvalid: boolean
@@ -1038,6 +1174,8 @@ export class CardForm {
     const budgetOverridden = budgetEval.dirty
       ? (!budgetEval.anyInvalid && this.buildNextBudget() !== undefined)
       : this.stored('budget')
+    const excludedCostProviders = this.effectiveExcludedCostProviders()
+    const excludedCostProvidersOverridden = this.stored('excludedCostProviders')
     const budgetState: BudgetFormState = {
       currency: activeCurrency,
       dailyText: dailyDraft ?? this.effectiveBudgetLimitText('daily', activeCurrency),
@@ -1070,6 +1208,8 @@ export class CardForm {
       requestPoolLimitInvalid: poolInvalid,
       fields,
       budget: budgetState,
+      excludedCostProviders,
+      excludedCostProvidersOverridden,
       overridden,
       dirty: textDirty
         || (this.draftPinned !== undefined && this.draftPinned !== pinnedEffective)

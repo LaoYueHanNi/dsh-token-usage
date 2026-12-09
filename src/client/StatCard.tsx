@@ -76,18 +76,23 @@ export interface StatCardProps {
   icon?: ReactNode | undefined
   /** Optional subtle visual hierarchy accent for primary KPI cards. */
   accent?: 'cost' | 'hit' | undefined
+  /** Optional muted secondary caption below the value (omitted renders nothing). */
+  subline?: ReactNode | undefined
+  /** Dim the main value ink (e.g. when every billed route is excluded from cost). */
+  valueMuted?: boolean | undefined
 }
 
 /**
  * Render one stat card. The value uses the standard label-primary color.
  * The label clamps to one line and ellipsizes if the column is squeezed.
  */
-export function StatCard({ label, value, size, labelExtra, icon, accent }: StatCardProps): ReactNode {
+export function StatCard({ label, value, size, labelExtra, icon, accent, subline, valueMuted }: StatCardProps): ReactNode {
   const sizeClass = size === 'lg' ? styles['cardLg']
     : size === 'sm' ? styles['cardSm'] : undefined
   const accentClass = accent === 'cost' ? styles['cardAccentCost']
     : accent === 'hit' ? styles['cardAccentHit'] : undefined
   const card = [surface['surface'], styles['card'], sizeClass, accentClass].filter(Boolean).join(' ')
+  const valueClass = valueMuted === true ? `${styles['cardValue']} ${styles['cardValueMuted']}` : styles['cardValue']
   const labelNode = (
     <span className={styles['cardLabel']}>
       {icon !== undefined && <span className={styles['cardLabelIcon']} data-kpi-label-icon="true" aria-hidden="true">{icon}</span>}
@@ -104,7 +109,8 @@ export function StatCard({ label, value, size, labelExtra, icon, accent }: StatC
             {labelExtra}
           </span>
         )}
-      <span className={styles['cardValue']}>{value}</span>
+      <span className={valueClass}>{value}</span>
+      {subline !== undefined ? <span className={styles['cardSubline']}>{subline}</span> : null}
     </div>
   )
 }

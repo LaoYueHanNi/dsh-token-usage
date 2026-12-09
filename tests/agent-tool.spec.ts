@@ -419,4 +419,71 @@ describe('token_usage_stats agent tool', () => {
     await ctx.plugin(plugin, { agentToolEnabled: true })
     expect(tools.definitions.has(TOKEN_USAGE_STATS_TOOL_NAME)).toBe(true)
   })
+
+  it('excludes configured providers from cost & budget while surfacing schema-valid excludedCost, excludedProviders, and costExcluded', async () => {
+    const { dir, nowMs } = await seedToolDataDir()
+    let excluded = new Set(['ds-main', 'unused-plan'])
+    let currency: 'CNY' | 'USD' = 'CNY'
+
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      currency: () => currency,
+      providerNames: async () => ({ 'ds-main': 'DeepSeek Official', 'ds-alt': 'Backup Route' }),
+      budgetConfig: () => ({ daily: { cny: 10, usd: 2 }, monthly: { cny: 100, usd: 20 }, warnRatio: 0.8, hardBlock: true }),
+      excludedCostProviders: () => excluded,
+      now: () => nowMs,
+    })
+
+    // 1. CNY: ds-main (3.5 + 2.5 = 6.0) excluded, ds-alt (2.4) remains billed; monthly has 0.4 unattributed + 2.4 = 2.8
+    const summaryCny = await tool.execute({ range: 'today', groupBy: 'provider' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, summaryCny)
+    expect(summaryCny).toMatchObject({
+      currency: 'CNY',
+      costState: 'ready',
+      excludedProviders: ['ds-main', 'unused-plan'],
+      totals: {
+        requests: 3,
+        cost: 2.4,
+        excludedCost: 6,
+      },
+      budget: {
+        hardBlock: true,
+        costReady: true,
+        daily: { spent: 2.4, limit: 10, ratio: 0.24, status: 'ok' },
+        monthly: { spent: 2.8, limit: 100, ratio: 0.028, status: 'ok' },
+      },
+    })
+    expect((summaryCny.totals as Record<string, unknown>).peakCost).toBeUndefined()
+    const providerGroups = summaryCny.groups as Array<{ key: string; cost?: number; costExcluded?: boolean }>
+    const dsMain = providerGroups.find(g => g.key === 'ds-main')!
+    const dsAlt = providerGroups.find(g => g.key === 'ds-alt')!
+    expect(dsMain).toMatchObject({ key: 'ds-main', label: 'DeepSeek Official', cost: 0, costExcluded: true })
+    expect(dsAlt).toMatchObject({ key: 'ds-alt', label: 'Backup Route', cost: 2.4 })
+    expect('costExcluded' in dsAlt).toBe(false)
+
+    // 2. USD conversion on excludedCost
+    currency = 'USD'
+    const summaryUsd = await tool.execute({ range: 'today' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, summaryUsd)
+    expect(summaryUsd.totals).toMatchObject({
+      cost: 0.3, // 2.4 / 8
+      excludedCost: 0.75, // 6 / 8
+    })
+
+    // 3. Configured excluded provider with no matching records in window -> keeps excludedProviders, omits totals.excludedCost
+    currency = 'CNY'
+    excluded = new Set(['unused-plan'])
+    const noHit = await tool.execute({ range: 'today' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, noHit)
+    expect(noHit.excludedProviders).toEqual(['unused-plan'])
+    expect((noHit.totals as Record<string, unknown>).excludedCost).toBeUndefined()
+    expect(noHit.totals).toMatchObject({ cost: 8.4, peakCost: 2.5 })
+
+    // 4. Empty excluded set -> omits excludedProviders and excludedCost
+    excluded = new Set()
+    const clean = await tool.execute({ range: 'today' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, clean)
+    expect('excludedProviders' in clean).toBe(false)
+    expect((clean.totals as Record<string, unknown>).excludedCost).toBeUndefined()
+  })
 })

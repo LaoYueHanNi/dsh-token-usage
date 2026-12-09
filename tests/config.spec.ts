@@ -2,6 +2,13 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveDataDir, validateConfig, type Config } from '../src/index.ts'
+import {
+  excludedCostProviderSet,
+  excludedCostProvidersEqual,
+  excludedCostProvidersExactEqual,
+  isProviderCostExcluded,
+  normalizeExcludedCostProviders,
+} from '../src/wire.ts'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -116,6 +123,49 @@ describe('validateConfig', () => {
 
   it('rejects a non-string path', () => {
     expect(() => validateConfig({ path: 42 } as unknown as Config)).toThrow(/non-empty string/)
+  })
+
+  it('accepts valid excludedCostProviders arrays and rejects non-arrays, non-strings, and empty strings', () => {
+    expect(() => validateConfig({ excludedCostProviders: [] })).not.toThrow()
+    expect(() => validateConfig({ excludedCostProviders: ['zai-coding-cn', 'kimi-coding'] })).not.toThrow()
+    expect(() => validateConfig({ excludedCostProviders: 'zai-coding-cn' } as unknown as Config)).toThrow(/excludedCostProviders/)
+    expect(() => validateConfig({ excludedCostProviders: null } as unknown as Config)).toThrow(/excludedCostProviders/)
+    expect(() => validateConfig({ excludedCostProviders: [''] })).toThrow(/excludedCostProviders/)
+    expect(() => validateConfig({ excludedCostProviders: ['zai-coding-cn', ''] })).toThrow(/excludedCostProviders/)
+    expect(() => validateConfig({ excludedCostProviders: [123] } as unknown as Config)).toThrow(/excludedCostProviders/)
+    expect(() => validateConfig({ excludedCostProviders: [null] } as unknown as Config)).toThrow(/excludedCostProviders/)
+  })
+})
+
+describe('excludedCostProviders helpers', () => {
+  it('normalizes by dropping empty/non-strings, deduplicating, and sorting lexicographically without trimming', () => {
+    expect(normalizeExcludedCostProviders(undefined)).toEqual([])
+    expect(normalizeExcludedCostProviders([])).toEqual([])
+    expect(normalizeExcludedCostProviders(['zai', '', 'kimi', 'zai', ' spaced '])).toEqual([' spaced ', 'kimi', 'zai'])
+    expect(normalizeExcludedCostProviders(['', 42 as unknown as string, 'alpha'])).toEqual(['alpha'])
+  })
+
+  it('never excludes undefined or empty provider strings in isProviderCostExcluded', () => {
+    const excluded = excludedCostProviderSet(['zai-coding-cn', ''])
+    expect(excluded.has('')).toBe(false)
+    expect(isProviderCostExcluded(undefined, excluded)).toBe(false)
+    expect(isProviderCostExcluded('', excluded)).toBe(false)
+    expect(isProviderCostExcluded('zai-coding-cn', excluded)).toBe(true)
+    expect(isProviderCostExcluded('deepseek-official', excluded)).toBe(false)
+    expect(isProviderCostExcluded('zai-coding-cn', undefined)).toBe(false)
+  })
+
+  it('distinguishes semantic equality vs exact persistence equality between undefined and []', () => {
+    expect(excludedCostProvidersEqual(undefined, [])).toBe(true)
+    expect(excludedCostProvidersEqual(['b', 'a', 'b'], ['a', 'b'])).toBe(true)
+    expect(excludedCostProvidersEqual(['a'], ['b'])).toBe(false)
+
+    expect(excludedCostProvidersExactEqual(undefined, undefined)).toBe(true)
+    expect(excludedCostProvidersExactEqual(undefined, [])).toBe(false)
+    expect(excludedCostProvidersExactEqual([], undefined)).toBe(false)
+    expect(excludedCostProvidersExactEqual([], [])).toBe(true)
+    expect(excludedCostProvidersExactEqual(['b', 'a'], ['a', 'b'])).toBe(true)
+    expect(excludedCostProvidersExactEqual([''], [])).toBe(false)
   })
 })
 

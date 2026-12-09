@@ -44,6 +44,7 @@ import {
   EXPORT_PATH,
   hasDailySlots,
   isExportKind,
+  isProviderCostExcluded,
   type DisplayCurrency,
   type ExportKind,
   type ExportLang,
@@ -59,6 +60,8 @@ export interface ExportRouteOptions {
   admission?: RouteAdmission
   /** Reads the data directory's provider display-name registry. */
   providerNames?: () => Promise<Readonly<Record<string, string>>>
+  /** Reads the set of provider route keys excluded from cost billing per request. */
+  excludedCostProviders?: () => ReadonlySet<string>
   /** Diagnostic sink; defaults to console. */
   logger?: LoggerLike
 }
@@ -135,6 +138,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
       const { kind, from, to, project, model, lang } = parsed.query
       try {
         const dataDir = dir()
+        const excludedCostProviders = options.excludedCostProviders?.()
         const loaded = await loadCostedStats({
           dataDir,
           isCurrentDir: () => dir() === dataDir,
@@ -144,6 +148,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
           ...(model !== undefined ? { model } : {}),
           ...(project !== undefined ? { project } : {}),
           needAllRecords: kind === 'records',
+          ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
           logger,
         })
         const { meta, context, summary } = loaded
@@ -205,6 +210,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
               const providerDisplay = rec.provider !== undefined && rec.provider !== ''
                 ? providerLabel(rec.provider, providerNames)
                 : ''
+              const costExcluded = isProviderCostExcluded(rec.provider, excludedCostProviders)
               let isPeak: boolean | undefined
               let costRmb: number | undefined
               if (costReady) {
@@ -217,13 +223,18 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
                   if (hasDailySlots(rules)) {
                     isPeak = resolved.key.slot >= 0
                   }
-                  costRmb = costOf({
-                    requests: 1,
-                    inputTokens,
-                    outputTokens: rec.usage.outputTokens,
-                    cacheReadTokens,
-                    cacheWriteTokens,
-                  }, resolved.prices)
+                  if (!costExcluded) {
+                    costRmb = costOf({
+                      requests: 1,
+                      inputTokens,
+                      outputTokens: rec.usage.outputTokens,
+                      cacheReadTokens,
+                      cacheWriteTokens,
+                    }, resolved.prices)
+                  }
+                }
+                if (costExcluded) {
+                  costRmb = 0
                 }
               }
               return {
@@ -234,6 +245,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
                 providerName: providerDisplay,
                 isPeak,
                 costRmb,
+                ...(costExcluded ? { costExcluded: true } : {}),
               }
             })
             const result = exportRecordsCsv(entries, exportCtx)

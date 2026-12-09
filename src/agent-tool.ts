@@ -57,6 +57,8 @@ export interface TokenUsageToolOptions {
   providerNames?: () => Promise<Readonly<Record<string, string>>>
   /** Reads the live spending-budget configuration. */
   budgetConfig?: () => BudgetConfig | undefined
+  /** Reads the set of provider route keys excluded from cost billing. */
+  excludedCostProviders?: () => ReadonlySet<string>
   /** Whether single-session context health reporting is enabled. */
   contextHealthEnabled?: () => boolean
   /** Single-session runtime context health snapshot provider. */
@@ -142,6 +144,7 @@ interface CompactGroupRow {
   sessionCount?: number
   project?: string
   subagentCount?: number
+  costExcluded?: boolean
 }
 
 function buildCompactGroupBase(
@@ -300,9 +303,14 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
               cacheWriteTokens: { type: 'integer', required: true },
               cacheHitRate: { type: 'number', required: true },
               cost: { type: 'number' },
+              excludedCost: { type: 'number' },
               peakCost: { type: 'number' },
               peakCostRatio: { type: 'number' },
             },
+          },
+          excludedProviders: {
+            type: 'array',
+            items: { type: 'string' },
           },
           budget: {
             type: 'object',
@@ -347,6 +355,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
                 sessionCount: { type: 'integer' },
                 project: { type: 'string' },
                 subagentCount: { type: 'integer' },
+                costExcluded: { type: 'boolean' },
               },
             },
           },
@@ -480,6 +489,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
       }
 
       const dataDir = options.dir()
+      const excludedCostProviders = options.excludedCostProviders?.()
       const loaded = await loadCostedStats({
         dataDir,
         isCurrentDir: () => options.dir() === dataDir,
@@ -487,6 +497,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         ...(from !== undefined ? { from } : {}),
         ...(to !== undefined ? { to } : {}),
         ...(targetSessionId !== undefined ? { root: targetSessionId, scope: 'subtree' as const } : {}),
+        ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
         logger,
         signal: exec.signal,
       })
@@ -514,6 +525,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
             context.table,
             canonical,
             context,
+            excludedCostProviders,
           )
           return evaluateBudgetSnapshot({
             config: budgetCfg,
@@ -557,6 +569,9 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         cacheWriteTokens: summary.total.cacheWriteTokens,
         cacheHitRate: cacheHitRateOf(summary.total),
         ...(costReady ? { cost: roundCost(summary.totalCost, currency, usdExchangeRate) } : {}),
+        ...(costReady && summary.excludedCost !== undefined && summary.excludedProviderCount !== undefined && summary.excludedProviderCount > 0
+          ? { excludedCost: roundCost(summary.excludedCost, currency, usdExchangeRate) }
+          : {}),
         ...(costReady && peakCostRmb !== undefined && peakCostRmb > 0
           ? {
             peakCost: roundCost(peakCostRmb, currency, usdExchangeRate),
@@ -615,6 +630,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
                 const display = providerLabel(row.provider, providerNames)
                 if (display !== row.provider) base.label = display
               }
+              if (row.costExcluded === true) base.costExcluded = true
               return base
             })
             break
@@ -642,6 +658,10 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         })()
         : undefined
 
+      const excludedProviders = excludedCostProviders !== undefined && excludedCostProviders.size > 0
+        ? [...excludedCostProviders].filter(p => p !== '').sort()
+        : []
+
       return {
         currency,
         costState: summary.costState,
@@ -653,6 +673,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
           ...(targetSessionId !== undefined ? { sessionId: targetSessionId } : {}),
         },
         totals,
+        ...(excludedProviders.length > 0 ? { excludedProviders } : {}),
         ...(budgetSnapshot !== undefined
           ? {
             budget: {

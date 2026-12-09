@@ -46,6 +46,8 @@ export interface ExportRecordEntry {
   isPeak: boolean | undefined
   /** Billed cost in RMB (`undefined` when pricing is not ready). */
   costRmb: number | undefined
+  /** True when the record's provider is excluded from cost billing. */
+  costExcluded?: boolean
 }
 
 /**
@@ -285,6 +287,11 @@ export function exportSessionCsv(rows: readonly SessionUsageRow[], ctx: CsvExpor
   return finalizeCsv(lines)
 }
 
+function billingStatusLabel(costExcluded: boolean | undefined, lang: ExportLang): string {
+  if (costExcluded === true) return lang === 'en' ? 'Not included' : '不计入'
+  return lang === 'en' ? 'Included' : '计入'
+}
+
 /**
  * Serialize per-provider usage rows to a UTF-8 BOM CSV document.
  * @param rows - costed provider rows.
@@ -296,8 +303,8 @@ export function exportProviderCsv(
   ctx: CsvExportContext & { providerNames?: Readonly<ProviderNameIndex> },
 ): string {
   const header = ctx.lang === 'en'
-    ? ['Provider', 'Route Key', 'Requests', 'Failures', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', `Cost (${ctx.currency})`]
-    : ['供应商', '路由键', '请求数', '失败数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', `费用(${ctx.currency})`]
+    ? ['Provider', 'Route Key', 'Requests', 'Failures', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Billing Status', `Cost (${ctx.currency})`]
+    : ['供应商', '路由键', '请求数', '失败数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '计费状态', `费用(${ctx.currency})`]
   const unattributed = ctx.lang === 'en' ? 'Unattributed' : '未归属'
   const lines: string[][] = [header]
   for (const row of rows) {
@@ -315,6 +322,7 @@ export function exportProviderCsv(
       formatCsvNumberCell(row.totals.cacheWriteTokens),
       formatCsvNumberCell(row.totals.outputTokens),
       formatCsvNumberCell(cacheHitPercent(row.totals), 1),
+      escapeCsvTextCell(billingStatusLabel(row.costExcluded, ctx.lang)),
       formatCsvCostCell(row.cost, ctx),
     ])
   }
@@ -359,8 +367,8 @@ export function exportRecordsCsv(
   ctx: CsvExportContext,
 ): { csv: string; truncated: boolean } {
   const header = ctx.lang === 'en'
-    ? ['Time', 'Kind', 'Project', 'Session ID', 'Session Title', 'Model', 'Provider', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Peak/Off-Peak', 'Latency (ms)', `Cost (${ctx.currency})`]
-    : ['时间', '类型', '项目', '会话ID', '会话标题', '模型', '供应商', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '峰谷', '延迟(ms)', `费用(${ctx.currency})`]
+    ? ['Time', 'Kind', 'Project', 'Session ID', 'Session Title', 'Model', 'Provider', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Peak/Off-Peak', 'Latency (ms)', 'Billing Status', `Cost (${ctx.currency})`]
+    : ['时间', '类型', '项目', '会话ID', '会话标题', '模型', '供应商', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '峰谷', '延迟(ms)', '计费状态', `费用(${ctx.currency})`]
   const untitled = ctx.lang === 'en' ? 'Untitled' : '未归属'
   const unattributed = ctx.lang === 'en' ? 'Unattributed' : '未归属'
 
@@ -398,6 +406,7 @@ export function exportRecordsCsv(
       rec.latencyMs !== undefined && Number.isFinite(rec.latencyMs)
         ? formatCsvNumberCell(Math.round(rec.latencyMs))
         : '',
+      escapeCsvTextCell(billingStatusLabel(entry.costExcluded, ctx.lang)),
       formatCsvCostCell(entry.costRmb, ctx),
     ])
   }

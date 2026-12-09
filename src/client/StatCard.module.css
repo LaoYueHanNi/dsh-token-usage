@@ -194,6 +194,26 @@
   min-width: 0;
 }
 
+.cardValueMuted {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.cardSubline {
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cardSm .cardSubline {
+  font-size: 10px;
+  line-height: 13px;
+}
+
 /* Hero figure inside a requests card; ellipsizes before the pill shrinks. */
 .cardValueMain {
   white-space: nowrap;

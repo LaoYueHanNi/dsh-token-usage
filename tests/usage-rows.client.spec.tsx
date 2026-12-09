@@ -8,17 +8,34 @@
  * filter toggle). The figures cells render plain on every list — a former
  * self-drawn hover popup read as clutter and no list keeps one.
  */
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { toggleExcludedCostProvider, type CardFormTarget, type CardFormTargetSnapshot, type SectionValue } from '../src/client/card-form.ts'
+import { clearUsageViewCache, getUsageViewCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
 import { UsageRows } from '../src/client/UsageRows.tsx'
 import type { RowSort } from '../src/client/UsageRows.tsx'
 import { formatCost, formatTokens, formatTtft, hitRateDisplay } from '../src/client/format.ts'
 import type { CurrencyView } from '../src/client/format.ts'
 import { zh } from '../src/client/locales.ts'
-import type { CostedModelRow, PricingTable, ProjectUsageRow, SessionUsageRow, UsageTotals } from '../src/wire.ts'
+import type { CostedModelRow, CostedProviderRow, PricingTable, ProjectUsageRow, SessionUsageRow, UsageSummary, UsageTotals } from '../src/wire.ts'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Switch: ({ checked, onChange, label, disabled }: {
+    checked: boolean
+    onChange: (next: boolean) => void
+    label: string
+    disabled?: boolean
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => { onChange(!checked) }}
+    />
+  ),
   Toast: ({ text }: { text: string }) => <div role="alert">{text}</div>,
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
@@ -373,5 +390,228 @@ describe('UsageRows', () => {
   it('renders the empty hint when the list has no rows', () => {
     render(<UsageRows kind="project" projectRows={[]} costState="ready" view={VIEW} t={t} />)
     expect(screen.getByText(zh['chart.empty'])).toBeTruthy()
+  })
+
+  it('renders provider switches for named providers when writable, disables row while pending, and renders muted excluded costs', async () => {
+    const rows: CostedProviderRow[] = [
+      { provider: 'zhipu-plan', totals: totals(1000, 200), cost: 0, excludedCost: 14.5, costExcluded: true },
+      { provider: 'deepseek-api', totals: totals(800, 100), cost: 2.35 },
+      { provider: 'mystery-plan', totals: totals(300, 50), cost: 0, costExcluded: true },
+      { provider: '', totals: totals(100, 20), cost: 0.42 },
+    ]
+    let resolveToggle!: (ok: boolean) => void
+    const onToggle = vi.fn(() => new Promise<boolean>(resolve => { resolveToggle = resolve }))
+
+    render(
+      <UsageRows
+        kind="provider"
+        providerRows={rows}
+        providerNames={{ 'zhipu-plan': '智谱 Coding Plan', 'deepseek-api': 'DeepSeek API' }}
+        costState="ready"
+        view={VIEW}
+        t={t}
+        onToggleProviderCost={onToggle}
+      />,
+    )
+
+    const list = screen.getByRole('list', { name: zh['byProvider.title'] })
+    const switches = within(list).getAllByRole('switch')
+    // Only the 3 named providers render switches; unattributed ('') never renders a switch.
+    expect(switches).toHaveLength(3)
+
+    const zhipuSwitch = within(list).getByRole('switch', { name: '智谱 Coding Plan：计入费用' }) as HTMLButtonElement
+    const deepseekSwitch = within(list).getByRole('switch', { name: 'DeepSeek API：计入费用' }) as HTMLButtonElement
+    expect(zhipuSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(deepseekSwitch.getAttribute('aria-checked')).toBe('true')
+
+    // Excluded priced provider shows strikethrough excludedCost + 「不计入」 badge.
+    const zhipuRow = zhipuSwitch.closest('[role="listitem"]')!
+    expect(zhipuRow.textContent).toContain('14.50￥')
+    expect(zhipuRow.textContent).toContain('不计入')
+
+    // Excluded unpriced provider (no excludedCost) shows dash + 「不计入」 badge.
+    const mysterySwitch = within(list).getByRole('switch', { name: 'mystery-plan：计入费用' })
+    const mysteryRow = mysterySwitch.closest('[role="listitem"]')!
+    expect(mysteryRow.textContent).toContain('—')
+    expect(mysteryRow.textContent).toContain('不计入')
+
+    // Unattributed row keeps its cost and has no switch.
+    const unattrRow = within(list).getByText(zh['byProvider.unattributed']).closest('[role="listitem"]')!
+    expect(unattrRow.textContent).toContain('0.42￥')
+    expect(within(unattrRow as HTMLElement).queryByRole('switch')).toBeNull()
+
+    // Clicking a switch disables that row's switch until the promise settles.
+    fireEvent.click(zhipuSwitch)
+    expect(onToggle).toHaveBeenCalledWith('zhipu-plan', true)
+    expect(zhipuSwitch.disabled).toBe(true)
+    expect(deepseekSwitch.disabled).toBe(false)
+
+    resolveToggle(true)
+    await waitFor(() => { expect(zhipuSwitch.disabled).toBe(false) })
+  })
+
+  it('omits provider switches when read-only / no toggle callback is provided', () => {
+    const rows: CostedProviderRow[] = [
+      { provider: 'zhipu-plan', totals: totals(1000, 200), cost: 0, excludedCost: 14.5, costExcluded: true },
+    ]
+    render(<UsageRows kind="provider" providerRows={rows} costState="ready" view={VIEW} t={t} />)
+    expect(screen.queryByRole('switch')).toBeNull()
+    expect(screen.getByText('14.50￥')).toBeTruthy()
+    expect(screen.getByText('不计入')).toBeTruthy()
+  })
+
+  it('gates UnpricedModelTag on unpricedModels and renders excluded reference cost for allCostExcluded models', () => {
+    const rows: CostedModelRow[] = [
+      { model: 'glm-4.7', totals: totals(500, 60), cost: 0, excludedCost: 6.4, allCostExcluded: true },
+      { model: 'excluded-unpriced', totals: totals(200, 20), cost: 0, allCostExcluded: true },
+      { model: 'billed-unpriced', totals: totals(100, 10), cost: 0 },
+    ]
+    render(
+      <UsageRows
+        kind="model"
+        modelRows={rows}
+        pricing={RATES}
+        unpricedModels={['billed-unpriced']}
+        costState="ready"
+        view={VIEW}
+        t={t}
+      />,
+    )
+    const list = screen.getByRole('list', { name: zh['byModel.title'] })
+    const glmRow = within(list).getByText('glm-4.7').closest('[role="listitem"]')!
+    expect(glmRow.textContent).toContain('6.40￥')
+    expect(glmRow.textContent).toContain('不计入')
+
+    const exclUnpricedRow = within(list).getByText('excluded-unpriced').closest('[role="listitem"]')!
+    expect(exclUnpricedRow.textContent).toContain('—')
+    expect(exclUnpricedRow.textContent).toContain('不计入')
+    expect(within(exclUnpricedRow as HTMLElement).queryByText(zh['pricing.unpriced'])).toBeNull()
+
+    const billedUnpricedRow = within(list).getByText('billed-unpriced').closest('[role="listitem"]')!
+    expect(within(billedUnpricedRow as HTMLElement).getByText(zh['pricing.unpriced'])).toBeTruthy()
+  })
+})
+
+describe('toggleExcludedCostProvider serialized queue & inheritance', () => {
+  afterEach(() => {
+    clearUsageViewCache()
+    vi.restoreAllMocks()
+  })
+
+  function createDeferredTarget(initial: {
+    value?: SectionValue
+    user?: Record<string, unknown>
+    base?: SectionValue
+    writable?: boolean
+  }) {
+    let snap: CardFormTargetSnapshot<SectionValue> & { base?: SectionValue } = {
+      status: 'ready',
+      writable: initial.writable ?? true,
+      value: initial.value ?? {},
+      user: initial.user,
+      ...(initial.base !== undefined ? { base: initial.base } : {}),
+    }
+    const listeners = new Set<() => void>()
+    const setLog: Array<{ field: string; value: unknown }> = []
+    const unsetLog: string[] = []
+    let releaseFirst!: () => void
+    let holdFirst = false
+    const target: CardFormTarget<SectionValue> = {
+      getSnapshot: () => snap,
+      subscribe: (listener) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      set: vi.fn(async (field: string, value: unknown) => {
+        setLog.push({ field, value })
+        if (holdFirst) {
+          holdFirst = false
+          await new Promise<void>(resolve => { releaseFirst = resolve })
+        }
+        snap = {
+          ...snap,
+          user: { ...(snap.user as Record<string, unknown> | undefined), [field]: value },
+          value: { ...snap.value, [field]: value },
+        }
+        return true
+      }),
+      unset: vi.fn(async (field: string) => {
+        unsetLog.push(field)
+        const nextUser = { ...(snap.user as Record<string, unknown> | undefined) }
+        delete nextUser[field]
+        const nextVal = { ...snap.value }
+        delete (nextVal as Record<string, unknown>)[field]
+        const inherited = (snap.base as Record<string, unknown> | undefined)?.[field]
+        if (inherited !== undefined) (nextVal as Record<string, unknown>)[field] = inherited
+        snap = {
+          ...snap,
+          user: Object.keys(nextUser).length > 0 ? nextUser : undefined,
+          value: nextVal,
+        }
+        return true
+      }),
+    }
+    return {
+      target,
+      setLog,
+      unsetLog,
+      holdNextSet: () => { holdFirst = true },
+      releaseHeldSet: () => { releaseFirst() },
+    }
+  }
+
+  it('serializes rapid concurrent toggles without overwriting earlier updates and invalidates cache', async () => {
+    setUsageViewCache('s1', 'session', { totalCost: 5 } as UsageSummary)
+    const onChanged = vi.fn()
+    window.addEventListener('token-usage:excluded-cost-providers-changed', onChanged)
+    try {
+      const { target, setLog, holdNextSet, releaseHeldSet } = createDeferredTarget({ value: {}, base: {} })
+      holdNextSet()
+
+      const p1 = toggleExcludedCostProvider(target, 'provider-a', false)
+      const p2 = toggleExcludedCostProvider(target, 'provider-b', false)
+
+      await waitFor(() => { expect(setLog).toHaveLength(1) })
+      expect(setLog[0]).toEqual({ field: 'excludedCostProviders', value: ['provider-a'] })
+      // Second click has NOT started writing before first settles.
+      expect(setLog).toHaveLength(1)
+
+      releaseHeldSet()
+      const [r1, r2] = await Promise.all([p1, p2])
+      expect(r1).toBe(true)
+      expect(r2).toBe(true)
+      expect(setLog).toEqual([
+        { field: 'excludedCostProviders', value: ['provider-a'] },
+        { field: 'excludedCostProviders', value: ['provider-a', 'provider-b'] },
+      ])
+      expect(getUsageViewCache('s1', 'session')).toBeUndefined()
+      expect(onChanged).toHaveBeenCalledTimes(2)
+    } finally {
+      window.removeEventListener('token-usage:excluded-cost-providers-changed', onChanged)
+    }
+  })
+
+  it('rejects empty provider keys and distinguishes unset vs explicit [] over inherited layers', async () => {
+    const clean = createDeferredTarget({
+      value: { excludedCostProviders: ['p1'] },
+      user: { excludedCostProviders: ['p1'] },
+      base: {},
+    })
+    expect(await toggleExcludedCostProvider(clean.target, '', false)).toBe(false)
+    expect(clean.setLog).toHaveLength(0)
+
+    // Without inherited non-empty array -> unset
+    expect(await toggleExcludedCostProvider(clean.target, 'p1', true)).toBe(true)
+    expect(clean.unsetLog).toEqual(['excludedCostProviders'])
+    expect(clean.setLog).toHaveLength(0)
+
+    // With inherited non-empty array -> set explicit []
+    const inherited = createDeferredTarget({
+      value: { excludedCostProviders: ['p1'] },
+      base: { excludedCostProviders: ['p1'] },
+    })
+    expect(await toggleExcludedCostProvider(inherited.target, 'p1', true)).toBe(true)
+    expect(inherited.unsetLog).toHaveLength(0)
+    expect(inherited.setLog).toEqual([{ field: 'excludedCostProviders', value: [] }])
   })
 })

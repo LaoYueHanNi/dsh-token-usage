@@ -48,6 +48,7 @@ import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import { totalTokens } from './day.ts'
 import { currencyViewOf, formatBudgetPair, formatCost, formatTokens, hitRateDisplay } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
+import { costCardDisplay, ExcludedCostValue, excludedCostSubline } from './ExcludedCostText.tsx'
 import { hasModelAssociation, ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
 import { KPI_ICONS } from './StatCard.tsx'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -344,6 +345,20 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     : null
   const view = currencyViewOf(summary)
   const costText = costsAvailable(summary.costState) ? formatCost(summary.totalCost, view) : '—'
+  const totalDisplay = costCardDisplay({
+    totalCost: summary.totalCost,
+    excludedCost: summary.excludedCost,
+    excludedProviderCount: summary.excludedProviderCount,
+    costState: summary.costState,
+    view,
+  })
+  const excludedSubline = excludedCostSubline(
+    summary.excludedCost,
+    summary.excludedProviderCount,
+    summary.costState,
+    view,
+    t,
+  )
   const tokensValue = formatTokens(totalTokens(summary.total))
   const hit = hitRateDisplay(summary.total)
   const baseAriaLabel = hasSubs
@@ -409,7 +424,9 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
                 {t('panel.self')}
                 {hasSubs && <span className={styles.scopeTag}>{t('pill.scopeTag')}</span>}
               </span>
-              <span className={styles.panelTotal}>{costText}</span>
+              <span className={totalDisplay.valueMuted ? `${styles.panelTotal} ${styles.panelTotalMuted}` : styles.panelTotal}>
+                {totalDisplay.value}
+              </span>
             </span>
             <span className={styles.usageLine}>
               <span className={styles.usageItem}>
@@ -422,6 +439,11 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
                 {t('panel.hitRate', { value: hit.text })}
               </span>
             </span>
+            {excludedSubline !== undefined && (
+              <div className={styles.excludedSubline} data-excluded-subline="true">
+                {excludedSubline}
+              </div>
+            )}
             {(summary.associationStorageError !== undefined || !costsAvailable(summary.costState)) && (
               <div className={styles.pricingStatus}>
                 <PricingStatus
@@ -489,7 +511,15 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
                 <div className={styles.groupLabel}>{t('panel.byModel')}</div>
                 <div className={styles.rows}>
                   {detail.byModel.map(row => (
-                    <ModelRow key={row.model} row={row} view={view} t={t} unpriced={unpricedSet.has(row.model)} available={costsAvailable(detail.costState) && !unpricedSet.has(row.model)} />
+                    <ModelRow
+                      key={row.model}
+                      row={row}
+                      view={view}
+                      t={t}
+                      unpriced={unpricedSet.has(row.model)}
+                      costReady={costsAvailable(detail.costState)}
+                      available={costsAvailable(detail.costState) && !unpricedSet.has(row.model)}
+                    />
                   ))}
                   {costsAvailable(detail.costState) && detail.unpricedModels.length > 0 && (
                     <span className={`${styles.row} ${styles.unpriced}`}>
@@ -609,7 +639,21 @@ function budgetFooterPctClass(level: BudgetLevel | null, ready: boolean): string
 }
 
 /** One per-model breakdown row: model id + request count, billed cost, tokens. */
-function ModelRow({ row, view, available, unpriced, t }: { row: CostedModelRow; view: ReturnType<typeof currencyViewOf>; available: boolean; unpriced: boolean; t: TranslateNS<'token-usage'> }): ReactNode {
+function ModelRow({
+  row,
+  view,
+  costReady,
+  available,
+  unpriced,
+  t,
+}: {
+  row: CostedModelRow
+  view: ReturnType<typeof currencyViewOf>
+  costReady: boolean
+  available: boolean
+  unpriced: boolean
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
   return (
     <span className={styles.row}>
       <span className={styles.rowLabel}>
@@ -619,7 +663,9 @@ function ModelRow({ row, view, available, unpriced, t }: { row: CostedModelRow; 
         <span className={styles.requests}>× {row.totals.requests}</span>
       </span>
       <span className={styles.rowValue}>
-        {available ? formatCost(row.cost, view) : '—'}
+        {costReady && row.allCostExcluded === true
+          ? <ExcludedCostValue excludedCost={row.excludedCost} view={view} t={t} compact />
+          : available ? formatCost(row.cost, view) : '—'}
         <span className={styles.tok}>{formatTokens(totalTokens(row.totals))}</span>
       </span>
     </span>
@@ -683,7 +729,13 @@ function useLazyCachedSummary(options: {
       settledRef.current = { sessionId, key: null }
       setEntry({ sessionId, value: sessionId === '' ? null : (readCache(sessionId) ?? null) })
     }
-    if (!open || sessionId === '') return
+    if (!open || sessionId === '') {
+      if (settledRef.current.key !== null && settledRef.current.key !== fetchKey && readCache(sessionId) === undefined) {
+        settledRef.current = { sessionId, key: null }
+        setEntry({ sessionId, value: null })
+      }
+      return
+    }
     if (settledRef.current.key === fetchKey) return
     const controller = new AbortController()
     const requestSessionId = sessionId

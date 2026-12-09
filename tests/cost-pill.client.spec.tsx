@@ -22,7 +22,8 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { CostPill, FETCH_FAILURE_RETRY_MS, type CostPillProps } from '../src/client/CostPill.tsx'
-import { clearUsageViewCache, setCostPillSelfCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
+import { excludedCostProvidersChanged } from '../src/client/pricing-associations.ts'
+import { clearUsageViewCache, getCostPillSelfCache, getUsageViewCache, setCostPillSelfCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
 import { zh } from '../src/client/locales.ts'
 import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
 import type { ModelResolution, UsageSummary } from '../src/wire.ts'
@@ -860,5 +861,82 @@ describe('CostPill', () => {
 
     releaseDetail()
     await waitFor(() => { expect(screen.getByRole('dialog').textContent).toContain('new-model-after-remount') })
+  })
+
+  it('renders excluded subline and per-model reference cost in panel, omits unpriced footnote for excluded models, and invalidates on excludedCostProvidersChanged', async () => {
+    const excludedChip: UsageSummary = {
+      ...TREE_SUMMARY,
+      totalCost: 0,
+      excludedCost: 8.8,
+      excludedProviderCount: 1,
+    }
+    const excludedDetail: UsageSummary = {
+      ...excludedChip,
+      byModel: [
+        { model: 'glm-5.3-flash', totals: { requests: 8, inputTokens: 90_000, outputTokens: 40_000, cacheReadTokens: 300_000, cacheWriteTokens: 700_000 }, cost: 0, excludedCost: 8.8, allCostExcluded: true },
+        { model: 'excluded-unpriced', totals: { requests: 2, inputTokens: 10_000, outputTokens: 10_000, cacheReadTokens: 100_000, cacheWriteTokens: 250_000 }, cost: 0, allCostExcluded: true },
+      ],
+      unpricedModels: [],
+    }
+    const restoredChip: UsageSummary = {
+      ...TREE_SUMMARY,
+      totalCost: 8.8,
+    }
+    const restoredDetail: UsageSummary = {
+      ...restoredChip,
+      byModel: [
+        { model: 'glm-5.3-flash', totals: { requests: 8, inputTokens: 90_000, outputTokens: 40_000, cacheReadTokens: 300_000, cacheWriteTokens: 700_000 }, cost: 8.8 },
+        { model: 'excluded-unpriced', totals: { requests: 2, inputTokens: 10_000, outputTokens: 10_000, cacheReadTokens: 100_000, cacheWriteTokens: 250_000 }, cost: 0 },
+      ],
+      unpricedModels: ['excluded-unpriced'],
+    }
+
+    let phase = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const fields = url.searchParams.get('fields') ?? 'full'
+      const tree = url.searchParams.get('scope') === 'subtree'
+      if (fields === 'session') {
+        return new Response(JSON.stringify(phase === 0 ? excludedDetail : restoredDetail), { status: 200 })
+      }
+      if (tree) {
+        return new Response(JSON.stringify(phase === 0 ? excludedChip : restoredChip), { status: 200 })
+      }
+      return new Response(JSON.stringify(SELF_SUMMARY), { status: 200 })
+    }))
+
+    render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} />)
+    const pill = await screen.findByRole('button')
+    fireEvent.click(pill)
+
+    const dialog = await screen.findByRole('dialog', { name: t('panel.title') })
+    await waitFor(() => {
+      expect(dialog.querySelector('[data-excluded-subline="true"]')?.textContent).toBe('不计入 8.80￥')
+      expect(dialog.textContent).toContain('glm-5.3-flash')
+    })
+    expect(dialog.textContent).toContain('8.80￥')
+    expect(dialog.textContent).toContain('不计入')
+    expect(dialog.textContent).not.toContain(zh['pricing.unpriced'])
+    expect(dialog.textContent).not.toContain(zh['panel.unpricedNote'])
+
+    // Close panel, broadcast excludedCostProvidersChanged -> clears caches and refreshes chip; reopening fetches restored detail.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    phase = 1
+    act(() => {
+      excludedCostProvidersChanged()
+    })
+    expect(getUsageViewCache('session-a', 'tree')).toBeUndefined()
+    expect(getCostPillSelfCache('session-a')).toBeUndefined()
+
+    await waitFor(() => {
+      expect(screen.getByRole('button').textContent).toContain('8.80￥')
+    })
+    fireEvent.click(screen.getByRole('button'))
+    const reopened = await screen.findByRole('dialog', { name: t('panel.title') })
+    await waitFor(() => {
+      expect(reopened.querySelector('[data-excluded-subline="true"]')).toBeNull()
+      expect(reopened.textContent).toContain(zh['pricing.unpriced'])
+    })
   })
 })

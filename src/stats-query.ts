@@ -161,6 +161,7 @@ export interface LoadCostedStatsOptions {
   sessionIds?: readonly string[]
   childGroups?: readonly ChildGroup[]
   needAllRecords?: boolean
+  excludedCostProviders?: ReadonlySet<string>
   logger?: LoggerLike
   signal?: AbortSignal
 }
@@ -261,6 +262,7 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
     pricing,
     canonical,
     context,
+    options.excludedCostProviders,
   )
 
   return {

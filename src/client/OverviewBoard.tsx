@@ -15,6 +15,7 @@ import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AssociationStorageError, AuxSummary, BucketCosts, BudgetSnapshot, CostState, DailySlot, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
 import { BudgetBar } from './BudgetBar.tsx'
+import { costCardDisplay, excludedCostSubline } from './ExcludedCostText.tsx'
 import { costsAvailable } from './PricingStatus.tsx'
 import { PricingStatus } from './PricingStatus.tsx'
 import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill, PeakCostPill } from './StatCard.tsx'
@@ -35,6 +36,10 @@ export interface OverviewBoardProps {
   total: UsageTotals
   /** Billed cost (¥) of the window; dashed when the cost layer is out. */
   totalCost: number
+  /** Reference catalog cost (¥) of excluded-cost providers in this window. */
+  excludedCost?: number | undefined
+  /** Distinct named excluded-cost providers active in this window. */
+  excludedProviderCount?: number | undefined
   /** Per-bucket billed costs (¥) of the window when `costState === 'ready'`. */
   bucketCosts?: BucketCosts | undefined
   /** Peak vs. off-peak split over the active window; absent when no request hit a peak slot. */
@@ -84,6 +89,8 @@ export interface OverviewBoardProps {
 export function OverviewBoard({
   total,
   totalCost,
+  excludedCost,
+  excludedProviderCount,
   bucketCosts,
   peakBreakdown,
   peakSlots,
@@ -127,6 +134,14 @@ export function OverviewBoard({
   const defaultScrub = effectiveMetric === 'cost'
     ? t('chart.scrub.summary', { value: formatCost(effectiveCost, view), count: String(total.requests) })
     : t('chart.scrub.summary', { value: formatTokens(effectiveTokens), count: String(total.requests) })
+  const costDisplay = costCardDisplay({
+    totalCost,
+    excludedCost,
+    excludedProviderCount,
+    costState,
+    view,
+  })
+  const costSubline = excludedCostSubline(excludedCost, excludedProviderCount, costState, view, t)
   const scrubText = scrub !== null
     ? `${scrub.label} · ${scrub.valueText}${scrub.requests !== undefined ? ` · ${t('chart.tooltip.requests', { count: String(scrub.requests) })}` : ''}`
     : defaultScrub
@@ -175,7 +190,9 @@ export function OverviewBoard({
             icon={KPI_ICONS.cost}
             accent="cost"
             label={t('stat.cost')}
-            value={canPlotCost ? formatCost(totalCost, view) : '—'}
+            value={costDisplay.value}
+            valueMuted={costDisplay.valueMuted}
+            subline={costSubline}
             {...(canPlotCost && peakBreakdown !== undefined && peakBreakdown.peakCost > 0 && totalCost > 0
               ? { labelExtra: <PeakCostPill breakdown={peakBreakdown} totalCost={totalCost} view={view} t={t} /> }
               : {})}

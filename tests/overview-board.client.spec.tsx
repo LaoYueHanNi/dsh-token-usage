@@ -277,4 +277,31 @@ describe('OverviewBoard', () => {
     fireEvent.click(screen.getByRole('button', { name: zh['chart.metric.cost'] }))
     expect(screen.queryByRole('group', { name: zh['chart.legend.label'] })).toBeNull()
   })
+
+  it('adds zero clutter when no providers are excluded, and shows muted subline / muted hero when excluded', () => {
+    const clean = render(board({ excludedCost: undefined, excludedProviderCount: undefined }))
+    expect(clean.container.querySelector('[class*="cardSubline"]')).toBeNull()
+    expect(screen.queryByText(/不计入/)).toBeNull()
+    clean.unmount()
+
+    // Partial exclusion with positive excluded reference cost
+    const partial = render(board({ totalCost: 10, excludedCost: 4.5, excludedProviderCount: 1 }))
+    expect(screen.getByText('10.00￥')).toBeTruthy()
+    expect(screen.getByText('不计入 4.50￥')).toBeTruthy()
+    expect(partial.container.querySelector('[role="switch"]')).toBeNull()
+    partial.unmount()
+
+    // Unpriced excluded providers (excludedCost === 0, excludedProviderCount > 0)
+    const unpricedExcluded = render(board({ totalCost: 10, excludedCost: 0, excludedProviderCount: 2 }))
+    expect(screen.getByText('不计入 2 家供应商')).toBeTruthy()
+    unpricedExcluded.unmount()
+
+    // All routes excluded -> muted 0.00￥ + strikethrough catalog cost
+    const allExcluded = render(board({ totalCost: 0, excludedCost: 18.25, excludedProviderCount: 1 }))
+    expect(screen.getByText('0.00￥')).toBeTruthy()
+    expect(allExcluded.container.querySelector('[data-excluded-hero-ref="true"]')?.textContent).toBe('18.25￥')
+    expect(screen.getByText('不计入 18.25￥')).toBeTruthy()
+    expect(allExcluded.container.querySelector('[class*="cardValueMuted"]')).not.toBeNull()
+    expect(allExcluded.container.querySelector('[role="switch"]')).toBeNull()
+  })
 })

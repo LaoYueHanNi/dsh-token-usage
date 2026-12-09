@@ -118,6 +118,21 @@ button.pill[aria-expanded='true'] {
   font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.panelTotalMuted {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.excludedSubline {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .usageLine {

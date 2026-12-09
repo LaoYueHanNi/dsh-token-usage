@@ -47,6 +47,7 @@ import { totalTokens } from './day.ts'
 import { currencyViewOf, formatCost, formatSpeed, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
 import type { CurrencyView } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
+import { costCardDisplay, ExcludedCostValue, excludedCostSubline } from './ExcludedCostText.tsx'
 import { ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
 import { HitRateText } from './HitRateText.tsx'
@@ -595,7 +596,11 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
                       />
                       <HitRateText totals={row.totals} />
                       <span className={styles['modelCost']}>
-                        {canPlotCost && !summary.unpricedModels.includes(row.model) ? formatCost(row.cost, view) : '—'}
+                        {canPlotCost && row.allCostExcluded === true
+                          ? <ExcludedCostValue excludedCost={row.excludedCost} view={view} t={t} compact />
+                          : canPlotCost && !summary.unpricedModels.includes(row.model)
+                            ? formatCost(row.cost, view)
+                            : '—'}
                       </span>
                     </span>
                   </div>
@@ -686,7 +691,11 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
                             <span className={styles['modelTokens']}>{formatTokens(tok)}</span>
                             <HitRateText totals={row.totals} />
                             <span className={styles['modelCost']}>
-                              {canPlotCost && !summary.unpricedModels.includes(row.model) ? formatCost(row.cost, view) : '—'}
+                              {canPlotCost && row.allCostExcluded === true
+                                ? <ExcludedCostValue excludedCost={row.excludedCost} view={view} t={t} compact />
+                                : canPlotCost && !summary.unpricedModels.includes(row.model)
+                                  ? formatCost(row.cost, view)
+                                  : '—'}
                             </span>
                           </span>
                         </div>
@@ -1268,6 +1277,20 @@ export function UsageView({
     && summary.peakBreakdown !== undefined
     && summary.peakBreakdown.peakCost > 0
     && summary.totalCost > 0
+  const costDisplay = costCardDisplay({
+    totalCost: summary.totalCost,
+    excludedCost: summary.excludedCost,
+    excludedProviderCount: summary.excludedProviderCount,
+    costState: summary.costState,
+    view,
+  })
+  const costSubline = excludedCostSubline(
+    summary.excludedCost,
+    summary.excludedProviderCount,
+    summary.costState,
+    view,
+    t,
+  )
   return (
     <div ref={rootRef} className={styles['root']} {...COMPOSER_OVERLAY}>
     <PricingAssociationProvider resolutions={summary.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
@@ -1300,7 +1323,9 @@ export function UsageView({
                 >
                   <StatCard
                     label={t('stat.cost')}
-                    value={costsAvailable(summary.costState) ? formatCost(summary.totalCost, view) : '—'}
+                    value={costDisplay.value}
+                    valueMuted={costDisplay.valueMuted}
+                    subline={costSubline}
                     icon={KPI_ICONS.cost}
                     accent="cost"
                     {...(hasPeakPill && summary.peakBreakdown !== undefined

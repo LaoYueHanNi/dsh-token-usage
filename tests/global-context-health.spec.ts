@@ -120,8 +120,8 @@ describe('Step 2A Global Context Health — Host & Pure Logic', () => {
     // Mark an existing upgraded install where both initializedAt and metaSyncedAt are set.
     await markInitialized(dir, undefined, true, true)
 
-    // Keep rollup format stable (no forced rollup invalidation bump).
-    expect(ROLLUP_AGGREGATE_FORMAT).toBe(4)
+    // Step 2A did not require a rollup format bump at the time (was 4, later bumped to 5).
+    expect(ROLLUP_AGGREGATE_FORMAT).toBeGreaterThanOrEqual(4)
 
     // Write a legacy Step 1 6-scalar summary plus an extra forbidden field to prove sanitization.
     const coerced = coerceContextHealthRollupSummary({

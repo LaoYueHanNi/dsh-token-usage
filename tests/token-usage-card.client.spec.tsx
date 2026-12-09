@@ -10,25 +10,54 @@
  * a mid-conversation refusal lands before any write while an unreachable guard
  * defers to the write's own read-back.
  */
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useEffect, useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SettingsScope, SettingsScopeSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { CardState, CardStore, SectionValue } from '../src/client/card-form.ts'
 import { CardForm } from '../src/client/card-form.ts'
 import { TokenUsageCard, type TokenUsageCardProps } from '../src/client/TokenUsageCard.tsx'
+import { clearUsageViewCache, getUsageViewCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
 import { zh } from '../src/client/locales.ts'
-import { PRICING_SYNC_PATH } from '../src/wire.ts'
+import { PRICING_SYNC_PATH, STATS_PATH, encodeStatsQuery, type UsageSummary } from '../src/wire.ts'
 
 // The chevron icon is decoration; stubbing it keeps the katex css inside the
 // primitives package out of the node test environment.
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconChevronDownOutlineMedium: (props: { className?: string }) => <span className={props.className} />,
+  Switch: ({ checked, onChange, label, disabled }: {
+    checked: boolean
+    onChange: (next: boolean) => void
+    label: string
+    disabled?: boolean
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => { onChange(!checked) }}
+    />
+  ),
 }))
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.open = true }
+  HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+    this.open = false
+    this.dispatchEvent(new Event('close'))
+  }
+})
 
 /** zh-bound translate stub over this plugin's dictionary. */
 const t = ((key: string): string => (zh as Record<string, string>)[key] ?? key) as TranslateNS<'token-usage'>
+
+const tWithVars = ((key: string, params?: Record<string, unknown>): string => {
+  const text = (zh as Record<string, string>)[key] ?? key
+  return params === undefined ? text : text.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name] ?? ''))
+}) as TranslateNS<'token-usage'>
 
 /**
  * Minimal fake of the bound settings scope: a replaceable snapshot plus the
@@ -314,7 +343,11 @@ describe('TokenUsageCard', () => {
    * Props stub: locale copy plus the form face over a fake scope. The picker
    * seat defaults to a cancelling dialog; the browse tests override it.
    */
-  function propsOf(scope: FakeScope, pickDirectory: () => Promise<string | null> = async () => null): TokenUsageCardProps {
+  function propsOf(
+    scope: FakeScope,
+    pickDirectory: () => Promise<string | null> = async () => null,
+    translate: TranslateNS<'token-usage'> = t,
+  ): TokenUsageCardProps {
     const form = new CardForm(scope as unknown as SettingsScope<SectionValue>)
     const store = form.bind()
     const actions = form.actions()
@@ -326,7 +359,7 @@ describe('TokenUsageCard', () => {
       return select(state)
     }
     return {
-      t,
+      t: translate,
       useTokenUsageCard: useSnapshot,
       editField: actions.editField,
       editPinned: actions.editPinned,
@@ -337,6 +370,7 @@ describe('TokenUsageCard', () => {
       editBudgetLimit: actions.editBudgetLimit,
       editBudgetWarnPct: actions.editBudgetWarnPct,
       editBudgetHardBlock: actions.editBudgetHardBlock,
+      saveExcludedCostProviders: actions.saveExcludedCostProviders,
       clearField: actions.clearField,
       save: actions.save,
       discard: actions.discard,
@@ -706,7 +740,7 @@ describe('TokenUsageCard', () => {
       revision: 1,
       mode: 'host',
     })
-    render(<TokenUsageCard {...propsOf(inheritedScope)} view="page" />)
+    render(<TokenUsageCard {...propsOf(inheritedScope, async () => null, tWithVars)} view="page" />)
     const inheritedCheckbox = screen.getByLabelText(/启用 Agent 用量查询工具/) as HTMLInputElement
     expect(inheritedCheckbox.checked).toBe(true)
     fireEvent.click(inheritedCheckbox)
@@ -817,5 +851,184 @@ describe('TokenUsageCard', () => {
     expect(screen.queryByLabelText(/允许模型主动压缩上下文/)).toBeNull()
     expect(screen.queryByText(/欢迎试用/)).toBeNull()
     expect(screen.getByText(t('card.contextHealthSection.subcomponentDisabled'))).not.toBeNull()
+  })
+
+  it('renders a compact summary on the card and manages excludedCostProviders inside a lazy-loaded secondary dialog', async () => {
+    clearUsageViewCache()
+    setUsageViewCache('s-card', 'session', { totalCost: 1 } as UsageSummary)
+    const onChanged = vi.fn()
+    window.addEventListener('token-usage:excluded-cost-providers-changed', onChanged)
+    try {
+      const statsProvidersUrl = STATS_PATH + encodeStatsQuery({ fields: 'providers' })
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === statsProvidersUrl) {
+          return Response.json({
+            scope: 'whole',
+            byProvider: [
+              { provider: 'zhipu-plan', totals: { requests: 10, inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0 },
+              { provider: 'deepseek-api', totals: { requests: 5, inputTokens: 500, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1.5 },
+              { provider: '', totals: { requests: 2, inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0.2 },
+            ],
+            providerNames: { 'zhipu-plan': '智谱 Coding Plan', 'deepseek-api': 'DeepSeek 官方' },
+          })
+        }
+        return Response.json({ version: 12, updatedAt: 1, models: 3, aliasPatterns: 1, usdExchangeRate: 7 })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const scope = new FakeScope(ready({
+        value: { excludedCostProviders: ['legacy-sub'] },
+        user: { excludedCostProviders: ['legacy-sub'] },
+      }))
+      render(<TokenUsageCard {...propsOf(scope, async () => null, tWithVars)} view="page" />)
+
+      // Card stays compact: summary line + button, no flat switches, and zero upfront providers fetch.
+      const section = document.querySelector('[data-excluded-providers-section="true"]') as HTMLElement
+      expect(section).not.toBeNull()
+      expect(within(section).getByText('已设 1 家供应商不计入费用')).toBeTruthy()
+      expect(within(section).queryAllByRole('switch')).toHaveLength(0)
+      expect(fetchMock).not.toHaveBeenCalledWith(statsProvidersUrl, expect.anything())
+
+      // Open secondary dialog: fetches fields=providers lazily and renders union with 「无历史记录」 badge.
+      fireEvent.click(within(section).getByRole('button', { name: '管理供应商' }))
+      const dialog = document.querySelector('[data-excluded-providers-dialog="true"]') as HTMLDialogElement
+      expect(dialog).not.toBeNull()
+      expect(dialog.open).toBe(true)
+
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(statsProvidersUrl, expect.objectContaining({ headers: { accept: 'application/json' } }))
+        expect(within(dialog).getByText('智谱 Coding Plan')).toBeTruthy()
+      })
+
+      // Unattributed ('') must never appear in the dialog list.
+      expect(within(dialog).queryByText('缺失供应商')).toBeNull()
+      expect(within(dialog).getByText('DeepSeek 官方')).toBeTruthy()
+      const legacyRow = within(dialog).getByText('legacy-sub').closest('[role="listitem"]') as HTMLElement
+      expect(within(legacyRow).getByText('无历史记录')).toBeTruthy()
+      expect(within(legacyRow).getByText('不计入')).toBeTruthy()
+
+      // Cancel discards local changes without touching scope.
+      fireEvent.click(within(dialog).getByRole('switch', { name: '智谱 Coding Plan：计入费用' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+      expect(document.querySelector('[data-excluded-providers-dialog="true"]')).toBeNull()
+      expect(scope.set).not.toHaveBeenCalled()
+
+      // Re-open, toggle zhipu-plan off & legacy-sub back on, and save directly from the dialog.
+      fireEvent.click(within(section).getByRole('button', { name: '管理供应商' }))
+      const dialog2 = document.querySelector('[data-excluded-providers-dialog="true"]') as HTMLDialogElement
+      await waitFor(() => {
+        expect(within(dialog2).getByText('智谱 Coding Plan')).toBeTruthy()
+      })
+      const zhipuSwitch = within(dialog2).getByRole('switch', { name: '智谱 Coding Plan：计入费用' })
+      const legacySwitch = within(dialog2).getByRole('switch', { name: 'legacy-sub：计入费用' })
+      expect(zhipuSwitch.getAttribute('aria-checked')).toBe('true')
+      expect(legacySwitch.getAttribute('aria-checked')).toBe('false')
+
+      fireEvent.click(zhipuSwitch)
+      fireEvent.click(legacySwitch)
+      expect(zhipuSwitch.getAttribute('aria-checked')).toBe('false')
+      expect(legacySwitch.getAttribute('aria-checked')).toBe('true')
+
+      fireEvent.click(within(dialog2).getByRole('button', { name: '保存' }))
+      await waitFor(() => {
+        expect(scope.set).toHaveBeenCalledWith('excludedCostProviders', ['zhipu-plan'])
+        expect(document.querySelector('[data-excluded-providers-dialog="true"]')).toBeNull()
+      })
+      expect(getUsageViewCache('s-card', 'session')).toBeUndefined()
+      expect(onChanged).toHaveBeenCalledTimes(1)
+
+      // External volatile update syncs live into the card summary and dialog when opened.
+      scope.publish(ready({
+        value: { excludedCostProviders: ['zhipu-plan', 'deepseek-api'] },
+        user: { excludedCostProviders: ['zhipu-plan', 'deepseek-api'] },
+      }))
+      await waitFor(() => {
+        expect(within(section).getByText('已设 2 家供应商不计入费用')).toBeTruthy()
+      })
+
+      // Clearing all back to included unsets when there is no inherited layer, and orphan legacy-sub is gone.
+      fireEvent.click(within(section).getByRole('button', { name: '管理供应商' }))
+      const dialog3 = document.querySelector('[data-excluded-providers-dialog="true"]') as HTMLDialogElement
+      await waitFor(() => {
+        expect(within(dialog3).getByText('DeepSeek 官方')).toBeTruthy()
+      })
+      expect(within(dialog3).queryByText('legacy-sub')).toBeNull()
+      expect(within(dialog3).getByRole('switch', { name: 'DeepSeek 官方：计入费用' }).getAttribute('aria-checked')).toBe('false')
+
+      fireEvent.click(within(dialog3).getByRole('switch', { name: '智谱 Coding Plan：计入费用' }))
+      fireEvent.click(within(dialog3).getByRole('switch', { name: 'DeepSeek 官方：计入费用' }))
+      fireEvent.click(within(dialog3).getByRole('button', { name: '保存' }))
+      await waitFor(() => {
+        expect(scope.unset).toHaveBeenCalledWith('excludedCostProviders')
+        expect(within(section).getByText('全部供应商均计入费用')).toBeTruthy()
+      })
+    } finally {
+      window.removeEventListener('token-usage:excluded-cost-providers-changed', onChanged)
+    }
+  })
+
+  it('writes explicit [] over inherited excludedCostProviders, degrades gracefully on fetch error, supports search for 6+ providers, and locks switches in read-only mode', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
+
+    const inheritedScope = new FakeScope({
+      status: 'ready',
+      writable: true,
+      value: { excludedCostProviders: ['inherited-plan'] },
+      base: { excludedCostProviders: ['inherited-plan'] },
+      user: undefined,
+      revision: 1,
+      mode: 'host',
+    })
+    render(<TokenUsageCard {...propsOf(inheritedScope, async () => null, tWithVars)} view="page" />)
+
+    const section = document.querySelector('[data-excluded-providers-section="true"]') as HTMLElement
+    fireEvent.click(within(section).getByRole('button', { name: '管理供应商' }))
+    const dialog = document.querySelector('[data-excluded-providers-dialog="true"]') as HTMLDialogElement
+
+    // Degraded gracefully: configured key still renders without crashing or showing 「无历史记录」 prematurely.
+    const switchBtn = await within(dialog).findByRole('switch', { name: 'inherited-plan：计入费用' })
+    expect(within(dialog).queryByText('无历史记录')).toBeNull()
+    expect(switchBtn.getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(switchBtn)
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(inheritedScope.set).toHaveBeenCalledWith('excludedCostProviders', [])
+      expect(inheritedScope.unset).not.toHaveBeenCalled()
+    })
+
+    // 6+ providers show a search input inside the dialog and read-only mode disables switches.
+    cleanup()
+    const statsProvidersUrl = STATS_PATH + encodeStatsQuery({ fields: 'providers' })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === statsProvidersUrl) {
+        return Response.json({
+          scope: 'whole',
+          byProvider: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].map(provider => ({
+            provider,
+            totals: { requests: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            cost: 0.1,
+          })),
+          providerNames: { p1: 'Alpha Plan', p2: 'Beta API', p3: 'Gamma', p4: 'Delta', p5: 'Epsilon', p6: 'Zeta' },
+        })
+      }
+      return Response.json({})
+    }))
+    const readOnlyScope = new FakeScope({
+      ...ready({ value: { excludedCostProviders: ['p1'] } }),
+      writable: false,
+    })
+    render(<TokenUsageCard {...propsOf(readOnlyScope, async () => null, tWithVars)} view="page" />)
+    const roSection = document.querySelector('[data-excluded-providers-section="true"]') as HTMLElement
+    fireEvent.click(within(roSection).getByRole('button', { name: '管理供应商' }))
+    const roDialog = document.querySelector('[data-excluded-providers-dialog="true"]') as HTMLDialogElement
+    const searchInput = await within(roDialog).findByPlaceholderText('按名称或路由键筛选供应商…')
+    fireEvent.change(searchInput, { target: { value: 'beta' } })
+    expect(within(roDialog).getByText('Beta API')).toBeTruthy()
+    expect(within(roDialog).queryByText('Alpha Plan')).toBeNull()
+    expect((within(roDialog).getByRole('switch', { name: 'Beta API：计入费用' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(within(roDialog).queryByRole('button', { name: '保存' })).toBeNull()
+    fireEvent.change(searchInput, { target: { value: 'no-such-provider' } })
+    expect(within(roDialog).getByText('未找到匹配的供应商')).toBeTruthy()
   })
 })

@@ -64,7 +64,7 @@ import type {
   UsageWebRow,
   WebSearchSummary,
 } from './wire.ts'
-import { UNPRICED_KEY } from './wire.ts'
+import { isProviderCostExcluded, UNPRICED_KEY } from './wire.ts'
 import { mergeAuxDetails } from './trend-bucket.ts'
 
 /** Bounded recent window length: only the newest records cross the wire. */
@@ -205,18 +205,19 @@ function rateKeyText(rate: RateKey): string {
 /** Fixed display order of the auxiliary kinds (the recorder vocabulary). */
 const AUX_ORDER = new Map<AuxKind, number>(AUX_KINDS.map((kind, index) => [kind, index]))
 
-/** Deterministic auxiliary-cell order: kind, day, model, rate identity. */
+/** Deterministic auxiliary-cell order: kind, day, model, route key, rate identity. */
 function auxRowsSorted(rows: Iterable<UsageAuxRow>): UsageAuxRow[] {
   return [...rows].sort((left, right) =>
     (AUX_ORDER.get(left.auxKind) ?? 0) - (AUX_ORDER.get(right.auxKind) ?? 0)
       || (left.day < right.day ? -1 : left.day > right.day ? 1
         : left.model < right.model ? -1 : left.model > right.model ? 1
-          : compareKeys(left.rate, right.rate)))
+          : (left.provider ?? '') < (right.provider ?? '') ? -1 : (left.provider ?? '') > (right.provider ?? '') ? 1
+            : compareKeys(left.rate, right.rate)))
 }
 
-/** Map key of one (kind, day, model, rate) auxiliary cell. */
-function auxRowKey(auxKind: AuxKind, day: string, model: string, rate: RateKey): string {
-  return `${auxKind}\n${day}\n${model}\n${rateKeyText(rate)}`
+/** Map key of one (kind, day, model, rate, provider) auxiliary cell. */
+function auxRowKey(auxKind: AuxKind, day: string, model: string, rate: RateKey, provider = ''): string {
+  return `${auxKind}\n${day}\n${model}\n${rateKeyText(rate)}\n${provider}`
 }
 
 /** Map key of one (day, model, tool) web-tool cell. */
@@ -338,21 +339,17 @@ function hourKey(time: number): string {
   return `${dayKey(time)}T${hour}`
 }
 
-/** Map key of one (hour, model) cell. */
-function hourRowKey(hour: string, model: string): string {
-  return `${hour}\n${model}`
+/** Map key of one (hour, model, provider) cell. */
+function hourRowKey(hour: string, model: string, provider = ''): string {
+  return `${hour}\n${model}\n${provider}`
 }
 
-/** Sort an hour row map by hour ascending then model name, matching {@link summarizeRecords}. */
-function hourRows(hours: Map<string, UsageTotals>): UsageHourRow[] {
-  return [...hours.entries()]
-    .map(([key, totals]) => {
-      const separator = key.indexOf('\n')
-      return { hour: key.slice(0, separator), model: key.slice(separator + 1), totals }
-    })
-    .sort((left, right) =>
-      left.hour < right.hour ? -1 : left.hour > right.hour ? 1
-        : left.model < right.model ? -1 : left.model > right.model ? 1
+/** Sort an hour row map by hour ascending, model name, then route key, matching {@link summarizeRecords}. */
+function hourRows(hours: Map<string, UsageHourRow>): UsageHourRow[] {
+  return [...hours.values()].sort((left, right) =>
+    left.hour < right.hour ? -1 : left.hour > right.hour ? 1
+      : left.model < right.model ? -1 : left.model > right.model ? 1
+        : (left.provider ?? '') < (right.provider ?? '') ? -1 : (left.provider ?? '') > (right.provider ?? '') ? 1
           : 0)
 }
 
@@ -372,7 +369,7 @@ function hourRows(hours: Map<string, UsageTotals>): UsageHourRow[] {
 export function summarizeRecords(records: readonly UsageRecord[], resolve: RateResolver = () => UNPRICED_KEY): TokenSummary {
   const total = emptyTotals()
   const days = new Map<string, UsageTotals>()
-  const hours = new Map<string, UsageTotals>()
+  const hours = new Map<string, UsageHourRow>()
   const models = new Map<string, UsageTotals>()
   const providers = new Map<string, UsageTotals>()
   const rated = new Map<string, UsageRateRow>()
@@ -418,9 +415,11 @@ export function summarizeRecords(records: readonly UsageRecord[], resolve: RateR
     // session even when no model was ever observed.
     if (model !== '') {
       const hour = hourKey(record.time)
-      const hourTotals = hours.get(hourRowKey(hour, model)) ?? emptyTotals()
-      addUsage(hourTotals, record)
-      hours.set(hourRowKey(hour, model), hourTotals)
+      const hKey = hourRowKey(hour, model, provider)
+      const hourCell = hours.get(hKey)
+        ?? { hour, model, ...(provider !== '' ? { provider } : {}), totals: emptyTotals() }
+      addUsage(hourCell.totals, record)
+      hours.set(hKey, hourCell)
       const modelTotals = models.get(model) ?? emptyTotals()
       addUsage(modelTotals, record)
       models.set(model, modelTotals)
@@ -437,9 +436,9 @@ export function summarizeRecords(records: readonly UsageRecord[], resolve: RateR
     // does: the session view must reconcile every billable call it can prove.
     if (record.kind === 'aux') {
       const auxKind = auxKindOfRecord(record)
-      const key = auxRowKey(auxKind, day, model, rate)
+      const key = auxRowKey(auxKind, day, model, rate, provider)
       const auxCell = aux.get(key)
-        ?? { auxKind, day, model, rate, totals: emptyTotals() }
+        ?? { auxKind, day, model, rate, ...(provider !== '' ? { provider } : {}), totals: emptyTotals() }
       addUsage(auxCell.totals, record)
       aux.set(key, auxCell)
     }
@@ -668,6 +667,7 @@ export function requestSeriesSplitOf(
   model?: string,
   canonical?: ReadonlyMap<string, string>,
   pricing?: PricingContext,
+  excludedCostProviders?: ReadonlySet<string>,
 ): SplitRequestSeries {
   const kept = filterRecordsByRange(records, undefined, dayRangeFilter(from, to, model, canonical))
     // Web searches are tool invocations, not conversation requests: their
@@ -699,23 +699,29 @@ export function requestSeriesSplitOf(
     let cost: number | undefined
     let costBuckets: BucketCosts | undefined
     let isPeak = false
+    const costExcluded = isProviderCostExcluded(record.provider, excludedCostProviders)
     if (pricing !== undefined && pricing.available) {
-      const rules = rawModel !== '' ? pricing.ratesForModel(rawModel) : undefined
-      if (rules !== undefined && usage !== undefined) {
-        const contextTokens = inputTokens + cacheReadTokens + cacheWriteTokens
-        const resolved = resolveRate(rules, record.time, contextTokens)
-        isPeak = resolved.key.slot >= 0
-        costBuckets = costBucketsOf({
-          requests: 1,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheWriteTokens,
-        }, resolved.prices)
-        cost = costBuckets.inputCost + costBuckets.outputCost + costBuckets.cacheReadCost + costBuckets.cacheWriteCost
-      } else {
+      if (costExcluded) {
         cost = 0
         costBuckets = { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
+      } else {
+        const rules = rawModel !== '' ? pricing.ratesForModel(rawModel) : undefined
+        if (rules !== undefined && usage !== undefined) {
+          const contextTokens = inputTokens + cacheReadTokens + cacheWriteTokens
+          const resolved = resolveRate(rules, record.time, contextTokens)
+          isPeak = resolved.key.slot >= 0
+          costBuckets = costBucketsOf({
+            requests: 1,
+            inputTokens,
+            outputTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+          }, resolved.prices)
+          cost = costBuckets.inputCost + costBuckets.outputCost + costBuckets.cacheReadCost + costBuckets.cacheWriteCost
+        } else {
+          cost = 0
+          costBuckets = { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
+        }
       }
     }
     const basePoint: RequestPoint = {
@@ -808,8 +814,9 @@ export function requestSeriesOf(
   model?: string,
   canonical?: ReadonlyMap<string, string>,
   pricing?: PricingContext,
+  excludedCostProviders?: ReadonlySet<string>,
 ): RequestPoint[] {
-  return requestSeriesSplitOf(records, from, to, model, canonical, pricing).all
+  return requestSeriesSplitOf(records, from, to, model, canonical, pricing, excludedCostProviders).all
 }
 
 /**
@@ -831,7 +838,7 @@ export function mergeSummaries(
   addTotals(total, left.total)
   addTotals(total, right.total)
   const days = new Map<string, UsageTotals>()
-  const hours = new Map<string, UsageTotals>()
+  const hours = new Map<string, UsageHourRow>()
   const models = new Map<string, UsageTotals>()
   const providers = new Map<string, UsageTotals>()
   const rated = new Map<string, UsageRateRow>()
@@ -844,9 +851,11 @@ export function mergeSummaries(
     days.set(row.day, day)
   }
   for (const row of [...left.byHour, ...right.byHour]) {
-    const key = hourRowKey(row.hour, row.model)
-    const cell = hours.get(key) ?? emptyTotals()
-    addTotals(cell, row.totals)
+    const provider = row.provider ?? ''
+    const key = hourRowKey(row.hour, row.model, provider)
+    const cell = hours.get(key)
+      ?? { hour: row.hour, model: row.model, ...(provider !== '' ? { provider } : {}), totals: emptyTotals() }
+    addTotals(cell.totals, row.totals)
     hours.set(key, cell)
   }
   for (const row of [...left.byModel, ...right.byModel]) {
@@ -880,9 +889,10 @@ export function mergeSummaries(
   // dimension folds as if it had none (on-disk rollups are normalized when
   // read, so only in-memory shapes need the leniency).
   for (const row of [...(left.auxRows ?? []), ...(right.auxRows ?? [])]) {
-    const key = auxRowKey(row.auxKind, row.day, row.model, row.rate)
+    const provider = row.provider ?? ''
+    const key = auxRowKey(row.auxKind, row.day, row.model, row.rate, provider)
     const cell = aux.get(key)
-      ?? { auxKind: row.auxKind, day: row.day, model: row.model, rate: row.rate, totals: emptyTotals() }
+      ?? { auxKind: row.auxKind, day: row.day, model: row.model, rate: row.rate, ...(provider !== '' ? { provider } : {}), totals: emptyTotals() }
     addTotals(cell.totals, row.totals)
     aux.set(key, cell)
   }
@@ -1082,25 +1092,51 @@ export function attachCosts(
   pricing: PricingTable,
   canonical: ReadonlyMap<string, string> = new Map(),
   context?: PricingContext,
+  excludedCostProviders?: ReadonlySet<string>,
 ): CostedSummary {
   const costState = summary.costState
     ?? (context?.available === false ? 'pricing-unavailable' : 'ready')
   const rulesOf = (name: string): ModelRates | undefined => costState !== 'ready' ? undefined
     : context !== undefined ? context.ratesForModel(name) : pricing[name]
   const costs = new Map<string, number>()
+  const modelExcludedCosts = new Map<string, number>()
+  const pricedExcludedModelKeys = new Set<string>()
+  const billedModelKeys = new Set<string>()
+  const excludedModelKeys = new Set<string>()
   const dayCosts = new Map<string, number>()
   const dayBucketCosts = new Map<string, BucketCosts>()
   const dayPeakCosts = new Map<string, number>()
   const providerCosts = new Map<string, number>()
+  const providerExcludedCosts = new Map<string, number>()
+  const pricedExcludedProviders = new Set<string>()
+  const excludedProvidersInWindow = new Set<string>()
   const bucketCosts: BucketCosts = { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
   let totalCost = 0
+  let excludedCost = 0
   let peakCost = 0
   let offPeakCost = 0
   let peakRequests = 0
   let peakTokens = 0
   let offPeakSaving = 0
   for (const row of summary.rateRows) {
+    const provider = row.provider ?? ''
+    const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
     const rules = rulesOf(row.model)
+    const canonicalModelKey = row.model !== '' ? modelKey(canonicalName(row.model, canonical)) : ''
+    if (excluded) {
+      excludedProvidersInWindow.add(provider)
+      if (canonicalModelKey !== '') excludedModelKeys.add(canonicalModelKey)
+      if (rules === undefined) continue
+      const rowBuckets = costBucketsOf(row.totals, ratesForKey(rules, row.rate))
+      const refCost = rowBuckets.inputCost + rowBuckets.outputCost + rowBuckets.cacheReadCost + rowBuckets.cacheWriteCost
+      excludedCost += refCost
+      providerExcludedCosts.set(provider, (providerExcludedCosts.get(provider) ?? 0) + refCost)
+      pricedExcludedProviders.add(provider)
+      modelExcludedCosts.set(row.model, (modelExcludedCosts.get(row.model) ?? 0) + refCost)
+      if (canonicalModelKey !== '') pricedExcludedModelKeys.add(canonicalModelKey)
+      continue
+    }
+    if (canonicalModelKey !== '') billedModelKeys.add(canonicalModelKey)
     if (rules === undefined) continue
     const rowBuckets = costBucketsOf(row.totals, ratesForKey(rules, row.rate))
     const cost = rowBuckets.inputCost + rowBuckets.outputCost + rowBuckets.cacheReadCost + rowBuckets.cacheWriteCost
@@ -1116,7 +1152,6 @@ export function attachCosts(
     dayBuckets.cacheReadCost += rowBuckets.cacheReadCost
     dayBuckets.cacheWriteCost += rowBuckets.cacheWriteCost
     dayBucketCosts.set(row.day, dayBuckets)
-    const provider = row.provider ?? ''
     providerCosts.set(provider, (providerCosts.get(provider) ?? 0) + cost)
     totalCost += cost
     if (row.rate.slot >= 0) {
@@ -1138,6 +1173,9 @@ export function attachCosts(
   // summary card reconcile without any extra plumbing. An unpriced model's
   // cells stay 0 and surface through unpricedModels as before.
   const bySession: CostedSessionCell[] = summary.bySession.map(row => {
+    if (isProviderCostExcluded(row.provider, excludedCostProviders)) {
+      return { ...row, cost: 0 }
+    }
     const rules = rulesOf(row.model)
     return {
       ...row,
@@ -1160,7 +1198,8 @@ export function attachCosts(
   }>()
   for (const row of summary.auxRows ?? []) {
     addTotals(auxTotals, row.totals)
-    const rules = rulesOf(row.model)
+    const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
+    const rules = excluded ? undefined : rulesOf(row.model)
     const cost = rules === undefined ? 0 : costOf(row.totals, ratesForKey(rules, row.rate))
     auxTotalCost += cost
     const kindCell = auxByKind.get(row.auxKind)
@@ -1214,7 +1253,7 @@ export function attachCosts(
         return { tool, calls: cell.calls, failures: cell.failures }
       }),
   }
-  const folded = new Map<string, { model: string, totals: UsageTotals, cost: number }>()
+  const folded = new Map<string, { model: string, totals: UsageTotals, cost: number, excludedCost: number }>()
   for (const row of summary.byModel) {
     const name = canonicalName(row.model, canonical)
     const key = modelKey(name)
@@ -1222,10 +1261,16 @@ export function attachCosts(
     if (existing === undefined) {
       const totals = emptyTotals()
       addTotals(totals, row.totals)
-      folded.set(key, { model: name, totals, cost: costs.get(row.model) ?? 0 })
+      folded.set(key, {
+        model: name,
+        totals,
+        cost: costs.get(row.model) ?? 0,
+        excludedCost: modelExcludedCosts.get(row.model) ?? 0,
+      })
     } else {
       addTotals(existing.totals, row.totals)
       existing.cost += costs.get(row.model) ?? 0
+      existing.excludedCost += modelExcludedCosts.get(row.model) ?? 0
     }
   }
   // The performance means derive once per folded model row, after every
@@ -1233,18 +1278,46 @@ export function attachCosts(
   // average the aliases separately and disagree with the folded tokens.
   const byModel: CostedModelRow[] = [...folded.values()].map(row => {
     const perf = perfOf(row.totals)
-    return { model: row.model, totals: row.totals, cost: row.cost, ...(perf !== undefined ? { perf } : {}) }
+    const key = modelKey(row.model)
+    const hasExcluded = excludedModelKeys.has(key)
+    const allCostExcluded = hasExcluded && !billedModelKeys.has(key)
+    const hasExcludedRefCost = row.excludedCost > 0
+      || (allCostExcluded && costState === 'ready' && pricedExcludedModelKeys.has(key))
+    return {
+      model: row.model,
+      totals: row.totals,
+      cost: row.cost,
+      ...(perf !== undefined ? { perf } : {}),
+      ...(hasExcludedRefCost ? { excludedCost: row.excludedCost } : {}),
+      ...(allCostExcluded ? { allCostExcluded: true as const } : {}),
+    }
   })
     .sort((left, right) =>
       right.totals.requests - left.totals.requests || left.model.localeCompare(right.model))
   const unpricedModels = byModel
-    .filter(row => context !== undefined ? context.resolveModel(row.model).status !== 'matched' : pricing[row.model] === undefined)
+    .filter(row => {
+      if (row.allCostExcluded === true) return false
+      return context !== undefined ? context.resolveModel(row.model).status !== 'matched' : pricing[row.model] === undefined
+    })
     .map(row => row.model)
   // The provider table: token rows from the summary's provider dimension,
   // each billed at the cost its own rate rows accumulated — the unattributed
   // group included, so the column sums to the summary card.
   const byProvider: CostedProviderRow[] = (summary.byProvider ?? [])
-    .map(row => ({ ...row, cost: providerCosts.get(row.provider) ?? 0 }))
+    .map(row => {
+      const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
+      if (!excluded) {
+        return { ...row, cost: providerCosts.get(row.provider) ?? 0 }
+      }
+      const refCost = providerExcludedCosts.get(row.provider) ?? 0
+      const hasRefCost = refCost > 0 || (costState === 'ready' && pricedExcludedProviders.has(row.provider))
+      return {
+        ...row,
+        cost: 0,
+        costExcluded: true as const,
+        ...(hasRefCost ? { excludedCost: refCost } : {}),
+      }
+    })
   const byDay: UsageDayRow[] = costState === 'ready'
     ? summary.byDay.map(row => {
       const peak = dayPeakCosts.get(row.day) ?? 0
@@ -1262,6 +1335,16 @@ export function attachCosts(
     : summary.byDay
   const byHour: UsageHourRow[] = costState === 'ready'
     ? summary.byHour.map(row => {
+      if (isProviderCostExcluded(row.provider, excludedCostProviders)) {
+        return {
+          ...row,
+          cost: 0,
+          inputCost: 0,
+          outputCost: 0,
+          cacheReadCost: 0,
+          cacheWriteCost: 0,
+        }
+      }
       const rules = rulesOf(row.model)
       if (rules === undefined) {
         return {
@@ -1288,10 +1371,15 @@ export function attachCosts(
       }
     })
     : summary.byHour
+  const hasExcludedInWindow = excludedProvidersInWindow.size > 0
   return {
     dataDir: summary.dataDir,
     total: summary.total,
     totalCost,
+    ...(hasExcludedInWindow ? {
+      ...(costState === 'ready' ? { excludedCost } : {}),
+      excludedProviderCount: excludedProvidersInWindow.size,
+    } : {}),
     ...(costState === 'ready' ? { bucketCosts } : {}),
     ...(peakBreakdown !== undefined ? { peakBreakdown } : {}),
     costState,

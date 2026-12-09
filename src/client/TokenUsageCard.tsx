@@ -25,6 +25,7 @@ import {
   FULL_SYNC_PATH, PRICING_SYNC_PATH, REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   type FullSyncView, type PricingSyncResult,
 } from '../wire.ts'
+import { ExcludedProvidersDialog } from './ExcludedProvidersDialog.tsx'
 import { pricingTableChanged } from './pricing-associations.ts'
 import css from './TokenUsageCard.module.css'
 
@@ -65,6 +66,7 @@ export interface TokenUsageCardFace extends CardActions {
 export function TokenUsageCard(props: TokenUsageCardProps) {
   const [open, setOpen] = useState(props.view === 'page')
   const [picking, setPicking] = useState(false)
+  const [providersDialogOpen, setProvidersDialogOpen] = useState(false)
   const { t } = props
   const state = props.useTokenUsageCard(snapshot => snapshot)
 
@@ -492,6 +494,39 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 <p className={css.hint}>{t('card.budget.hardBlockHint')}</p>
               </div>
             </div>
+            <div className={css.budgetSection} data-excluded-providers-section="true">
+              <div className={css.budgetHead}>
+                <span className={css.budgetTitle}>{t('card.excludedProviders.title')}</span>
+              </div>
+              <p className={css.hint}>{t('card.excludedProviders.hint')}</p>
+              <div className={css.excludedSummaryRow}>
+                <span className={css.excludedSummaryText}>
+                  {state.excludedCostProviders.length > 0
+                    ? t('card.excludedProviders.summaryExcluded', { count: String(state.excludedCostProviders.length) })
+                    : t('card.excludedProviders.summaryAll')}
+                </span>
+                <button
+                  type="button"
+                  className={css.browse}
+                  aria-haspopup="dialog"
+                  onClick={() => { setProvidersDialogOpen(true) }}
+                >
+                  {t('card.excludedProviders.manage')}
+                </button>
+              </div>
+            </div>
+            {providersDialogOpen
+              ? (
+                <ExcludedProvidersDialog
+                  excludedCostProviders={state.excludedCostProviders}
+                  locked={lockInput}
+                  readOnly={!state.writable}
+                  onSave={nextList => props.saveExcludedCostProviders?.(nextList) ?? Promise.resolve(false)}
+                  onClose={() => { setProvidersDialogOpen(false) }}
+                  t={t}
+                />
+              )
+              : null}
             {state.migration !== undefined
               ? (
                 <div className={css.migration} role="status">
