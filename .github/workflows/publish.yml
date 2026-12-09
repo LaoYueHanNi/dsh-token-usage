@@ -1,5 +1,5 @@
 # 推送版本 tag 触发 npm 发布并同步创建 GitHub Release：
-# 校验 tag 与 package.json 版本一致，rc 版自动挂 next 标签，启用 provenance；
+# 校验 tag 与 package.json 版本一致且指向 main 分支，alpha 版自动挂 alpha 标签，其余预发布自动挂 next 标签，启用 provenance；
 # 发布成功后优先从 CHANGELOG.md 提取对应版本说明创建 GitHub Release（缺失时自动降级为 --generate-notes）。
 # 认证走 npm Trusted Publishing（OIDC）：包侧已信任本仓库的 publish.yml，无需在 Secrets 存 NPM_TOKEN。
 name: publish
@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4 # 从 package.json 的 packageManager 读取 pnpm 版本
 
@@ -44,6 +46,14 @@ jobs:
           fi
           echo "PKG_VERSION=$PKG_VERSION" >> "$GITHUB_ENV"
 
+      - name: 校验 tag 指向 main 分支
+        run: |
+          git fetch --no-tags origin main
+          if ! git branch -r --contains "$GITHUB_SHA" | grep -qE '^ *origin/main$'; then
+            echo "::error::tag ${GITHUB_REF_NAME} 指向的提交不在 origin/main 上，拒绝发布"
+            exit 1
+          fi
+
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
@@ -61,9 +71,10 @@ jobs:
           NODE_AUTH_TOKEN: ""
         run: |
           ARGS=(--provenance --access public)
-          if [[ "$PKG_VERSION" == *-* ]]; then
-            ARGS+=(--tag next)
-          fi
+          case "$PKG_VERSION" in
+            *-alpha.*) ARGS+=(--tag alpha) ;;
+            *-*)       ARGS+=(--tag next) ;;
+          esac
           npm publish "${ARGS[@]}"
 
       - name: 创建或更新 GitHub Release

@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.5.0-alpha.1] - 2026-12-09
+
+### 新增功能
+
+- **上下文体检子组件化与主动压缩协同（Alpha，默认关闭）**：
+  - 将上下文体检能力抽离为独立包内子组件（`@laoyuehanni/dsh-token-usage/context-health`），通过 `ctx.tokenUsageCore` 服务契约与主插件解耦，并在插件配置卡中独立管理开关与策略。
+  - 新增主动压缩协同与全链路观测能力（含独立建议台账 `context-advisories.jsonl`、`defer_compaction` / 压缩协调工具及会话页工具行观测视图），并在宿主严重剪枝后强化并行登记 `defer_compaction` 指令兜底；`contextHealthEnabled` 与 `activeCompaction.enabled` 均默认关闭。
+
+### 性能与体验优化
+
+- **会话「用量」页滚动 GPU 开销与渲染隔离优化**：减少长列表滚动时的重绘与合成层开销，提升页面流畅度。
+
+### 问题修复
+
+- **窄屏布局修复**：修复窄屏下上下文构成容器查询失效及费用胶囊挤压统计行的问题。
+
+### 变更与维护
+
+- 新增单主干 `alpha` 预览发布通道（`publish.yml` 针对 `*-alpha.*` 自动发布至 npm `alpha` dist-tag 并校验 tag 指向 `main`）。
+
 ## [0.4.25] - 2026-12-06
 
 ### 新增功能

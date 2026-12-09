@@ -63,6 +63,22 @@ dsh plugin --profile web update @laoyuehanni/dsh-token-usage
 dsh plugin --profile web remove @laoyuehanni/dsh-token-usage
 ```
 
+**Alpha Preview Channel**
+
+To try upcoming features early (such as the Context Health subcomponent and active compaction coordination), install the `alpha` dist-tag explicitly:
+
+```sh
+# Install or switch to the alpha preview
+dsh plugin --profile web add @laoyuehanni/dsh-token-usage@alpha
+
+# Roll back to latest stable (update checks never prompt for downgrades, so specify @latest explicitly)
+dsh plugin --profile web add @laoyuehanni/dsh-token-usage@latest
+```
+
+> [!NOTE]
+> - **Restart DSH** after switching between `latest` and `alpha` so the new plugin bundle is loaded.
+> - Alpha preview features (`contextHealthEnabled` and `activeCompaction.enabled`) default to off and must be enabled manually in the plugin settings card.
+
 <details>
 <summary>Upgrading from a legacy <code>github:</code> install (≤ 0.3.7, package name <code>dsh-token-usage</code>)?</summary>
 

@@ -63,6 +63,22 @@ dsh plugin --profile web update @laoyuehanni/dsh-token-usage
 dsh plugin --profile web remove @laoyuehanni/dsh-token-usage
 ```
 
+**Alpha 预览通道**
+
+想提前体验尚未转正的功能（如上下文体检子组件与主动压缩协同），可显式安装 `alpha` 标签：
+
+```sh
+# 安装 / 切换到 alpha 预览版
+dsh plugin --profile web add @laoyuehanni/dsh-token-usage@alpha
+
+# 回退到 latest 稳定版（安装 alpha 后不会收到降级提示，需手动指定 @latest）
+dsh plugin --profile web add @laoyuehanni/dsh-token-usage@latest
+```
+
+> [!NOTE]
+> - 切换版本（`latest` ↔ `alpha`）后**必须重启 DSH** 才会加载新的插件代码。
+> - Alpha 预览功能（如 `contextHealthEnabled` 与 `activeCompaction.enabled`）默认关闭，安装后需在插件配置卡中手动开启。
+
 <details>
 <summary>从旧版 <code>github:</code> 直装（≤ 0.3.7，包名 <code>dsh-token-usage</code>）升级？</summary>
 
