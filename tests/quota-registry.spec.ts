@@ -33,10 +33,26 @@ describe('resolveQuotaAdapter', () => {
     expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://openrouter.ai/api/v1' })?.id).toBe('openrouter-credits')
     expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://opencode.ai/zen/go/v1' })?.id).toBe('opencode-go')
     expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://api.commandcode.ai/provider/v1' })?.id).toBe('command-code')
+    expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://api.siliconflow.cn/v1' })?.id).toBe('siliconflow-balance')
+    expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://ollama.com/v1' })?.id).toBe('ollama-cloud')
+    expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://api.openkodo.dev/v1' })?.id).toBe('openkodo-plan')
+    expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://api.cline.bot/api/v1' })?.id).toBe('cline-pass')
     expect(resolveQuotaAdapter({
       provider: 'deepseek-account',
       baseUrl: 'https://api.deepseek.com/anthropic',
     })?.id).toBe('deepseek-account')
+  })
+
+  it('keeps the new host matches off neighbouring providers', () => {
+    // The four host-only families must not claim a route key on their own:
+    // pi-ai ships no catalog entry for them, so a bare name stays unsupported.
+    for (const provider of ['siliconflow', 'ollama', 'openkodo', 'cline-pass']) {
+      expect(resolveQuotaAdapter({ provider })).toBeUndefined()
+    }
+    expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'http://localhost:11434/v1' })).toBeUndefined()
+    expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://api.siliconflow.com.cn/v1' })).toBeUndefined()
+    expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://api.cline.com/v1' })).toBeUndefined()
+    expect(resolveQuotaAdapter({ provider: 'my-gateway', baseUrl: 'https://notopenkodo.dev/v1' })).toBeUndefined()
   })
 
   it('returns undefined for providers no adapter handles', () => {

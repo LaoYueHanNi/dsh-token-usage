@@ -8,14 +8,18 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { QuotaQueryContext } from '../src/quota/types.ts'
 import { QuotaQueryError } from '../src/quota/types.ts'
+import { clinePassAdapter } from '../src/quota/adapters/cline-pass.ts'
 import { commandCodeAdapter } from '../src/quota/adapters/command-code.ts'
 import { deepseekAccountAdapter } from '../src/quota/adapters/deepseek-account.ts'
 import { deepseekBalanceAdapter } from '../src/quota/adapters/deepseek-balance.ts'
 import { kimiAdapter } from '../src/quota/adapters/kimi.ts'
 import { magpieAdapter, MagpieDetector, magpieQuotaUrl } from '../src/quota/adapters/magpie.ts'
 import { minimaxAdapter } from '../src/quota/adapters/minimax.ts'
+import { ollamaCloudAdapter } from '../src/quota/adapters/ollama-cloud.ts'
 import { opencodeGoAdapter } from '../src/quota/adapters/opencode-go.ts'
+import { openKodoAdapter } from '../src/quota/adapters/openkodo.ts'
 import { openrouterAdapter } from '../src/quota/adapters/openrouter.ts'
+import { siliconFlowAdapter } from '../src/quota/adapters/siliconflow.ts'
 import { zhipuAdapter } from '../src/quota/adapters/zhipu.ts'
 
 /** Build a query context over a stub transport; the captured calls let the
@@ -1128,5 +1132,236 @@ describe('MagpieDetector', () => {
     })
     await new MagpieDetector().detect({ baseUrl: 'http://192.168.1.9:5000/v1', apiKey: 'gw-key', fetchFn })
     expect(calls[0]?.authorization).toBe('Bearer gw-key')
+  })
+})
+
+describe('siliconFlowAdapter', () => {
+  it('reads the account total of the official envelope', async () => {
+    const { ctx, calls } = contextOf({
+      code: 20000,
+      message: 'OK',
+      status: true,
+      data: {
+        id: 'user_1',
+        name: 'tester',
+        balance: '4.20',
+        chargeBalance: '10.00',
+        totalBalance: '14.20',
+        status: 'normal',
+      },
+    })
+    const result = await siliconFlowAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'balance', remainingValue: 14.2, unit: 'cny' }])
+    expect(calls[0]?.url).toBe('https://api.siliconflow.cn/v1/user/info')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-test')
+  })
+
+  it('falls back to the purse fields and bills the international station in USD', async () => {
+    const { ctx, calls } = contextOf({ data: { chargeBalance: '9.5', balance: '0.5' } })
+    const result = await siliconFlowAdapter.query({ ...ctx, baseUrl: 'https://api.siliconflow.com/v1' })
+    expect(result.windows).toEqual([{ tier: 'balance', remainingValue: 9.5, unit: 'usd' }])
+    expect(calls[0]?.url).toBe('https://api.siliconflow.com/v1/user/info')
+  })
+
+  it('surfaces the business envelope instead of a shape error', async () => {
+    const { ctx } = contextOf({ code: 30014, message: 'Token is invalid', status: false, data: null })
+    await expect(siliconFlowAdapter.query(ctx)).rejects.toMatchObject({
+      kind: 'http',
+      message: 'API error: Token is invalid',
+      reason: 'provider-error',
+    })
+
+    const shapeless = contextOf({ code: 20000, message: 'OK', status: true, data: {} })
+    await expect(siliconFlowAdapter.query(shapeless.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      message: 'missing "totalBalance" / "chargeBalance" / "balance"',
+    })
+  })
+
+  it('matches both stations only — no other host', () => {
+    expect(siliconFlowAdapter.matches({ provider: 'relay', baseUrl: 'https://api.siliconflow.cn/v1' })).toBe(true)
+    expect(siliconFlowAdapter.matches({ provider: 'relay', baseUrl: 'https://api.siliconflow.com/v1' })).toBe(true)
+    // pi-ai ships no SiliconFlow route: a bare route name claims nothing.
+    expect(siliconFlowAdapter.matches({ provider: 'siliconflow' })).toBe(false)
+    expect(siliconFlowAdapter.matches({ provider: 'relay', baseUrl: 'https://api.deepseek.com/v1' })).toBe(false)
+    expect(siliconFlowAdapter.matches({ provider: 'relay', baseUrl: 'https://notsiliconflow.cn/v1' })).toBe(false)
+  })
+})
+
+describe('ollamaCloudAdapter', () => {
+  it('maps the current plan onto a monthly allowance and a purchased balance', async () => {
+    const { ctx, calls } = contextOf({
+      included: {
+        balance_usd: 72.5,
+        allowance_usd: 100,
+        period: { from: '2026-09-15T09:30:00Z', until: '2026-10-15T09:30:00Z' },
+      },
+      purchased: { balance_usd: 25 },
+    })
+    const result = await ollamaCloudAdapter.query(ctx)
+    expect(result.windows).toEqual([
+      {
+        tier: 'monthly',
+        remainingValue: 72.5,
+        maxValue: 100,
+        unit: 'usd',
+        resetAt: Date.parse('2026-10-15T09:30:00Z'),
+      },
+      { tier: 'balance', remainingValue: 25, unit: 'usd' },
+    ])
+    expect(calls[0]?.url).toBe('https://ollama.com/api/balance')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-test')
+  })
+
+  it('keeps the legacy remaining percents as remaining shares, never inverted', async () => {
+    const { ctx } = contextOf({
+      included: {
+        session: { remaining_percent: 75, resets_at: '2026-10-01T07:00:00Z' },
+        weekly: { remaining_percent: 40, resets_at: '2026-10-05T00:00:00Z' },
+      },
+      purchased: { balance_usd: 25 },
+    })
+    const result = await ollamaCloudAdapter.query(ctx)
+    expect(result.windows).toEqual([
+      { tier: 'five_hour', remainingPercent: 75, resetAt: Date.parse('2026-10-01T07:00:00Z') },
+      { tier: 'weekly', remainingPercent: 40, resetAt: Date.parse('2026-10-05T00:00:00Z') },
+      { tier: 'balance', remainingValue: 25, unit: 'usd' },
+    ])
+  })
+
+  it('degrades the included amount to a plain balance when no allowance exists', async () => {
+    const { ctx } = contextOf({ included: { balance_usd: 3 }, purchased: {} })
+    const result = await ollamaCloudAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'balance', remainingValue: 3, unit: 'usd' }])
+  })
+
+  it('skips an out-of-range legacy percent and rejects an empty body', async () => {
+    const { ctx } = contextOf({
+      included: { session: { remaining_percent: 140 }, weekly: { remaining_percent: 20 } },
+      purchased: {},
+    })
+    const result = await ollamaCloudAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'weekly', remainingPercent: 20 }])
+
+    const empty = contextOf({ included: {}, purchased: {} })
+    await expect(ollamaCloudAdapter.query(empty.ctx)).rejects.toMatchObject({ kind: 'parse' })
+  })
+
+  it('matches the cloud host — the local daemon does not', () => {
+    expect(ollamaCloudAdapter.matches({ provider: 'relay', baseUrl: 'https://ollama.com/v1' })).toBe(true)
+    expect(ollamaCloudAdapter.matches({ provider: 'relay', baseUrl: 'https://api.ollama.com' })).toBe(true)
+    // No catalog route: a bare name and the loopback daemon both claim nothing.
+    expect(ollamaCloudAdapter.matches({ provider: 'ollama' })).toBe(false)
+    expect(ollamaCloudAdapter.matches({ provider: 'relay', baseUrl: 'http://localhost:11434/v1' })).toBe(false)
+    expect(ollamaCloudAdapter.matches({ provider: 'relay', baseUrl: 'https://notollama.com' })).toBe(false)
+  })
+})
+
+describe('openKodoAdapter', () => {
+  it('maps the percentage points of the plugin payload as used shares', async () => {
+    const { ctx, calls } = contextOf({
+      api_version: 1,
+      plan_used_pct: 1.06,
+      window_5h_used_pct: 12.5,
+      window_7d_used_pct: 3,
+      resets_5h_at: '2026-12-09T20:00:00Z',
+      resets_7d_at: '2026-12-14T00:00:00Z',
+      period_end: '2027-01-01T00:00:00Z',
+    })
+    const result = await openKodoAdapter.query(ctx)
+    expect(result.windows).toEqual([
+      { tier: 'five_hour', usedPercent: 12.5, resetAt: Date.parse('2026-12-09T20:00:00Z') },
+      { tier: 'weekly', usedPercent: 3, resetAt: Date.parse('2026-12-14T00:00:00Z') },
+      // 1.06 percentage points stay 1.06% — not 0.0106 and not 100%.
+      { tier: 'monthly', usedPercent: 1.06, resetAt: Date.parse('2027-01-01T00:00:00Z') },
+    ])
+    expect(calls[0]?.url).toBe('https://api.openkodo.dev/api/plugin/usage')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-test')
+  })
+
+  it('returns only the windows that carry a value', async () => {
+    const { ctx } = contextOf({ api_version: 1, window_5h_used_pct: 0, plan_used_pct: null })
+    const result = await openKodoAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'five_hour', usedPercent: 0 }])
+  })
+
+  it('rejects an unknown api_version or a window-less body instead of painting 0%', async () => {
+    const versioned = contextOf({ api_version: 2, window_5h_used_pct: 5 })
+    await expect(openKodoAdapter.query(versioned.ctx)).rejects.toMatchObject({ kind: 'parse' })
+
+    const empty = contextOf({
+      api_version: 1,
+      plan_used_pct: null,
+      window_5h_used_pct: null,
+      window_7d_used_pct: null,
+    })
+    await expect(openKodoAdapter.query(empty.ctx)).rejects.toMatchObject({ kind: 'parse' })
+  })
+
+  it('matches the OpenKodo API host only', () => {
+    expect(openKodoAdapter.matches({ provider: 'relay', baseUrl: 'https://api.openkodo.dev/v1' })).toBe(true)
+    expect(openKodoAdapter.matches({ provider: 'relay', baseUrl: 'https://api.openkodo.dev' })).toBe(true)
+    expect(openKodoAdapter.matches({ provider: 'openkodo' })).toBe(false)
+    expect(openKodoAdapter.matches({ provider: 'relay', baseUrl: 'https://example.com/v1' })).toBe(false)
+  })
+})
+
+describe('clinePassAdapter', () => {
+  it('maps the three lane types with their used percents and resets', async () => {
+    const { ctx, calls } = contextOf({
+      success: true,
+      data: {
+        limits: [
+          { type: 'five_hour', percentUsed: 42.5, resetsAt: '2026-12-09T20:00:00Z' },
+          { type: 'weekly', percentUsed: 7, resetsAt: '2026-12-14T00:00:00Z' },
+          { type: 'monthly', percentUsed: 0.5, resetsAt: '2027-01-01T00:00:00Z' },
+        ],
+      },
+    })
+    const result = await clinePassAdapter.query(ctx)
+    expect(result.windows).toEqual([
+      { tier: 'five_hour', usedPercent: 42.5, resetAt: Date.parse('2026-12-09T20:00:00Z') },
+      { tier: 'weekly', usedPercent: 7, resetAt: Date.parse('2026-12-14T00:00:00Z') },
+      { tier: 'monthly', usedPercent: 0.5, resetAt: Date.parse('2027-01-01T00:00:00Z') },
+    ])
+    expect(calls[0]?.url).toBe('https://api.cline.bot/api/v1/users/me/plan/usage-limits')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-test')
+  })
+
+  it('skips unknown types and unusable percents, returning a partial set', async () => {
+    const { ctx } = contextOf({
+      success: true,
+      data: {
+        limits: [
+          { type: 'daily', percentUsed: 99 },
+          { type: 'weekly', percentUsed: null },
+          { type: 'monthly', percentUsed: '' },
+          { type: 'monthly', percentUsed: 12.5 },
+        ],
+      },
+    })
+    const result = await clinePassAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'monthly', usedPercent: 12.5 }])
+  })
+
+  it('rejects a body without limits', async () => {
+    const limitsless = contextOf({ success: true, data: {} })
+    await expect(clinePassAdapter.query(limitsless.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      message: 'missing "data.limits" array',
+    })
+
+    const dataless = contextOf({ success: false })
+    await expect(clinePassAdapter.query(dataless.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      message: 'missing "data" object',
+    })
+  })
+
+  it('matches the Cline host only', () => {
+    expect(clinePassAdapter.matches({ provider: 'relay', baseUrl: 'https://api.cline.bot/api/v1' })).toBe(true)
+    expect(clinePassAdapter.matches({ provider: 'relay', baseUrl: 'https://cline.bot' })).toBe(true)
+    expect(clinePassAdapter.matches({ provider: 'clinepass' })).toBe(false)
+    expect(clinePassAdapter.matches({ provider: 'relay', baseUrl: 'https://api.cline.com/v1' })).toBe(false)
   })
 })

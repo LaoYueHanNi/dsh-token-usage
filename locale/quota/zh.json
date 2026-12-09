@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "额度与余额查询",
-    "description": "在输入框旁显示当前供应商的额度与账户余额（支持 DeepSeek、GLM、MiniMax、Kimi、OpenCode Go、OpenRouter 等；按钮界面随主组件展示）。启用此组件会读取对应供应商的密钥并向官方接口请求用量，仅在本地使用、不上传至第三方；关闭后不再读取密钥或联网查询。"
+    "description": "在输入框旁显示当前供应商的额度与账户余额（支持 DeepSeek、GLM、MiniMax、Kimi、OpenCode Go、Ollama Cloud、OpenKodo、Cline Pass、硅基流动、OpenRouter 等；按钮界面随主组件展示）。启用此组件会读取对应供应商的密钥并向官方接口请求用量，仅在本地使用、不上传至第三方；关闭后不再读取密钥或联网查询。"
   }
 }

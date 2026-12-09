@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Quota & balance lookup",
-    "description": "Shows the active provider's quota and account balance next to the composer (DeepSeek, GLM, MiniMax, Kimi, OpenCode Go, OpenRouter, etc.; the button UI renders alongside the main component). Enabling this component reads the provider's API key to query its official usage endpoint locally only—never sent to third parties. Disable it to stop all key reads and quota requests."
+    "description": "Shows the active provider's quota and account balance next to the composer (DeepSeek, GLM, MiniMax, Kimi, OpenCode Go, Ollama Cloud, OpenKodo, Cline Pass, SiliconFlow, OpenRouter, etc.; the button UI renders alongside the main component). Enabling this component reads the provider's API key to query its official usage endpoint locally only—never sent to third parties. Disable it to stop all key reads and quota requests."
   }
 }

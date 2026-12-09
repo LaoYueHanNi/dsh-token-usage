@@ -38,7 +38,7 @@
 | **Read-Only Agent Query Tool** | Hot-toggleable `token_usage_stats` tool (off by default with zero extra schema token overhead) so the Agent can inspect usage, costs, budget status, and session context health directly in chat. |
 | **Model Speed & Latency** | Streaming output speed (tok/s), time-to-first-token (TTFT), and request latency rankings across models. |
 | **Cloud Pricing & Alias Mapping** | Automatic timestamp-accurate cost sync from [model-price-table](https://github.com/LaoYueHanNi/model-price-table) with ¥ / $ conversion, live peak/off-peak pricing overview, and local alias mapping. |
-| **Provider Quota Monitor** | Input-bar quota ring & panel for Zhipu GLM, Kimi, MiniMax, OpenCode Go, Command Code, DeepSeek, OpenRouter, and Magpie gateway, with 14 granular failure reasons and actionable troubleshooting hints. |
+| **Provider Quota Monitor** | Input-bar quota ring & panel for Zhipu GLM, Kimi, MiniMax, OpenCode Go, Command Code, Ollama Cloud, OpenKodo, Cline Pass, DeepSeek, SiliconFlow, OpenRouter, and Magpie gateway, with 14 granular failure reasons and actionable troubleshooting hints. |
 
 ---
 
@@ -233,8 +233,12 @@ An input-bar button (left of the model chip) follows the currently selected prov
 | **MiniMax Coding Plan** (CN / International) | 5-hour, weekly |
 | **OpenCode Go** | 5-hour, weekly, monthly |
 | **Command Code** | 5-hour, weekly, monthly |
+| **Ollama Cloud** | Monthly included allowance, purchased credits (legacy plans: 5-hour, weekly) |
+| **OpenKodo** | 5-hour, weekly, monthly |
+| **Cline Pass** | 5-hour, weekly, monthly |
 | **DeepSeek** (official API key) | ¥ account balance |
 | **DeepSeek Account** | Topped-up balance, granted balance |
+| **SiliconFlow** (CN / International) | Account balance (¥ / $) |
 | **OpenRouter** | $ remaining credits |
 | **Magpie Gateway** | Aggregated upstream account quota cards scoped to the selected model's provider |
 

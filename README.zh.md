@@ -38,7 +38,7 @@
 | **Agent 只读自查工具** | 可选热开关启用 `token_usage_stats` 只读工具（默认关闭、零额外 Schema Token 开销），让 Agent 在对话内并发安全地查询用量、费用、预算与上下文健康。 |
 | **模型性能测速** | 基于流式样本统计各模型的平均输出速度（tok/s）、首 token 延迟（TTFT）与请求耗时。 |
 | **云端定价 & 本地别名关联** | 启动自动同步 [model-price-table](https://github.com/LaoYueHanNi/model-price-table) 价格表，支持 ¥ / $ 切换、定价表实时峰/谷态与模拟计费、未定价模型本地关联。 |
-| **多厂商配额监控** | 输入栏一键查看智谱 GLM、Kimi、MiniMax、OpenCode Go、Command Code、DeepSeek、OpenRouter 及 Magpie 网关余量，细分 14 类故障原因与排查指引。 |
+| **多厂商配额监控** | 输入栏一键查看智谱 GLM、Kimi、MiniMax、OpenCode Go、Command Code、Ollama Cloud、OpenKodo、Cline Pass、DeepSeek、硅基流动、OpenRouter 及 Magpie 网关余量，细分 14 类故障原因与排查指引。 |
 
 ---
 
@@ -233,8 +233,12 @@ dsh plugin --profile web add @laoyuehanni/dsh-token-usage
 | **MiniMax Coding Plan**（国内 / 国际） | 5 小时、每周 |
 | **OpenCode Go** | 5 小时、每周、每月 |
 | **Command Code** | 5 小时、每周、每月 |
+| **Ollama Cloud** | 每月内含额度、已购额度（旧套餐：5 小时、每周） |
+| **OpenKodo** | 5 小时、每周、每月 |
+| **Cline Pass** | 5 小时、每周、每月 |
 | **DeepSeek**（官方 API Key） | ¥ 账户余额 |
 | **DeepSeek 账号** | 充值余额、赠金余额 |
+| **硅基流动 SiliconFlow**（国内 / 国际） | 账户余额（¥ / $） |
 | **OpenRouter** | $ 剩余额度 |
 | **Magpie 网关** | 全部上游账号配额卡，按所选模型自动限定到对应供应商 |
 
