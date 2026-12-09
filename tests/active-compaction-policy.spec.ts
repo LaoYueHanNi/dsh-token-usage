@@ -440,6 +440,11 @@ describe('active-compaction-policy', () => {
     expect(withTool.text).not.toContain('preserve_notes')
     expect(withTool.text).toContain('`compact_context`')
     expect(withTool.text).toContain('`defer_compaction`')
+    expect(withTool.text).toContain('Required: if this step calls any other tool without `compact_context`, you MUST call `defer_compaction` in parallel')
+    expect(withTool.text.indexOf('MUST call `defer_compaction` in parallel')).toBeLessThan(
+      withTool.text.indexOf('When you call `compact_context`'),
+    )
+    expect(withTool.text).not.toContain('If you choose NOT to compact on this step')
 
     const withoutTool = renderContextAdvisory({ snapshot: highPostPruneSnap, gate: critGate, toolAvailable: false })
     expect(withoutTool.level).toBe('critical')
@@ -472,6 +477,8 @@ describe('active-compaction-policy', () => {
     expect(warnRendered.summary).toContain('[WARN] Host pruned 13 tool result(s)')
     expect(warnRendered.text).toContain('WARNING — host tool-result pruning')
     expect(warnRendered.text).toContain('Post-prune headroom is healthy right now')
+    expect(warnRendered.text).toContain('If you choose NOT to compact on this step and are continuing with other tool calls, call `defer_compaction` in parallel')
+    expect(warnRendered.text).not.toContain('Required: if this step calls any other tool')
 
     // 3. Post-prune compactable history below physical floor -> suppressed cleanly.
     const floorPostPruneSnap = makeSnapshot({

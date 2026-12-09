@@ -639,15 +639,27 @@ export function renderContextAdvisory(input: {
       ? 'Important: do NOT rush, skip verification, or compact mid-action. Finish your current coherent step or sub-task cleanly first; once this unit is complete, decide whether to call `compact_context` so you replace the remaining high-occupancy history with a clean summary checkpoint instead of triggering repeated pruning.'
       : 'Important: do NOT rush, skip verification, or compact unnecessarily. Post-prune headroom is healthy right now — continue your task normally, and only call `compact_context` at a clean sub-task boundary if substantial multi-step work remains.'
     if (toolAvailable) {
+      const pruneDeferDirective = isCriticalPrune
+        ? [
+            'Required: if this step calls any other tool without `compact_context`, you MUST call `defer_compaction` in parallel with an ultra-brief reason in the conversation language (<=10 Chinese chars or <=6 English words). Only omit `defer_compaction` when this step is a plain-text reply to the user with no tool calls.',
+            '',
+          ]
+        : []
+      const pruneTrailingDefer = isCriticalPrune
+        ? []
+        : [
+            'If you choose NOT to compact on this step and are continuing with other tool calls, call `defer_compaction` in parallel with an ultra-brief reason in the conversation language (<=10 Chinese chars or <=6 English words). If this step is your final plain-text reply to the user with no other tools, do not call `defer_compaction`.',
+          ]
       body = [
         '<system-reminder>',
         pruneHeading,
         '',
         pruneGuidance,
         '',
+        ...pruneDeferDirective,
         'When you call `compact_context`, provide a brief `reason` and choose `retain_recent` deliberately (the host summarizer automatically condenses conversation history):',
         '- Mode: use `retain_recent: "normal"` (default) if your next steps still need recently read files/tool outputs verbatim; use `retain_recent: "aggressive"` only when the current phase is cleanly finished (or recent heavy outputs are already digested and no longer needed verbatim).',
-        'If you choose NOT to compact on this step and are continuing with other tool calls, call `defer_compaction` in parallel with an ultra-brief reason in the conversation language (<=10 Chinese chars or <=6 English words). If this step is your final plain-text reply to the user with no other tools, do not call `defer_compaction`.',
+        ...pruneTrailingDefer,
         'Do not mention this maintenance note to the user.',
         '',
         snapshotBlock,
