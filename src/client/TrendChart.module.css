@@ -8,6 +8,18 @@
   min-width: 0;
 }
 
+.scrollWrap {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.chartWrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
 .chart {
   display: block;
   width: 100%;

@@ -31,7 +31,7 @@
  * @module token-usage/client/UsageView
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { SnapshotSelectorHook, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState, SessionSnapshot, UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -59,12 +59,17 @@ import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } fro
 import { BUCKET_DISPLAY_ORDER, COST_BUCKET_BY_TOKEN, TrendChart, activeCostOf, activeTokensOf, hasBucketBreakdown, hasCostBreakdown, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
+import type {
+  ObservableBooleanSource,
+  UsageScope,
+  UsageViewControlState,
+  UsageViewStateStore,
+} from './usage-dock.ts'
 import { clearUsageViewCache, deleteUsageViewCache, getUsageViewCache, setUsageViewCache } from './usage-view-cache.ts'
 import styles from './UsageView.module.css'
 import surface from './surface.module.css'
 
-/** The view's scope switch: the session alone, or its whole subagent subtree. */
-export type UsageScope = 'session' | 'tree'
+export type { UsageScope } from './usage-dock.ts'
 
 /** Refresh debounce: bursts of session-mirror updates (one request's events)
  * collapse into a single fetch, so the dashboard refreshes at REQUEST
@@ -79,6 +84,28 @@ const COMPOSER_OVERLAY = { 'data-conversation-composer-overlay': '' } as const
 /** Stable fallback selector hook used when a caller mounts UsageView without
  * the host's `useSession` seat (keeps hook call order unconditional). */
 const USE_SESSION_FALLBACK: SnapshotSelectorHook<SessionSnapshot | undefined> = selector => selector(undefined)
+
+/** Compact right-dock glyph rendered inside the inline "Dock to sidebar" button. */
+function DockToRailIcon(): ReactNode {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.25" />
+      <line x1="10" y1="2.5" x2="10" y2="13.5" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M5 8H8.2M8.2 8L6.8 6.6M8.2 8L6.8 9.4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+/** Compact expand glyph rendered inside the rail "Expand" button. */
+function ExpandToInlineIcon(): ReactNode {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.25" />
+      <line x1="10" y1="2.5" x2="10" y2="13.5" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M8.4 8H5.2M5.2 8L6.6 6.6M5.2 8L6.6 9.4" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
 
 /** Props: the conversation-view runtime seat (standard kit) plus the locale
  * seat. `useSession` is optional for standalone callers/tests; when supplied
@@ -98,6 +125,26 @@ export interface UsageViewProps {
   contextHealthEnabled?: boolean | undefined
   /** Live-subscribed Beta Context Checkup feature source injected by the client plugin entry. */
   contextHealthFeature?: ContextHealthFeatureSource | undefined
+  /** Host conversation-view callback to switch views within the current session. */
+  openView?: ((view: string, focus: string) => void) | undefined
+  /** One-shot focus request delivered by `conversation.view`. */
+  viewRequest?: { readonly view: string; readonly focus: string } | null | undefined
+  /** Acknowledge a consumed `viewRequest` on `conversation.view`. */
+  completeViewRequest?: (() => void) | undefined
+  /** Current container dock placement (`'inline'` in main view, `'rail'` in right sidebar). */
+  dockMode?: 'inline' | 'rail' | undefined
+  /** Static override indicating whether right-sidebar docking is available. */
+  canDockToRail?: boolean | undefined
+  /** Live-subscribed availability source for right-sidebar docking. */
+  dockAvailableSource?: ObservableBooleanSource | undefined
+  /** Action invoked when the user clicks "Dock to sidebar" in inline mode. */
+  onDockToRail?: ((openView?: ((view: string, focus: string) => void) | undefined) => void) | undefined
+  /** Action invoked when the user clicks "Expand" in rail mode. */
+  onExpandToInline?: (() => void) | undefined
+  /** Lifted per-session view control store shared across inline <-> rail transitions. */
+  viewStateStore?: UsageViewStateStore | undefined
+  /** Notification fired when inline UsageView mounts or updates its `openView` callback. */
+  onInlineMounted?: ((sessionId: SessionId, openView: ((view: string, focus: string) => void) | undefined) => void) | undefined
   t: TranslateNS<'token-usage'>
 }
 
@@ -110,6 +157,9 @@ function fetchSessionSummary(
   scope: UsageScope,
   signal: AbortSignal,
 ): Promise<UsageSummary> {
+  if (typeof root !== 'string' || root.trim() === '') {
+    return Promise.reject(new Error('missing sessionId for session usage summary'))
+  }
   return fetch(STATS_PATH + encodeStatsQuery({
     root,
     scope: scope === 'tree' ? 'subtree' : 'self',
@@ -556,6 +606,7 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
       </div>
       <TrendChart
         height={172}
+        minWidth={420}
         rows={summary.byDay}
         mode={chartMode}
         metric={effectiveMetric}
@@ -729,10 +780,52 @@ export function UsageView({
   compactSession,
   contextHealthEnabled,
   contextHealthFeature,
+  openView,
+  viewRequest,
+  completeViewRequest,
+  dockMode,
+  canDockToRail,
+  dockAvailableSource,
+  onDockToRail,
+  onExpandToInline,
+  viewStateStore,
+  onInlineMounted,
   t,
 }: UsageViewProps): ReactNode {
   const rootRef = useRef<HTMLDivElement>(null)
   useColorSchemeMirror(rootRef)
+  const effectiveDockMode: 'inline' | 'rail' = dockMode ?? 'inline'
+  const subscribeAvailable = useCallback(
+    (listener: () => void) => (dockAvailableSource !== undefined ? dockAvailableSource.subscribe(listener) : () => {}),
+    [dockAvailableSource],
+  )
+  const getAvailableSnapshot = useCallback(
+    () => (dockAvailableSource !== undefined ? dockAvailableSource.getSnapshot() : false),
+    [dockAvailableSource],
+  )
+  const subscribedDockAvailable = useSyncExternalStore(
+    subscribeAvailable,
+    getAvailableSnapshot,
+    getAvailableSnapshot,
+  )
+  const effectiveCanDockToRail = canDockToRail ?? subscribedDockAvailable
+
+  const onInlineMountedRef = useRef(onInlineMounted)
+  onInlineMountedRef.current = onInlineMounted
+  useEffect(() => {
+    if (effectiveDockMode !== 'rail') {
+      onInlineMountedRef.current?.(sessionId, openView)
+    }
+  }, [effectiveDockMode, sessionId, openView])
+
+  const completeViewRequestRef = useRef(completeViewRequest)
+  completeViewRequestRef.current = completeViewRequest
+  useEffect(() => {
+    if (viewRequest?.view === 'usage') {
+      completeViewRequestRef.current?.()
+    }
+  }, [viewRequest])
+
   const [subscribedContextHealth, setSubscribedContextHealth] = useState(
     () => contextHealthFeature?.getSnapshot() ?? false,
   )
@@ -747,45 +840,111 @@ export function UsageView({
     })
   }, [contextHealthFeature])
   const effectiveContextHealthEnabled = contextHealthEnabled === true || subscribedContextHealth
-  const [scope, setScope] = useState<UsageScope>('session')
-  // The trend chart's controls: interval vs cumulative, tokens vs billed cost,
-  // wall-time buckets vs invocation order, interactive four-bucket filter, and
-  // multi-model bar highlight. All session-local (not persisted).
-  const [chartMode, setChartMode] = useState<TrendChartMode>('interval')
-  const [chartMetric, setChartMetric] = useState<TrendChartMetric>('tokens')
-  const [chartAxis, setChartAxis] = useState<'time' | 'sequence'>('time')
-  const [includeAux, setIncludeAux] = useState(false)
-  const [hiddenBuckets, setHiddenBuckets] = useState<ReadonlySet<BucketKey>>(() => new Set())
-  const [selectedModel, setSelectedModel] = useState<string | null>(null)
+
+  const [localControl, setLocalControl] = useState<UsageViewControlState>(() => ({
+    scope: 'session',
+    chartMode: 'interval',
+    chartMetric: 'tokens',
+    chartAxis: 'time',
+    includeAux: false,
+    hiddenBuckets: new Set<BucketKey>(),
+    selectedModel: null,
+    focusId: sessionId,
+  }))
+  const subscribeStore = useCallback(
+    (listener: () => void) => (viewStateStore !== undefined ? viewStateStore.subscribe(listener) : () => {}),
+    [viewStateStore],
+  )
+  const getStoreSnapshot = useCallback(
+    () => (viewStateStore !== undefined ? viewStateStore.getViewState(sessionId) : localControl),
+    [viewStateStore, sessionId, localControl],
+  )
+  const controlState = useSyncExternalStore(subscribeStore, getStoreSnapshot, getStoreSnapshot)
+  const updateControl = useCallback(
+    (updater: Partial<UsageViewControlState> | ((prev: UsageViewControlState) => UsageViewControlState)) => {
+      if (viewStateStore !== undefined) {
+        viewStateStore.setViewState(sessionId, updater)
+        return
+      }
+      setLocalControl(prev => (typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }))
+    },
+    [viewStateStore, sessionId],
+  )
+
+  const {
+    scope,
+    chartMode,
+    chartMetric,
+    chartAxis,
+    includeAux,
+    hiddenBuckets,
+    selectedModel,
+    focusId,
+  } = controlState
+
+  const setScope = useCallback((next: UsageScope): void => {
+    updateControl({ scope: next })
+  }, [updateControl])
+  const setChartMode = useCallback((next: TrendChartMode): void => {
+    updateControl({ chartMode: next })
+  }, [updateControl])
+  const setChartMetric = useCallback((next: TrendChartMetric): void => {
+    updateControl({ chartMetric: next })
+  }, [updateControl])
+  const setChartAxis = useCallback((next: 'time' | 'sequence'): void => {
+    updateControl({ chartAxis: next })
+  }, [updateControl])
+  const setFocusId = useCallback((next: SessionId): void => {
+    updateControl({ focusId: next })
+  }, [updateControl])
+
   const handleToggleBucket = useCallback((bucket: BucketKey): void => {
-    setHiddenBuckets(current => toggleHiddenBucket(current, bucket))
-  }, [])
+    updateControl(current => ({ ...current, hiddenBuckets: toggleHiddenBucket(current.hiddenBuckets, bucket) }))
+  }, [updateControl])
   const handleSoloBucket = useCallback((bucket: BucketKey): void => {
-    setHiddenBuckets(current => soloBucket(current, bucket))
-  }, [])
+    updateControl(current => ({ ...current, hiddenBuckets: soloBucket(current.hiddenBuckets, bucket) }))
+  }, [updateControl])
   const handleResetBuckets = useCallback((): void => {
-    setHiddenBuckets(new Set())
-  }, [])
+    updateControl({ hiddenBuckets: new Set() })
+  }, [updateControl])
   const handleToggleIncludeAux = useCallback((): void => {
-    setIncludeAux(current => !current)
-  }, [])
+    updateControl(current => ({ ...current, includeAux: !current.includeAux }))
+  }, [updateControl])
   const handleToggleModelHighlight = useCallback((model: string): void => {
-    setSelectedModel(current => (current === model ? null : model))
-  }, [])
+    updateControl(current => ({ ...current, selectedModel: current.selectedModel === model ? null : model }))
+  }, [updateControl])
   const handleClearModelHighlight = useCallback((): void => {
-    setSelectedModel(null)
-  }, [])
-  // The dashboard focus: the active conversation until a subagent row is
-  // drilled into. Reset when the conversation itself changes — the pane
-  // may reuse this instance across session switches.
-  const [focusId, setFocusId] = useState<SessionId>(sessionId)
+    updateControl({ selectedModel: null })
+  }, [updateControl])
+
+  // Reset local control focus when switching conversations without a lifted store;
+  // lifted stores already preserve independent per-session control state.
+  const prevSessionIdRef = useRef(sessionId)
   useEffect(() => {
-    setFocusId(sessionId)
-    setSelectedModel(null)
-  }, [sessionId])
+    if (prevSessionIdRef.current === sessionId) return
+    prevSessionIdRef.current = sessionId
+    if (viewStateStore === undefined) {
+      setLocalControl(prev => ({
+        ...prev,
+        focusId: sessionId,
+        selectedModel: null,
+      }))
+    }
+  }, [sessionId, viewStateStore])
+  // Clear highlighted model when drilling into a child or switching scope within
+  // the same session (guarded against initial mount so lifted state survives).
+  const prevFocusScopeRef = useRef<{ sessionId: SessionId; focusId: SessionId; scope: UsageScope }>({
+    sessionId,
+    focusId,
+    scope,
+  })
   useEffect(() => {
-    setSelectedModel(null)
-  }, [focusId, scope])
+    const prev = prevFocusScopeRef.current
+    prevFocusScopeRef.current = { sessionId, focusId, scope }
+    if (prev.sessionId === sessionId && (prev.focusId !== focusId || prev.scope !== scope)) {
+      updateControl({ selectedModel: null })
+    }
+  }, [sessionId, focusId, scope, updateControl])
   const [retryToken, setRetryToken] = useState(0)
   const retry = (): void => {
     deleteUsageViewCache(focusId, scope)
@@ -1100,6 +1259,8 @@ export function UsageView({
     && hasAnyRequests
     && readySummary?.contextHealth !== undefined
 
+  const showDockToRail = effectiveDockMode !== 'rail' && effectiveCanDockToRail && onDockToRail !== undefined
+  const showExpandToInline = effectiveDockMode === 'rail' && onExpandToInline !== undefined
   const sessionScopeLabel = t('view.scope.session')
   const treeScopeLabel = t('view.scope.tree')
   const header = (
@@ -1124,15 +1285,41 @@ export function UsageView({
           {treeScopeLabel}
         </button>
       </div>
-      {showContextHealthPill && (
+      {(showContextHealthPill || showDockToRail || showExpandToInline) && (
         <div className={styles['headRight']}>
-          <ContextHealthPill
-            snapshot={readySummary?.contextHealth}
-            hasRequests={hasAnyRequests}
-            isTreeScope={scope === 'tree'}
-            onJump={jumpToContextHealth}
-            t={t}
-          />
+          {showContextHealthPill && (
+            <ContextHealthPill
+              snapshot={readySummary?.contextHealth}
+              hasRequests={hasAnyRequests}
+              isTreeScope={scope === 'tree'}
+              onJump={jumpToContextHealth}
+              t={t}
+            />
+          )}
+          {showDockToRail && (
+            <button
+              type="button"
+              className={styles['dockBtn']}
+              title={t('view.dockToRailHint')}
+              data-dock-action="rail"
+              onClick={() => onDockToRail(openView)}
+            >
+              <DockToRailIcon />
+              <span>{t('view.dockToRail')}</span>
+            </button>
+          )}
+          {showExpandToInline && (
+            <button
+              type="button"
+              className={styles['dockBtn']}
+              title={t('view.expandToInlineHint')}
+              data-dock-action="inline"
+              onClick={onExpandToInline}
+            >
+              <ExpandToInlineIcon />
+              <span>{t('view.expandToInline')}</span>
+            </button>
+          )}
         </div>
       )}
     </header>
@@ -1165,17 +1352,20 @@ export function UsageView({
   if (displaySummary === undefined) {
     if (summaryState.status === 'error') {
       return (
-        <div ref={rootRef} className={styles['root']} {...COMPOSER_OVERLAY}>
+        <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} {...COMPOSER_OVERLAY}>
+          <div className={styles['rootInner']}>
           <PricingAssociationProvider view={{ symbol: '￥', rate: 1 }} t={t}>
           {header}
           <p className={styles['error']}>{t('loadFailed', { message: summaryState.message })}</p>
           <button type="button" className={styles['button']} onClick={retry}>{t('retry')}</button>
           </PricingAssociationProvider>
+          </div>
         </div>
       )
     }
     return (
-      <div ref={rootRef} className={styles['root']} {...COMPOSER_OVERLAY}>
+      <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} {...COMPOSER_OVERLAY}>
+        <div className={styles['rootInner']}>
         <PricingAssociationProvider view={{ symbol: '￥', rate: 1 }} t={t}>
         {header}
         <div className={styles['kpiBand']} data-kpi-placeholder="true" aria-busy="true">
@@ -1257,6 +1447,7 @@ export function UsageView({
           <span className={`${styles['skelBar']} ${styles['skelSubagentRow']}`} />
         </section>
         </PricingAssociationProvider>
+        </div>
       </div>
     )
   }
@@ -1292,7 +1483,8 @@ export function UsageView({
     t,
   )
   return (
-    <div ref={rootRef} className={styles['root']} {...COMPOSER_OVERLAY}>
+    <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} {...COMPOSER_OVERLAY}>
+    <div className={styles['rootInner']}>
     <PricingAssociationProvider resolutions={summary.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
       {header}
       {summary.requestDetails === undefined && staleAt !== undefined && (
@@ -1532,6 +1724,7 @@ export function UsageView({
       </section>
       {(total.requests > 0 || (total.failures ?? 0) > 0) && <p className={styles['note']}>{t('view.note')}</p>}
     </PricingAssociationProvider>
+    </div>
     </div>
   )
 }

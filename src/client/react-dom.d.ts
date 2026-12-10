@@ -1,4 +1,4 @@
-/** Minimal ambient typing for the web shell's shared `react-dom` platform module (`createPortal`). */
+/** Minimal ambient typing for the web shell's shared `react-dom` platform module (`createPortal`, `flushSync`). */
 declare module 'react-dom' {
   import type { Key, ReactNode, ReactPortal } from 'react'
 
@@ -7,4 +7,6 @@ declare module 'react-dom' {
     container: Element | DocumentFragment,
     key?: Key | null,
   ): ReactPortal
+
+  export function flushSync<R>(fn: () => R): R
 }

@@ -623,4 +623,28 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     // Measured once on mouseEnter and reused across all subsequent mouseMove ticks.
     expect(rectSpy).toHaveBeenCalledTimes(1)
   })
+
+  it('preserves minWidth plot floor and horizontal scroll wrapper inside narrow rightbar panes', async () => {
+    let observerCallback: ResizeObserverCallback | null = null
+    const originalRO = globalThis.ResizeObserver
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) { observerCallback = cb }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+    try {
+      const { container } = render(<TrendChart rows={SAMPLE_ROWS} minWidth={420} height={172} t={t} />)
+      act(() => {
+        observerCallback?.([{ contentRect: { width: 280 } } as ResizeObserverEntry], {} as ResizeObserver)
+      })
+      await waitFor(() => {
+        expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 420 172')
+      })
+      expect(container.querySelector('[data-trend-scroll="true"]')).not.toBeNull()
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
+  })
 })

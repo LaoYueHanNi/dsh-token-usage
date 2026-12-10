@@ -30,6 +30,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 // Type-only: pulls the ui-layout SlotMap merge ('main' keyed) and the
 // MainPanelId brand the layout service's selectPanel takes.
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import type { UseSidebarRightTabInfoLike } from './usage-dock.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
@@ -45,6 +46,32 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * Keyed Chat conversation node renderer (`ui-chat`).
      */
     'conversation.chat.node': { kind: 'keyed'; scope: 'session'; owner: Record<string, unknown> }
+    /**
+     * Right-sidebar tab body, keyed by tab definition id (`ui-sidebar-right`).
+     */
+    'sidebar.right.pane.tab': {
+      kind: 'keyed'
+      scope: 'session'
+      hookContext: unknown
+      inject: {
+        hooks: {
+          tabInfo: (...args: never[]) => UseSidebarRightTabInfoLike
+        }
+      }
+    }
+    /**
+     * Right-sidebar tab title, keyed by tab definition id (`ui-sidebar-right`).
+     */
+    'sidebar.right.pane.tab.title': {
+      kind: 'keyed'
+      scope: 'session'
+      hookContext: unknown
+      inject: {
+        hooks: {
+          tabInfo: (...args: never[]) => UseSidebarRightTabInfoLike
+        }
+      }
+    }
   }
 }
 // Type-only: pulls the ui-conversation SlotMap merge ('conversation.view')
@@ -93,7 +120,16 @@ import { QuotaButton, type ModelSelectionSource } from './QuotaButton.tsx'
 import { TokenUsageCard } from './TokenUsageCard.tsx'
 import { TokenUsageSection } from './TokenUsageSection.tsx'
 import { UsagePanelPage } from './UsagePanelPage.tsx'
+import { createElement } from 'react'
+import { IconGaugeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  DockFallbackNoticeToast,
+  UsageRailTitle,
+  UsageRailView,
+  createBetterSidebarUsageRailComponent,
+} from './UsageRailView.tsx'
 import { UsageView } from './UsageView.tsx'
+import { USAGE_RAIL_TAB_ID, UsageDockController } from './usage-dock.ts'
 import { en, NS, zh } from './locales.ts'
 
 /**
@@ -473,6 +509,14 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
   }
+  const dockController = new UsageDockController({
+    getLayout: () => ctx.get?.('layout') as { selectPanel?: (id: null) => void } | undefined,
+    getTabTitle: () => t('view.usage'),
+    getTabDescription: () => t('view.railDescription'),
+    getTabIcon: (size: number) => createElement(IconGaugeOutlineRegular, { size }),
+    nativeGuideIcon: IconGaugeOutlineRegular,
+    getExpandFallbackMessage: () => t('view.expandFallback'),
+  })
   ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'usage',
@@ -483,8 +527,82 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       ensureHistoryThrough: (seq: number) => ensureHistoryThrough(sessionId, seq),
       compactSession: () => compactSession(sessionId),
       contextHealthFeature,
+      dockAvailableSource: dockController.availableSource,
+      onDockToRail: (openView?: ((view: string, focus: string) => void) | undefined) =>
+        dockController.dockToRail(sessionId, openView),
+      onExpandToInline: () => dockController.expandToInline(sessionId),
+      onInlineMounted: (sid: SessionId, openView: ((view: string, focus: string) => void) | undefined) =>
+        dockController.onInlineMounted(sid, openView),
+      viewStateStore: dockController,
     }),
   }, UsageView))
+
+  const registerNativeRailSlots = (): (() => void) => {
+    let bodyRegDispose: (() => void) | undefined
+    let titleRegDispose: (() => void) | undefined
+    const disposeBodyInject = ctx.slots.inject('sidebar.right.pane.tab', () => {
+      const dispose = ctx.slots.register({
+        name: 'sidebar.right.pane.tab',
+        key: USAGE_RAIL_TAB_ID,
+        locale: NS,
+        inject: (sessionId: SessionId) => ({
+          ensureHistoryThrough: (seq: number) => ensureHistoryThrough(sessionId, seq),
+          dockController,
+        }),
+      }, UsageRailView)
+      bodyRegDispose = dispose
+      return () => {
+        if (bodyRegDispose === dispose) bodyRegDispose = undefined
+        dispose()
+      }
+    })
+    const disposeTitleInject = ctx.slots.inject('sidebar.right.pane.tab.title', () => {
+      const dispose = ctx.slots.register({
+        name: 'sidebar.right.pane.tab.title',
+        key: USAGE_RAIL_TAB_ID,
+        locale: NS,
+      }, UsageRailTitle)
+      titleRegDispose = dispose
+      return () => {
+        if (titleRegDispose === dispose) titleRegDispose = undefined
+        dispose()
+      }
+    })
+    return () => {
+      disposeTitleInject()
+      titleRegDispose?.()
+      titleRegDispose = undefined
+      disposeBodyInject()
+      bodyRegDispose?.()
+      bodyRegDispose = undefined
+    }
+  }
+
+  const betterSidebarComponent = createBetterSidebarUsageRailComponent({
+    dockController,
+    getSessions,
+    getCurrentSessionSource: () => (ctx.get?.('uiSession' as never) as {
+      readonly adapter?: {
+        readonly current?: {
+          getSnapshot(): { readonly key?: string | undefined } | undefined
+          subscribe(listener: () => void): () => void
+        }
+      }
+    } | undefined)?.adapter?.current,
+    t,
+  })
+  const disposeDock = dockController.connect(ctx, {
+    registerNativeSlots: registerNativeRailSlots,
+    betterSidebarComponent,
+  })
+  ctx.effect(() => () => { disposeDock() }, 'token-usage: dock controller')
+
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'token-usage-dock-fallback',
+    locale: NS,
+    inject: () => ({ dockController }),
+  }, DockFallbackNoticeToast))
 
   // The composer-dock usage pill: one entry of the
   // `conversation.composer.dock` slot list (`order: 10`, after the

@@ -373,6 +373,8 @@ export interface TrendChartProps {
   peakSlots?: readonly DailySlot[] | undefined
   showAverage?: boolean
   height?: number
+  /** Optional minimum plot width (px) enabling horizontal scroll inside narrow panes. */
+  minWidth?: number | undefined
   onDayClick?: (day: string) => void
   onActiveChange?: (summary: TrendActiveSummary | null) => void
   t: TranslateNS<'token-usage'>
@@ -400,6 +402,7 @@ function TrendChartInner({
   peakSlots,
   showAverage = true,
   height = HEIGHT,
+  minWidth,
   onDayClick,
   onActiveChange,
   t,
@@ -411,7 +414,9 @@ function TrendChartInner({
   const svgRectRef = useRef<DOMRect | null>(null)
   const lastScrollAtRef = useRef<number>(-Infinity)
   const keyboardFocusRef = useRef(false)
-  const [width, setWidth] = useState(WIDTH)
+  const floorWidth = minWidth !== undefined && minWidth > 0 ? Math.round(minWidth) : 0
+  const [measuredWidth, setMeasuredWidth] = useState(WIDTH)
+  const width = floorWidth > 0 ? Math.max(measuredWidth, floorWidth) : measuredWidth
 
   const effectiveMetric: TrendChartMetric = metric === 'cost' && costAvailable ? 'cost' : 'tokens'
   const leftMargin = LEFT
@@ -435,17 +440,21 @@ function TrendChartInner({
     // whenever layout dimensions are available, falling back to WIDTH (800) in jsdom or hidden hosts.
     const measured = Math.round(el.getBoundingClientRect().width)
     if (measured > 0) {
-      setWidth(current => (Math.abs(measured - current) > 1 ? measured : current))
+      const effective = floorWidth > 0 ? Math.max(measured, floorWidth) : measured
+      setMeasuredWidth(current => (Math.abs(effective - current) > 1 ? effective : current))
     }
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(entries => {
       svgRectRef.current = null
-      const next = Math.round(entries[0]?.contentRect.width ?? 0)
-      setWidth(current => (next > 0 && Math.abs(next - current) > 1 ? next : current))
+      const rawNext = Math.round(entries[0]?.contentRect.width ?? 0)
+      if (rawNext > 0) {
+        const next = floorWidth > 0 ? Math.max(rawNext, floorWidth) : rawNext
+        setMeasuredWidth(current => (Math.abs(next - current) > 1 ? next : current))
+      }
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [hasSeries])
+  }, [hasSeries, floorWidth])
 
   // Dismiss hover scrub and suppress scroll-sweep mouseenter/mousemove storms
   // while an ancestor scroll container is actively moving the chart under the cursor.
@@ -835,8 +844,11 @@ function TrendChartInner({
     })()
     : undefined
 
-  return (
-    <div className={styles['stage']}>
+  const chartSurface = (
+    <div
+      className={styles['chartWrap']}
+      style={floorWidth > 0 ? { minWidth: `${floorWidth}px` } : undefined}
+    >
       <svg
         role="img"
         aria-label={chartAria}
@@ -1448,6 +1460,14 @@ function TrendChartInner({
           )
         })()
         : null}
+    </div>
+  )
+
+  return (
+    <div className={styles['stage']}>
+      {floorWidth > 0
+        ? <div className={styles['scrollWrap']} data-trend-scroll="true">{chartSurface}</div>
+        : chartSurface}
 
       {/* Compact marker & peak legend when any event, peak band, or split cost bar exists */}
       {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers || hasAnyAdvisoryAccepted || hasAnyAdvisoryDeclined || hasAnyAdvisoryIgnored || peakBands.length > 0 || (mode === 'interval' && splitPeakCost)

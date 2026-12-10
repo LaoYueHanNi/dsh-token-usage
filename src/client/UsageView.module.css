@@ -13,6 +13,18 @@
   container: usage / inline-size;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  view-transition-name: usage-screen;
+}
+
+.root[data-dock-mode="rail"] {
+  overflow-x: auto;
+}
+
+.rootInner {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -22,12 +34,13 @@
   padding-bottom: calc(var(--dsh-composer-height, 152px) + 16px);
   max-width: 1400px;
   margin: 0 auto;
-  height: 100%;
-  min-height: 0;
-  overflow-y: auto;
 }
 
-.root > * { flex-shrink: 0; }
+.root[data-dock-mode="rail"] .rootInner {
+  padding-bottom: 16px;
+}
+
+.rootInner > * { flex-shrink: 0; }
 
 /* Anchor the scope switch to the leading edge and the dynamic-width
  * context-health pill to the trailing edge so badge/copy changes on the
@@ -46,6 +59,34 @@
   gap: 10px;
   flex-wrap: wrap;
   margin-left: auto;
+}
+
+.dockBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.dockBtn:hover {
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+}
+
+.dockBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l2);
+  outline-offset: 1px;
 }
 
 .back {
@@ -1516,6 +1557,11 @@
 }
 
 @container usage (max-width: 390px) {
+  .requestMetrics,
+  .skelLatestMetrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .poolTable tbody tr {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1581,8 +1627,8 @@
   }
 }
 
-@media (max-width: 600px) {
-  .root { padding-left: 12px; padding-right: 12px; }
+@container usage (max-width: 600px) {
+  .rootInner { padding-left: 12px; padding-right: 12px; }
 }
 
 /* Structural-continuity first-paint placeholder: mirrors the exact first-viewport
@@ -1793,6 +1839,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .root {
+    view-transition-name: none;
+  }
+
   .skelBar,
   .skelChartGridLine {
     opacity: 1;
