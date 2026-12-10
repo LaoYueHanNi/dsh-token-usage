@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+## [0.5.0-alpha.2] - 2026-12-10
+
+### 新增功能
+
+- **会话用量视图支持停靠右侧栏**：
+  - 支持将单会话「用量」页签一键停靠至右侧栏并随时展开回主列，按会话 ID 隔离停靠状态，跨停靠切换保留范围、口径与展开等交互状态，边聊边核对 Token 与费用无需反复切页。
+  - 同时兼容 DSH 原生右侧栏与 `dsh-better-sidebar` 双宿主互斥热切换（旧宿主静默降级）；右栏聚焦 Token/费用视图，为窄宽布局补齐趋势图最小宽度横向滚动与指标紧凑排布。
+- **按供应商路由键排除账单费用计算**：
+  - 新增 `excludedCostProviders` 热更新配置，支持将包月订阅等供应商路由排除出应付账单费用与日/月消费预算统计及硬熔断，不修改原始 JSONL 账本且完整保留 Token 用量、缓存命中率、上下文体检损耗与使用习惯统计。
+  - 全局「供应商」列表提供即时「计入费用」开关（乐观反馈 + 原地静默刷新），插件设置页提供紧凑摘要与「管理供应商」弹窗集中管理历史与旧路由键；单会话页与费用卡同步呈现灰色目录参考价及「不计入」标识，CSV 导出与 Agent 工具口径保持一致。
+- **新增四家供应商配额适配器**：
+  - 新增硅基流动（SiliconFlow）、Ollama Cloud、OpenKodo 与 Cline Pass 额度查询适配器，直接复用模型路由已有推理密钥并通过 host 精确匹配，无需额外配置凭证。
+
+### 问题修复
+
+- **双时钟单轮工具滞留统一进核心体检引擎与 UI**：将单轮步龄滞留评估统一纳入核心上下文体检引擎，消除单 Turn 长循环下实时请求已告警但下方上下文体检卡片仍显示健康的割裂问题，并确保主动压缩门控与核心引擎口径一致。
+- **停靠与排除计费边界收口**：修复异步 View Transition 竞态、双宿主切换残留、纯排除计费模型误画 24h 峰谷色带、供应商管理弹窗加载失败态缺失、无 usage 失败请求导出占位以及部分配额适配器数字字符串重置时间解析等边界问题。
+
+### 变更与维护
+
+- 汇总索引 `rollup` 升级至 v5 以补齐按小时与辅助请求的供应商维度，升级后首次读取将自动重建汇总；原始日文件与账本格式保持完全向后兼容，无需手工迁移。
+- 同步更新中英文 README 与 `docs/DETAIL(.zh).md`（补充供应商排费、右侧栏停靠与新增配额适配器说明）。
+
 ## [0.5.0-alpha.1] - 2026-12-09
 
 ### 新增功能
@@ -608,7 +631,8 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.0-alpha.1...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.0-alpha.2...HEAD
+[0.5.0-alpha.2]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.0-alpha.1...v0.5.0-alpha.2
 [0.5.0-alpha.1]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.25...v0.5.0-alpha.1
 [0.4.25]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.24...v0.4.25
 [0.4.24]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.23...v0.4.24
