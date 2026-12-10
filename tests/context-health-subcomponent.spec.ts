@@ -1329,16 +1329,17 @@ describe('context-health sub-component lifecycle, Tool Catalog Stability & pre-s
     expect(compactRegion).toHaveBeenCalledTimes(1)
 
     // Verify persisted ledger contains both declined and accepted(+savedTokens) records.
-    await new Promise(resolve => setTimeout(resolve, 40))
-    const log = new ContextAdvisoryLog(() => dir)
-    const saved = await log.readForSessions(['root-defer-1'])
-    expect(saved).toHaveLength(2)
+    let saved: Awaited<ReturnType<ContextAdvisoryLog['readForSessions']>> = []
+    await vi.waitFor(async () => {
+      saved = await new ContextAdvisoryLog(() => dir).readForSessions(['root-defer-1'])
+      expect(saved).toHaveLength(2)
+      expect(saved[1]!.compactionStatus).toBe('succeeded')
+    }, { timeout: 2000, interval: 15 })
     expect(saved[0]!.outcome).toBe('declined')
     expect(saved[0]!.reason).toBe('正在收尾单测')
     expect(saved[0]!.cooldownSteps).toBe(6)
     expect(saved[1]!.outcome).toBe('accepted')
     expect(saved[1]!.reason).toBe('单测全绿')
-    expect(saved[1]!.compactionStatus).toBe('succeeded')
     expect(saved[1]!.savedTokens).toBeGreaterThan(0)
   })
 
@@ -1487,10 +1488,12 @@ describe('context-health sub-component lifecycle, Tool Catalog Stability & pre-s
       data: { turn: 2, reason: { kind: 'completed' } },
     } as never)
 
-    await new Promise(resolve => setTimeout(resolve, 40))
-    const log = new ContextAdvisoryLog(() => dir)
-    const saved = await log.readForSessions(['root-grace-turn-end'])
-    expect(saved).toHaveLength(2)
+    let saved: Awaited<ReturnType<ContextAdvisoryLog['readForSessions']>> = []
+    await vi.waitFor(async () => {
+      saved = await new ContextAdvisoryLog(() => dir).readForSessions(['root-grace-turn-end'])
+      expect(saved).toHaveLength(2)
+      expect(saved[1]!.outcome).toBe('turn-ended')
+    }, { timeout: 2000, interval: 15 })
     // First advisory was NOT misattributed as ignored during retry grace — it settled cleanly as accepted!
     expect(saved[0]!.outcome).toBe('accepted')
     expect(saved[0]!.compactionStatus).toBe('succeeded')

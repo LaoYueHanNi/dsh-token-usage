@@ -41,10 +41,13 @@ export function isClinePassUrl(baseUrl: string | undefined): boolean {
   return host !== undefined && (host === 'cline.bot' || host.endsWith('.cline.bot'))
 }
 
-/** ISO-8601 or epoch (s/ms) → epoch ms; unparseable values drop the reset. */
+/** ISO-8601 or epoch (s/ms, number or numeric string) → epoch ms; unparseable values drop the reset. */
 function resetAtOf(value: unknown): number | undefined {
-  if (typeof value === 'string' && value.trim() !== '') {
-    const ms = Date.parse(value)
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed === '') return undefined
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) return toEpochMs(Number(trimmed))
+    const ms = Date.parse(trimmed)
     return Number.isFinite(ms) && ms > 0 ? ms : undefined
   }
   return toEpochMs(value)
@@ -76,16 +79,18 @@ export const clinePassAdapter: QuotaAdapter = {
       throw new QuotaQueryError('parse', 'missing "data.limits" array', { reason: 'unexpected-shape' })
     }
     const windows: QuotaWindow[] = []
+    const seenTiers = new Set<QuotaWindow['tier']>()
     for (const raw of limits) {
       const entry = objectOf(raw)
       if (entry === undefined) continue
       const tier = typeof entry.type === 'string' ? TIER_BY_TYPE[entry.type] : undefined
-      if (tier === undefined) continue
+      if (tier === undefined || seenTiers.has(tier)) continue
       // `amountOf` reads a finite number or a non-blank numeric string and
       // NOTHING else — `Number(null)` / `Number('')` would lie as 0%.
       const used = amountOf(entry.percentUsed)
       if (used === undefined || used < 0) continue
       const resetAt = resetAtOf(entry.resetsAt)
+      seenTiers.add(tier)
       windows.push({
         tier,
         usedPercent: Math.min(100, used),

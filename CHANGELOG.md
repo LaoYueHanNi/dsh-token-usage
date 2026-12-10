@@ -608,7 +608,8 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.25...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.0-alpha.1...HEAD
+[0.5.0-alpha.1]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.25...v0.5.0-alpha.1
 [0.4.25]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.24...v0.4.25
 [0.4.24]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.23...v0.4.24
 [0.4.23]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.22...v0.4.23

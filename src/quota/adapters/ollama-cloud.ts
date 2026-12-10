@@ -47,10 +47,13 @@ function objectOf(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>
 }
 
-/** ISO-8601 or epoch (s/ms) → epoch ms; unparseable values drop the reset. */
+/** ISO-8601 or epoch (s/ms, number or numeric string) → epoch ms; unparseable values drop the reset. */
 function resetAtOf(value: unknown): number | undefined {
-  if (typeof value === 'string' && value.trim() !== '') {
-    const ms = Date.parse(value)
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed === '') return undefined
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) return toEpochMs(Number(trimmed))
+    const ms = Date.parse(trimmed)
     return Number.isFinite(ms) && ms > 0 ? ms : undefined
   }
   return toEpochMs(value)

@@ -5,7 +5,9 @@ import type { CardFormTarget, CardFormTargetSnapshot, SectionValue } from '../sr
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconChevronDownOutlineMedium: (props: { className?: string }) => <span className={props.className} />,
+  IconGaugeOutlineRegular: (props: { size?: number }) => <span data-size={props.size} />,
   StateDot: () => null,
+  Toast: () => null,
   Tooltip: ({ children }: any) => children,
 }))
 

@@ -8,7 +8,7 @@
  * @module token-usage/client/UsageRailView
  */
 
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ISessions, SessionListState, SessionSnapshot, UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
@@ -46,6 +46,12 @@ export interface UsageRailViewProps {
   readonly inspectCall?: ((callId: string) => void) | undefined
   readonly ensureHistoryThrough?: ((seq: number) => Promise<void> | void) | undefined
   readonly dockController: UsageDockController
+  /**
+   * When true, `sessionId` is derived passively from the active conversation in a shared
+   * global rail (no explicit per-session prop from host): only claim `'rail'` on initial mount,
+   * so switching to another conversation does not force its main tab back to `'chat'`.
+   */
+  readonly passiveSessionFollow?: boolean | undefined
   readonly t: TranslateNS<'token-usage'>
 }
 
@@ -62,27 +68,37 @@ export function UsageRailView({
   inspectCall,
   ensureHistoryThrough,
   dockController,
+  passiveSessionFollow,
   t,
 }: UsageRailViewProps): ReactNode {
+  const validSessionId = typeof sessionId === 'string' && sessionId.trim() !== ''
   const tabInfo = (useTabInfo ?? USE_TAB_INFO_FALLBACK)()
   const tabId = tabInfo.tab.id
   useEffect(() => {
-    if (tabId !== '') {
+    if (validSessionId && tabId !== '') {
       dockController.registerNativeTabId(sessionId, tabId)
     }
-  }, [dockController, sessionId, tabId])
+  }, [dockController, sessionId, tabId, validSessionId])
 
+  const initialMountClaimedRef = useRef(false)
   useEffect(() => {
-    if (typeof sessionId === 'string' && sessionId !== '') {
-      dockController.onRailMounted(sessionId)
+    if (!validSessionId) return
+    if (passiveSessionFollow === true) {
+      if (!initialMountClaimedRef.current) {
+        initialMountClaimedRef.current = true
+        dockController.onRailMounted(sessionId)
+      }
+      return
     }
-  }, [dockController, sessionId])
+    dockController.onRailMounted(sessionId)
+  }, [dockController, sessionId, validSessionId, passiveSessionFollow])
 
   const handleExpand = useCallback((): void => {
+    if (!validSessionId) return
     dockController.expandToInline(sessionId)
-  }, [dockController, sessionId])
+  }, [dockController, sessionId, validSessionId])
 
-  if (typeof sessionId !== 'string' || sessionId === '') return null
+  if (!validSessionId) return null
 
   return (
     <UsageView
@@ -105,14 +121,14 @@ export interface UsageRailTitleProps {
   readonly t: TranslateNS<'token-usage'>
 }
 
-/** Right-sidebar tab chip title for Usage. */
+/** Right-sidebar tab chip title for Usage (reacts immediately to locale changes). */
 export function UsageRailTitle({ useTabInfo, t }: UsageRailTitleProps): ReactNode {
-  const tabInfo = (useTabInfo ?? USE_TAB_INFO_FALLBACK)()
-  const label = tabInfo.tab.title !== '' ? tabInfo.tab.title : t('view.usage')
+  // Keep calling `useTabInfo` when supplied so hook order and host subscriptions stay consistent.
+  ;(useTabInfo ?? USE_TAB_INFO_FALLBACK)()
   return (
     <>
       <IconGaugeOutlineRegular size={14} aria-hidden="true" />
-      {label}
+      {t('view.usage')}
     </>
   )
 }
@@ -172,29 +188,40 @@ export function createBetterSidebarUsageRailComponent(deps: {
     const fallbackUseSessions = useMemo<SnapshotSelectorHook<SessionListState>>(
       () => (selector) => {
         const listSource = getSessions()?.list
-        const snapshot = useSyncExternalStore(
-          listener => (listSource !== undefined ? listSource.subscribe(listener) : () => {}),
-          () => (listSource !== undefined ? listSource.getSnapshot() : EMPTY_SESSIONS_STATE),
-          () => (listSource !== undefined ? listSource.getSnapshot() : EMPTY_SESSIONS_STATE),
+        const subscribe = useCallback(
+          (listener: () => void) => (listSource !== undefined ? listSource.subscribe(listener) : () => {}),
+          [listSource],
         )
+        const getSnapshot = useCallback(
+          () => (listSource !== undefined ? listSource.getSnapshot() : EMPTY_SESSIONS_STATE),
+          [listSource],
+        )
+        const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
         return selector(snapshot)
       },
-      [],
+      [getSessions],
     )
     const effectiveUseSessions = props.useSessions ?? fallbackUseSessions
+    const currentSessionSource = getCurrentSessionSource?.()
+    const subscribeCurrentSession = useCallback(
+      (listener: () => void) => (currentSessionSource !== undefined ? currentSessionSource.subscribe(listener) : () => {}),
+      [currentSessionSource],
+    )
+    const getCurrentSessionKey = useCallback(
+      () => currentSessionSource?.getSnapshot()?.key,
+      [currentSessionSource],
+    )
     const uiSessionKey = useSyncExternalStore(
-      (listener) => {
-        const source = getCurrentSessionSource?.()
-        return source !== undefined ? source.subscribe(listener) : () => {}
-      },
-      () => getCurrentSessionSource?.()?.getSnapshot()?.key,
-      () => getCurrentSessionSource?.()?.getSnapshot()?.key,
+      subscribeCurrentSession,
+      getCurrentSessionKey,
+      getCurrentSessionKey,
     )
     const listSessionId = effectiveUseSessions(readSessionFromListState)
-    const sessionId = normalizeSessionId(props.scope?.sessionId)
+    const explicitSessionId = normalizeSessionId(props.scope?.sessionId)
       ?? normalizeSessionId(props.sessionId)
       ?? normalizeSessionId(props.params?.sessionId)
       ?? normalizeSessionId(props.tab?.params?.sessionId)
+    const sessionId = explicitSessionId
       ?? normalizeSessionId(uiSessionKey)
       ?? listSessionId
       ?? normalizeSessionId(dockController.getLastDockedSessionId())
@@ -204,31 +231,39 @@ export function createBetterSidebarUsageRailComponent(deps: {
       if (sessionId !== undefined && runtimeTabId !== '') {
         dockController.registerBetterSidebarTabId(sessionId, runtimeTabId)
       }
-    }, [sessionId, runtimeTabId])
+    }, [dockController, sessionId, runtimeTabId])
 
     const fallbackUseSession = useMemo<SnapshotSelectorHook<SessionSnapshot>>(
       () => (selector) => {
         const sessionFace = sessionId !== undefined ? getSessions()?.binding(sessionId)?.session : undefined
-        const snapshot = useSyncExternalStore(
-          listener => (sessionFace !== undefined ? sessionFace.subscribe(listener) : () => {}),
-          () => (sessionFace !== undefined ? sessionFace.getSnapshot() : undefined),
-          () => (sessionFace !== undefined ? sessionFace.getSnapshot() : undefined),
+        const subscribe = useCallback(
+          (listener: () => void) => (sessionFace !== undefined ? sessionFace.subscribe(listener) : () => {}),
+          [sessionFace],
         )
+        const getSnapshot = useCallback(
+          () => (sessionFace !== undefined ? sessionFace.getSnapshot() : undefined),
+          [sessionFace],
+        )
+        const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
         return selector(snapshot as SessionSnapshot)
       },
-      [sessionId],
+      [getSessions, sessionId],
     )
     const fallbackUseProjection = useMemo<UseProjection>(
       () => ((key: string, selector?: (value: unknown) => unknown) => {
         const face = sessionId !== undefined ? getSessions()?.binding(sessionId)?.session.projections.faceOf(key) : undefined
-        const snapshot = useSyncExternalStore(
-          listener => (face !== undefined ? face.subscribe(listener) : () => {}),
-          () => (face !== undefined ? face.getSnapshot() : undefined),
-          () => (face !== undefined ? face.getSnapshot() : undefined),
+        const subscribe = useCallback(
+          (listener: () => void) => (face !== undefined ? face.subscribe(listener) : () => {}),
+          [face],
         )
+        const getSnapshot = useCallback(
+          () => (face !== undefined ? face.getSnapshot() : undefined),
+          [face],
+        )
+        const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
         return typeof selector === 'function' ? selector(snapshot) : snapshot
       }) as UseProjection,
-      [sessionId],
+      [getSessions, sessionId],
     )
 
     if (sessionId === undefined) return null
@@ -240,6 +275,7 @@ export function createBetterSidebarUsageRailComponent(deps: {
         useSessions={effectiveUseSessions}
         useProjection={props.useProjection ?? fallbackUseProjection}
         dockController={dockController}
+        passiveSessionFollow={explicitSessionId === undefined}
         t={props.t ?? boundT}
       />
     )
@@ -253,11 +289,9 @@ export function DockFallbackNoticeToast({
   readonly dockController: UsageDockController
 }): ReactNode {
   const source = dockController.fallbackNoticeSource
-  const notice = useSyncExternalStore(
-    listener => source.subscribe(listener),
-    () => source.getSnapshot(),
-    () => source.getSnapshot(),
-  )
+  const subscribe = useCallback((listener: () => void) => source.subscribe(listener), [source])
+  const getSnapshot = useCallback(() => source.getSnapshot(), [source])
+  const notice = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   if (notice === null) return null
   return (
     <Toast

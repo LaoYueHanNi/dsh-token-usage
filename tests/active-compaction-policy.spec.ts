@@ -192,6 +192,33 @@ describe('active-compaction-policy', () => {
     expect(alignedGate.effectiveLevel).toBe('warn')
     expect(alignedGate.effectiveReason).toBe('intra-turn-step-rot')
     expect(alignedGate.staleBasis).toBe('intra-turn')
+
+    // When the unified engine explicitly suppressed the alert via the materiality gate on a light
+    // session, active compaction must respect that suppression instead of disagreeing with the card.
+    const gatedSnap = makeSnapshot({
+      level: 'ok',
+      triggerReason: 'materiality-gated',
+      activeTokens: 100_000,
+      contextWindow: 200_000,
+      systemAndToolsDefTokens: 12_000,
+      effectivePressure: 0.35,
+      staleCount: 2,
+      staleTokens: 60_000,
+      rotRatio: 0.60,
+      breakEvenTurns: 7,
+    })
+    gatedSnap.materialityGateApplied = true
+    gatedSnap.axes.rot.basis = 'intra-turn'
+    const gatedResult = evaluateActiveCompactionGate({
+      snapshot: gatedSnap,
+      activeToolItems: items,
+      currentStep: 15,
+      memory: createEmptySessionCompactionState(),
+      compactionRetainRatio: 0.16,
+    })
+    expect(gatedResult.allow).toBe(false)
+    expect(gatedResult.effectiveLevel).toBe('ok')
+    expect(gatedResult.suppressionReason).toBe('healthy')
   })
 
   it('filters out non-actionable trigger reasons (compaction-page-fault and low-pressure axis-locality)', () => {

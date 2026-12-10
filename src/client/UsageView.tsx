@@ -813,7 +813,7 @@ export function UsageView({
   const onInlineMountedRef = useRef(onInlineMounted)
   onInlineMountedRef.current = onInlineMounted
   useEffect(() => {
-    if (effectiveDockMode !== 'rail') {
+    if (effectiveDockMode !== 'rail' && typeof sessionId === 'string' && sessionId.trim() !== '') {
       onInlineMountedRef.current?.(sessionId, openView)
     }
   }, [effectiveDockMode, sessionId, openView])

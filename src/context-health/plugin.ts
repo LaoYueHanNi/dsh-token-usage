@@ -247,13 +247,22 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
 
   const effectiveHealthThresholds = () => {
     const base = currentConfig().contextHealth ?? core.getLegacyContextHealthConfig().config
+    const rawPolicy = currentConfig().activeCompactionPolicy
     const policy = effectivePolicy()
     return {
       ...base,
-      intraTurnStepAgeTurns: base?.intraTurnStepAgeTurns ?? policy.intraTurnStepAgeTurns,
-      intraTurnMinItemTokens: base?.intraTurnMinItemTokens ?? policy.intraTurnMinItemTokens,
-      intraTurnWarnRatio: base?.intraTurnWarnRatio ?? policy.intraTurnWarnRatio,
-      intraTurnCriticalRatio: base?.intraTurnCriticalRatio ?? policy.intraTurnCriticalRatio,
+      intraTurnStepAgeTurns: rawPolicy?.intraTurnStepAgeTurns !== undefined
+        ? policy.intraTurnStepAgeTurns
+        : (base?.intraTurnStepAgeTurns ?? policy.intraTurnStepAgeTurns),
+      intraTurnMinItemTokens: rawPolicy?.intraTurnMinItemTokens !== undefined
+        ? policy.intraTurnMinItemTokens
+        : (base?.intraTurnMinItemTokens ?? policy.intraTurnMinItemTokens),
+      intraTurnWarnRatio: rawPolicy?.intraTurnWarnRatio !== undefined
+        ? policy.intraTurnWarnRatio
+        : (base?.intraTurnWarnRatio ?? policy.intraTurnWarnRatio),
+      intraTurnCriticalRatio: rawPolicy?.intraTurnCriticalRatio !== undefined
+        ? policy.intraTurnCriticalRatio
+        : (base?.intraTurnCriticalRatio ?? policy.intraTurnCriticalRatio),
     }
   }
 

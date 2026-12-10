@@ -559,6 +559,7 @@ export function TokenUsageSection({
   if (state.value.costState === 'ready') {
     const nowMs = Date.now()
     for (const row of state.value.byModel) {
+      if (row.allCostExcluded === true) continue
       const rules = state.value.pricing[row.model]
       if (rules === undefined) continue
       const schedule = activePeakScheduleOf(row.model, rules, nowMs)

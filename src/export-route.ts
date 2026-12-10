@@ -233,7 +233,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
                     }, resolved.prices)
                   }
                 }
-                if (costExcluded) {
+                if (costExcluded && rec.usage !== undefined) {
                   costRmb = 0
                 }
               }

@@ -274,6 +274,12 @@ export function runDockTransition(commit: () => void): void {
   }
 }
 
+const EMPTY_VIEW_STATE: UsageViewControlState = createDefaultViewState('' as SessionId)
+
+function isValidSessionId(sessionId: unknown): sessionId is SessionId {
+  return typeof sessionId === 'string' && sessionId.trim() !== ''
+}
+
 /**
  * Per-session docking controller managing state isolation (`inline` | `rail` | `closed`),
  * lifted view-control state, cached `openView` callbacks, and mutually exclusive
@@ -339,6 +345,7 @@ export class UsageDockController implements UsageViewStateStore {
 
   /** Lifted view-control state for `sessionId` (reference-stable across identical reads). */
   getViewState(sessionId: SessionId): UsageViewControlState {
+    if (!isValidSessionId(sessionId)) return EMPTY_VIEW_STATE
     let state = this.viewStates.get(sessionId)
     if (state === undefined) {
       state = createDefaultViewState(sessionId)
@@ -352,6 +359,7 @@ export class UsageDockController implements UsageViewStateStore {
     sessionId: SessionId,
     updater: Partial<UsageViewControlState> | ((prev: UsageViewControlState) => UsageViewControlState),
   ): void {
+    if (!isValidSessionId(sessionId)) return
     const prev = this.getViewState(sessionId)
     const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }
     if (sameViewControlState(prev, next)) return
@@ -390,7 +398,7 @@ export class UsageDockController implements UsageViewStateStore {
    * inline and rail views never render simultaneously.
    */
   onRailMounted(sessionId: SessionId): void {
-    if (this.disposed || typeof sessionId !== 'string' || sessionId === '') return
+    if (this.disposed || !isValidSessionId(sessionId)) return
     if (this.expandingSessions.has(sessionId)) return
     if (this.activeHostKind === 'better-sidebar') {
       this.lastBetterSidebarSessionId = sessionId
@@ -429,12 +437,13 @@ export class UsageDockController implements UsageViewStateStore {
     sessionId: SessionId,
     explicitOpenView?: ((view: string, focus: string) => void) | undefined,
   ): void {
-    if (this.disposed || !this.isDockAvailable()) return
+    if (this.disposed || !this.isDockAvailable() || !isValidSessionId(sessionId)) return
     if (typeof explicitOpenView === 'function') {
       this.openViewCallbacks.set(sessionId, explicitOpenView)
     }
     this.dismissExpandFallbackNotice(sessionId)
     runDockTransition(() => {
+      if (this.disposed || !this.isDockAvailable()) return
       this.setDockState(sessionId, 'rail')
       const openView = explicitOpenView ?? this.openViewCallbacks.get(sessionId)
       if (openView !== undefined) {
@@ -456,16 +465,19 @@ export class UsageDockController implements UsageViewStateStore {
    * - Falls back to `'closed'` + observable fallback notice when `openView` is absent or throws.
    */
   expandToInline(sessionId: SessionId): void {
-    if (this.disposed) return
+    if (this.disposed || !isValidSessionId(sessionId)) return
     try {
       this.options.getLayout?.()?.selectPanel?.(null)
     } catch {
       // Best-effort panel dismissal.
     }
     this.dismissExpandFallbackNotice(sessionId)
-    this.expandingSessions.add(sessionId)
-    try {
-      runDockTransition(() => {
+    runDockTransition(() => {
+      if (this.disposed) return
+      // Keep the guard strictly around the synchronous close call inside the transition callback,
+      // because `document.startViewTransition` invokes its callback asynchronously in real browsers.
+      this.expandingSessions.add(sessionId)
+      try {
         this.closeHostRailTab(sessionId)
         const openView = this.openViewCallbacks.get(sessionId)
         if (openView !== undefined) {
@@ -482,10 +494,10 @@ export class UsageDockController implements UsageViewStateStore {
           return
         }
         this.handleExpandFallback(sessionId)
-      })
-    } finally {
-      this.expandingSessions.delete(sessionId)
-    }
+      } finally {
+        this.expandingSessions.delete(sessionId)
+      }
+    })
   }
 
   /**
@@ -499,7 +511,7 @@ export class UsageDockController implements UsageViewStateStore {
     sessionId: SessionId,
     openView?: ((view: string, focus: string) => void) | undefined,
   ): void {
-    if (this.disposed) return
+    if (this.disposed || !isValidSessionId(sessionId)) return
     if (typeof openView === 'function') {
       this.openViewCallbacks.set(sessionId, openView)
     }
@@ -525,8 +537,9 @@ export class UsageDockController implements UsageViewStateStore {
    * ignores closes initiated by `expandToInline` or `onInlineMounted`; otherwise sets `'closed'`.
    */
   onRailClosed(sessionId: SessionId): void {
-    if (this.disposed || this.expandingSessions.has(sessionId)) return
+    if (this.disposed || !isValidSessionId(sessionId) || this.expandingSessions.has(sessionId)) return
     this.nativeTabIds.delete(sessionId)
+    this.betterSidebarTabIds.delete(sessionId)
     if (this.getDockState(sessionId) !== 'closed') {
       this.setDockState(sessionId, 'closed')
     }
@@ -539,8 +552,9 @@ export class UsageDockController implements UsageViewStateStore {
   connect(ctx: ClientContext, adapters: UsageDockHostAdapters): () => void {
     this.adapters = adapters
     const betterFork = ctx.inject(['betterSidebar' as never], (bsCtx) => {
+      let active = true
       const tryBind = (): void => {
-        if (this.disposed) return
+        if (this.disposed || !active) return
         const candidate = bsCtx.get('betterSidebar' as never)
         if (!isBetterSidebarLike(candidate)) return
         this.activateBetterSidebar(candidate)
@@ -552,6 +566,7 @@ export class UsageDockController implements UsageViewStateStore {
         queueMicrotask(tryBind)
       }
       bsCtx.effect(() => () => {
+        active = false
         if (this.betterSidebar !== undefined) {
           this.deactivateBetterSidebar()
           this.tryActivateNativeHost()
@@ -647,7 +662,12 @@ export class UsageDockController implements UsageViewStateStore {
     if (typeof document === 'undefined') return false
     const expectedLabel = (this.options.getTabTitle?.() ?? '用量').trim()
     if (expectedLabel === '') return false
-    const candidates = document.querySelectorAll<HTMLElement>('[role="tablist"] [role="tab"]')
+    // Prefer the host conversation header's dedicated tab container to avoid matching
+    // identically labeled tabs in settings modals or unrelated panels.
+    const conversationContainer = document.querySelector('[data-conversation-tabs]')
+    const candidates = conversationContainer !== null
+      ? conversationContainer.querySelectorAll<HTMLElement>('[role="tab"]')
+      : document.querySelectorAll<HTMLElement>('[role="tablist"] [role="tab"]')
     for (const tab of candidates) {
       const label = (tab.getAttribute('aria-label') ?? tab.textContent ?? '').trim()
       if (label === expectedLabel) {
@@ -672,7 +692,9 @@ export class UsageDockController implements UsageViewStateStore {
       const sr = this.nativeSidebar
       try {
         const mounted = sr.mounted?.getSnapshot()
-        if ((mounted === undefined || mounted === sessionId) || typeof sr.openTabIn !== 'function') {
+        // `sr.openTab()` throws when `mounted === undefined` (e.g. a global panel is active);
+        // prefer `openTabIn(sessionId, ...)` whenever the target session is not currently mounted.
+        if (mounted === sessionId || typeof sr.openTabIn !== 'function') {
           sr.openTab(USAGE_RAIL_TAB_KIND)
         } else {
           sr.openTabIn(sessionId, USAGE_RAIL_TAB_KIND)
@@ -700,7 +722,8 @@ export class UsageDockController implements UsageViewStateStore {
       if (tabId === undefined) return
       try {
         const mounted = sr.mounted?.getSnapshot()
-        if ((mounted === undefined || mounted === sessionId) || typeof sr.closeIn !== 'function') {
+        // `sr.close()` throws when `mounted === undefined`; prefer `closeIn` whenever unmounted/other.
+        if (mounted === sessionId || typeof sr.closeIn !== 'function') {
           sr.close(tabId)
         } else {
           sr.closeIn(sessionId, tabId)
@@ -710,6 +733,38 @@ export class UsageDockController implements UsageViewStateStore {
       }
       this.nativeTabIds.delete(sessionId)
     }
+  }
+
+  private findSessionIdByBetterSidebarTabId(tabId: string): SessionId | undefined {
+    for (const [sid, registeredTabId] of this.betterSidebarTabIds) {
+      if (registeredTabId === tabId) return sid
+    }
+    return undefined
+  }
+
+  private resolveBetterSidebarClosedSession(
+    tabOrSession: unknown,
+    scope: { readonly sessionId?: SessionId | undefined } | undefined,
+  ): SessionId | undefined {
+    if (isValidSessionId(scope?.sessionId)) return scope.sessionId
+    if (typeof tabOrSession === 'object' && tabOrSession !== null) {
+      const candidate = tabOrSession as {
+        readonly sessionId?: unknown
+        readonly id?: unknown
+        readonly params?: { readonly sessionId?: unknown } | undefined
+      }
+      if (isValidSessionId(candidate.sessionId)) return candidate.sessionId
+      if (isValidSessionId(candidate.params?.sessionId)) return candidate.params.sessionId
+      if (typeof candidate.id === 'string' && candidate.id !== '') {
+        const mapped = this.findSessionIdByBetterSidebarTabId(candidate.id)
+        if (mapped !== undefined) return mapped
+      }
+    } else if (typeof tabOrSession === 'string' && tabOrSession !== '') {
+      const mapped = this.findSessionIdByBetterSidebarTabId(tabOrSession)
+      if (mapped !== undefined) return mapped
+      if (this.dockStates.has(tabOrSession as SessionId)) return tabOrSession as SessionId
+    }
+    return this.lastBetterSidebarSessionId
   }
 
   private findNativeTabId(sr: SidebarRightLike, sessionId: SessionId): string | undefined {
@@ -729,6 +784,21 @@ export class UsageDockController implements UsageViewStateStore {
   private activateBetterSidebar(bs: BetterSidebarLike): void {
     if (this.disposed || this.adapters === undefined) return
     if (this.activeHostKind === 'better-sidebar' && this.betterSidebar === bs) return
+    // Close any live native rail tabs before tearing down native slots so no orphan dead tabs remain.
+    if (this.activeHostKind === 'native') {
+      const dockedSessions = [...this.dockStates.entries()]
+        .filter(([, state]) => state === 'rail')
+        .map(([sid]) => sid)
+      for (const sid of dockedSessions) {
+        this.expandingSessions.add(sid)
+        try {
+          this.closeHostRailTab(sid)
+          this.setDockState(sid, 'inline')
+        } finally {
+          this.expandingSessions.delete(sid)
+        }
+      }
+    }
     // Immediately tear down any existing native registration so two hosts never coexist.
     this.teardownNativeHost()
     this.deactivateBetterSidebar()
@@ -748,9 +818,7 @@ export class UsageDockController implements UsageViewStateStore {
         component: this.adapters.betterSidebarComponent,
         dedupeKey: () => 'usage',
         onClose: (tabOrSession, scope) => {
-          const closedSessionId = scope?.sessionId
-            ?? (typeof tabOrSession === 'string' ? (tabOrSession as SessionId) : undefined)
-            ?? this.lastBetterSidebarSessionId
+          const closedSessionId = this.resolveBetterSidebarClosedSession(tabOrSession, scope)
           if (closedSessionId !== undefined) {
             this.betterSidebarTabIds.delete(closedSessionId)
             this.onRailClosed(closedSessionId)

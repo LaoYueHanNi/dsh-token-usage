@@ -271,18 +271,24 @@ export function ExcludedProvidersDialog({
         : null}
 
       <div className={css.body}>
-        {ledger.status === 'loading' && unionKeys.length === 0
-          ? <p className={css.empty} role="status">{t('card.excludedProviders.loading')}</p>
-          : unionKeys.length === 0
-            ? <p className={css.empty}>{t('card.excludedProviders.empty')}</p>
-            : visibleKeys.length === 0
-              ? <p className={css.empty}>{t('card.excludedProviders.noMatch')}</p>
-              : (
-                <div
-                  className={css.providerList}
-                  role="list"
-                  aria-label={t('card.excludedProviders.title')}
-                >
+        {ledger.status === 'failed' && unionKeys.length === 0
+          ? <p className={css.error} role="alert">{t('card.excludedProviders.loadFailed')}</p>
+          : ledger.status === 'loading' && unionKeys.length === 0
+            ? <p className={css.empty} role="status">{t('card.excludedProviders.loading')}</p>
+            : unionKeys.length === 0
+              ? <p className={css.empty}>{t('card.excludedProviders.empty')}</p>
+              : visibleKeys.length === 0
+                ? <p className={css.empty}>{t('card.excludedProviders.noMatch')}</p>
+                : (
+                  <>
+                    {ledger.status === 'failed'
+                      ? <p className={css.error} role="alert">{t('card.excludedProviders.loadFailed')}</p>
+                      : null}
+                    <div
+                      className={css.providerList}
+                      role="list"
+                      aria-label={t('card.excludedProviders.title')}
+                    >
                   {visibleKeys.map(providerKey => {
                     const displayName = providerLabel(providerKey, ledger.names)
                     const included = !excludedSet.has(providerKey)
@@ -332,8 +338,9 @@ export function ExcludedProvidersDialog({
                       </div>
                     )
                   })}
-                </div>
-              )}
+                    </div>
+                  </>
+                )}
       </div>
 
       {hasNoHistory

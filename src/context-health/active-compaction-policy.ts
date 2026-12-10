@@ -440,9 +440,14 @@ export function evaluateActiveCompactionGate(input: {
   // Dual-clock merge: higher severity wins; ties preserve the authoritative UI trigger reason,
   // and when the unified UI rot axis itself already fired via the intra-turn step-age clock,
   // attribute it explicitly as `intra-turn-step-rot` so advisories stay aligned with the card.
+  // Respect an explicit materiality-gate suppression from the unified engine so active advisories
+  // never disagree with a card that intentionally stayed healthy on a light/low-waste session.
+  const materialitySuppressed = snapshot.materialityGateApplied
+    && snapshot.triggerReason === 'materiality-gated'
   const snapshotUsedIntraTurnRot = snapshot.triggerReason === 'axis-rot'
     && snapshot.axes.rot.basis === 'intra-turn'
-  const stepRotHigher = LEVEL_RANK[intraTurnRot.level] > LEVEL_RANK[snapshot.level]
+  const stepRotHigher = !materialitySuppressed
+    && LEVEL_RANK[intraTurnRot.level] > LEVEL_RANK[snapshot.level]
   const useStepRot = stepRotHigher || snapshotUsedIntraTurnRot
   const effectiveLevel: HealthLevel = stepRotHigher ? intraTurnRot.level : snapshot.level
   const effectiveReason: ActiveCompactionTriggerReason = useStepRot

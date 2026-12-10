@@ -736,6 +736,148 @@ describe('UsageView & UsageRailView cross-dock state preservation', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     controller.dispose()
   })
+
+  it('guards async startViewTransition expand, uses openTabIn/closeIn when mounted is undefined, and maps betterSidebar runtime tab.id onClose without clobbering other sessions', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(SUMMARY), { status: 200 })))
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown }
+    const origStartVT = doc.startViewTransition
+    const origMatchMedia = window.matchMedia
+
+    try {
+      // 1. Async startViewTransition must keep expandingSessions active when close fires asynchronously.
+      let pendingTransition: (() => void) | undefined
+      window.matchMedia = vi.fn().mockReturnValue({ matches: false } as MediaQueryList)
+      doc.startViewTransition = vi.fn((cb: () => void) => {
+        pendingTransition = cb
+        return {}
+      })
+
+      let nativeCloseHandler: ((sid: SessionId) => void) | undefined
+      const nativeOpenTab = vi.fn(() => { throw new Error('no session surface is mounted') })
+      const nativeOpenTabIn = vi.fn()
+      const nativeClose = vi.fn(() => { throw new Error('no session surface is mounted') })
+      const nativeCloseIn = vi.fn((sid: SessionId) => { nativeCloseHandler?.(sid) })
+
+      const ctx = new Context()
+      new MockService(ctx, 'sidebarRightTabs', { register: vi.fn(() => () => {}) })
+      new MockService(ctx, 'sidebarRight', {
+        mounted: { getSnapshot: () => undefined, subscribe: () => () => {} },
+        openTab: nativeOpenTab,
+        openTabIn: nativeOpenTabIn,
+        close: nativeClose,
+        closeIn: nativeCloseIn,
+        tabsIn: () => [{ id: 'tab-s1', kind: USAGE_RAIL_TAB_KIND }],
+        registerCloseHandler: (_kind: string, handler: (sid: SessionId) => void) => {
+          nativeCloseHandler = handler
+          return () => {}
+        },
+      })
+
+      const controller = new UsageDockController()
+      controller.connect(ctx as never, {
+        registerNativeSlots: () => () => {},
+        betterSidebarComponent: () => null,
+      })
+
+      const openView = vi.fn()
+      const observedStates: string[] = []
+      controller.subscribe(() => { observedStates.push(controller.getDockState('s1' as SessionId)) })
+      controller.onInlineMounted('s1' as SessionId, openView)
+      controller.dockToRail('s1' as SessionId, openView)
+      pendingTransition?.()
+      pendingTransition = undefined
+
+      // Mounted is undefined -> must route to openTabIn rather than throwing openTab.
+      expect(nativeOpenTab).not.toHaveBeenCalled()
+      expect(nativeOpenTabIn).toHaveBeenCalledWith('s1', USAGE_RAIL_TAB_KIND)
+      expect(controller.getDockState('s1' as SessionId)).toBe('rail')
+
+      observedStates.length = 0
+      controller.expandToInline('s1' as SessionId)
+      expect(pendingTransition).toBeDefined()
+      pendingTransition?.()
+
+      // Must route to closeIn and transition cleanly to inline without transiently flipping to closed.
+      expect(nativeClose).not.toHaveBeenCalled()
+      expect(nativeCloseIn).toHaveBeenCalledWith('s1', 'tab-s1')
+      expect(observedStates).toEqual(['inline'])
+      expect(controller.getDockState('s1' as SessionId)).toBe('inline')
+
+      // 2. BetterSidebar hot-swap closes live native rail tabs and maps runtime tab.id in onClose.
+      controller.dockToRail('s1' as SessionId, openView)
+      pendingTransition?.()
+      pendingTransition = undefined
+      nativeCloseIn.mockClear()
+
+      let bsOnClose: ((tabOrSession?: unknown, scope?: { sessionId?: SessionId }) => void) | undefined
+      const bsCloseTab = vi.fn()
+      new MockService(ctx, 'betterSidebar', {
+        registerTab: vi.fn((def: { onClose?: typeof bsOnClose }) => {
+          bsOnClose = def.onClose
+          return () => {}
+        }),
+        openTab: vi.fn(),
+        closeTab: bsCloseTab,
+      })
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(nativeCloseIn).toHaveBeenCalledWith('s1', 'tab-s1')
+      expect(controller.getDockState('s1' as SessionId)).toBe('inline')
+
+      controller.dockToRail('s1' as SessionId, openView)
+      pendingTransition?.()
+      pendingTransition = undefined
+      controller.registerBetterSidebarTabId('s1' as SessionId, 'bs-runtime-42')
+      // Host invokes onClose with runtime tab.id string rather than sessionId.
+      bsOnClose?.('bs-runtime-42', undefined)
+      expect(controller.getDockState('s1' as SessionId)).toBe('closed')
+      expect(controller.getDockState('bs-runtime-42' as SessionId)).toBe('inline')
+
+      // 3. Shared betterSidebar rail without explicit sessionId prop must not force another session to chat on switch.
+      let activeKey: string | undefined = 's-a'
+      const keyListeners = new Set<() => void>()
+      const openViewA = vi.fn()
+      const openViewB = vi.fn()
+      controller.onInlineMounted('s-a' as SessionId, openViewA)
+      controller.onInlineMounted('s-b' as SessionId, openViewB)
+
+      const emptyListState = { ...SESSION_STATE, current: undefined }
+      const PassiveBetterComp = createBetterSidebarUsageRailComponent({
+        dockController: controller,
+        getSessions: () => ({
+          list: {
+            getSnapshot: () => emptyListState,
+            subscribe: () => () => {},
+          },
+          binding: () => undefined,
+        }) as never,
+        getCurrentSessionSource: () => ({
+          getSnapshot: () => (activeKey !== undefined ? { key: activeKey } : undefined),
+          subscribe: (listener: () => void) => {
+            keyListeners.add(listener)
+            return () => { keyListeners.delete(listener) }
+          },
+        }),
+        t,
+      })
+
+      render(<PassiveBetterComp tab={{ id: 'bs-shared-1' }} />)
+      expect(openViewA).toHaveBeenCalledWith('chat', '')
+      expect(controller.getDockState('s-a' as SessionId)).toBe('rail')
+
+      act(() => {
+        activeKey = 's-b'
+        for (const listener of keyListeners) listener()
+      })
+      expect(openViewB).not.toHaveBeenCalled()
+      expect(controller.getDockState('s-b' as SessionId)).toBe('inline')
+
+      controller.dispose()
+    } finally {
+      window.matchMedia = origMatchMedia
+      if (origStartVT !== undefined) doc.startViewTransition = origStartVT
+      else delete doc.startViewTransition
+    }
+  })
 })
 
 describe('runDockTransition', () => {

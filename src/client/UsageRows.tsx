@@ -377,6 +377,14 @@ export function UsageRows({
   const perfMode = perfView === true && kind === 'model'
   const active = sort ?? (kind === 'session' ? 'cost' : 'tokens')
   const displayCurrency = displayCurrencyOfView(view)
+  const effectiveProviderCost = (row: CostedProviderRow): number => {
+    if (row.provider === '') return row.cost
+    const optimistic = optimisticExcluded.get(row.provider)
+    const excluded = optimistic ?? (row.costExcluded === true)
+    if (excluded) return 0
+    return row.cost > 0 ? row.cost : (row.excludedCost ?? 0)
+  }
+
   const rows = useMemo<readonly (ProjectUsageRow | CostedModelRow | SessionUsageRow | CostedProviderRow)[]>(() => {
     const base = kind === 'project' ? projectRows : kind === 'model' ? modelRows : kind === 'session' ? sessionRows : providerRows
     if (base === undefined) return []
@@ -406,7 +414,7 @@ export function UsageRows({
       return [...(base as readonly CostedProviderRow[])].sort((left, right) =>
         unattributedLast(left) - unattributedLast(right)
           || (active === 'cost'
-            ? right.cost - left.cost
+            ? effectiveProviderCost(right) - effectiveProviderCost(left)
             : totalTokens(right.totals) - totalTokens(left.totals))
           || (left.provider < right.provider ? -1 : 1))
     }
@@ -430,7 +438,7 @@ export function UsageRows({
     return models.sort(active === 'tokens'
       ? (left, right) => totalTokens(right.totals) - totalTokens(left.totals) || (left.model < right.model ? -1 : 1)
       : (left, right) => right.cost - left.cost || (left.model < right.model ? -1 : 1))
-  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode, onlyAbnormal, displayCurrency])
+  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode, onlyAbnormal, displayCurrency, optimisticExcluded])
 
   // The bar scale: the tallest row of the *rendered* set is 100%,
   // measured in the active unit — a cost-sorted list bars by cost, the
@@ -444,7 +452,8 @@ export function UsageRows({
   const barValueOf = (row: ProjectUsageRow | CostedModelRow | SessionUsageRow | CostedProviderRow): number =>
     perfMode ? ('perf' in row && row.perf !== undefined && row.perf.samples >= MIN_PERF_SAMPLES ? row.perf.tokensPerSec : 0)
       : kind === 'provider' && (row as CostedProviderRow).provider === '' ? 0
-        : active === 'cost' ? row.cost
+        : active === 'cost'
+          ? (kind === 'provider' ? effectiveProviderCost(row as CostedProviderRow) : row.cost)
           : totalTokens(row.totals)
   const barMax = useMemo(() => {
     let max = 0
@@ -453,7 +462,7 @@ export function UsageRows({
       if (value > max) max = value
     }
     return max
-  }, [rows, active])
+  }, [rows, active, optimisticExcluded])
 
   const costText = (cost: number): string =>
     costsAvailable(costState) ? formatCost(cost, view) : '—'

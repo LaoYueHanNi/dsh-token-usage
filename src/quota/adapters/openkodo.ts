@@ -46,10 +46,13 @@ export function isOpenKodoUrl(baseUrl: string | undefined): boolean {
   return host !== undefined && (host === 'openkodo.dev' || host.endsWith('.openkodo.dev'))
 }
 
-/** ISO-8601 or epoch (s/ms) → epoch ms; unparseable values drop the reset. */
+/** ISO-8601 or epoch (s/ms, number or numeric string) → epoch ms; unparseable values drop the reset. */
 function resetAtOf(value: unknown): number | undefined {
-  if (typeof value === 'string' && value.trim() !== '') {
-    const ms = Date.parse(value)
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed === '') return undefined
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) return toEpochMs(Number(trimmed))
+    const ms = Date.parse(trimmed)
     return Number.isFinite(ms) && ms > 0 ? ms : undefined
   }
   return toEpochMs(value)
