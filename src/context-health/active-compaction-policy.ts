@@ -11,7 +11,13 @@
  * @module token-usage/context-health/active-compaction-policy
  */
 
-import type { ActiveToolResultItem } from '../context-health.ts'
+import {
+  DEFAULT_INTRA_TURN_CRITICAL_RATIO,
+  DEFAULT_INTRA_TURN_MIN_ITEM_TOKENS,
+  DEFAULT_INTRA_TURN_STEP_AGE_TURNS,
+  DEFAULT_INTRA_TURN_WARN_RATIO,
+  type ActiveToolResultItem,
+} from '../context-health.ts'
 import type {
   ContextHealthTriggerReason,
   HealthLevel,
@@ -58,10 +64,10 @@ export interface ResolvedActiveCompactionPolicy {
 
 /** Default policy constants aligned with the academic architecture specification. */
 export const DEFAULT_ACTIVE_COMPACTION_POLICY: ResolvedActiveCompactionPolicy = {
-  intraTurnStepAgeTurns: 10,
-  intraTurnMinItemTokens: 500,
-  intraTurnWarnRatio: 0.45,
-  intraTurnCriticalRatio: 0.65,
+  intraTurnStepAgeTurns: DEFAULT_INTRA_TURN_STEP_AGE_TURNS,
+  intraTurnMinItemTokens: DEFAULT_INTRA_TURN_MIN_ITEM_TOKENS,
+  intraTurnWarnRatio: DEFAULT_INTRA_TURN_WARN_RATIO,
+  intraTurnCriticalRatio: DEFAULT_INTRA_TURN_CRITICAL_RATIO,
   minCompactableTokens: 8_000,
   minCompactableRatio: 0.20,
   warnPressureOverride: 0.65,
@@ -431,23 +437,38 @@ export function evaluateActiveCompactionGate(input: {
     return { ...pruneBase, allow: true }
   }
 
-  // Dual-clock merge: higher severity wins; ties preserve the authoritative UI trigger reason.
-  const useStepRot = LEVEL_RANK[intraTurnRot.level] > LEVEL_RANK[snapshot.level]
-  const effectiveLevel: HealthLevel = useStepRot ? intraTurnRot.level : snapshot.level
+  // Dual-clock merge: higher severity wins; ties preserve the authoritative UI trigger reason,
+  // and when the unified UI rot axis itself already fired via the intra-turn step-age clock,
+  // attribute it explicitly as `intra-turn-step-rot` so advisories stay aligned with the card.
+  const snapshotUsedIntraTurnRot = snapshot.triggerReason === 'axis-rot'
+    && snapshot.axes.rot.basis === 'intra-turn'
+  const stepRotHigher = LEVEL_RANK[intraTurnRot.level] > LEVEL_RANK[snapshot.level]
+  const useStepRot = stepRotHigher || snapshotUsedIntraTurnRot
+  const effectiveLevel: HealthLevel = stepRotHigher ? intraTurnRot.level : snapshot.level
   const effectiveReason: ActiveCompactionTriggerReason = useStepRot
     ? 'intra-turn-step-rot'
     : snapshot.triggerReason
 
   const staleBasis: 'user-turn' | 'intra-turn' = useStepRot
+    || snapshot.axes.rot.basis === 'intra-turn'
     || (snapshot.axes.rot.staleCount === 0 && intraTurnRot.staleCount > 0)
     ? 'intra-turn'
     : 'user-turn'
-  const staleCount = staleBasis === 'intra-turn' ? intraTurnRot.staleCount : snapshot.axes.rot.staleCount
-  const staleTokens = staleBasis === 'intra-turn' ? intraTurnRot.staleTokens : snapshot.axes.rot.staleTokens
-  const staleRatio = staleBasis === 'intra-turn' ? intraTurnRot.rotRatio : snapshot.axes.rot.rotRatio
-  const topStaleItems = staleBasis === 'intra-turn'
+  const preferPolicyIntraTurn = stepRotHigher
+    || (staleBasis === 'intra-turn' && snapshot.axes.rot.basis !== 'intra-turn')
+  const staleCount = preferPolicyIntraTurn ? intraTurnRot.staleCount : snapshot.axes.rot.staleCount
+  const staleTokens = preferPolicyIntraTurn ? intraTurnRot.staleTokens : snapshot.axes.rot.staleTokens
+  const staleRatio = preferPolicyIntraTurn ? intraTurnRot.rotRatio : snapshot.axes.rot.rotRatio
+  const topStaleItems = preferPolicyIntraTurn
     ? intraTurnRot.topItems
-    : uiStaleToView(snapshot.axes.rot.topStaleItems)
+    : snapshot.axes.rot.basis === 'intra-turn'
+      ? snapshot.axes.rot.topStaleItems.slice(0, 3).map(item => ({
+          toolName: item.toolName,
+          targetSummary: item.targetSummary,
+          estimatedTokens: Math.round(item.estimatedTokens),
+          ageDescriptor: `${String(item.stayedTurns)} steps`,
+        }))
+      : uiStaleToView(snapshot.axes.rot.topStaleItems)
 
   const escalated = effectiveLevel === 'critical' && memory.lastAdvisoryLevel !== 'critical'
 

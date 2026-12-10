@@ -34,12 +34,30 @@ export const MAX_STALE_TOOL_ITEMS = 10
 /** Idle gap beyond which a cache miss is treated as natural server TTL expiry rather than prefix instability. */
 export const CACHE_IDLE_EXPIRY_MS = 5 * 60 * 1_000
 
+/** Default intra-turn step-age rot clock parameters (shared with active-compaction gating). */
+export const DEFAULT_INTRA_TURN_STEP_AGE_TURNS = 10
+export const DEFAULT_INTRA_TURN_MIN_ITEM_TOKENS = 500
+export const DEFAULT_INTRA_TURN_WARN_RATIO = 0.45
+export const DEFAULT_INTRA_TURN_CRITICAL_RATIO = 0.65
+
+/** Fully resolved {@link ContextHealthConfig} with validated dual-clock defaults. */
+export interface ResolvedContextHealthConfig extends ContextHealthConfig {
+  intraTurnStepAgeTurns: number
+  intraTurnMinItemTokens: number
+  intraTurnWarnRatio: number
+  intraTurnCriticalRatio: number
+}
+
 /** Default ADR-0001 thresholds. */
-export const DEFAULT_CONTEXT_HEALTH_CONFIG: ContextHealthConfig = {
+export const DEFAULT_CONTEXT_HEALTH_CONFIG: ResolvedContextHealthConfig = {
   workingSetGraceTurns: 3,
   materialityMinSteadyTurns: 6,
   materialityMaxEffectivePressure: 0.40,
   materialityMinWasteAmount: { cny: 0.05, usd: 0.01 },
+  intraTurnStepAgeTurns: DEFAULT_INTRA_TURN_STEP_AGE_TURNS,
+  intraTurnMinItemTokens: DEFAULT_INTRA_TURN_MIN_ITEM_TOKENS,
+  intraTurnWarnRatio: DEFAULT_INTRA_TURN_WARN_RATIO,
+  intraTurnCriticalRatio: DEFAULT_INTRA_TURN_CRITICAL_RATIO,
 }
 
 /** Default compaction policy values aligned with `@deepseek-ai/dsh-compaction-basic`. */
@@ -165,7 +183,7 @@ function isFiniteNonNegative(value: unknown): value is number {
  * @param partial - optional overrides from plugin config.
  * @returns normalized thresholds.
  */
-export function resolveContextHealthConfig(partial?: Partial<ContextHealthConfig>): ContextHealthConfig {
+export function resolveContextHealthConfig(partial?: Partial<ContextHealthConfig>): ResolvedContextHealthConfig {
   const rawGrace = partial?.workingSetGraceTurns
   const workingSetGraceTurns = typeof rawGrace === 'number' && Number.isFinite(rawGrace)
     ? clamp(Math.round(rawGrace), WORKING_SET_GRACE_MIN, WORKING_SET_GRACE_MAX)
@@ -180,6 +198,25 @@ export function resolveContextHealthConfig(partial?: Partial<ContextHealthConfig
     : DEFAULT_CONTEXT_HEALTH_CONFIG.materialityMaxEffectivePressure
   const rawCny = partial?.materialityMinWasteAmount?.cny
   const rawUsd = partial?.materialityMinWasteAmount?.usd
+  const rawStepAge = partial?.intraTurnStepAgeTurns
+  const intraTurnStepAgeTurns = typeof rawStepAge === 'number' && Number.isFinite(rawStepAge) && Math.round(rawStepAge) >= 2
+    ? Math.round(rawStepAge)
+    : DEFAULT_INTRA_TURN_STEP_AGE_TURNS
+  const rawMinItem = partial?.intraTurnMinItemTokens
+  const intraTurnMinItemTokens = typeof rawMinItem === 'number' && Number.isFinite(rawMinItem) && rawMinItem >= 0
+    ? Math.round(rawMinItem)
+    : DEFAULT_INTRA_TURN_MIN_ITEM_TOKENS
+  const rawWarnRatio = partial?.intraTurnWarnRatio
+  const intraTurnWarnRatio = typeof rawWarnRatio === 'number' && Number.isFinite(rawWarnRatio) && rawWarnRatio >= 0.05 && rawWarnRatio <= 0.95
+    ? rawWarnRatio
+    : DEFAULT_INTRA_TURN_WARN_RATIO
+  const rawCritRatio = partial?.intraTurnCriticalRatio
+  const intraTurnCriticalRatio = Math.max(
+    intraTurnWarnRatio,
+    typeof rawCritRatio === 'number' && Number.isFinite(rawCritRatio) && rawCritRatio >= 0.10 && rawCritRatio <= 1
+      ? rawCritRatio
+      : DEFAULT_INTRA_TURN_CRITICAL_RATIO,
+  )
   return {
     workingSetGraceTurns,
     materialityMinSteadyTurns,
@@ -188,6 +225,10 @@ export function resolveContextHealthConfig(partial?: Partial<ContextHealthConfig
       cny: isFiniteNonNegative(rawCny) ? rawCny : DEFAULT_CONTEXT_HEALTH_CONFIG.materialityMinWasteAmount.cny,
       usd: isFiniteNonNegative(rawUsd) ? rawUsd : DEFAULT_CONTEXT_HEALTH_CONFIG.materialityMinWasteAmount.usd,
     },
+    intraTurnStepAgeTurns,
+    intraTurnMinItemTokens,
+    intraTurnWarnRatio,
+    intraTurnCriticalRatio,
   }
 }
 
@@ -545,8 +586,9 @@ export function computeSessionContextHealth(
     localityLevel = 'warn'
   }
 
-  // ---- Axis 2: Working-Set Rot (tau = config.workingSetGraceTurns) ----
+  // ---- Axis 2: Dual-Clock Working-Set Rot (user-turn tau + intra-turn step-age) ----
   const tau = cfg.workingSetGraceTurns
+  const intraTurnStepAgeTurns = cfg.intraTurnStepAgeTurns
   const steadyRetentionH = recentAvgPrefixRetention ?? DEFAULT_STEADY_RETENTION_PRIOR
   const effectiveReadPerM = activeRates !== null
     ? steadyRetentionH * activeRates.cacheReadPerM + (1 - steadyRetentionH) * activeRates.inputPerM
@@ -556,71 +598,111 @@ export function computeSessionContextHealth(
   // already accounts for any uncached miss spread) when summed into `avoidableWaste.total`.
   const staleHoldingReadPerM = activeRates !== null ? activeRates.cacheReadPerM : null
 
-  let staleTokens = 0
-  let staleDragAcc = 0
-  const staleCandidates: StaleToolDragItem[] = []
+  const activeTokens = isFiniteNonNegative(input.composition.activeTokens)
+    ? Math.round(input.composition.activeTokens)
+    : 0
+
+  const sortStaleCandidates = (items: StaleToolDragItem[]): void => {
+    items.sort((left, right) => {
+      if (left.dragCost !== null && right.dragCost !== null && right.dragCost !== left.dragCost) {
+        return right.dragCost - left.dragCost
+      }
+      const rightSpaceTime = right.estimatedTokens * right.overAgeTurns
+      const leftSpaceTime = left.estimatedTokens * left.overAgeTurns
+      if (rightSpaceTime !== leftSpaceTime) return rightSpaceTime - leftSpaceTime
+      return right.estimatedTokens - left.estimatedTokens
+    })
+  }
+
+  let userStaleTokens = 0
+  let userStaleDragAcc = 0
+  const userStaleCandidates: StaleToolDragItem[] = []
+
+  let intraStaleTokens = 0
+  let intraStaleDragAcc = 0
+  const intraStaleCandidates: StaleToolDragItem[] = []
 
   for (const item of input.activeToolItems) {
     const estimatedTokens = isFiniteNonNegative(item.estimatedTokens) ? Math.round(item.estimatedTokens) : 0
     const stayedTurns = isFiniteNonNegative(item.stayedTurns) ? Math.floor(item.stayedTurns) : 0
-    let overAgeTurns: number
-    if (isFiniteNonNegative(item.stayedUserTurns)) {
-      const stayedUserTurns = Math.floor(item.stayedUserTurns)
-      if (stayedUserTurns <= tau) continue
-      overAgeTurns = isFiniteNonNegative(item.overAgeRequests)
-        ? Math.floor(item.overAgeRequests)
-        : Math.max(1, stayedTurns)
-      if (overAgeTurns <= 0) continue
-    } else {
-      overAgeTurns = Math.max(0, stayedTurns - tau)
-      if (overAgeTurns <= 0) continue
-    }
-
-    staleTokens += estimatedTokens
-    const dragCost = staleHoldingReadPerM !== null
-      ? (estimatedTokens * overAgeTurns * staleHoldingReadPerM) / 1_000_000
-      : null
-    if (dragCost !== null) staleDragAcc += dragCost
-
-    staleCandidates.push({
+    const baseMeta = {
       ...(item.callId !== undefined && item.callId !== '' ? { callId: item.callId } : {}),
       ...(typeof item.seq === 'number' && Number.isFinite(item.seq) && item.seq >= 0 ? { seq: Math.floor(item.seq) } : {}),
       toolName: item.toolName,
       targetSummary: truncateTargetSummary(item.targetSummary, 180),
       estimatedTokens,
       stayedTurns,
-      overAgeTurns,
-      dragCost,
-    })
-  }
-
-  staleCandidates.sort((left, right) => {
-    if (left.dragCost !== null && right.dragCost !== null && right.dragCost !== left.dragCost) {
-      return right.dragCost - left.dragCost
     }
-    const rightSpaceTime = right.estimatedTokens * right.overAgeTurns
-    const leftSpaceTime = left.estimatedTokens * left.overAgeTurns
-    if (rightSpaceTime !== leftSpaceTime) return rightSpaceTime - leftSpaceTime
-    return right.estimatedTokens - left.estimatedTokens
-  })
-  const staleCount = staleCandidates.length
-  const topStaleItems = staleCandidates.slice(0, MAX_STALE_TOOL_ITEMS)
 
-  const activeTokens = isFiniteNonNegative(input.composition.activeTokens)
-    ? Math.round(input.composition.activeTokens)
-    : 0
-  const rotRatio = activeTokens > 0 ? clamp(staleTokens / activeTokens, 0, 1) : 0
-  const staleDragCost = pricingReliable && staleHoldingReadPerM !== null ? staleDragAcc : null
-  const staleTaxRatio = staleDragCost !== null && sessionTotalCost !== null && sessionTotalCost > 0
-    ? staleDragCost / sessionTotalCost
-    : null
+    // Clock 1: cross-user-turn rot (or raw model-turn fallback when `stayedUserTurns` is omitted).
+    let userOverAgeTurns: number
+    if (isFiniteNonNegative(item.stayedUserTurns)) {
+      const stayedUserTurns = Math.floor(item.stayedUserTurns)
+      if (stayedUserTurns > tau) {
+        userOverAgeTurns = isFiniteNonNegative(item.overAgeRequests)
+          ? Math.floor(item.overAgeRequests)
+          : Math.max(1, stayedTurns)
+      } else {
+        userOverAgeTurns = 0
+      }
+    } else {
+      userOverAgeTurns = Math.max(0, stayedTurns - tau)
+    }
+    if (userOverAgeTurns > 0) {
+      userStaleTokens += estimatedTokens
+      const dragCost = staleHoldingReadPerM !== null
+        ? (estimatedTokens * userOverAgeTurns * staleHoldingReadPerM) / 1_000_000
+        : null
+      if (dragCost !== null) userStaleDragAcc += dragCost
+      userStaleCandidates.push({ ...baseMeta, overAgeTurns: userOverAgeTurns, dragCost })
+    }
 
-  let rotLevel: HealthLevel = 'ok'
-  if ((staleTaxRatio !== null && staleTaxRatio >= 0.30) || rotRatio >= 0.65) {
-    rotLevel = 'critical'
-  } else if ((staleTaxRatio !== null && staleTaxRatio >= 0.15) || rotRatio >= 0.45) {
-    rotLevel = 'warn'
+    // Clock 2: intra-turn step-age rot for long autonomous single-turn tool loops.
+    if (stayedTurns >= intraTurnStepAgeTurns && estimatedTokens >= cfg.intraTurnMinItemTokens) {
+      const intraOverAgeTurns = Math.max(1, stayedTurns - intraTurnStepAgeTurns + 1)
+      intraStaleTokens += estimatedTokens
+      const dragCost = staleHoldingReadPerM !== null
+        ? (estimatedTokens * intraOverAgeTurns * staleHoldingReadPerM) / 1_000_000
+        : null
+      if (dragCost !== null) intraStaleDragAcc += dragCost
+      intraStaleCandidates.push({ ...baseMeta, overAgeTurns: intraOverAgeTurns, dragCost })
+    }
   }
+
+  const userRotRatio = activeTokens > 0 ? clamp(userStaleTokens / activeTokens, 0, 1) : 0
+  const userStaleDragCost = pricingReliable && staleHoldingReadPerM !== null ? userStaleDragAcc : null
+  const userStaleTaxRatio = userStaleDragCost !== null && sessionTotalCost !== null && sessionTotalCost > 0
+    ? userStaleDragCost / sessionTotalCost
+    : null
+  let userRotLevel: HealthLevel = 'ok'
+  if ((userStaleTaxRatio !== null && userStaleTaxRatio >= 0.30) || userRotRatio >= 0.65) {
+    userRotLevel = 'critical'
+  } else if ((userStaleTaxRatio !== null && userStaleTaxRatio >= 0.15) || userRotRatio >= 0.45) {
+    userRotLevel = 'warn'
+  }
+
+  const intraRotRatio = activeTokens > 0 ? clamp(intraStaleTokens / activeTokens, 0, 1) : 0
+  const intraStaleDragCost = pricingReliable && staleHoldingReadPerM !== null ? intraStaleDragAcc : null
+  const intraStaleTaxRatio = intraStaleDragCost !== null && sessionTotalCost !== null && sessionTotalCost > 0
+    ? intraStaleDragCost / sessionTotalCost
+    : null
+  const intraRotLevel: HealthLevel = intraRotRatio >= cfg.intraTurnCriticalRatio
+    ? 'critical'
+    : intraRotRatio >= cfg.intraTurnWarnRatio
+      ? 'warn'
+      : 'ok'
+
+  const useIntraTurnClock = LEVEL_RANK[intraRotLevel] > LEVEL_RANK[userRotLevel]
+  const rotBasis: 'user-turn' | 'intra-turn' = useIntraTurnClock ? 'intra-turn' : 'user-turn'
+  const rotLevel: HealthLevel = useIntraTurnClock ? intraRotLevel : userRotLevel
+  const staleTokens = useIntraTurnClock ? intraStaleTokens : userStaleTokens
+  const rotRatio = useIntraTurnClock ? intraRotRatio : userRotRatio
+  const staleDragCost = useIntraTurnClock ? intraStaleDragCost : userStaleDragCost
+  const staleTaxRatio = useIntraTurnClock ? intraStaleTaxRatio : userStaleTaxRatio
+  const activeStaleCandidates = useIntraTurnClock ? intraStaleCandidates : userStaleCandidates
+  sortStaleCandidates(activeStaleCandidates)
+  const staleCount = activeStaleCandidates.length
+  const topStaleItems = activeStaleCandidates.slice(0, MAX_STALE_TOOL_ITEMS)
 
   // ---- Axis 3: Effective Pressure, Compaction ROI, Page Faults & Break-Even (N_be) ----
   const triggerTokens = Math.max(1, Math.round(input.composition.compactionTriggerTokens))
@@ -835,6 +917,8 @@ export function computeSessionContextHealth(
       rot: {
         level: rotLevel,
         graceTurnsTau: tau,
+        basis: rotBasis,
+        intraTurnStepAgeTurns,
         staleCount,
         staleTokens,
         rotRatio,

@@ -1629,6 +1629,14 @@ export interface ContextHealthConfig {
   materialityMaxEffectivePressure: number
   /** Materiality gate: minimum avoidable waste threshold by currency (default CNY 0.05 / USD 0.01). */
   materialityMinWasteAmount: { cny: number; usd: number }
+  /** Intra-turn step-age rot clock: minimum elapsed main requests before a tool result counts as stale (default 10). */
+  intraTurnStepAgeTurns?: number
+  /** Intra-turn step-age rot clock: minimum estimated tokens for an individual tool result to qualify (default 500). */
+  intraTurnMinItemTokens?: number
+  /** Intra-turn step-age rot clock: stale token ratio threshold for `warn` (default 0.45). */
+  intraTurnWarnRatio?: number
+  /** Intra-turn step-age rot clock: stale token ratio threshold for `critical` (default 0.65). */
+  intraTurnCriticalRatio?: number
 }
 
 /** One over-age tool result contributing to working-set rot (metadata only, never body text). */
@@ -1919,6 +1927,10 @@ export interface SessionContextHealthSnapshot {
     rot: {
       level: HealthLevel
       graceTurnsTau: number
+      /** Which clock produced this rot evaluation (`'user-turn'` or `'intra-turn'`). Absent on legacy snapshots (treated as `'user-turn'`). */
+      basis?: 'user-turn' | 'intra-turn'
+      /** Step-age threshold (main model requests) used by the intra-turn rot clock. */
+      intraTurnStepAgeTurns?: number
       /** Total number of active tool results past the working-set grace window. */
       staleCount: number
       staleTokens: number

@@ -164,6 +164,34 @@ describe('active-compaction-policy', () => {
     expect(gate.effectiveReason).toBe('intra-turn-step-rot')
     expect(gate.staleBasis).toBe('intra-turn')
     expect(gate.topStaleItems[0]?.targetSummary).toBe('src/large-a.ts')
+
+    // When the unified UI snapshot itself already escalated via intra-turn step-age rot,
+    // the gate preserves `intra-turn-step-rot` instead of flattening it to `axis-rot`.
+    const unifiedSnap = makeSnapshot({
+      level: 'warn',
+      triggerReason: 'axis-rot',
+      activeTokens: 100_000,
+      contextWindow: 200_000,
+      systemAndToolsDefTokens: 12_000,
+      effectivePressure: 0.55,
+      staleCount: 2,
+      staleTokens: 60_000,
+      rotRatio: 0.60,
+      breakEvenTurns: 7,
+    })
+    unifiedSnap.axes.rot.basis = 'intra-turn'
+    unifiedSnap.axes.rot.intraTurnStepAgeTurns = 10
+    const alignedGate = evaluateActiveCompactionGate({
+      snapshot: unifiedSnap,
+      activeToolItems: items,
+      currentStep: 15,
+      memory: createEmptySessionCompactionState(),
+      compactionRetainRatio: 0.16,
+    })
+    expect(alignedGate.allow).toBe(true)
+    expect(alignedGate.effectiveLevel).toBe('warn')
+    expect(alignedGate.effectiveReason).toBe('intra-turn-step-rot')
+    expect(alignedGate.staleBasis).toBe('intra-turn')
   })
 
   it('filters out non-actionable trigger reasons (compaction-page-fault and low-pressure axis-locality)', () => {

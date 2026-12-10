@@ -924,11 +924,21 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
       ? t('contextHealth.axis.locality.detailWarn')
       : t('contextHealth.axis.locality.detailOk')
 
+  const isIntraTurnRot = axes.rot.basis === 'intra-turn'
+  const intraTurnSteps = axes.rot.intraTurnStepAgeTurns ?? 10
+
   const rotDetail = axes.rot.level === 'critical'
-    ? t('contextHealth.axis.rot.detailCritical')
+    ? (isIntraTurnRot
+        ? t('contextHealth.axis.rot.detailCriticalIntraTurn', { steps: String(intraTurnSteps) })
+        : t('contextHealth.axis.rot.detailCritical'))
     : axes.rot.level === 'warn'
-      ? t('contextHealth.axis.rot.detailWarn', { tau: String(axes.rot.graceTurnsTau) })
-      : t('contextHealth.axis.rot.detailOk', { tau: String(axes.rot.graceTurnsTau) })
+      ? (isIntraTurnRot
+          ? t('contextHealth.axis.rot.detailWarnIntraTurn', { steps: String(intraTurnSteps) })
+          : t('contextHealth.axis.rot.detailWarn', { tau: String(axes.rot.graceTurnsTau) }))
+      : t('contextHealth.axis.rot.detailOk', {
+          tau: String(axes.rot.graceTurnsTau),
+          steps: String(intraTurnSteps),
+        })
 
   const pressureDetail = axes.pressure.level === 'critical'
     ? t('contextHealth.axis.pressure.detailCritical')
@@ -1287,10 +1297,15 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
         <div className={styles['stalePanel']}>
           <div className={styles['staleHeader']}>
             <span>
-              {t('contextHealth.stale.header', {
-                tau: String(axes.rot.graceTurnsTau),
-                count: String(axes.rot.staleCount),
-              })}
+              {isIntraTurnRot
+                ? t('contextHealth.stale.headerIntraTurn', {
+                    steps: String(intraTurnSteps),
+                    count: String(axes.rot.staleCount),
+                  })
+                : t('contextHealth.stale.header', {
+                    tau: String(axes.rot.graceTurnsTau),
+                    count: String(axes.rot.staleCount),
+                  })}
             </span>
             <span className={`${styles['staleTotal']} ${toneClassOf(axes.rot.level)}`}>
               {pricingReliable && axes.rot.staleDragCost !== null
@@ -1303,7 +1318,10 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
           {axes.rot.topStaleItems.length === 0
             ? (
                 <div className={styles['staleEmpty']}>
-                  {t('contextHealth.stale.empty', { tau: String(axes.rot.graceTurnsTau) })}
+                  {t('contextHealth.stale.empty', {
+                    tau: String(axes.rot.graceTurnsTau),
+                    steps: String(intraTurnSteps),
+                  })}
                 </div>
               )
             : (
@@ -1404,7 +1422,10 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
             </button>
           )}
           <Tooltip
-            label={t('contextHealth.footer.basisTooltip', { tau: String(axes.rot.graceTurnsTau) })}
+            label={t('contextHealth.footer.basisTooltip', {
+              tau: String(axes.rot.graceTurnsTau),
+              steps: String(intraTurnSteps),
+            })}
             side="top"
             align="end"
             maxWidth={340}

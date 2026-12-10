@@ -755,13 +755,17 @@ export function extractSessionContextFacts(
   }
 }
 
-function fingerprintConfig(cfg: ContextHealthConfig): string {
+function fingerprintConfig(cfg: ReturnType<typeof resolveContextHealthConfig>): string {
   return [
     cfg.workingSetGraceTurns,
     cfg.materialityMinSteadyTurns,
     cfg.materialityMaxEffectivePressure,
     cfg.materialityMinWasteAmount.cny,
     cfg.materialityMinWasteAmount.usd,
+    cfg.intraTurnStepAgeTurns,
+    cfg.intraTurnMinItemTokens,
+    cfg.intraTurnWarnRatio,
+    cfg.intraTurnCriticalRatio,
   ].join('|')
 }
 

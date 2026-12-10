@@ -684,5 +684,54 @@ describe('transparent UI components for active compaction collaboration', () => 
       expect(onCompactNow).toHaveBeenCalledTimes(1)
       expect(screen.getByRole('alert').textContent).toContain('agent busy')
     })
+
+    // Unified intra-turn rot snapshot renders step-age header/detail and still offers manual /compact when pressure >= 40%.
+    const intraTurnSnap = makeSnapshot({
+      level: 'warn',
+      triggerReason: 'axis-rot',
+      axes: {
+        ...makeSnapshot().axes,
+        rot: {
+          level: 'warn',
+          graceTurnsTau: 3,
+          basis: 'intra-turn',
+          intraTurnStepAgeTurns: 10,
+          staleCount: 2,
+          staleTokens: 90_000,
+          rotRatio: 0.56,
+          staleTaxRatio: 0.18,
+          staleDragCost: 0.36,
+          topStaleItems: [
+            {
+              toolName: 'read_file',
+              targetSummary: 'src/large-file.ts',
+              estimatedTokens: 55_000,
+              stayedTurns: 16,
+              overAgeTurns: 7,
+              dragCost: 0.24,
+            },
+          ],
+        },
+        pressure: {
+          level: 'ok',
+          effectivePressure: 0.718,
+          latestCompactionPageFaults: 0,
+        },
+      },
+    })
+    rerender(
+      <ContextHealthCard
+        snapshot={intraTurnSnap}
+        hasRequests
+        isTreeScope={false}
+        expandSignal={1}
+        onCompactNow={onCompactNow}
+        t={t}
+      />,
+    )
+    expect(screen.getByText(/单轮连续调用中停留超过 10 步的旧工具输出占比较高/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '立即压缩' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /占空间的工具 \(2\)/ }))
+    expect(screen.getByText(/单轮较早留存的工具输出（停留 ≥ 10 步/)).toBeTruthy()
   })
 })

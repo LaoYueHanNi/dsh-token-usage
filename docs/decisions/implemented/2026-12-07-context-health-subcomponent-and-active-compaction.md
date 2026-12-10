@@ -17,6 +17,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策第 4 项中“保持既有 UI 跨用户回合 $\tau = 3$ 体检口径不变、仅在主动压缩门控层单独计算单 Turn 步龄腐烂”的边界已于 2026-12-10 由 [DR: 将双时钟工具滞留模型统一回核心上下文体检引擎与 UI](./2026-12-10-unify-dual-clock-rot-into-context-health.md) 取代：单 Turn 步龄时钟已下沉统一至 `src/context-health.ts` 核心引擎与 `ContextHealthCard` 展示，消除实时请求提醒与上下文健康卡片的口径割裂。
+
 在不修改 DSH 宿主源码的前提下，将**上下文体检**与**学术驱动的主动上下文压缩协同机制（Beta）**抽离为包内独立、默认启用的 Cordis 子组件 `token-usage-context-health`，完成以下六项协同设计：
 
 1. **包清单与单向无环解耦（`cordis.patch.yml`、`package.json`、`locale/context-health/{zh,en}.json`、`src/context-health/contract.ts`、`src/index.ts`、`src/context-health/plugin.ts`）**：

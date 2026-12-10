@@ -242,11 +242,20 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
     return active.advisoryEnabled === true
   }
 
-  const effectiveHealthThresholds = () =>
-    currentConfig().contextHealth ?? core.getLegacyContextHealthConfig().config
-
   const effectivePolicy = () =>
     resolveActiveCompactionPolicy(currentConfig().activeCompactionPolicy)
+
+  const effectiveHealthThresholds = () => {
+    const base = currentConfig().contextHealth ?? core.getLegacyContextHealthConfig().config
+    const policy = effectivePolicy()
+    return {
+      ...base,
+      intraTurnStepAgeTurns: base?.intraTurnStepAgeTurns ?? policy.intraTurnStepAgeTurns,
+      intraTurnMinItemTokens: base?.intraTurnMinItemTokens ?? policy.intraTurnMinItemTokens,
+      intraTurnWarnRatio: base?.intraTurnWarnRatio ?? policy.intraTurnWarnRatio,
+      intraTurnCriticalRatio: base?.intraTurnCriticalRatio ?? policy.intraTurnCriticalRatio,
+    }
+  }
 
   const healthService = new ContextHealthService({
     ctx,

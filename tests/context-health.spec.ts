@@ -1953,4 +1953,72 @@ describe('R2-a: second-level context composition breakdown', () => {
     const chipPayload = await invoke('/token-usage/stats?root=sess-r2a&fields=chip')
     expect(chipPayload.contextHealth).toBeUndefined()
   })
+
+  it('unifies dual-clock intra-turn step-age rot into UI context health while preserving short-session immunity', () => {
+    const steadyTurns = Array.from({ length: 12 }, (_, idx) => ({
+      time: 1_700_000_000_000 + idx * 10_000,
+      promptTokens: 80_000 + idx * 5_000,
+      inputTokens: 3_000,
+      cacheReadTokens: 77_000 + idx * 5_000,
+      model: 'deepseek-chat',
+    }))
+
+    // Single user turn (stayedUserTurns === 0), but 2 tool outputs lingered >= 10 steps and occupy 55% of active tokens.
+    const warnSnap = computeSessionContextHealth({
+      sessionId: 's-intra-turn-warn',
+      computedAt: 1_700_000_200_000,
+      lastSeq: 60,
+      isStreamingStale: false,
+      currency: 'CNY',
+      pricingReliable: true,
+      sessionTotalCost: 2.0,
+      failedRetryCost: 0,
+      activeRates: DEEPSEEK_CNY_RATES,
+      composition: makeComposition({ activeTokens: 160_000, compactionTriggerTokens: 224_000 }),
+      mainTurns: steadyTurns,
+      activeToolItems: [
+        { toolName: 'read_file', targetSummary: 'src/a.ts', estimatedTokens: 50_000, stayedTurns: 18, stayedUserTurns: 0, overAgeRequests: 0 },
+        { toolName: 'read_file', targetSummary: 'src/b.ts', estimatedTokens: 38_000, stayedTurns: 12, stayedUserTurns: 0, overAgeRequests: 0 },
+        { toolName: 'read_file', targetSummary: 'src/recent.ts', estimatedTokens: 20_000, stayedTurns: 4, stayedUserTurns: 0, overAgeRequests: 0 },
+        { toolName: 'read_file', targetSummary: 'src/tiny.ts', estimatedTokens: 300, stayedTurns: 15, stayedUserTurns: 0, overAgeRequests: 0 },
+      ],
+      compactions: [],
+    })
+    expect(warnSnap.level).toBe('warn')
+    expect(warnSnap.triggerReason).toBe('axis-rot')
+    expect(warnSnap.axes.rot.level).toBe('warn')
+    expect(warnSnap.axes.rot.basis).toBe('intra-turn')
+    expect(warnSnap.axes.rot.intraTurnStepAgeTurns).toBe(10)
+    expect(warnSnap.axes.rot.staleCount).toBe(2)
+    expect(warnSnap.axes.rot.staleTokens).toBe(88_000)
+    expect(warnSnap.axes.rot.rotRatio).toBeCloseTo(0.55, 4)
+    expect(warnSnap.axes.rot.staleDragCost).not.toBeNull()
+    expect(warnSnap.axes.rot.staleDragCost!).toBeGreaterThan(0)
+    expect(warnSnap.axes.rot.topStaleItems.map(item => item.targetSummary)).toEqual(['src/a.ts', 'src/b.ts'])
+    expect(warnSnap.axes.rot.topStaleItems[0]?.overAgeTurns).toBe(9)
+    expect(warnSnap.axes.rot.topStaleItems[1]?.overAgeTurns).toBe(3)
+
+    // Short-session immunity: a large recent file read 4 steps ago does not trigger intra-turn rot.
+    const shortSnap = computeSessionContextHealth({
+      sessionId: 's-short-hot-file',
+      computedAt: 1_700_000_200_000,
+      lastSeq: 12,
+      isStreamingStale: false,
+      currency: 'CNY',
+      pricingReliable: true,
+      sessionTotalCost: 0.2,
+      failedRetryCost: 0,
+      activeRates: DEEPSEEK_CNY_RATES,
+      composition: makeComposition({ activeTokens: 60_000, compactionTriggerTokens: 224_000 }),
+      mainTurns: steadyTurns.slice(0, 4),
+      activeToolItems: [
+        { toolName: 'read_file', targetSummary: 'src/hot.ts', estimatedTokens: 45_000, stayedTurns: 4, stayedUserTurns: 0, overAgeRequests: 0 },
+      ],
+      compactions: [],
+    })
+    expect(shortSnap.level).toBe('ok')
+    expect(shortSnap.triggerReason).toBe('healthy')
+    expect(shortSnap.axes.rot.basis).toBe('user-turn')
+    expect(shortSnap.axes.rot.staleCount).toBe(0)
+  })
 })
