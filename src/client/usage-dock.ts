@@ -189,7 +189,7 @@ function createDefaultViewState(sessionId: SessionId): UsageViewControlState {
     scope: 'session',
     chartMode: 'interval',
     chartMetric: 'tokens',
-    chartAxis: 'time',
+    chartAxis: 'sequence',
     includeAux: false,
     hiddenBuckets: new Set<BucketKey>(),
     selectedModel: null,

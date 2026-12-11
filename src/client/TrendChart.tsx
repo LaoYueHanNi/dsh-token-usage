@@ -86,6 +86,13 @@ export interface TrendActiveSummary {
   failures?: number | undefined
 }
 
+/** Full active/pinned point snapshot reported for external narrow-pane inspectors. */
+export interface TrendActivePointState {
+  readonly point: ChartPoint
+  readonly activeValue: number
+  readonly pinned: boolean
+}
+
 /** Toggle one bucket in a hidden-bucket set (never hiding all four at once). */
 export function toggleHiddenBucket(current: ReadonlySet<BucketKey>, bucket: BucketKey): Set<BucketKey> {
   const next = new Set(current)
@@ -301,11 +308,13 @@ function pointValueOf(
   return activeTokensOf(point, hiddenBuckets)
 }
 
-function formatMetricValue(value: number, metric: TrendChartMetric, view: CurrencyView): string {
+/** Format one scalar chart value according to the active metric and currency view. */
+export function formatMetricValue(value: number, metric: TrendChartMetric, view: CurrencyView): string {
   return metric === 'cost' ? formatCost(value, view) : formatTokens(value)
 }
 
-function auxKindLabel(kind: AuxKind, t: TranslateNS<'token-usage'>): string {
+/** Localized display label for an auxiliary call category. */
+export function auxKindLabel(kind: AuxKind, t: TranslateNS<'token-usage'>): string {
   if (kind === 'auto-review') return t('aux.kind.auto-review')
   if (kind === 'session-title') return t('aux.kind.session-title')
   if (kind === 'timeline-report') return t('aux.kind.timeline-report')
@@ -313,7 +322,8 @@ function auxKindLabel(kind: AuxKind, t: TranslateNS<'token-usage'>): string {
   return t('aux.kind.other')
 }
 
-function formatAuxBreakdown(
+/** Format the inline auxiliary breakdown string shared by tooltips and external inspectors. */
+export function formatAuxBreakdown(
   details: readonly RequestAuxDetail[],
   metric: TrendChartMetric,
   costAvailable: boolean,
@@ -330,7 +340,8 @@ function formatAuxBreakdown(
   }).join(' · ')
 }
 
-function hitRatePct(point: ChartPoint): string | null {
+/** Compute cache-hit percentage label for a point with bucket breakdown, or null. */
+export function hitRatePct(point: ChartPoint): string | null {
   if (!hasBucketBreakdown(point)) return null
   const inputSide = (point.inputTokens ?? 0) + (point.cacheReadTokens ?? 0) + (point.cacheWriteTokens ?? 0)
   if (inputSide <= 0) return null
@@ -375,8 +386,13 @@ export interface TrendChartProps {
   height?: number
   /** Optional minimum plot width (px) enabling horizontal scroll inside narrow panes. */
   minWidth?: number | undefined
-  onDayClick?: (day: string) => void
-  onActiveChange?: (summary: TrendActiveSummary | null) => void
+  /** Suppress the in-chart floating tooltip and allow click-to-pin for an external narrow inspector. */
+  externalTooltip?: boolean | undefined
+  /** Incrementing token from the host to clear the pinned bar selection externally. */
+  clearPinToken?: number | undefined
+  onDayClick?: ((day: string) => void) | undefined
+  onActiveChange?: ((summary: TrendActiveSummary | null) => void) | undefined
+  onActivePointChange?: ((state: TrendActivePointState | null) => void) | undefined
   t: TranslateNS<'token-usage'>
 }
 
@@ -403,13 +419,17 @@ function TrendChartInner({
   showAverage = true,
   height = HEIGHT,
   minWidth,
+  externalTooltip = false,
+  clearPinToken = 0,
   onDayClick,
   onActiveChange,
+  onActivePointChange,
   t,
 }: TrendChartProps): ReactNode {
   const isLight = useIsLightMode()
   const gradientId = useId()
   const [active, setActive] = useState<number | null>(null)
+  const [pinned, setPinned] = useState<number | null>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
   const svgRectRef = useRef<DOMRect | null>(null)
   const lastScrollAtRef = useRef<number>(-Infinity)
@@ -488,35 +508,70 @@ function TrendChartInner({
     [points, effectiveMetric, hiddenBuckets],
   )
 
-  const activePointForEffect = active !== null && active < points.length ? points[active] ?? null : null
+  const displayIndex = active !== null
+    ? (active < points.length ? active : null)
+    : (externalTooltip && pinned !== null && pinned < points.length ? pinned : null)
+  const activePointForEffect = displayIndex !== null ? points[displayIndex] ?? null : null
   const activeLabel = activePointForEffect?.full ?? null
   const activeValueText = activePointForEffect !== null
-    ? formatMetricValue(values[active!] ?? 0, effectiveMetric, view)
+    ? formatMetricValue(values[displayIndex!] ?? 0, effectiveMetric, view)
     : null
+  const activeValueForEffect = activePointForEffect !== null ? (values[displayIndex!] ?? 0) : 0
+  const isPinnedActive = externalTooltip && pinned !== null && active === null && activePointForEffect !== null
   const activeRequests = activePointForEffect?.requests
   const activeFailures = activePointForEffect?.failures
   const onActiveChangeRef = useRef(onActiveChange)
   onActiveChangeRef.current = onActiveChange
+  const onActivePointChangeRef = useRef(onActivePointChange)
+  onActivePointChangeRef.current = onActivePointChange
 
   useEffect(() => {
     const notify = onActiveChangeRef.current
-    if (notify === undefined) return
-    if (activeLabel === null || activeValueText === null) {
-      notify(null)
-      return
+    if (notify !== undefined) {
+      if (activeLabel === null || activeValueText === null) {
+        notify(null)
+      } else {
+        notify({
+          label: activeLabel,
+          valueText: activeValueText,
+          requests: activeRequests,
+          failures: activeFailures,
+        })
+      }
     }
-    notify({
-      label: activeLabel,
-      valueText: activeValueText,
-      requests: activeRequests,
-      failures: activeFailures,
-    })
-  }, [activeLabel, activeValueText, activeRequests, activeFailures])
+    const notifyPoint = onActivePointChangeRef.current
+    if (notifyPoint !== undefined) {
+      if (activePointForEffect === null) {
+        notifyPoint(null)
+      } else {
+        notifyPoint({
+          point: activePointForEffect,
+          activeValue: activeValueForEffect,
+          pinned: isPinnedActive,
+        })
+      }
+    }
+  }, [activeLabel, activeValueText, activeRequests, activeFailures, activePointForEffect, activeValueForEffect, isPinnedActive])
 
-  // Clear stale hover index when series shrinks.
+  // Clear stale hover/pin index when series shrinks, mode switches back to in-chart tooltip, or parent clears pin.
   useEffect(() => {
     setActive(current => (current !== null && current >= points.length ? null : current))
+    setPinned(current => (current !== null && current >= points.length ? null : current))
   }, [points.length])
+
+  useEffect(() => {
+    if (!externalTooltip) {
+      setPinned(null)
+    }
+  }, [externalTooltip])
+
+  const prevClearPinRef = useRef(clearPinToken)
+  useEffect(() => {
+    if (prevClearPinRef.current !== clearPinToken) {
+      prevClearPinRef.current = clearPinToken
+      setPinned(null)
+    }
+  }, [clearPinToken])
 
   const geometry = useMemo(() => {
     if (series === null || points.length === 0) return null
@@ -708,8 +763,8 @@ function TrendChartInner({
     xAxisLabels,
   } = geometry
 
-  const activePoint = active === null ? null : points[active] ?? null
-  const activeValue = active === null ? 0 : (values[active] ?? 0)
+  const activePoint = displayIndex === null ? null : points[displayIndex] ?? null
+  const activeValue = displayIndex === null ? 0 : (values[displayIndex] ?? 0)
   const bandValueOf = (point: ChartPoint, key: BucketKey): number =>
     effectiveMetric === 'cost' ? (point[COST_BUCKET_BY_TOKEN[key]] ?? 0) : (point[key] ?? 0)
 
@@ -753,17 +808,30 @@ function TrendChartInner({
     setActive(current => (current === closest ? current : closest))
   }
 
-  const handlePointActivate = (point: ChartPoint): void => {
+  const handlePointActivate = (point: ChartPoint, index: number): void => {
     if (onDayClick !== undefined && point.drillDay !== undefined) {
       onDayClick(point.drillDay)
+      return
+    }
+    if (externalTooltip) {
+      setPinned(current => (current === index ? null : index))
     }
   }
 
-  const handleKeyDown = (event: KeyboardEvent<SVGRectElement>, point: ChartPoint): void => {
+  const handleKeyDown = (event: KeyboardEvent<SVGRectElement>, point: ChartPoint, index: number): void => {
+    if (event.key === 'Escape' && externalTooltip) {
+      setPinned(null)
+      return
+    }
     if (event.key === 'Enter' || event.key === ' ') {
       if (onDayClick !== undefined && point.drillDay !== undefined) {
         event.preventDefault()
         onDayClick(point.drillDay)
+        return
+      }
+      if (externalTooltip) {
+        event.preventDefault()
+        setPinned(current => (current === index ? null : index))
       }
     }
   }
@@ -777,7 +845,7 @@ function TrendChartInner({
     : (effectiveMetric === 'cost' ? ['0.28', '0.09', '0.0'] : ['0.16', '0.045', '0.0'])
   const bandTopOpacity = isLight ? '0.25' : '0.34'
   const bandBottomOpacity = isLight ? '0.06' : '0.09'
-  const clipSplitX = active !== null ? xs[active]! : width
+  const clipSplitX = displayIndex !== null ? xs[displayIndex]! : width
 
   const renderCumulativeGraphic = (): ReactNode => {
     if (useStackedCumulative && stackedBands.length > 0) {
@@ -830,9 +898,9 @@ function TrendChartInner({
   }
 
   // Tooltip horizontal/vertical placement inside `.stage`.
-  const tooltipStyle = activePoint !== null && active !== null
+  const tooltipStyle = !externalTooltip && activePoint !== null && displayIndex !== null
     ? (() => {
-      const cx = xs[active]!
+      const cx = xs[displayIndex]!
       const cy = y(activeValue)
       const effectiveTipWidth = Math.min(TOOLTIP_MAX_WIDTH, Math.max(0, width - 8))
       const preferRight = cx + effectiveTipWidth + 16 < width
@@ -941,10 +1009,10 @@ function TrendChartInner({
         <line x1={leftMargin} y1={yZero} x2={width - rightMargin} y2={yZero} className={styles['axis']} />
 
         {/* Active column backdrop (interval bars only; cumulative uses left/right clip split) */}
-        {mode === 'interval' && active !== null
+        {mode === 'interval' && displayIndex !== null
           ? (
             <rect
-              x={xs[active]! - bars.colWidth / 2}
+              x={xs[displayIndex]! - bars.colWidth / 2}
               y={TOP}
               width={bars.colWidth}
               height={innerHeight}
@@ -963,8 +1031,8 @@ function TrendChartInner({
                 if (segs.length === 0) return null
                 const modelMuted = highlightModel !== undefined && highlightModel !== null && highlightModel !== ''
                   && !(point.models?.includes(highlightModel) ?? false)
-                const isActive = active === index
-                const isOtherDimmed = active !== null && !isActive
+                const isActive = displayIndex === index
+                const isOtherDimmed = displayIndex !== null && !isActive
                 const isAuxBar = point.isAux === true
                 const groupClass = [
                   styles['barGroup'],
@@ -1025,7 +1093,7 @@ function TrendChartInner({
               <g clipPath={`url(#${gradientId}-clip-left)`} data-cumulative-left="true">
                 {renderCumulativeGraphic()}
               </g>
-              {active !== null
+              {displayIndex !== null
                 ? (
                   <g
                     clipPath={`url(#${gradientId}-clip-right)`}
@@ -1042,7 +1110,7 @@ function TrendChartInner({
 
         {/* Cumulative active crosshair dots (per-layer coloured dots on stacked area)
             or resting endpoint glow anchor */}
-        {mode === 'cumulative' && activePoint !== null && active !== null
+        {mode === 'cumulative' && activePoint !== null && displayIndex !== null
           ? (
             <g pointerEvents="none" data-cumulative-active-dots="true">
               {useStackedCumulative && stackedBands.length > 0
@@ -1053,8 +1121,8 @@ function TrendChartInner({
                   return (
                     <>
                       <circle
-                        cx={xs[active]}
-                        cy={topDot.upperYs[active]}
+                        cx={xs[displayIndex]}
+                        cy={topDot.upperYs[displayIndex]}
                         r={radius + 4}
                         fill={topDot.color}
                         fillOpacity={isLight ? 0.16 : 0.22}
@@ -1064,8 +1132,8 @@ function TrendChartInner({
                         return (
                           <circle
                             key={band.key}
-                            cx={xs[active]}
-                            cy={band.upperYs[active]}
+                            cx={xs[displayIndex]}
+                            cy={band.upperYs[displayIndex]}
                             r={isTopDot ? radius + 0.3 : Math.max(2.4, radius - 0.3)}
                             fill={band.color}
                             strokeWidth={isTopDot ? 2 : 1.5}
@@ -1080,13 +1148,13 @@ function TrendChartInner({
                 : (
                   <>
                     <circle
-                      cx={xs[active]}
+                      cx={xs[displayIndex]}
                       cy={y(activeValue)}
                       r={radius + 4}
                       className={effectiveMetric === 'cost' ? styles['dotHaloCost'] : styles['dotHalo']}
                     />
                     <circle
-                      cx={xs[active]}
+                      cx={xs[displayIndex]}
                       cy={y(activeValue)}
                       r={radius + 0.2}
                       className={effectiveMetric === 'cost' ? styles['dotActiveCost'] : styles['dotActive']}
@@ -1123,17 +1191,35 @@ function TrendChartInner({
             })()
             : null}
 
-        {/* Active vertical guide */}
-        {active !== null
+        {/* Active vertical guide & compact in-chart value pill for external inspector mode */}
+        {displayIndex !== null
           ? (
-            <line
-              x1={xs[active]}
-              y1={TOP}
-              x2={xs[active]}
-              y2={yZero}
-              className={styles['guide']}
-              pointerEvents="none"
-            />
+            <>
+              <line
+                x1={xs[displayIndex]}
+                y1={TOP}
+                x2={xs[displayIndex]}
+                y2={yZero}
+                className={styles['guide']}
+                pointerEvents="none"
+              />
+              {externalTooltip && activePoint !== null
+                ? (() => {
+                  const pillLabel = formatMetricValue(activeValue, effectiveMetric, view)
+                  const pillW = Math.max(46, Math.min(82, pillLabel.length * 7 + 14))
+                  const pillX = Math.min(Math.max(leftMargin, xs[displayIndex]! - pillW / 2), width - rightMargin - pillW)
+                  const pillY = Math.max(2, y(activeValue) - 18)
+                  return (
+                    <g pointerEvents="none" data-active-pill="true">
+                      <rect x={pillX} y={pillY} width={pillW} height={15} rx={4} className={styles['activePillBg']} />
+                      <text x={pillX + pillW / 2} y={pillY + 11} textAnchor="middle" className={styles['activePillText']}>
+                        {pillLabel}
+                      </text>
+                    </g>
+                  )
+                })()
+                : null}
+            </>
           )
           : null}
 
@@ -1249,7 +1335,7 @@ function TrendChartInner({
         {/* Keyboard-accessible per-point hit columns */}
         {points.map((point, index) => {
           const hit = hitExtents[index]!
-          const clickable = onDayClick !== undefined && point.drillDay !== undefined
+          const clickable = externalTooltip || (onDayClick !== undefined && point.drillDay !== undefined)
           return (
             <rect
               key={point.key}
@@ -1275,8 +1361,8 @@ function TrendChartInner({
                 keyboardFocusRef.current = false
                 setActive(current => current === index ? null : current)
               }}
-              onClick={() => handlePointActivate(point)}
-              onKeyDown={event => handleKeyDown(event, point)}
+              onClick={() => handlePointActivate(point, index)}
+              onKeyDown={event => handleKeyDown(event, point, index)}
             />
           )
         })}

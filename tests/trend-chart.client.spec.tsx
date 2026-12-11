@@ -647,4 +647,53 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
       globalThis.ResizeObserver = originalRO
     }
   })
+
+  it('suppresses in-chart tooltip, renders value pill, and supports click/Escape/clearPinToken pinning when externalTooltip is enabled', () => {
+    const onActivePointChange = vi.fn()
+    const { container, rerender } = render(
+      <TrendChart
+        rows={SAMPLE_ROWS}
+        externalTooltip={true}
+        clearPinToken={0}
+        onActivePointChange={onActivePointChange}
+        t={t}
+      />,
+    )
+    const hits = container.querySelectorAll('rect[role="button"]')
+
+    // Hover shows the compact in-chart value pill and suppresses the floating card tooltip.
+    fireEvent.mouseEnter(hits[0]!)
+    expect(container.querySelector('[data-trend-tooltip="true"]')).toBeNull()
+    expect(container.querySelector('[data-active-pill="true"]')).not.toBeNull()
+    expect(onActivePointChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pinned: false, activeValue: expect.any(Number) }),
+    )
+
+    // Click pins the bar so mouseleave keeps reporting the pinned snapshot.
+    fireEvent.click(hits[0]!)
+    fireEvent.mouseLeave(container.querySelector('svg')!)
+    expect(container.querySelector('[data-active-pill="true"]')).not.toBeNull()
+    expect(onActivePointChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pinned: true }),
+    )
+
+    // External clearPinToken unpins cleanly.
+    rerender(
+      <TrendChart
+        rows={SAMPLE_ROWS}
+        externalTooltip={true}
+        clearPinToken={1}
+        onActivePointChange={onActivePointChange}
+        t={t}
+      />,
+    )
+    expect(container.querySelector('[data-active-pill="true"]')).toBeNull()
+    expect(onActivePointChange).toHaveBeenLastCalledWith(null)
+
+    // Re-pin via click and unpin via Escape key.
+    fireEvent.click(hits[1]!)
+    expect(container.querySelector('[data-active-pill="true"]')).not.toBeNull()
+    fireEvent.keyDown(hits[1]!, { key: 'Escape' })
+    expect(container.querySelector('[data-active-pill="true"]')).toBeNull()
+  })
 })

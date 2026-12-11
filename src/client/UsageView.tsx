@@ -39,7 +39,7 @@ import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 // Type-only: merges the sessionStats key into SessionProjectionMap so
 // useProjection('sessionStats') reads its real type.
 import type {} from '@deepseek-ai/dsh-session-stats/client'
-import type { BucketCosts, UsageSummary, UsageTotals } from '../wire.ts'
+import type { BucketCosts, RequestPoint, UsageSummary, UsageTotals } from '../wire.ts'
 import { encodeStatsQuery, STATS_PATH } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import type { ContextHealthFeatureSource } from './card-form.ts'
@@ -56,8 +56,8 @@ import { RequestPoolSections } from './RequestPool.tsx'
 import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, hasScopedRunningSession, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
 import type { SubagentRow } from './session-stats.ts'
 import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
-import { BUCKET_DISPLAY_ORDER, COST_BUCKET_BY_TOKEN, TrendChart, activeCostOf, activeTokensOf, hasBucketBreakdown, hasCostBreakdown, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
-import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
+import { BUCKET_DISPLAY_ORDER, COST_BUCKET_BY_TOKEN, TrendChart, activeCostOf, activeTokensOf, auxKindLabel, formatAuxBreakdown, formatMetricValue, hasBucketBreakdown, hasCostBreakdown, hitRatePct, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
+import type { BucketKey, TrendActivePointState, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import type {
   ObservableBooleanSource,
@@ -75,6 +75,14 @@ export type { UsageScope } from './usage-dock.ts'
  * collapse into a single fetch, so the dashboard refreshes at REQUEST
  * granularity instead of per event or per turn. */
 const REFRESH_DEBOUNCE_MS = 250
+
+/**
+ * Container width (px) below which TrendChart's left/right floating tooltip
+ * cannot dodge the center bar without covering it (svgWidth < 2*(225+18) + 54 = 540).
+ * Below this threshold, UsageView docks TokenMixCard beneath the chart as a live
+ * hover/pin readout and collapses trend switches into single-click cycle chips.
+ */
+const NARROW_TREND_BREAKPOINT = 540
 
 /** Host contract (ui-conversation ConversationRoot): views that own a
  * full-bleed scroller set this so the chat-column width handles hide and
@@ -270,6 +278,13 @@ const TokenMixCard = memo(function TokenMixCard({
   view = { symbol: '￥', rate: 1 },
   hiddenBuckets,
   disabled,
+  embedded = false,
+  activePoint = null,
+  costAvailable = false,
+  reserveEventSlot = false,
+  auxSummaryCount = 0,
+  hasPeakSummary = false,
+  onUnpin,
   onToggle,
   onSolo,
   onReset,
@@ -281,6 +296,13 @@ const TokenMixCard = memo(function TokenMixCard({
   view?: CurrencyView | undefined
   hiddenBuckets: ReadonlySet<BucketKey>
   disabled: boolean
+  embedded?: boolean | undefined
+  activePoint?: TrendActivePointState | null | undefined
+  costAvailable?: boolean | undefined
+  reserveEventSlot?: boolean | undefined
+  auxSummaryCount?: number | undefined
+  hasPeakSummary?: boolean | undefined
+  onUnpin?: (() => void) | undefined
   onToggle: (bucket: BucketKey) => void
   onSolo: (bucket: BucketKey) => void
   onReset: () => void
@@ -303,14 +325,23 @@ const TokenMixCard = memo(function TokenMixCard({
     onSolo(bucket)
   }
 
-  const costMode = metric === 'cost' && !disabled && bucketCosts !== undefined
-  const grandTotal = costMode
-    ? bucketCosts.inputCost + bucketCosts.outputCost + bucketCosts.cacheReadCost + bucketCosts.cacheWriteCost
-    : totalTokens(totals)
+  const point = activePoint?.point ?? null
+  const pointHasCostBuckets = point !== null && hasCostBreakdown(point)
+  const pointHasTokenBuckets = point !== null && hasBucketBreakdown(point)
+  const costMode = point !== null
+    ? metric === 'cost' && pointHasCostBuckets
+    : metric === 'cost' && !disabled && bucketCosts !== undefined
+  const grandTotal = point !== null
+    ? (costMode ? (point.cost ?? 0) : point.tokens)
+    : (costMode
+      ? bucketCosts!.inputCost + bucketCosts!.outputCost + bucketCosts!.cacheReadCost + bucketCosts!.cacheWriteCost
+      : totalTokens(totals))
   const formatMixValue = (value: number): string =>
     costMode ? formatCost(value, view) : formatTokens(value)
   const items = BUCKET_DISPLAY_ORDER.map(key => {
-    const value = costMode ? bucketCosts[COST_BUCKET_BY_TOKEN[key]] : totals[key]
+    const value = point !== null
+      ? (costMode ? (point[COST_BUCKET_BY_TOKEN[key]] ?? 0) : (point[key] ?? 0))
+      : (costMode ? bucketCosts![COST_BUCKET_BY_TOKEN[key]] : totals[key])
     const hidden = !disabled && hiddenBuckets.has(key)
     return {
       key,
@@ -329,18 +360,173 @@ const TokenMixCard = memo(function TokenMixCard({
   const rawWidths = activeSegments.map(item => Math.max(MIN_MIX_SEGMENT_PCT, (item.value / activeTotal) * 100))
   const widthSum = rawWidths.reduce((sum, w) => sum + w, 0)
   const hasHidden = !disabled && hiddenBuckets.size > 0
+  const pointHit = point !== null ? hitRatePct(point) : null
+  const pointAuxBadge = point !== null && point.isAux === true
+    ? (point.auxKind !== undefined ? auxKindLabel(point.auxKind, t) : t('chart.aux.badge'))
+    : null
+  const pointAuxDetails = point !== null && point.isAux !== true ? point.auxDetails : undefined
+  const pointAuxTotalCount = pointAuxDetails?.reduce((sum, item) => sum + item.count, 0) ?? 0
+  const eventChips: { key: string; cls: string; text: string }[] = []
+  if (embedded) {
+    if (point !== null) {
+      if ((point.failures ?? 0) > 0) {
+        eventChips.push({
+          key: 'failure',
+          cls: styles['tokenMixEventFailure'] ?? '',
+          text: `● ${t('chart.mix.summaryFailures', { count: String(point.failures) })}`,
+        })
+      }
+      if ((point.compactions ?? 0) > 0) {
+        eventChips.push({
+          key: 'compaction',
+          cls: styles['tokenMixEventCompaction'] ?? '',
+          text: `▲ ${t('chart.mix.summaryCompactions', { count: String(point.compactions) })}`,
+        })
+      }
+      if (pointAuxDetails !== undefined && pointAuxDetails.length > 0) {
+        eventChips.push({
+          key: 'aux',
+          cls: styles['tokenMixEventAux'] ?? '',
+          text: `◆ ${t('chart.tooltip.aux', {
+            count: String(pointAuxTotalCount),
+            detail: formatAuxBreakdown(pointAuxDetails, metric, costAvailable, view, t),
+          })}`,
+        })
+      }
+      if (costAvailable && (point.peakCost ?? 0) > 0 && point.cost !== undefined) {
+        const peakVal = Math.min(point.cost, point.peakCost!)
+        const offPeakVal = Math.max(0, point.cost - peakVal)
+        eventChips.push({
+          key: 'peak',
+          cls: styles['tokenMixEventPeak'] ?? '',
+          text: `● ${offPeakVal > 1e-6
+            ? t('chart.tooltip.peakSplit', {
+              peak: formatCost(peakVal, view),
+              offPeak: formatCost(offPeakVal, view),
+            })
+            : t('chart.tooltip.peakOnly')}`,
+        })
+      }
+      if (point.advisories !== undefined && point.advisories.length > 0) {
+        for (const adv of point.advisories.slice(0, 2)) {
+          const glyph = adv.outcome === 'accepted' ? '■' : adv.outcome === 'declined' ? '□' : '○'
+          const levelText = t(adv.level === 'critical' ? 'advisory.level.critical' : 'advisory.level.warn')
+          const outcomeText = t(`advisory.outcome.${adv.outcome}`)
+          eventChips.push({
+            key: `adv-${adv.id}`,
+            cls: styles['tokenMixEventAdvisory'] ?? '',
+            text: `${glyph} ${t('chart.tooltip.advisory', { level: levelText, outcome: outcomeText })}`,
+          })
+        }
+      }
+    } else if (reserveEventSlot) {
+      if ((totals.failures ?? 0) > 0) {
+        eventChips.push({
+          key: 'sum-failure',
+          cls: styles['tokenMixEventFailure'] ?? '',
+          text: `● ${t('chart.mix.summaryFailures', { count: String(totals.failures) })}`,
+        })
+      }
+      if ((totals.compactions ?? 0) > 0) {
+        eventChips.push({
+          key: 'sum-compaction',
+          cls: styles['tokenMixEventCompaction'] ?? '',
+          text: `▲ ${t('chart.mix.summaryCompactions', { count: String(totals.compactions) })}`,
+        })
+      }
+      if (auxSummaryCount > 0) {
+        eventChips.push({
+          key: 'sum-aux',
+          cls: styles['tokenMixEventAux'] ?? '',
+          text: `◆ ${t('chart.mix.summaryAux', { count: String(auxSummaryCount) })}`,
+        })
+      }
+      if (eventChips.length === 0 && costAvailable && hasPeakSummary) {
+        eventChips.push({
+          key: 'sum-peak',
+          cls: styles['tokenMixEventPeak'] ?? '',
+          text: `● ${t('chart.mix.summaryPeak')}`,
+        })
+      }
+    }
+  }
+  const showEventRow = embedded && (reserveEventSlot || eventChips.length > 0)
+  const expandPinnedEvents = activePoint?.pinned === true && eventChips.length > 1
+  const showBucketsGrid = point === null || pointHasCostBuckets || pointHasTokenBuckets
 
   return (
     <div
-      className={`${surface['surface']} ${styles['tokenMixCard']}`}
+      className={embedded ? styles['tokenMixEmbedded'] : `${surface['surface']} ${styles['tokenMixCard']}`}
       role="group"
       aria-label={t('chart.legend.label')}
       data-token-mix="true"
+      data-token-mix-embedded={embedded ? 'true' : undefined}
+      data-token-mix-live={point !== null ? 'true' : undefined}
       data-mix-metric={costMode ? 'cost' : 'tokens'}
     >
+      {embedded
+        ? (
+          <div className={styles['tokenMixInspectHead']} data-token-mix-inspect="true">
+            {point !== null && activePoint !== null
+              ? (
+                <>
+                  <span className={styles['tokenMixInspectTitle']}>
+                    <span className={styles['tokenMixInspectLabel']}>{point.full}</span>
+                    {point.peak === true ? <span className={styles['tokenMixPeakBadge']}>{t('chart.peak.badge')}</span> : null}
+                    {pointAuxBadge !== null ? <span className={styles['tokenMixAuxBadge']}>{pointAuxBadge}</span> : null}
+                    {activePoint.pinned && onUnpin !== undefined
+                      ? (
+                        <button
+                          type="button"
+                          className={styles['tokenMixPinBtn']}
+                          title={t('chart.mix.unpinHint')}
+                          data-token-mix-unpin="true"
+                          onClick={onUnpin}
+                        >
+                          {t('chart.mix.pinned')} ×
+                        </button>
+                      )
+                      : null}
+                  </span>
+                  <span className={styles['tokenMixInspectMeta']}>
+                    {point.requests !== undefined
+                      ? (
+                        <span>
+                          {t('chart.tooltip.requests', { count: String(point.requests) })}
+                          {(point.failures ?? 0) > 0 ? `/${point.failures}` : ''}
+                        </span>
+                      )
+                      : null}
+                    <span className={styles['tokenMixInspectVal']}>{formatMetricValue(activePoint.activeValue, metric, view)}</span>
+                    {pointHit !== null ? <span className={styles['tokenMixInspectHit']}>{pointHit}</span> : null}
+                  </span>
+                </>
+              )
+              : (
+                <>
+                  <span className={styles['tokenMixInspectTitle']}>
+                    <span className={styles['tokenMixInspectLabel']}>{t('chart.mix.summary', { count: String(totals.requests) })}</span>
+                  </span>
+                  <span className={styles['tokenMixInspectMeta']}>
+                    {hasHidden
+                      ? (
+                        <button type="button" className={styles['tokenMixReset']} onClick={onReset}>
+                          {t('chart.legend.reset')}
+                        </button>
+                      )
+                      : disabled
+                        ? <span className={styles['tokenMixHint']}>{t('view.tokenMix.costModeHint')}</span>
+                        : <span className={styles['tokenMixPinHint']}>{t('chart.mix.pinHint')}</span>}
+                  </span>
+                </>
+              )}
+          </div>
+        )
+        : null}
+
       <div className={styles['tokenMixBarRow']}>
         <div
-          className={disabled ? `${styles['tokenMixBar']} ${styles['tokenMixBarDisabled']}` : styles['tokenMixBar']}
+          className={disabled && point === null ? `${styles['tokenMixBar']} ${styles['tokenMixBarDisabled']}` : styles['tokenMixBar']}
           data-token-mix-bar="true"
         >
           {activeSegments.map((item, idx) => {
@@ -364,47 +550,92 @@ const TokenMixCard = memo(function TokenMixCard({
             )
           })}
         </div>
-        <div
-          className={hasHidden || disabled ? `${styles['tokenMixSlot']} ${styles['tokenMixSlotOpen']}` : styles['tokenMixSlot']}
-          data-token-mix-slot={hasHidden || disabled ? 'open' : 'closed'}
-        >
-          {hasHidden
-            ? (
-              <button type="button" className={styles['tokenMixReset']} onClick={onReset}>
-                {t('chart.legend.reset')}
-              </button>
-            )
-            : <span className={styles['tokenMixHint']}>{t('view.tokenMix.costModeHint')}</span>}
-        </div>
+        {!embedded
+          ? (
+            <div
+              className={hasHidden || disabled ? `${styles['tokenMixSlot']} ${styles['tokenMixSlotOpen']}` : styles['tokenMixSlot']}
+              data-token-mix-slot={hasHidden || disabled ? 'open' : 'closed'}
+            >
+              {hasHidden
+                ? (
+                  <button type="button" className={styles['tokenMixReset']} onClick={onReset}>
+                    {t('chart.legend.reset')}
+                  </button>
+                )
+                : <span className={styles['tokenMixHint']}>{t('view.tokenMix.costModeHint')}</span>}
+            </div>
+          )
+          : null}
       </div>
 
-      <div className={styles['tokenMixList']}>
-        {items.map(item => {
-          const tip = disabled
-            ? `${item.fullLabel} ${item.valueText} (${item.shareText})`
-            : `${item.fullLabel} ${item.valueText} (${item.shareText}) · ${t('chart.legend.toggleHint')}`
-          return (
-            <button
-              key={item.key}
-              type="button"
-              disabled={disabled}
-              aria-pressed={!item.hidden}
-              data-bucket={item.key}
-              title={tip}
-              className={item.hidden ? `${styles['tokenMixItem']} ${styles['tokenMixItemHidden']}` : styles['tokenMixItem']}
-              onClick={() => handleClick(item.key)}
-              onDoubleClick={() => handleDoubleClick(item.key)}
-            >
-              <span className={`${styles['tokenMixDot']} ${item.colorClass}`} aria-hidden="true" />
-              <span className={styles['tokenMixName']}>{item.shortLabel}</span>
-              <b className={item.value === 0 ? `${styles['tokenMixVal']} ${styles['tokenMixValZero']}` : styles['tokenMixVal']}>
-                {item.valueText}
-              </b>
-              <span className={styles['tokenMixPct']}>{item.shareText}</span>
-            </button>
-          )
-        })}
-      </div>
+      {showBucketsGrid
+        ? (
+          <div className={styles['tokenMixList']}>
+            {items.map(item => {
+              const tip = disabled
+                ? `${item.fullLabel} ${item.valueText} (${item.shareText})`
+                : `${item.fullLabel} ${item.valueText} (${item.shareText}) · ${t('chart.legend.toggleHint')}`
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={!item.hidden}
+                  data-bucket={item.key}
+                  title={tip}
+                  className={item.hidden ? `${styles['tokenMixItem']} ${styles['tokenMixItemHidden']}` : styles['tokenMixItem']}
+                  onClick={() => handleClick(item.key)}
+                  onDoubleClick={() => handleDoubleClick(item.key)}
+                >
+                  {embedded
+                    ? (
+                      <>
+                        <span className={styles['tokenMixItemLeft']}>
+                          <span className={`${styles['tokenMixDot']} ${item.colorClass}`} aria-hidden="true" />
+                          <span className={styles['tokenMixName']}>{item.shortLabel}</span>
+                        </span>
+                        <span className={styles['tokenMixItemRight']}>
+                          <b className={item.value === 0 ? `${styles['tokenMixVal']} ${styles['tokenMixValZero']}` : styles['tokenMixVal']}>
+                            {item.valueText}
+                          </b>
+                          <span className={styles['tokenMixPct']}>{item.shareText}</span>
+                        </span>
+                      </>
+                    )
+                    : (
+                      <>
+                        <span className={`${styles['tokenMixDot']} ${item.colorClass}`} aria-hidden="true" />
+                        <span className={styles['tokenMixName']}>{item.shortLabel}</span>
+                        <b className={item.value === 0 ? `${styles['tokenMixVal']} ${styles['tokenMixValZero']}` : styles['tokenMixVal']}>
+                          {item.valueText}
+                        </b>
+                        <span className={styles['tokenMixPct']}>{item.shareText}</span>
+                      </>
+                    )}
+                </button>
+              )
+            })}
+          </div>
+        )
+        : null}
+
+      {showEventRow
+        ? (
+          <div
+            className={expandPinnedEvents ? `${styles['tokenMixEvents']} ${styles['tokenMixEventsPinned']}` : styles['tokenMixEvents']}
+            data-token-mix-events="true"
+            title={eventChips.map(item => item.text).join(' · ') || undefined}
+          >
+            {eventChips.length > 0
+              ? eventChips.map(item => (
+                <span key={item.key} className={`${styles['tokenMixEventChip']} ${item.cls}`}>
+                  {item.text}
+                </span>
+              ))
+              : <span className={styles['tokenMixEventEmpty']}>{t('chart.mix.eventNone')}</span>}
+          </div>
+        )
+        : null}
     </div>
   )
 })
@@ -418,11 +649,15 @@ interface SessionTrendPanelProps {
   includeAux: boolean
   hiddenBuckets: ReadonlySet<BucketKey>
   selectedModel: string | null
+  narrowMode: boolean
   revealClass: string | undefined
   onChartModeChange: (mode: TrendChartMode) => void
   onChartMetricChange: (metric: TrendChartMetric) => void
   onChartAxisChange: (axis: 'time' | 'sequence') => void
   onToggleIncludeAux: () => void
+  onToggleBucket: (bucket: BucketKey) => void
+  onSoloBucket: (bucket: BucketKey) => void
+  onResetBuckets: () => void
   onToggleModelHighlight: (model: string) => void
   onClearModelHighlight: () => void
   t: TranslateNS<'token-usage'>
@@ -443,16 +678,22 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
   includeAux,
   hiddenBuckets,
   selectedModel,
+  narrowMode,
   revealClass,
   onChartModeChange,
   onChartMetricChange,
   onChartAxisChange,
   onToggleIncludeAux,
+  onToggleBucket,
+  onSoloBucket,
+  onResetBuckets,
   onToggleModelHighlight,
   onClearModelHighlight,
   t,
 }: SessionTrendPanelProps): ReactNode {
   const [scrub, setScrub] = useState<TrendActiveSummary | null>(null)
+  const [activePoint, setActivePoint] = useState<TrendActivePointState | null>(null)
+  const [clearPinToken, setClearPinToken] = useState(0)
   const { total } = summary
   const canPlotCost = costsAvailable(summary.costState)
   const effectiveMetric: TrendChartMetric = chartMetric === 'cost' && canPlotCost ? 'cost' : 'tokens'
@@ -510,6 +751,23 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
   const activeModelHighlight = sortedModels.length > 1 ? selectedModel : null
   const modelColorClass = (idx: number): string =>
     styles[`modelColor${idx % 5}`] ?? ''
+  const activeSeriesData: readonly RequestPoint[] | undefined = effectiveAxis === 'sequence' && activeRequestSequence !== undefined
+    ? activeRequestSequence
+    : activeRequestSeries
+  const hasPeakSummary = canPlotCost && ((summary.peakBreakdown?.peakCost ?? 0) > 0 || summary.byDay.some(row => (row.peakCost ?? 0) > 0))
+  const reserveEventSlot = narrowMode && (
+    (activeSeriesData?.some(point =>
+      (point.failures ?? 0) > 0
+      || (point.compactions ?? 0) > 0
+      || (canPlotCost && (point.peakCost ?? 0) > 0)
+      || (point.auxDetails !== undefined && point.auxDetails.length > 0)
+      || (point.advisories !== undefined && point.advisories.length > 0),
+    ) ?? false)
+    || (total.failures ?? 0) > 0
+    || (total.compactions ?? 0) > 0
+    || hasPeakSummary
+    || (canSplitAux && !includeAux)
+  )
 
   return (
     <section className={revealClass ? `${surface['surface']} ${styles['trendPanel']} ${revealClass}` : `${surface['surface']} ${styles['trendPanel']}`}>
@@ -518,91 +776,170 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
           <h3 className={styles['subtitle']}>{t('view.chart.title')}</h3>
           <span className={styles['chartScrub']}>{scrubText}</span>
         </div>
-        <div className={styles['chartHeadRight']}>
-          {canSplitAux
-            ? (
-              <button
-                type="button"
-                className={includeAux ? `${styles['auxToggle']} ${styles['auxToggleActive']}` : styles['auxToggle']}
-                aria-pressed={includeAux}
-                title={t('chart.aux.toggleHint')}
-                data-aux-toggle="true"
-                onClick={onToggleIncludeAux}
-              >
-                <span className={styles['auxToggleDiamond']} aria-hidden="true" />
-                {t('chart.aux.toggle', { count: String(auxCount) })}
-              </button>
-            )
-            : null}
-          {hasSequence
-            ? (
-              <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.axis.label')}>
+        {!narrowMode
+          ? (
+            <div className={styles['chartHeadRight']}>
+              {canSplitAux
+                ? (
+                  <button
+                    type="button"
+                    className={includeAux ? `${styles['auxToggle']} ${styles['auxToggleActive']}` : styles['auxToggle']}
+                    aria-pressed={includeAux}
+                    title={t('chart.aux.toggleHint')}
+                    data-aux-toggle="true"
+                    onClick={onToggleIncludeAux}
+                  >
+                    <span className={styles['auxToggleDiamond']} aria-hidden="true" />
+                    {t('chart.aux.toggle', { count: String(auxCount) })}
+                  </button>
+                )
+                : null}
+              {hasSequence
+                ? (
+                  <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.axis.label')}>
+                    <button
+                      type="button"
+                      className={effectiveAxis === 'time' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                      aria-pressed={effectiveAxis === 'time'}
+                      data-label={t('chart.axis.time')}
+                      onClick={() => onChartAxisChange('time')}
+                    >
+                      {t('chart.axis.time')}
+                    </button>
+                    <button
+                      type="button"
+                      className={effectiveAxis === 'sequence' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                      aria-pressed={effectiveAxis === 'sequence'}
+                      data-label={t('chart.axis.sequence')}
+                      onClick={() => onChartAxisChange('sequence')}
+                    >
+                      {t('chart.axis.sequence')}
+                    </button>
+                  </div>
+                )
+                : null}
+              {canPlotCost
+                ? (
+                  <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.metric.label')}>
+                    <button
+                      type="button"
+                      className={effectiveMetric === 'tokens' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                      aria-pressed={effectiveMetric === 'tokens'}
+                      data-label={t('chart.metric.tokens')}
+                      onClick={() => onChartMetricChange('tokens')}
+                    >
+                      {t('chart.metric.tokens')}
+                    </button>
+                    <button
+                      type="button"
+                      className={effectiveMetric === 'cost' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                      aria-pressed={effectiveMetric === 'cost'}
+                      data-label={t('chart.metric.cost')}
+                      onClick={() => onChartMetricChange('cost')}
+                    >
+                      {t('chart.metric.cost')}
+                    </button>
+                  </div>
+                )
+                : null}
+              <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.mode.label')}>
                 <button
                   type="button"
-                  className={effectiveAxis === 'time' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                  aria-pressed={effectiveAxis === 'time'}
-                  data-label={t('chart.axis.time')}
-                  onClick={() => onChartAxisChange('time')}
+                  className={chartMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                  aria-pressed={chartMode === 'interval'}
+                  data-label={t('chart.mode.interval')}
+                  onClick={() => onChartModeChange('interval')}
                 >
-                  {t('chart.axis.time')}
+                  {t('chart.mode.interval')}
                 </button>
                 <button
                   type="button"
-                  className={effectiveAxis === 'sequence' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                  aria-pressed={effectiveAxis === 'sequence'}
-                  data-label={t('chart.axis.sequence')}
-                  onClick={() => onChartAxisChange('sequence')}
+                  className={chartMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                  aria-pressed={chartMode === 'cumulative'}
+                  data-label={t('chart.mode.cumulative')}
+                  onClick={() => onChartModeChange('cumulative')}
                 >
-                  {t('chart.axis.sequence')}
+                  {t('chart.mode.cumulative')}
                 </button>
               </div>
-            )
-            : null}
-          {canPlotCost
-            ? (
-              <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.metric.label')}>
-                <button
-                  type="button"
-                  className={effectiveMetric === 'tokens' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                  aria-pressed={effectiveMetric === 'tokens'}
-                  data-label={t('chart.metric.tokens')}
-                  onClick={() => onChartMetricChange('tokens')}
-                >
-                  {t('chart.metric.tokens')}
-                </button>
-                <button
-                  type="button"
-                  className={effectiveMetric === 'cost' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                  aria-pressed={effectiveMetric === 'cost'}
-                  data-label={t('chart.metric.cost')}
-                  onClick={() => onChartMetricChange('cost')}
-                >
-                  {t('chart.metric.cost')}
-                </button>
+            </div>
+          )
+          : (
+            <div className={styles['chartHeadControlsNarrow']} data-narrow-chart-controls="true">
+              <div className={styles['cycleGroup']}>
+                {[
+                  ...(hasSequence
+                    ? [{
+                      key: 'axis',
+                      attr: 'data-cycle-axis',
+                      val: effectiveAxis,
+                      groupLabel: t('chart.axis.label'),
+                      currentLabel: t(effectiveAxis === 'sequence' ? 'chart.axis.sequence' : 'chart.axis.time'),
+                      nextLabel: t(effectiveAxis === 'sequence' ? 'chart.axis.time' : 'chart.axis.sequence'),
+                      onClick: () => onChartAxisChange(effectiveAxis === 'sequence' ? 'time' : 'sequence'),
+                    }]
+                    : []),
+                  ...(canPlotCost
+                    ? [{
+                      key: 'metric',
+                      attr: 'data-cycle-metric',
+                      val: effectiveMetric,
+                      groupLabel: t('chart.metric.label'),
+                      currentLabel: t(effectiveMetric === 'cost' ? 'chart.metric.cost' : 'chart.metric.tokens'),
+                      nextLabel: t(effectiveMetric === 'cost' ? 'chart.metric.tokens' : 'chart.metric.cost'),
+                      onClick: () => onChartMetricChange(effectiveMetric === 'cost' ? 'tokens' : 'cost'),
+                    }]
+                    : []),
+                  {
+                    key: 'mode',
+                    attr: 'data-cycle-mode',
+                    val: chartMode,
+                    groupLabel: t('chart.mode.label'),
+                    currentLabel: t(chartMode === 'interval' ? 'chart.mode.interval' : 'chart.mode.cumulative'),
+                    nextLabel: t(chartMode === 'interval' ? 'chart.mode.cumulative' : 'chart.mode.interval'),
+                    onClick: () => onChartModeChange(chartMode === 'interval' ? 'cumulative' : 'interval'),
+                  },
+                ].map(item => {
+                  const hint = t('chart.cycle.switchHint', {
+                    label: item.groupLabel,
+                    current: item.currentLabel,
+                    next: item.nextLabel,
+                  })
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={styles['cycleBtn']}
+                      aria-label={hint}
+                      title={hint}
+                      onClick={item.onClick}
+                      {...{ [item.attr]: item.val }}
+                    >
+                      <span className={styles['cycleIcon']} aria-hidden="true">⇄</span>
+                      <span>{item.currentLabel}</span>
+                    </button>
+                  )
+                })}
               </div>
-            )
-            : null}
-          <div className={`${styles['segmented']} ${styles['segCompact']}`} role="group" aria-label={t('chart.mode.label')}>
-            <button
-              type="button"
-              className={chartMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-              aria-pressed={chartMode === 'interval'}
-              data-label={t('chart.mode.interval')}
-              onClick={() => onChartModeChange('interval')}
-            >
-              {t('chart.mode.interval')}
-            </button>
-            <button
-              type="button"
-              className={chartMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-              aria-pressed={chartMode === 'cumulative'}
-              data-label={t('chart.mode.cumulative')}
-              onClick={() => onChartModeChange('cumulative')}
-            >
-              {t('chart.mode.cumulative')}
-            </button>
-          </div>
-        </div>
+              {canSplitAux
+                ? (
+                  <button
+                    type="button"
+                    className={includeAux
+                      ? `${styles['auxToggle']} ${styles['auxToggleCompact']} ${styles['auxToggleActive']}`
+                      : `${styles['auxToggle']} ${styles['auxToggleCompact']}`}
+                    aria-pressed={includeAux}
+                    title={t('chart.aux.toggleHint')}
+                    data-aux-toggle="true"
+                    onClick={onToggleIncludeAux}
+                  >
+                    <span className={styles['auxToggleDiamond']} aria-hidden="true" />
+                    {t('chart.aux.short', { count: String(auxCount) })}
+                  </button>
+                )
+                : null}
+            </div>
+          )}
       </div>
       <TrendChart
         height={172}
@@ -614,13 +951,39 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
         hiddenBuckets={hiddenBuckets}
         highlightModel={activeModelHighlight}
         peakSlots={summary.peakSchedule?.slots}
+        externalTooltip={narrowMode}
+        clearPinToken={clearPinToken}
         onActiveChange={setScrub}
+        {...narrowMode ? { onActivePointChange: setActivePoint } : {}}
         t={t}
         {...(effectiveAxis === 'sequence' && activeRequestSequence !== undefined
           ? { sequence: activeRequestSequence }
           : activeRequestSeries !== undefined ? { requests: activeRequestSeries } : {})}
         {...summary.byDay.length === 1 ? { hours: summary.byHour } : {}}
       />
+      {narrowMode
+        ? (
+          <TokenMixCard
+            totals={total}
+            bucketCosts={summary.bucketCosts}
+            metric={effectiveMetric}
+            view={view}
+            hiddenBuckets={hiddenBuckets}
+            disabled={chartMetric === 'cost' && canPlotCost && summary.bucketCosts === undefined}
+            embedded={true}
+            activePoint={activePoint}
+            costAvailable={canPlotCost}
+            reserveEventSlot={reserveEventSlot}
+            auxSummaryCount={auxCount}
+            hasPeakSummary={hasPeakSummary}
+            onUnpin={() => setClearPinToken(token => token + 1)}
+            onToggle={onToggleBucket}
+            onSolo={onSoloBucket}
+            onReset={onResetBuckets}
+            t={t}
+          />
+        )
+        : null}
       {sortedModels.length > 0
         ? (
           <div className={styles['modelBand']} role="region" aria-label={t('byModel.title')} data-model-band="true">
@@ -793,6 +1156,24 @@ export function UsageView({
 }: UsageViewProps): ReactNode {
   const rootRef = useRef<HTMLDivElement>(null)
   useColorSchemeMirror(rootRef)
+  const [isNarrowTrend, setIsNarrowTrend] = useState(false)
+  useLayoutEffect(() => {
+    const el = rootRef.current
+    if (el === null) return
+    const syncWidth = (width: number): void => {
+      if (width > 0) {
+        const nextNarrow = width < NARROW_TREND_BREAKPOINT
+        setIsNarrowTrend(current => (current === nextNarrow ? current : nextNarrow))
+      }
+    }
+    syncWidth(Math.round(el.getBoundingClientRect().width))
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(entries => {
+      syncWidth(Math.round(entries[0]?.contentRect.width ?? 0))
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   const effectiveDockMode: 'inline' | 'rail' = dockMode ?? 'inline'
   const subscribeAvailable = useCallback(
     (listener: () => void) => (dockAvailableSource !== undefined ? dockAvailableSource.subscribe(listener) : () => {}),
@@ -844,7 +1225,7 @@ export function UsageView({
     scope: 'session',
     chartMode: 'interval',
     chartMetric: 'tokens',
-    chartAxis: 'time',
+    chartAxis: 'sequence',
     includeAux: false,
     hiddenBuckets: new Set<BucketKey>(),
     selectedModel: null,
@@ -1482,7 +1863,13 @@ export function UsageView({
     t,
   )
   return (
-    <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} {...COMPOSER_OVERLAY}>
+    <div
+      ref={rootRef}
+      className={styles['root']}
+      data-dock-mode={effectiveDockMode}
+      data-narrow-trend={isNarrowTrend ? 'true' : undefined}
+      {...COMPOSER_OVERLAY}
+    >
     <div className={styles['rootInner']}>
     <PricingAssociationProvider resolutions={summary.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
       {header}
@@ -1529,18 +1916,22 @@ export function UsageView({
                 <StatCard label={t('view.ttft')} value={ttftText} icon={KPI_ICONS.ttft} />
                 <StatCard label={t('view.speed')} value={`${speedText} tok/s`} icon={KPI_ICONS.speed} />
               </div>
-              <TokenMixCard
-                totals={total}
-                bucketCosts={summary.bucketCosts}
-                metric={chartMetric === 'cost' && costsAvailable(summary.costState) ? 'cost' : 'tokens'}
-                view={view}
-                hiddenBuckets={hiddenBuckets}
-                disabled={chartMetric === 'cost' && costsAvailable(summary.costState) && summary.bucketCosts === undefined}
-                onToggle={handleToggleBucket}
-                onSolo={handleSoloBucket}
-                onReset={handleResetBuckets}
-                t={t}
-              />
+              {!isNarrowTrend
+                ? (
+                  <TokenMixCard
+                    totals={total}
+                    bucketCosts={summary.bucketCosts}
+                    metric={chartMetric === 'cost' && costsAvailable(summary.costState) ? 'cost' : 'tokens'}
+                    view={view}
+                    hiddenBuckets={hiddenBuckets}
+                    disabled={chartMetric === 'cost' && costsAvailable(summary.costState) && summary.bucketCosts === undefined}
+                    onToggle={handleToggleBucket}
+                    onSolo={handleSoloBucket}
+                    onReset={handleResetBuckets}
+                    t={t}
+                  />
+                )
+                : null}
             </div>
             <PricingStatus costState={summary.costState} pricingUnavailableReason={summary.pricingUnavailableReason} associationStorageError={summary.associationStorageError} t={t} />
             {costsAvailable(summary.costState) && summary.unpricedModels.length > 0
@@ -1563,11 +1954,15 @@ export function UsageView({
               includeAux={includeAux}
               hiddenBuckets={hiddenBuckets}
               selectedModel={selectedModel}
+              narrowMode={isNarrowTrend}
               revealClass={revealClass}
               onChartModeChange={setChartMode}
               onChartMetricChange={setChartMetric}
               onChartAxisChange={setChartAxis}
               onToggleIncludeAux={handleToggleIncludeAux}
+              onToggleBucket={handleToggleBucket}
+              onSoloBucket={handleSoloBucket}
+              onResetBuckets={handleResetBuckets}
               onToggleModelHighlight={handleToggleModelHighlight}
               onClearModelHighlight={handleClearModelHighlight}
               t={t}

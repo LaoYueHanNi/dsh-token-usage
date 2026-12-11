@@ -556,6 +556,276 @@
   opacity: 1;
 }
 
+/* Embedded narrow-pane TokenMixCard (moves beneath TrendChart < 540px and tracks hover/pin). */
+.tokenMixEmbedded {
+  --dtu-surface-tint: 2.5%;
+  --dtu-surface-fade: 70%;
+  --dtu-surface-edge: 5%;
+  --dtu-surface-edge-hover: 8%;
+  --dtu-surface-glow: 3%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
+  min-width: 0;
+}
+
+.tokenMixEmbedded .tokenMixList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.tokenMixEmbedded .tokenMixItem {
+  justify-content: space-between;
+  width: 100%;
+  margin: 0;
+  padding: 1px 2px;
+}
+
+.tokenMixEmbedded .tokenMixItemLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.tokenMixEmbedded .tokenMixItemRight {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  flex: none;
+}
+
+.tokenMixEmbedded .tokenMixPct {
+  display: inline;
+}
+
+.tokenMixInspectHead {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 18px;
+  font-size: 11px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tokenMixInspectTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tokenMixInspectLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.tokenMixInspectMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.tokenMixInspectVal {
+  font-weight: 600;
+  color: light-dark(#b45309, #f59e0b);
+}
+
+.tokenMixInspectHit {
+  font-weight: 500;
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+}
+
+.tokenMixPinHint {
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.tokenMixPinBtn {
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 40%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 12%, transparent);
+  color: var(--dsw-alias-brand-primary, var(--dsw-alias-label-primary));
+  border-radius: 999px;
+  padding: 0 6px;
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tokenMixPinBtn:hover {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #3b82f6) 20%, transparent);
+}
+
+.tokenMixPeakBadge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  line-height: 15px;
+  font-weight: 600;
+  color: light-dark(#b45309, #fbbf24);
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 16%, transparent);
+}
+
+.tokenMixAuxBadge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  line-height: 15px;
+  font-weight: 500;
+  color: light-dark(#0e7490, #22d3ee);
+  background: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 15%, transparent);
+}
+
+/* Fixed-height single-row event strip prevents layout-shift flicker while
+ * sweeping the pointer across bars with 0..N events; pinning expands to wrap. */
+.tokenMixEvents {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  font-size: 10.5px;
+  line-height: 16px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.tokenMixEventsPinned {
+  height: auto;
+  min-height: 20px;
+  flex-wrap: wrap;
+}
+
+.tokenMixEventChip {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tokenMixEventEmpty {
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  opacity: 0.65;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tokenMixEventPeak {
+  color: light-dark(#b45309, #fbbf24);
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 10%, transparent);
+}
+
+.tokenMixEventAux {
+  color: light-dark(#0e7490, #22d3ee);
+  background: color-mix(in srgb, light-dark(#0891b2, #22d3ee) 12%, transparent);
+}
+
+.tokenMixEventCompaction {
+  color: var(--dsw-alias-state-warning-primary, light-dark(#b45309, #fbbf24));
+  background: color-mix(in srgb, light-dark(#d97706, #fbbf24) 13%, transparent);
+}
+
+.tokenMixEventFailure {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 13%, transparent);
+}
+
+.tokenMixEventAdvisory {
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 11%, transparent);
+}
+
+/* Narrow-pane single-row cycle controls (2B) stacked as a compact second row inside `.chartHead`. */
+.chartHeadControlsNarrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-basis: 100%;
+  width: 100%;
+}
+
+.cycleGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cycleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.cycleBtn:hover {
+  border-color: var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+
+.cycleBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l2);
+  outline-offset: 1px;
+}
+
+.cycleIcon {
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.auxToggleCompact {
+  padding: 2px 8px;
+  border-radius: 6px;
+  line-height: 17px;
+}
+
 /* Embedded bottom model band inside `.trendPanel` */
 .modelBand {
   margin-top: 2px;

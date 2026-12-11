@@ -241,6 +241,18 @@
   stroke-opacity: 0.38;
 }
 
+.activePillBg {
+  fill: var(--dsw-alias-label-primary);
+  fill-opacity: 0.9;
+}
+
+.activePillText {
+  fill: var(--dsw-alias-bg-layer-1);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .hit {
   cursor: crosshair;
   outline: none;

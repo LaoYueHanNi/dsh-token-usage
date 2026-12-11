@@ -1505,8 +1505,14 @@ describe('UsageView request pool', () => {
     renderView({ liveStats: LIVE_STATS })
     const modelBand = await screen.findByRole('region', { name: '按模型' })
 
-    // Switch axis to request-sequence mode.
+    // Request-sequence axis is the default whenever requestSequence is available; verify switching to time and back.
     const seqBtn = screen.getByRole('button', { name: '请求序' })
+    const timeBtn = screen.getByRole('button', { name: '时间' })
+    expect(seqBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelector('svg[aria-label="按请求顺序的 token 趋势"]')).not.toBeNull()
+    fireEvent.click(timeBtn)
+    expect(timeBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelector('svg[aria-label="按时间分段的 token 曲线"]')).not.toBeNull()
     fireEvent.click(seqBtn)
     expect(seqBtn.getAttribute('aria-pressed')).toBe('true')
     expect(document.querySelector('svg[aria-label="按请求顺序的 token 趋势"]')).not.toBeNull()
@@ -1569,7 +1575,11 @@ describe('UsageView request pool', () => {
     expect(document.body.textContent).toContain('2 主请求（另含 2 次旁路）')
     expect(document.querySelectorAll('[data-marker="aux"]')).toHaveLength(2)
 
-    // Switch to request-sequence: still main-only (2 bars) until aux toggle is turned on.
+    // Default axis is request-sequence and main-only (2 bars); switching to time keeps 2 bars until aux toggle is turned on.
+    expect(screen.getByRole('button', { name: '请求序' }).getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelectorAll('[data-bar-index]')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: '时间' }))
+    expect(document.querySelectorAll('[data-bar-index]')).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: '请求序' }))
     expect(document.querySelectorAll('[data-bar-index]')).toHaveLength(2)
 
@@ -2434,7 +2444,7 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
       await waitFor(() => expect(document.querySelector('svg[data-chart-metric]')).not.toBeNull())
 
       const seqBtn = screen.getByRole('button', { name: '请求序' })
-      fireEvent.click(seqBtn)
+      expect(seqBtn.getAttribute('aria-pressed')).toBe('true')
 
       act(() => {
         for (const cb of callbacks) {
@@ -2451,6 +2461,133 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
       const bars = document.querySelectorAll('[data-bar-index]')
       expect(bars.length).toBeGreaterThan(0)
       expect(bars.length).toBeLessThan(24)
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
+  })
+
+  it('embeds live hover/pin TokenMixCard beneath TrendChart and uses single-click cycle chips below 540px while preserving wide layout at 540px+', async () => {
+    const callbacks: ResizeObserverCallback[] = []
+    const originalRO = globalThis.ResizeObserver
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb) }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+
+    const t0 = new Date(2026, 2, 1, 11, 45).getTime()
+    const narrowSummary: UsageSummary = {
+      ...TREE_SUMMARY,
+      total: {
+        requests: 3,
+        inputTokens: 30_000,
+        outputTokens: 6_000,
+        cacheReadTokens: 120_000,
+        cacheWriteTokens: 0,
+        failures: 0,
+      },
+      totalCost: 0.45,
+      bucketCosts: { inputCost: 0.15, outputCost: 0.20, cacheReadCost: 0.10, cacheWriteCost: 0 },
+      requestSeries: [
+        { time: t0, end: t0 + 60_000, count: 2, tokens: 156_000, inputTokens: 30_000, outputTokens: 6_000, cacheReadTokens: 120_000, cacheWriteTokens: 0, cost: 0.45 },
+      ],
+      requestSequence: [
+        { time: t0, count: 1, tokens: 56_000, inputTokens: 10_000, outputTokens: 2_000, cacheReadTokens: 44_000, cacheWriteTokens: 0, cost: 0.12, inputCost: 0.04, outputCost: 0.06, cacheReadCost: 0.02, cacheWriteCost: 0 },
+        { time: t0 + 20_000, count: 1, tokens: 100_000, inputTokens: 20_000, outputTokens: 4_000, cacheReadTokens: 76_000, cacheWriteTokens: 0, cost: 0.33, inputCost: 0.11, outputCost: 0.14, cacheReadCost: 0.08, cacheWriteCost: 0, auxDetails: [{ kind: 'session-title', count: 1, tokens: 1_500, cost: 0.00 }] },
+      ],
+      mainRequestSeries: [
+        { time: t0, end: t0 + 60_000, count: 2, tokens: 156_000, inputTokens: 30_000, outputTokens: 6_000, cacheReadTokens: 120_000, cacheWriteTokens: 0, cost: 0.45 },
+      ],
+      mainRequestSequence: [
+        { time: t0, count: 1, tokens: 56_000, inputTokens: 10_000, outputTokens: 2_000, cacheReadTokens: 44_000, cacheWriteTokens: 0, cost: 0.12, inputCost: 0.04, outputCost: 0.06, cacheReadCost: 0.02, cacheWriteCost: 0 },
+        { time: t0 + 20_000, count: 1, tokens: 100_000, inputTokens: 20_000, outputTokens: 4_000, cacheReadTokens: 76_000, cacheWriteTokens: 0, cost: 0.33, inputCost: 0.11, outputCost: 0.14, cacheReadCost: 0.08, cacheWriteCost: 0, auxDetails: [{ kind: 'session-title', count: 1, tokens: 1_500, cost: 0.00 }] },
+      ],
+      auxSummary: { count: 1, tokens: 1_500, cost: 0.00 },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => narrowSummary,
+    })))
+
+    try {
+      renderView({ liveStats: LIVE_STATS })
+      await waitFor(() => expect(document.querySelector('[data-token-mix="true"]')).not.toBeNull())
+
+      // Shrink root container below 540px (e.g. 420px squeezed by sidebars).
+      act(() => {
+        for (const cb of callbacks) {
+          cb([{ contentRect: { width: 420 } } as ResizeObserverEntry], {} as ResizeObserver)
+        }
+      })
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-narrow-trend="true"]')).not.toBeNull()
+      })
+
+      // Only one TokenMixCard exists and it sits embedded beneath TrendChart.
+      const mixCards = document.querySelectorAll('[data-token-mix="true"]')
+      expect(mixCards).toHaveLength(1)
+      expect(mixCards[0]?.getAttribute('data-token-mix-embedded')).toBe('true')
+      expect(document.querySelector('[data-kpi-band="true"] [data-token-mix="true"]')).toBeNull()
+
+      // Single-row 2B cycle chips stay above the chart as a compact second header row and switch state in one click.
+      const narrowCtrl = document.querySelector('[data-narrow-chart-controls="true"]') as HTMLElement
+      expect(narrowCtrl).not.toBeNull()
+      const chartSvg = document.querySelector('svg[data-chart-metric]') as SVGElement
+      expect(narrowCtrl.compareDocumentPosition(chartSvg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      const axisChip = narrowCtrl.querySelector('[data-cycle-axis="sequence"]') as HTMLButtonElement
+      expect(axisChip.textContent).toContain('请求序')
+      fireEvent.click(axisChip)
+      expect(narrowCtrl.querySelector('[data-cycle-axis="time"]')?.textContent).toContain('时间')
+      fireEvent.click(narrowCtrl.querySelector('[data-cycle-axis="time"]')!)
+      expect(narrowCtrl.querySelector('[data-cycle-axis="sequence"]')).not.toBeNull()
+
+      const metricChip = narrowCtrl.querySelector('[data-cycle-metric="tokens"]') as HTMLButtonElement
+      fireEvent.click(metricChip)
+      expect(narrowCtrl.querySelector('[data-cycle-metric="cost"]')?.textContent).toContain('费用')
+
+      // Resting state keeps the fixed-height event strip present whenever the series contains any events (no CLS).
+      expect(document.querySelector('[data-token-mix-events="true"]')?.textContent).toContain('1 次旁路')
+
+      // Hovering bar #1 (no events) keeps the event strip mounted with a neutral baseline line.
+      const hits = document.querySelectorAll('svg[data-chart-metric] rect[role="button"]')
+      fireEvent.mouseEnter(hits[0]!)
+      expect(document.querySelector('[data-token-mix-events="true"]')?.textContent).toContain('常规请求')
+
+      // Hovering bar #2 updates the embedded TokenMixCard live without opening an in-chart tooltip overlay.
+      fireEvent.mouseEnter(hits[1]!)
+      expect(document.querySelector('[data-trend-tooltip="true"]')).toBeNull()
+      expect(document.querySelector('[data-active-pill="true"]')).not.toBeNull()
+      const liveMix = document.querySelector('[data-token-mix-live="true"]') as HTMLElement
+      expect(liveMix).not.toBeNull()
+      expect(liveMix.textContent).toContain('0.33￥')
+      expect(document.querySelector('[data-token-mix-events="true"]')?.textContent).toContain('标题生成')
+
+      // Click pins the bar; mouseleave keeps live details until unpinned.
+      fireEvent.click(hits[1]!)
+      fireEvent.mouseLeave(document.querySelector('svg[data-chart-metric]')!)
+      expect(document.querySelector('[data-token-mix-live="true"]')).not.toBeNull()
+      const unpinBtn = document.querySelector('[data-token-mix-unpin="true"]') as HTMLButtonElement
+      expect(unpinBtn).not.toBeNull()
+      fireEvent.click(unpinBtn)
+      expect(document.querySelector('[data-token-mix-live="true"]')).toBeNull()
+
+      // Expanding back to >= 540px restores top TokenMixCard, segmented controls, and in-chart tooltip.
+      act(() => {
+        for (const cb of callbacks) {
+          cb([{ contentRect: { width: 640 } } as ResizeObserverEntry], {} as ResizeObserver)
+        }
+      })
+      await waitFor(() => {
+        expect(document.querySelector('[data-narrow-trend="true"]')).toBeNull()
+      })
+      expect(document.querySelector('[data-kpi-band="true"] [data-token-mix="true"]')).not.toBeNull()
+      expect(document.querySelector('[data-narrow-chart-controls="true"]')).toBeNull()
+      fireEvent.mouseEnter(document.querySelectorAll('svg[data-chart-metric] rect[role="button"]')[0]!)
+      expect(document.querySelector('[data-trend-tooltip="true"]')).not.toBeNull()
     } finally {
       globalThis.ResizeObserver = originalRO
     }
