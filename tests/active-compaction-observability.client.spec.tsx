@@ -487,7 +487,7 @@ describe('transparent UI components for active compaction collaboration', () => 
     }
 
     const onOpen = vi.fn()
-    render(
+    const { container } = render(
       <GlobalContextHealthPanel
         overview={overview}
         displayCurrency="CNY"
@@ -497,11 +497,22 @@ describe('transparent UI components for active compaction collaboration', () => 
     )
 
     expect(screen.getByText('主动压缩协同记录')).toBeTruthy()
-    expect(screen.getByText('正在收尾单测')).toBeTruthy()
+    const row2 = container.querySelector('[data-advisory-row="adv_2"]') as HTMLElement
+    const row1 = container.querySelector('[data-advisory-row="adv_1"]') as HTMLElement
+    expect(row2).not.toBeNull()
+    expect(row1).not.toBeNull()
+
+    fireEvent.click(row2)
     expect(screen.getByText('单测全绿')).toBeTruthy()
+    fireEvent.click(row1)
+    expect(screen.getByText('正在收尾单测')).toBeTruthy()
 
     // Filter to declined only
     fireEvent.click(screen.getByRole('button', { name: /已否决 \(1\)/ }))
+    expect(container.querySelector('[data-advisory-row="adv_2"]')).toBeNull()
+    const filteredRow1 = container.querySelector('[data-advisory-row="adv_1"]') as HTMLElement
+    expect(filteredRow1).not.toBeNull()
+    fireEvent.click(filteredRow1)
     expect(screen.getByText('正在收尾单测')).toBeTruthy()
     expect(screen.queryByText('单测全绿')).toBeNull()
   })
