@@ -1,6 +1,6 @@
 {
   "name": "@laoyuehanni/dsh-token-usage",
-  "version": "0.5.0-alpha.2",
+  "version": "0.5.0-alpha.3",
   "description": "dsh local plugin: persist per-request model token usage (live hook + first-run history backfill + web settings stats page)",
   "icon": "./icon.svg",
   "keywords": [
