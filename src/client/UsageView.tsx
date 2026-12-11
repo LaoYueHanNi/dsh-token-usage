@@ -606,7 +606,6 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
       </div>
       <TrendChart
         height={172}
-        minWidth={420}
         rows={summary.byDay}
         mode={chartMode}
         metric={effectiveMetric}

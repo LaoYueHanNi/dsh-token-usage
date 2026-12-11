@@ -624,7 +624,7 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     expect(rectSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('preserves minWidth plot floor and horizontal scroll wrapper inside narrow rightbar panes', async () => {
+  it('preserves optional minWidth plot floor and horizontal scroll wrapper when explicitly configured', async () => {
     let observerCallback: ResizeObserverCallback | null = null
     const originalRO = globalThis.ResizeObserver
     class MockResizeObserver {

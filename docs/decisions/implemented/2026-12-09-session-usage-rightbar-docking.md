@@ -15,7 +15,7 @@ Status: implemented
 
 2. **复用 `UsageView` 并做右栏聚焦与窄宽适配（`src/client/UsageRailView.tsx`、`UsageView.tsx`、`UsageView.module.css`、`TrendChart.tsx`）**：
    - 右栏适配器直接复用 `UsageView`（`dockMode="rail"`），刻意不传 `contextHealthFeature` 以聚焦实时 token、费用与请求明细，避免在窄栏堆叠重型上下文诊断卡片。
-   - 右栏 tab 标题 `UsageRailTitle` 直接消费 `t('view.usage')`，语言切换即时同步；`.root` 窄宽边距切至 `@container usage`，rail 模式移除主列 Composer 底边距，`TrendChart` 增加 `minWidth` 横向滚动保护，`RequestPool` 与 `.modelSingleRight` 补齐 320px~390px 折行与两列适配。
+   - 右栏 tab 标题 `UsageRailTitle` 直接消费 `t('view.usage')`，语言切换即时同步；`.root` 窄宽边距切至 `@container usage`，rail 模式移除主列 Composer 底边距，会话 `TrendChart` 保持容器宽度自适应折叠、不启用图内横向滚动（与 [趋势图决策](./2026-12-02-trend-chart-stacked-bars-and-session-model-band.md) 及全局大屏一致；`minWidth` 仅作为组件可选能力保留），`RequestPool` 与 `.modelSingleRight` 补齐 320px~390px 折行与两列适配。
 
 3. **双宿主互斥适配与旧宿主静默降级**：
    - 保持对 `@deepseek-ai/dsh-client-ui-sidebar-right` 零运行时导入与可选注入（不抬高 `engines.dsh >= 0.2.1-rc.3`），无任何右栏宿主时自动隐藏「缩到右栏」入口。

@@ -2398,4 +2398,61 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
       expect(screen.queryByText('不计入 3.45￥')).toBeNull()
     })
   })
+
+  it('keeps the session TrendChart viewport-adaptive without horizontal scroll in narrow containers', async () => {
+    const callbacks: ResizeObserverCallback[] = []
+    const originalRO = globalThis.ResizeObserver
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb) }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+
+    const t0 = new Date(2026, 2, 1, 10, 0).getTime()
+    const sequence = Array.from({ length: 71 }, (_, i) => ({
+      time: t0 + i * 30_000,
+      count: 1,
+      tokens: 10_000 + i * 100,
+      inputTokens: 2_000,
+      outputTokens: 500,
+      cacheReadTokens: 7_500 + i * 100,
+      cacheWriteTokens: 0,
+      cost: 0.05,
+      models: ['deepseek-chat'],
+    }))
+    const mock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ...ROOT_SUMMARY, requestSequence: sequence }),
+    }))
+    vi.stubGlobal('fetch', mock)
+
+    try {
+      renderView({ liveStats: LIVE_STATS })
+      await waitFor(() => expect(document.querySelector('svg[data-chart-metric]')).not.toBeNull())
+
+      const seqBtn = screen.getByRole('button', { name: '请求序' })
+      fireEvent.click(seqBtn)
+
+      act(() => {
+        for (const cb of callbacks) {
+          cb([{ contentRect: { width: 280 } } as ResizeObserverEntry], {} as ResizeObserver)
+        }
+      })
+
+      await waitFor(() => {
+        const chartSvg = document.querySelector('svg[data-chart-metric]')
+        expect(chartSvg?.getAttribute('viewBox')).toBe('0 0 280 172')
+      })
+      // No inner horizontal scroll wrapper, and bars fold further than the old 420px floor (24 bars).
+      expect(document.querySelector('[data-trend-scroll="true"]')).toBeNull()
+      const bars = document.querySelectorAll('[data-bar-index]')
+      expect(bars.length).toBeGreaterThan(0)
+      expect(bars.length).toBeLessThan(24)
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
+  })
 })
