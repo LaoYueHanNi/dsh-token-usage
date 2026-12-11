@@ -744,4 +744,191 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
     expect(notice?.textContent).toContain('已扫描全部可读会话；另有 9 个历史会话缺少原始日志或无法读取')
     expect(screen.queryByRole('button', { name: '前往设置扫描 ↗' })).toBeNull()
   })
+
+  it('splits abnormal review and active compaction advisories into a side-by-side detail grid below the summary card', () => {
+    const overviewWithAdvisories: GlobalContextHealthOverview = {
+      ...makeOverview(0),
+      advisories: {
+        total: 1,
+        warnCount: 0,
+        criticalCount: 1,
+        accepted: 0,
+        declined: 0,
+        ignored: 0,
+        turnEnded: 0,
+        advisoryOnly: 1,
+        acceptanceRate: null,
+        totalSavedTokens: 0,
+        rows: [
+          {
+            id: 'adv-1',
+            ts: now - 30_000,
+            sessionId: 'sess-crit-priced',
+            sessionTitle: '重构定价关联模块',
+            level: 'critical',
+            triggerReason: 'axis-pressure',
+            occupancyPct: 92,
+            outcome: 'advisory-only',
+          },
+        ],
+      },
+    }
+
+    const { container, rerender } = render(
+      <GlobalContextHealthPanel
+        overview={overviewWithAdvisories}
+        fullPage
+        t={t}
+      />,
+    )
+
+    const summaryCard = container.querySelector('[data-context-health-summary-card]')
+    const detailGrid = container.querySelector('[data-context-health-detail-grid]')
+    const abnormalCard = container.querySelector('[data-abnormal-review-card]')
+    const advisoryCard = container.querySelector('[data-global-advisory-section]')
+
+    expect(summaryCard).not.toBeNull()
+    expect(detailGrid).not.toBeNull()
+    expect(abnormalCard).not.toBeNull()
+    expect(advisoryCard).not.toBeNull()
+    expect(summaryCard?.contains(abnormalCard)).toBe(false)
+    expect(detailGrid?.children).toHaveLength(2)
+    expect(detailGrid?.contains(abnormalCard)).toBe(true)
+    expect(detailGrid?.contains(advisoryCard)).toBe(true)
+
+    // Without advisories, the detail grid falls back to a single-card row.
+    rerender(
+      <GlobalContextHealthPanel
+        overview={makeOverview(0)}
+        fullPage
+        t={t}
+      />,
+    )
+    const singleGrid = container.querySelector('[data-context-health-detail-grid]')
+    expect(singleGrid?.children).toHaveLength(1)
+    expect(container.querySelector('[data-global-advisory-section]')).toBeNull()
+  })
+
+  it('groups active compaction advisories by session with concise summary rows and opens a detail dialog on click', () => {
+    const overviewWithGroupedAdvisories: GlobalContextHealthOverview = {
+      ...makeOverview(0),
+      advisories: {
+        total: 3,
+        warnCount: 1,
+        criticalCount: 2,
+        accepted: 1,
+        declined: 1,
+        ignored: 0,
+        turnEnded: 0,
+        advisoryOnly: 1,
+        acceptanceRate: 0.5,
+        totalSavedTokens: 42_000,
+        rows: [
+          {
+            id: 'adv-a-1',
+            ts: now - 10_000,
+            sessionId: 'sess-alpha',
+            sessionTitle: '插件市场下载统计突增',
+            cwd: '/code/dsh-token-usage',
+            model: 'deepseek-chat',
+            level: 'critical',
+            triggerReason: 'axis-pressure',
+            occupancyPct: 97,
+            activeTokens: 124_000,
+            outcome: 'accepted',
+            reason: '当前处于阶段收尾，适合主动压缩释放历史工具输出',
+            compactionStatus: 'succeeded',
+            savedTokens: 42_000,
+          },
+          {
+            id: 'adv-a-2',
+            ts: now - 60_000,
+            sessionId: 'sess-alpha',
+            sessionTitle: '插件市场下载统计突增',
+            level: 'warn',
+            triggerReason: 'host-prune-only',
+            occupancyPct: 89,
+            activeTokens: 108_000,
+            outcome: 'declined',
+            reason: '正在比对前序日志细节，暂缓压缩',
+            cooldownSteps: 3,
+          },
+          {
+            id: 'adv-b-1',
+            ts: now - 30_000,
+            sessionId: 'sess-beta',
+            sessionTitle: '重构定价关联模块',
+            level: 'critical',
+            triggerReason: 'axis-rot',
+            occupancyPct: 91,
+            activeTokens: 110_000,
+            outcome: 'advisory-only',
+          },
+        ],
+      },
+    }
+
+    const { container } = render(
+      <GlobalContextHealthPanel
+        overview={overviewWithGroupedAdvisories}
+        fullPage
+        t={t}
+      />,
+    )
+
+    const groups = container.querySelectorAll('[data-advisory-session-group]')
+    expect(groups).toHaveLength(2)
+    expect(groups[0]?.getAttribute('data-advisory-session-group')).toBe('sess-alpha')
+    expect(groups[0]?.textContent).toContain('插件市场下载统计突增')
+    expect(groups[0]?.textContent).toContain('2 条')
+    expect(groups[1]?.getAttribute('data-advisory-session-group')).toBe('sess-beta')
+
+    // Summary row shows only severity level, model decision, and time (no detailed reason/result inline).
+    const firstRow = container.querySelector('[data-advisory-row="adv-a-1"]') as HTMLElement
+    expect(firstRow).not.toBeNull()
+    expect(firstRow.textContent).toContain('严重')
+    expect(firstRow.textContent).toContain('已同意')
+    expect(firstRow.textContent).not.toContain('当前处于阶段收尾')
+    expect(firstRow.textContent).not.toContain('释放 42K')
+
+    // Clicking the summary row opens the anchored detail popover near the clicked row.
+    firstRow.getBoundingClientRect = () => ({
+      left: 620,
+      top: 220,
+      right: 980,
+      bottom: 252,
+      width: 360,
+      height: 32,
+      x: 620,
+      y: 220,
+      toJSON: () => ({}),
+    })
+    fireEvent.click(firstRow)
+    const dialog = document.querySelector('[data-advisory-detail-dialog]') as HTMLElement | null
+    expect(dialog).not.toBeNull()
+    expect(dialog?.style.top).toBe('260px')
+    expect(dialog?.textContent).toContain('窗口压力 · 97%')
+    expect(dialog?.textContent).toContain('当前处于阶段收尾，适合主动压缩释放历史工具输出')
+    expect(dialog?.textContent).toContain('释放 42K')
+    expect(dialog?.textContent).toContain('deepseek-chat')
+
+    // Clicking the same row again toggles the popover closed.
+    fireEvent.click(firstRow)
+    expect(document.querySelector('[data-advisory-detail-dialog]')).toBeNull()
+
+    // Re-open and close via close button.
+    fireEvent.click(firstRow)
+    expect(document.querySelector('[data-advisory-detail-dialog]')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    expect(document.querySelector('[data-advisory-detail-dialog]')).toBeNull()
+
+    // Collapsing a session group hides its rows; expanding restores them.
+    const alphaToggle = groups[0]?.querySelector('button[aria-expanded]') as HTMLElement
+    expect(alphaToggle.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(alphaToggle)
+    expect(alphaToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-advisory-row="adv-a-1"]')).toBeNull()
+    fireEvent.click(alphaToggle)
+    expect(container.querySelector('[data-advisory-row="adv-a-1"]')).not.toBeNull()
+  })
 })

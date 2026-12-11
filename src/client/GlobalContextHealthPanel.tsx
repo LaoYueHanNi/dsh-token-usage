@@ -10,8 +10,9 @@
  * @module token-usage/client/GlobalContextHealthPanel
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   ContextAdvisoryOutcome,
@@ -25,6 +26,7 @@ import type {
 import { formatTimeOfDay, formatTokens } from './format.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import shared from './PricingDialog.module.css'
+import surface from './surface.module.css'
 import styles from './GlobalContextHealthPanel.module.css'
 
 type AbnormalFilter = 'all' | 'critical' | 'warn'
@@ -73,7 +75,261 @@ function advisoryResultText(row: GlobalAdvisoryRow, t: TranslateNS<'token-usage'
   return { text: t('advisory.outcome.pending'), tone: 'muted' }
 }
 
-const ADVISORY_PAGE_SIZE = 10
+const ADVISORY_GROUP_PAGE_SIZE = 6
+
+interface AdvisorySessionGroup {
+  readonly sessionId: string
+  readonly sessionTitle: string
+  readonly latestTs: number
+  readonly rows: readonly GlobalAdvisoryRow[]
+}
+
+function formatAdvisoryFullStamp(ts: number): string {
+  const date = new Date(ts)
+  const yyyy = String(date.getFullYear())
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd} ${formatTimeOfDay(ts)}`
+}
+
+function groupAdvisoriesBySession(rows: readonly GlobalAdvisoryRow[]): readonly AdvisorySessionGroup[] {
+  const map = new Map<string, { sessionId: string; sessionTitle: string; latestTs: number; rows: GlobalAdvisoryRow[] }>()
+  for (const row of rows) {
+    const existing = map.get(row.sessionId)
+    if (existing !== undefined) {
+      existing.rows.push(row)
+      if (row.ts > existing.latestTs) existing.latestTs = row.ts
+      if (existing.sessionTitle === shortSessionId(row.sessionId) && row.sessionTitle !== undefined && row.sessionTitle !== '') {
+        existing.sessionTitle = row.sessionTitle
+      }
+    } else {
+      map.set(row.sessionId, {
+        sessionId: row.sessionId,
+        sessionTitle: row.sessionTitle !== undefined && row.sessionTitle !== '' ? row.sessionTitle : shortSessionId(row.sessionId),
+        latestTs: row.ts,
+        rows: [row],
+      })
+    }
+  }
+  return Array.from(map.values())
+    .map(group => ({
+      ...group,
+      rows: group.rows.sort((a, b) => b.ts - a.ts),
+    }))
+    .sort((a, b) => b.latestTs - a.latestTs)
+}
+
+function AdvisoryDetailPopover({
+  row,
+  anchorEl,
+  canOpen,
+  onSessionOpen,
+  onClose,
+  t,
+}: {
+  row: GlobalAdvisoryRow
+  anchorEl: HTMLElement
+  canOpen: boolean
+  onSessionOpen?: ((sessionId: string) => void) | undefined
+  onClose: () => void
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 12, top: 12 })
+
+  const updatePosition = useCallback(() => {
+    const rect = anchorEl.getBoundingClientRect()
+    const vw = window.innerWidth || 1024
+    const vh = window.innerHeight || 768
+    const margin = 12
+    const gap = 8
+    const popRect = popoverRef.current?.getBoundingClientRect()
+    const popW = popRect !== undefined && popRect.width > 0 ? popRect.width : Math.min(380, vw - margin * 2)
+    const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 260
+
+    const centeredLeft = rect.left + rect.width / 2 - popW / 2
+    const left = Math.max(margin, Math.min(centeredLeft, vw - popW - margin))
+
+    const spaceBelow = vh - rect.bottom - margin - gap
+    const spaceAbove = rect.top - margin - gap
+    const preferredTop = spaceBelow >= popH || spaceBelow >= spaceAbove
+      ? rect.bottom + gap
+      : rect.top - gap - popH
+    const top = Math.max(margin, Math.min(preferredTop, vh - popH - margin))
+
+    setCoords(prev => (
+      Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
+        ? prev
+        : { left, top }
+    ))
+  }, [anchorEl])
+
+  useLayoutEffect(() => {
+    updatePosition()
+    let rafId: number | null = null
+    const scheduleReflow = (): void => {
+      if (typeof window.requestAnimationFrame !== 'function') {
+        updatePosition()
+        return
+      }
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        updatePosition()
+      })
+    }
+    const onScroll = (event: Event): void => {
+      const target = event.target
+      if (target instanceof Node && popoverRef.current?.contains(target)) return
+      scheduleReflow()
+    }
+    window.addEventListener('resize', scheduleReflow)
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
+      observer = new ResizeObserver(scheduleReflow)
+      observer.observe(popoverRef.current)
+    }
+    return () => {
+      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId)
+      }
+      window.removeEventListener('resize', scheduleReflow)
+      window.removeEventListener('scroll', onScroll, { capture: true })
+      observer?.disconnect()
+    }
+  }, [updatePosition, row])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') onClose()
+    }
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target as Node | null
+      if (target === null) return
+      if (popoverRef.current?.contains(target) || anchorEl.contains(target)) return
+      onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [anchorEl, onClose])
+
+  const label = row.sessionTitle !== undefined && row.sessionTitle !== ''
+    ? row.sessionTitle
+    : shortSessionId(row.sessionId)
+  const res = advisoryResultText(row, t)
+  const badgeTone = row.outcome === 'accepted'
+    ? styles['advBadgeAccepted'] ?? ''
+    : row.outcome === 'declined'
+      ? styles['advBadgeDeclined'] ?? ''
+      : styles['advBadgeMuted'] ?? ''
+  const levelBadgeTone = row.level === 'critical'
+    ? styles['advLevelBadgeCritical'] ?? ''
+    : styles['advLevelBadgeWarn'] ?? ''
+  const triggerDetail = `${advisoryTriggerText(row.triggerReason, t)}${row.occupancyPct > 0 ? ` · ${String(row.occupancyPct)}%` : ''}`
+  const hasReason = row.reason !== undefined && row.reason.trim() !== ''
+
+  const popover = (
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-modal="false"
+      aria-label={t('globalContext.advisories.detail.title')}
+      className={styles['advDetailPopover']}
+      style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+      data-advisory-detail-dialog
+    >
+      <div className={styles['advDetailHead']}>
+        <span className={styles['advDetailTitle']}>{t('globalContext.advisories.detail.title')}</span>
+        <button
+          type="button"
+          className={shared['dialogClose']}
+          aria-label={t('globalContext.advisories.detail.close')}
+          onClick={onClose}
+        >
+          ✕
+        </button>
+      </div>
+
+      <div className={styles['advDetailHeader']}>
+        <div className={styles['advDetailSessionRow']}>
+          <span className={styles['advDetailSession']} title={label}>{label}</span>
+          {canOpen && (
+            <button
+              type="button"
+              className={styles['openBtn']}
+              onClick={() => {
+                onClose()
+                onSessionOpen?.(row.sessionId)
+              }}
+            >
+              {t('globalContext.list.openSession')}
+            </button>
+          )}
+        </div>
+        <div className={styles['advDetailTags']}>
+          <span className={`${styles['advLevelBadge']} ${levelBadgeTone}`}>
+            {t(row.level === 'critical' ? 'advisory.level.critical' : 'advisory.level.warn')}
+          </span>
+          <span className={`${styles['advBadge']} ${badgeTone}`}>
+            {t(`advisory.outcome.${row.outcome}`)}
+          </span>
+          {row.proactive === true && (
+            <span className={`${styles['advBadge']} ${styles['advBadgeMuted']}`}>
+              {t('globalContext.advisories.detail.proactive')}
+            </span>
+          )}
+          <span className={styles['advDetailStamp']}>{formatAdvisoryFullStamp(row.ts)}</span>
+        </div>
+      </div>
+
+      <dl className={styles['advDetailList']}>
+        <div className={styles['advDetailRow']}>
+          <dt className={styles['advDetailLabel']}>{t('globalContext.advisories.detail.trigger')}</dt>
+          <dd className={styles['advDetailValue']}>{triggerDetail}</dd>
+        </div>
+        <div className={styles['advDetailRow']}>
+          <dt className={styles['advDetailLabel']}>{t('globalContext.advisories.detail.result')}</dt>
+          <dd className={res.tone === 'success' ? `${styles['advDetailValue']} ${styles['advToneAccepted']} ${styles['advMono']}` : styles['advDetailValue']}>
+            {res.text}
+          </dd>
+        </div>
+        <div className={styles['advDetailRow']}>
+          <dt className={styles['advDetailLabel']}>{t('globalContext.advisories.detail.reason')}</dt>
+          <dd className={hasReason ? `${styles['advDetailValue']} ${styles['advDetailReason']}` : `${styles['advDetailValue']} ${styles['advMuted']}`}>
+            {hasReason ? row.reason : t('globalContext.advisories.detail.reasonEmpty')}
+          </dd>
+        </div>
+        {row.activeTokens > 0 && (
+          <div className={styles['advDetailRow']}>
+            <dt className={styles['advDetailLabel']}>{t('globalContext.advisories.detail.context')}</dt>
+            <dd className={`${styles['advDetailValue']} ${styles['advMono']}`}>
+              {formatTokens(row.activeTokens)} tokens{row.occupancyPct > 0 ? ` (${String(row.occupancyPct)}%)` : ''}
+            </dd>
+          </div>
+        )}
+        {row.model !== undefined && row.model !== '' && (
+          <div className={styles['advDetailRow']}>
+            <dt className={styles['advDetailLabel']}>{t('globalContext.advisories.detail.model')}</dt>
+            <dd className={styles['advDetailValue']}>{row.model}</dd>
+          </div>
+        )}
+        {row.cwd !== undefined && row.cwd !== '' && (
+          <div className={styles['advDetailRow']}>
+            <dt className={styles['advDetailLabel']}>{t('globalContext.advisories.detail.project')}</dt>
+            <dd className={styles['advDetailValue']} title={row.cwd}>{dirTailOf(belongedCwdOf(row.cwd))}</dd>
+          </div>
+        )}
+      </dl>
+    </div>
+  )
+
+  return typeof document !== 'undefined' ? createPortal(popover, document.body) : popover
+}
 
 function GlobalAdvisorySection({
   advisories,
@@ -90,9 +346,12 @@ function GlobalAdvisorySection({
 }): ReactNode {
   const [filter, setFilter] = useState<AdvisoryOutcomeFilter>('all')
   const [page, setPage] = useState(1)
+  const [collapsedSessions, setCollapsedSessions] = useState<ReadonlySet<string>>(() => new Set())
+  const [detailState, setDetailState] = useState<{ row: GlobalAdvisoryRow; anchorEl: HTMLElement } | null>(null)
 
   useEffect(() => {
     setPage(1)
+    setDetailState(null)
   }, [filter, advisories.total])
 
   if (compact && advisories.total === 0) return null
@@ -102,12 +361,29 @@ function GlobalAdvisorySection({
     return advisories.rows.filter(row => row.outcome === filter)
   }, [advisories.rows, filter])
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / ADVISORY_PAGE_SIZE))
+  const groups = useMemo(() => groupAdvisoriesBySession(filtered), [filtered])
+  const totalPages = Math.max(1, Math.ceil(groups.length / ADVISORY_GROUP_PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
-  const visible = filtered.slice((currentPage - 1) * ADVISORY_PAGE_SIZE, currentPage * ADVISORY_PAGE_SIZE)
+  const visibleGroups = groups.slice(
+    (currentPage - 1) * ADVISORY_GROUP_PAGE_SIZE,
+    currentPage * ADVISORY_GROUP_PAGE_SIZE,
+  )
   const acceptPctText = advisories.acceptanceRate !== null
     ? `${String(Math.round(advisories.acceptanceRate * 100))}%`
     : '—'
+
+  const toggleGroup = (sessionId: string): void => {
+    setCollapsedSessions(prev => {
+      const next = new Set(prev)
+      if (next.has(sessionId)) {
+        next.delete(sessionId)
+      } else {
+        next.add(sessionId)
+        setDetailState(curr => (curr?.row.sessionId === sessionId ? null : curr))
+      }
+      return next
+    })
+  }
 
   const filterChips: readonly { key: AdvisoryOutcomeFilter; label: string; count: number }[] = [
     { key: 'all', label: t('globalContext.advisories.filter.all'), count: advisories.total },
@@ -129,7 +405,10 @@ function GlobalAdvisorySection({
   }
 
   return (
-    <div className={styles['advisorySection']} data-global-advisory-section>
+    <section
+      className={`${surface['surface']} ${styles['card']} ${styles['advisorySection']}`}
+      data-global-advisory-section
+    >
       <div className={styles['advisoryHead']}>
         <div className={styles['advisoryTitleGroup']}>
           <span className={styles['advisoryTitle']}>{t('globalContext.advisories.title')}</span>
@@ -194,7 +473,7 @@ function GlobalAdvisorySection({
         </div>
       </div>
 
-      {visible.length === 0
+      {visibleGroups.length === 0
         ? (
           <div className={styles['advEmpty']}>
             {t(advisories.total === 0 ? 'globalContext.advisories.empty' : 'globalContext.advisories.emptyFilter')}
@@ -202,73 +481,88 @@ function GlobalAdvisorySection({
         )
         : (
           <>
-            <div className={styles['advTableWrap']}>
-              <table className={styles['advTable']} aria-label={t('globalContext.advisories.title')}>
-                <thead>
-                  <tr>
-                    <th>{t('globalContext.advisories.col.time')}</th>
-                    <th>{t('globalContext.advisories.col.session')}</th>
-                    <th>{t('globalContext.advisories.col.trigger')}</th>
-                    <th>{t('globalContext.advisories.col.decision')}</th>
-                    <th>{t('globalContext.advisories.col.reason')}</th>
-                    <th className={styles['advColRight']}>{t('globalContext.advisories.col.result')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map(row => {
-                    const openable = canOpen(row.sessionId)
-                    const label = row.sessionTitle ?? shortSessionId(row.sessionId)
-                    const res = advisoryResultText(row, t)
-                    return (
-                      <tr key={row.id}>
-                        <td className={styles['advMono']}>{formatAdvisoryStamp(row.ts)}</td>
-                        <td className={styles['advSessionCell']}>
-                          {openable
-                            ? (
-                              <button
-                                type="button"
-                                className={styles['advSessionBtn']}
-                                title={label}
-                                onClick={() => onSessionOpen?.(row.sessionId)}
-                              >
-                                {label}
-                              </button>
-                            )
-                            : <span title={label}>{label}</span>}
-                        </td>
-                        <td>
-                          <span className={row.level === 'critical' ? styles['advLevelCritical'] : styles['advLevelWarn']}>
-                            {t(row.level === 'critical' ? 'advisory.level.critical' : 'advisory.level.warn')}
-                          </span>
-                          <span className={styles['advTriggerSub']}>
-                            {' · '}{advisoryTriggerText(row.triggerReason, t)}
-                            {row.occupancyPct > 0 ? ` · ${String(row.occupancyPct)}%` : ''}
-                          </span>
-                        </td>
-                        <td>
-                          <span className={`${styles['advBadge']} ${badgeToneClass(row.outcome)}`}>
-                            {t(`advisory.outcome.${row.outcome}`)}
-                          </span>
-                        </td>
-                        <td className={styles['advReasonCell']} title={row.reason ?? undefined}>
-                          {row.reason !== undefined && row.reason !== '' ? row.reason : '—'}
-                        </td>
-                        <td className={res.tone === 'success' ? `${styles['advColRight']} ${styles['advToneAccepted']} ${styles['advMono']}` : `${styles['advColRight']} ${styles['advMuted']}`}>
-                          {res.text}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
+            <div className={styles['advGroups']} role="list" aria-label={t('globalContext.advisories.title')}>
+              {visibleGroups.map(group => {
+                const openable = canOpen(group.sessionId)
+                const collapsed = collapsedSessions.has(group.sessionId)
+                return (
+                  <div
+                    key={group.sessionId}
+                    className={styles['advGroup']}
+                    role="listitem"
+                    data-advisory-session-group={group.sessionId}
+                  >
+                    <div className={styles['advGroupHead']}>
+                      <button
+                        type="button"
+                        className={styles['advGroupToggle']}
+                        aria-expanded={!collapsed}
+                        onClick={() => toggleGroup(group.sessionId)}
+                      >
+                        <span className={styles['advGroupArrow']} aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+                        <span className={styles['advGroupTitle']} title={group.sessionTitle}>{group.sessionTitle}</span>
+                        <span className={styles['advGroupCount']}>
+                          {t('globalContext.advisories.groupCount', { count: String(group.rows.length) })}
+                        </span>
+                      </button>
+                      {openable && (
+                        <button
+                          type="button"
+                          className={styles['openBtn']}
+                          onClick={() => onSessionOpen?.(group.sessionId)}
+                        >
+                          {t('globalContext.list.openSession')}
+                        </button>
+                      )}
+                    </div>
+                    {!collapsed && (
+                      <div className={styles['advGroupRows']}>
+                        {group.rows.map(row => {
+                          const levelBadgeTone = row.level === 'critical'
+                            ? styles['advLevelBadgeCritical'] ?? ''
+                            : styles['advLevelBadgeWarn'] ?? ''
+                          const isSelected = detailState?.row.id === row.id
+                          return (
+                            <button
+                              key={row.id}
+                              type="button"
+                              className={isSelected ? `${styles['advRowBtn']} ${styles['advRowBtnActive']}` : styles['advRowBtn']}
+                              aria-haspopup="dialog"
+                              aria-expanded={isSelected}
+                              data-advisory-row={row.id}
+                              onClick={event => {
+                                const anchorEl = event.currentTarget
+                                setDetailState(prev => (prev?.row.id === row.id ? null : { row, anchorEl }))
+                              }}
+                            >
+                              <span className={styles['advRowLeft']}>
+                                <span className={`${styles['advLevelBadge']} ${levelBadgeTone}`}>
+                                  {t(row.level === 'critical' ? 'advisory.level.critical' : 'advisory.level.warn')}
+                                </span>
+                                <span className={`${styles['advBadge']} ${badgeToneClass(row.outcome)}`}>
+                                  {t(`advisory.outcome.${row.outcome}`)}
+                                </span>
+                              </span>
+                              <span className={styles['advRowRight']}>
+                                <span className={styles['advMono']}>{formatAdvisoryStamp(row.ts)}</span>
+                                <span className={styles['advRowChevron']} aria-hidden="true">›</span>
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
             {totalPages > 1 && (
               <div className={styles['pagination']}>
                 <span className={styles['paginationInfo']}>
-                  {t('globalContext.list.rangeSummary', {
-                    from: String((currentPage - 1) * ADVISORY_PAGE_SIZE + 1),
-                    to: String((currentPage - 1) * ADVISORY_PAGE_SIZE + visible.length),
-                    total: String(filtered.length),
+                  {t('globalContext.advisories.groupSummary', {
+                    from: String((currentPage - 1) * ADVISORY_GROUP_PAGE_SIZE + 1),
+                    to: String((currentPage - 1) * ADVISORY_GROUP_PAGE_SIZE + visibleGroups.length),
+                    total: String(groups.length),
                   })}
                 </span>
                 <div className={styles['paginationControls']}>
@@ -276,7 +570,10 @@ function GlobalAdvisorySection({
                     type="button"
                     className={styles['pageBtn']}
                     disabled={currentPage <= 1}
-                    onClick={() => setPage(p => Math.max(1, p - 1))}
+                    onClick={() => {
+                      setDetailState(null)
+                      setPage(p => Math.max(1, p - 1))
+                    }}
                   >
                     {t('globalContext.list.prevPage')}
                   </button>
@@ -284,7 +581,10 @@ function GlobalAdvisorySection({
                     type="button"
                     className={styles['pageBtn']}
                     disabled={currentPage >= totalPages}
-                    onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                    onClick={() => {
+                      setDetailState(null)
+                      setPage(p => Math.min(totalPages, p + 1))
+                    }}
                   >
                     {t('globalContext.list.nextPage')}
                   </button>
@@ -293,7 +593,17 @@ function GlobalAdvisorySection({
             )}
           </>
         )}
-    </div>
+      {detailState !== null && (
+        <AdvisoryDetailPopover
+          row={detailState.row}
+          anchorEl={detailState.anchorEl}
+          canOpen={canOpen(detailState.row.sessionId)}
+          onSessionOpen={onSessionOpen}
+          onClose={() => setDetailState(null)}
+          t={t}
+        />
+      )}
+    </section>
   )
 }
 
@@ -664,7 +974,7 @@ export function GlobalContextHealthPanel({
   const [reviewSort, setReviewSort] = useState<ContextReviewSort>('loss')
   const [page, setPage] = useState(1)
   const [switchDialogRow, setSwitchDialogRow] = useState<GlobalAbnormalSessionRow | null>(null)
-  const listSectionRef = useRef<HTMLDivElement | null>(null)
+  const listSectionRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     setPage(1)
@@ -733,9 +1043,13 @@ export function GlobalContextHealthPanel({
   const canOpen = (sessionId: string): boolean =>
     onSessionOpen !== undefined && (sessionListed === undefined || sessionListed(sessionId))
 
+  const showAdvisories = overview?.advisories !== undefined
+    && (!compact || overview.advisories.total > 0)
+
   return (
     <div className={compact ? `${styles['root']} ${styles['compact']}` : styles['root']} data-global-context-health-panel>
-      <div className={styles['header']}>
+      <section className={`${surface['surface']} ${styles['card']} ${styles['summaryCard']}`} data-context-health-summary-card>
+        <div className={styles['header']}>
         <div className={styles['headerLeft']}>
           <span className={styles['title']}>{t('globalContext.title')}</span>
           <span className={styles['scannedBadge']}>
@@ -937,9 +1251,18 @@ export function GlobalContextHealthPanel({
             )}
         </div>
       </div>
+      </section>
 
+      <div
+        className={showAdvisories ? styles['detailGrid'] : `${styles['detailGrid']} ${styles['detailGridSingle']}`}
+        data-context-health-detail-grid
+      >
       {/* Heavy / action-advised sessions list */}
-      <div className={styles['listSection']} ref={listSectionRef}>
+      <section
+        className={`${surface['surface']} ${styles['card']} ${styles['listSection']}`}
+        ref={listSectionRef}
+        data-abnormal-review-card
+      >
         <div className={styles['listHead']}>
           <div className={styles['listHeadLeft']}>
             <span className={styles['listTitle']}>{t('globalContext.list.title')}</span>
@@ -1204,8 +1527,8 @@ export function GlobalContextHealthPanel({
                   )}
                 </>
               )}
-      </div>
-      {overview?.advisories !== undefined && (
+      </section>
+      {showAdvisories && overview?.advisories !== undefined && (
         <GlobalAdvisorySection
           advisories={overview.advisories}
           compact={compact}
@@ -1214,6 +1537,7 @@ export function GlobalContextHealthPanel({
           t={t}
         />
       )}
+      </div>
       {switchDialogRow !== null && (
         <ModelSwitchTrailDialog
           row={switchDialogRow}

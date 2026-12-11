@@ -647,7 +647,7 @@ export function TokenUsageSection({
         )
         : showContextPage
         ? (
-          <section className={`${surface['surface']} ${styles['contextPagePanel']}`} data-page-view="context">
+          <section className={styles['contextPagePanel']} data-page-view="context">
             <GlobalContextHealthPanel
               fullPage
               reasonFilter={contextReason}
