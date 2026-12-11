@@ -10,10 +10,12 @@
  * @module token-usage/client/GlobalQuotaPanel
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import {
+  normalizeExcludedCostProviders,
   QUOTAS_PATH,
   type QuotaOverviewItem,
   type QuotaOverviewPayload,
@@ -36,6 +38,10 @@ import surface from './surface.module.css'
 export interface GlobalQuotaPanelProps {
   /** Open the plugin's settings card (used when the quota sub-component is disabled). */
   openPluginSettings?: (() => void) | undefined
+  /** Effective provider route keys currently excluded from cost totals. */
+  excludedCostProviders?: readonly string[] | undefined
+  /** Immediate toggle callback for `excludedCostProviders`; omitted when read-only/unavailable. */
+  onToggleProviderCost?: ((providerKey: string, includeInCost: boolean) => Promise<boolean> | void) | undefined
   t: TranslateNS<'token-usage'>
 }
 
@@ -197,7 +203,12 @@ function shouldReuseCacheOnMount(entry: CachedOverview | null, intervalSec: numb
   return now - entry.storedAt < intervalSec * 1000
 }
 
-export function GlobalQuotaPanel({ openPluginSettings, t }: GlobalQuotaPanelProps): ReactNode {
+export function GlobalQuotaPanel({
+  openPluginSettings,
+  excludedCostProviders,
+  onToggleProviderCost,
+  t,
+}: GlobalQuotaPanelProps): ReactNode {
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>(() => (
     cachedOverview !== null ? 'ready' : 'loading'
   ))
@@ -208,7 +219,78 @@ export function GlobalQuotaPanel({ openPluginSettings, t }: GlobalQuotaPanelProp
   const [errorMessage, setErrorMessage] = useState<string>('')
   const [refreshingAll, setRefreshingAll] = useState(false)
   const [refreshingProviders, setRefreshingProviders] = useState<ReadonlySet<string>>(() => new Set())
+  const [pendingCostToggle, setPendingCostToggle] = useState<ReadonlySet<string>>(() => new Set())
+  const [optimisticExcluded, setOptimisticExcluded] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const abortRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const excludedSet = useMemo(
+    () => new Set(normalizeExcludedCostProviders(excludedCostProviders)),
+    [excludedCostProviders],
+  )
+
+  useEffect(() => {
+    setOptimisticExcluded(prev => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Map(prev)
+      for (const [key, expected] of prev) {
+        if (excludedSet.has(key) === expected) {
+          next.delete(key)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [excludedSet])
+
+  const handleToggleCost = useCallback((cardProvider: string, routeKeys: readonly string[], nextInclude: boolean) => {
+    if (onToggleProviderCost === undefined) return
+    const nextExcluded = !nextInclude
+    setPendingCostToggle(prev => {
+      if (prev.has(cardProvider)) return prev
+      const next = new Set(prev)
+      next.add(cardProvider)
+      return next
+    })
+    setOptimisticExcluded(prev => {
+      const next = new Map(prev)
+      for (const key of routeKeys) next.set(key, nextExcluded)
+      return next
+    })
+    void (async () => {
+      let ok = true
+      for (const key of routeKeys) {
+        try {
+          const result = await Promise.resolve(onToggleProviderCost(key, nextInclude))
+          if (result === false) ok = false
+        } catch {
+          ok = false
+        }
+      }
+      if (!mountedRef.current) return
+      if (!ok) {
+        setOptimisticExcluded(prev => {
+          const next = new Map(prev)
+          for (const key of routeKeys) next.delete(key)
+          return next
+        })
+      }
+      setPendingCostToggle(prev => {
+        if (!prev.has(cardProvider)) return prev
+        const next = new Set(prev)
+        next.delete(cardProvider)
+        return next
+      })
+    })()
+  }, [onToggleProviderCost])
 
   const handleIntervalChange = useCallback((nextValue: string) => {
     const matched = REFRESH_INTERVAL_OPTIONS.find(option => option.value === nextValue)
@@ -293,8 +375,15 @@ export function GlobalQuotaPanel({ openPluginSettings, t }: GlobalQuotaPanelProp
       const updated = result.items.find(item => item.provider === provider)
       setPayload(prev => {
         if (prev === null || prev.status !== 'ok') return prev
+        const previousItem = prev.items.find(item => item.provider === provider)
         const remaining = prev.items.filter(item => item.provider !== provider)
-        if (updated !== undefined) remaining.push(updated)
+        if (updated !== undefined) {
+          remaining.push(
+            updated.mergedProviders === undefined && previousItem?.mergedProviders !== undefined
+              ? { ...updated, mergedProviders: previousItem.mergedProviders }
+              : updated,
+          )
+        }
         remaining.sort(compareItems)
         const merged: QuotaOverviewPayload = {
           ...prev,
@@ -393,6 +482,15 @@ export function GlobalQuotaPanel({ openPluginSettings, t }: GlobalQuotaPanelProp
             const isMultiCard = groups.length > 1
             const busy = refreshingAll || refreshingProviders.has(item.provider)
             const detail = item.status === 'error' ? errorDetail(item.error) : undefined
+            const routeKeys = item.mergedProviders !== undefined && item.mergedProviders.length > 0
+              ? [item.provider, ...item.mergedProviders]
+              : [item.provider]
+            const isCostExcluded = routeKeys.every(key => {
+              const optimistic = optimisticExcluded.get(key)
+              return optimistic !== undefined ? optimistic : excludedSet.has(key)
+            })
+            const isCostIncluded = !isCostExcluded
+            const isCostPending = pendingCostToggle.has(item.provider)
 
             return (
               <article
@@ -406,8 +504,28 @@ export function GlobalQuotaPanel({ openPluginSettings, t }: GlobalQuotaPanelProp
                     {item.status === 'ok' && item.planTier !== undefined && (
                       <span className={styles['cardPlan']}>· {item.planTier}</span>
                     )}
+                    {isCostExcluded && (
+                      <span className={styles['excludedBadge']}>{t('providerCost.excludedBadge')}</span>
+                    )}
                   </div>
                   <div className={styles['cardHeadRight']}>
+                    {onToggleProviderCost !== undefined && (
+                      <label className={isCostIncluded ? `${styles['costSwitch']} ${styles['costSwitchOn']}` : styles['costSwitch']}>
+                        <span className={styles['costSwitchLabel']} aria-hidden="true">
+                          {t('providerCost.toggleLabel')}
+                        </span>
+                        <Switch
+                          className={styles['compactSwitch']}
+                          checked={isCostIncluded}
+                          label={t('providerCost.toggleAria', { provider: label })}
+                          disabled={isCostPending}
+                          onChange={nextInclude => {
+                            if (isCostPending) return
+                            handleToggleCost(item.provider, routeKeys, nextInclude)
+                          }}
+                        />
+                      </label>
+                    )}
                     <span className={styles['cardTime']}>
                       {formatQuotaClock(item.fetchedAt)}
                     </span>

@@ -179,6 +179,7 @@ interface ResolvedOverviewCandidate {
   adapter: QuotaAdapter
   canonicalRoute: boolean
   dedupeKey: string
+  mergedProviders: string[]
 }
 
 /** Stable alphabetical ordering for overview cards by display label, then route key. */
@@ -321,7 +322,10 @@ export class QuotaService {
       if (existing === undefined) {
         deduped.set(entry.dedupeKey, entry)
       } else if (entry.canonicalRoute && !existing.canonicalRoute) {
+        entry.mergedProviders = [...existing.mergedProviders, existing.provider]
         deduped.set(entry.dedupeKey, entry)
+      } else {
+        existing.mergedProviders.push(entry.provider)
       }
     }
 
@@ -378,6 +382,7 @@ export class QuotaService {
       adapter,
       canonicalRoute,
       dedupeKey: `${adapter.id}\u0000${endpoint}\u0000${keyPart}`,
+      mergedProviders: [],
     }
   }
 
@@ -396,7 +401,11 @@ export class QuotaService {
       forceRefresh,
     )
     if (result.status === 'error' && isSetupFailure(result)) return undefined
-    return result
+    if (entry.mergedProviders.length === 0) return result
+    return {
+      ...result,
+      mergedProviders: [...new Set(entry.mergedProviders)].sort(),
+    }
   }
 
   /** Serve a cached/in-flight/fresh query for one resolved provider + adapter. */

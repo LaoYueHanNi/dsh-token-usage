@@ -2699,7 +2699,11 @@ export function quotaWindowsOf(payload: QuotaPayload): readonly QuotaWindow[] {
 }
 
 /** One provider entry inside the aggregated global quota overview. */
-export type QuotaOverviewItem = QuotaSnapshot | QuotaFailure
+export type QuotaOverviewItem = (QuotaSnapshot | QuotaFailure) & {
+  /** Additional provider route keys deduplicated into this card (e.g. a
+   * gateway configured under both Chat and Responses routes). */
+  mergedProviders?: string[]
+}
 
 /**
  * Aggregated quota overview payload served at {@link QUOTAS_PATH}.

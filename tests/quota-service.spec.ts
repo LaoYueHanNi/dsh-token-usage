@@ -641,7 +641,11 @@ describe('QuotaService', () => {
       expect(overview.status).toBe('ok')
       if (overview.status !== 'ok') return
       expect(overview.items).toHaveLength(1)
-      expect(overview.items[0]).toMatchObject({ provider: 'magpie', providerName: 'Magpie' })
+      expect(overview.items[0]).toMatchObject({
+        provider: 'magpie',
+        providerName: 'Magpie',
+        mergedProviders: ['magpie-responses'],
+      })
       expect(magpieCalls).toBe(1)
     })
   })

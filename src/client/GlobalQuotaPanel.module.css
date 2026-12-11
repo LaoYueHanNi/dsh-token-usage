@@ -139,8 +139,55 @@
 .cardHeadRight {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex: none;
+}
+
+.excludedBadge {
+  flex: none;
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.costSwitch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.costSwitchOn {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.costSwitchLabel {
+  font-size: 11px;
+}
+
+.costSwitch .compactSwitch {
+  width: 24px;
+  height: 14px;
+  padding: 2px;
+}
+
+.costSwitch .compactSwitch > span {
+  width: 10px;
+  height: 10px;
+}
+
+.costSwitch .compactSwitch[aria-checked='true'] > span {
+  transform: translateX(10px);
 }
 
 .cardTime {

@@ -21,6 +21,7 @@ import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-pri
 import type { DailySlot, ExportKind, UsageSummary } from '../wire.ts'
 import { activePeakScheduleOf, STATS_PATH } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
+import { normalizeExcludedCostProviders } from '../wire.ts'
 import {
   toggleExcludedCostProvider,
   type CardFormTarget,
@@ -327,14 +328,19 @@ export function TokenUsageSection({
     const snap = configTarget?.getSnapshot()
     return snap?.status === 'ready' && snap.writable === true
   })
+  const [excludedCostProviders, setExcludedCostProviders] = useState<string[]>(() => (
+    normalizeExcludedCostProviders(configTarget?.getSnapshot().value?.excludedCostProviders)
+  ))
   useEffect(() => {
     if (configTarget === undefined) {
       setConfigWritable(false)
+      setExcludedCostProviders([])
       return
     }
     const sync = (): void => {
       const snap = configTarget.getSnapshot()
       setConfigWritable(snap.status === 'ready' && snap.writable === true)
+      setExcludedCostProviders(normalizeExcludedCostProviders(snap.value?.excludedCostProviders))
     }
     sync()
     return configTarget.subscribe(sync)
@@ -631,7 +637,14 @@ export function TokenUsageSection({
         </>
       )}
       {showQuotaPage
-        ? <GlobalQuotaPanel openPluginSettings={openPluginSettings} t={t} />
+        ? (
+          <GlobalQuotaPanel
+            openPluginSettings={openPluginSettings}
+            excludedCostProviders={excludedCostProviders}
+            onToggleProviderCost={onToggleProviderCost}
+            t={t}
+          />
+        )
         : showContextPage
         ? (
           <section className={`${surface['surface']} ${styles['contextPagePanel']}`} data-page-view="context">

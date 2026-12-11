@@ -10,6 +10,21 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Tooltip: ({ children }: { children: ReactElement }) => children,
   Toast: ({ text }: { text: string }) => <div>{text}</div>,
   IconWarningOutlineRegular: () => null,
+  Switch: ({ checked, label, disabled, onChange }: {
+    checked: boolean
+    label: string
+    disabled?: boolean
+    onChange: (next: boolean) => void
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+    />
+  ),
 }))
 
 import { clearGlobalQuotaCache, GlobalQuotaPanel } from '../src/client/GlobalQuotaPanel.tsx'
@@ -72,6 +87,7 @@ const SAMPLE_OVERVIEW: QuotaOverviewPayload = {
       adapterId: 'magpie',
       fetchedAt: 1_700_000_000_000,
       intervalSec: 60,
+      mergedProviders: ['magpie-responses'],
       windows: [
         { tier: 'five_hour', usedPercent: 30, card: 'Claude · Max' },
         { tier: 'five_hour', usedPercent: 10, card: 'Codex · Plus' },
@@ -225,6 +241,42 @@ describe('GlobalQuotaPanel', () => {
     render(<GlobalQuotaPanel t={t} />)
     expect(screen.getByText('智谱 Coding')).toBeTruthy()
     expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRemount)
+  })
+
+  it('toggles provider cost inclusion directly on quota cards including merged gateway aliases', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(SAMPLE_OVERVIEW), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })))
+    const onToggle = vi.fn(async () => true)
+
+    const { container } = render(
+      <GlobalQuotaPanel
+        excludedCostProviders={['zai-coding-cn']}
+        onToggleProviderCost={onToggle}
+        t={t}
+      />,
+    )
+
+    await screen.findByText('智谱 Coding')
+    const zhipuCard = container.querySelector('[data-quota-provider="zai-coding-cn"]')!
+    expect(zhipuCard.textContent).toContain(zh['providerCost.excludedBadge'])
+
+    const zhipuSwitch = screen.getByRole('switch', { name: '智谱 Coding：计入费用' })
+    expect(zhipuSwitch.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(zhipuSwitch)
+    await waitFor(() => {
+      expect(onToggle).toHaveBeenCalledWith('zai-coding-cn', true)
+    })
+
+    // Toggling a deduplicated Magpie card toggles both primary and merged alias routes
+    const magpieSwitch = screen.getByRole('switch', { name: 'Magpie Gateway：计入费用' })
+    expect(magpieSwitch.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(magpieSwitch)
+    await waitFor(() => {
+      expect(onToggle).toHaveBeenCalledWith('magpie', false)
+      expect(onToggle).toHaveBeenCalledWith('magpie-responses', false)
+    })
   })
 })
 
