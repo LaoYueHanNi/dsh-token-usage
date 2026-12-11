@@ -506,4 +506,143 @@ describe('QuotaService', () => {
     })
     expect(await service.snapshot()).toMatchObject({ providerName: '智谱 Coding Plan' })
   })
+
+  it('labels deepseek-official as DeepSeek ApiKey to pair with DeepSeek Account', async () => {
+    const { service } = serviceOf({
+      provider: 'deepseek-official',
+      credentials: { apiKey: 'sk-ds', displayName: 'DeepSeek' },
+      fetchFn: fetchOf({
+        is_available: true,
+        balance_infos: [{ currency: 'CNY', total_balance: '162.53' }],
+      }),
+    })
+    expect(await service.snapshot()).toMatchObject({ providerName: 'DeepSeek ApiKey' })
+  })
+
+  describe('snapshotAll (global overview)', () => {
+    it('aggregates configured providers, hides unconfigured/unsupported/signed-out ones, and preserves runtime errors', async () => {
+      const fetchFn = vi.fn(async (input: string | URL) => {
+        const url = String(input)
+        if (url.includes('bigmodel.cn')) {
+          return new Response(JSON.stringify(ZHIPU_BODY), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (url.includes('openrouter.ai')) {
+          return new Response(JSON.stringify({ error: 'upstream down' }), { status: 502, headers: { 'content-type': 'application/json' } })
+        }
+        throw new Error(`unexpected url ${url}`)
+      })
+      const service = new QuotaService({
+        resolveSighting: () => undefined,
+        listProviders: () => [
+          { provider: 'zai-coding-cn', active: true },
+          { provider: 'openrouter', active: true },
+          { provider: 'kimi-coding' }, // no api key -> hidden
+          { provider: 'deepseek-account', active: true }, // signed out -> hidden
+          { provider: 'openai', active: false }, // unsupported -> hidden
+        ],
+        resolveCredentials: async (provider) => {
+          if (provider === 'zai-coding-cn') return { apiKey: 'sk-z', displayName: 'Zhipu Coding' }
+          if (provider === 'openrouter') return { apiKey: 'sk-or', displayName: 'OpenRouter' }
+          if (provider === 'kimi-coding') return { displayName: 'Kimi Coding', apiKeyEnv: 'KIMI_API_KEY' }
+          if (provider === 'deepseek-account') return { displayName: 'DeepSeek Account' }
+          return { displayName: 'OpenAI' }
+        },
+        readAccountBalance: async () => null,
+        fetchFn,
+        now: () => 1_700_000_000_000,
+      })
+
+      const overview = await service.snapshotAll()
+      expect(overview.status).toBe('ok')
+      if (overview.status !== 'ok') return
+      expect(overview.fetchedAt).toBe(1_700_000_000_000)
+      expect(overview.items.map(i => ({ provider: i.provider, status: i.status }))).toEqual([
+        { provider: 'openrouter', status: 'error' },
+        { provider: 'zai-coding-cn', status: 'ok' },
+      ])
+    })
+
+    it('reuses TTL cache by default, bypasses it on forceRefresh, and supports single-provider refresh', async () => {
+      let calls = 0
+      const fetchFn = vi.fn(async () => {
+        calls += 1
+        return new Response(JSON.stringify(ZHIPU_BODY), { status: 200, headers: { 'content-type': 'application/json' } })
+      })
+      const service = new QuotaService({
+        resolveSighting: () => undefined,
+        listProviders: () => [
+          { provider: 'zai-coding-cn', active: true },
+          { provider: 'deepseek-account', active: true },
+        ],
+        resolveCredentials: async (provider) =>
+          provider === 'zai-coding-cn'
+            ? { apiKey: 'sk-z', displayName: 'Zhipu Coding' }
+            : { displayName: 'DeepSeek Account' },
+        readAccountBalance: vi.fn(async () => ({
+          value: [{ currency: 'CNY', balance: '10.00' }],
+          bonusWallets: [],
+        })),
+        fetchFn,
+        now: () => 1_700_000_000_000,
+      })
+
+      const first = await service.snapshotAll()
+      expect(first.status === 'ok' ? first.items.length : 0).toBe(2)
+      expect(calls).toBe(1)
+
+      // Cached read
+      await service.snapshotAll()
+      expect(calls).toBe(1)
+
+      // Force refresh one provider only
+      const single = await service.snapshotAll({ forceRefresh: true, provider: 'zai-coding-cn' })
+      expect(single.status === 'ok' ? single.items.map(i => i.provider) : []).toEqual(['zai-coding-cn'])
+      expect(calls).toBe(2)
+    })
+
+    it('deduplicates routes pointing to the same Magpie gateway or sharing the same adapter + endpoint + key', async () => {
+      const magpieBody = {
+        data: [
+          {
+            provider: 'grok',
+            name: 'Grok',
+            kind: 'subscription',
+            windows: [{ name: 'Weekly', used: 45 }],
+          },
+        ],
+      }
+      let magpieCalls = 0
+      const fetchFn = vi.fn(async (input: string | URL) => {
+        const url = String(input)
+        if (url.endsWith('/v1/magpie/quotas?kept=1')) {
+          magpieCalls += 1
+          return new Response(JSON.stringify(magpieBody), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (url.endsWith('/v1')) {
+          return new Response(JSON.stringify({ name: 'magpie' }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        throw new Error(`unexpected url ${url}`)
+      })
+      const service = new QuotaService({
+        resolveSighting: () => undefined,
+        listProviders: () => [
+          { provider: 'magpie-responses', active: true },
+          { provider: 'magpie', active: true },
+        ],
+        resolveCredentials: async (provider) => ({
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          displayName: provider === 'magpie' ? 'Magpie' : 'Magpie · Responses',
+        }),
+        fetchFn,
+        now: () => 1_700_000_000_000,
+      })
+
+      const overview = await service.snapshotAll()
+      expect(overview.status).toBe('ok')
+      if (overview.status !== 'ok') return
+      expect(overview.items).toHaveLength(1)
+      expect(overview.items[0]).toMatchObject({ provider: 'magpie', providerName: 'Magpie' })
+      expect(magpieCalls).toBe(1)
+    })
+  })
 })

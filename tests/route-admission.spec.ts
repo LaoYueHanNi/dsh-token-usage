@@ -2,7 +2,7 @@
  * Host admission tests: the `connection.admit` adapter (including the
  * shapes it must refuse), the composed rejection order, every route's
  * refusal of a request the host rejects, and the `apply()` wiring that
- * keeps all nine routes behind the host's admission service.
+ * keeps all ten routes behind the host's admission service.
  */
 import { mkdtemp } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -27,7 +27,7 @@ import {
   ASSOCIATIONS_PATH, DIR_GUARD_PATH, EXPORT_PATH, FULL_SYNC_PATH, MIGRATION_PATH,
   PRICING_PATH, PRICING_SYNC_PATH, STATS_PATH,
 } from '../src/wire.ts'
-import { QUOTA_PATH } from '../src/quota/quota-route.ts'
+import { QUOTA_PATH, QUOTAS_PATH } from '../src/quota/quota-route.ts'
 import { MockConnection, OWNER_PEER_VERDICT } from './helpers.ts'
 
 /** One captured response for assertion. */
@@ -66,7 +66,7 @@ const admitting: RouteAdmission = () => undefined
 /** Every route path the two plugin entries register. */
 const ALL_PATHS = [
   STATS_PATH, EXPORT_PATH, MIGRATION_PATH, DIR_GUARD_PATH, FULL_SYNC_PATH,
-  PRICING_PATH, PRICING_SYNC_PATH, ASSOCIATIONS_PATH, QUOTA_PATH,
+  PRICING_PATH, PRICING_SYNC_PATH, ASSOCIATIONS_PATH, QUOTA_PATH, QUOTAS_PATH,
 ]
 
 describe('admissionOf', () => {
@@ -410,7 +410,7 @@ describe('plugin wiring: every route rides on the host admission', () => {
     vi.unstubAllEnvs()
   })
 
-  it.each([false, true])('registers all nine routes once webServer and connection are both present (quota enabled=%s)', async quotaEnabled => {
+  it.each([false, true])('registers all ten routes once webServer and connection are both present (quota enabled=%s)', async quotaEnabled => {
     await mount(true, quotaEnabled)
     const routes = await settle(ALL_PATHS.length)
     expect(routes.map(route => route.path).sort()).toEqual([...ALL_PATHS].sort())
@@ -424,7 +424,7 @@ describe('plugin wiring: every route rides on the host admission', () => {
     expect(web!.routes).toEqual([])
   })
 
-  it.each([401, 403, 503])('answers %i on all nine routes when the host refuses (quota enabled)', async status => {
+  it.each([401, 403, 503])('answers %i on all ten routes when the host refuses (quota enabled)', async status => {
     await mount(true, true)
     await settle(ALL_PATHS.length)
     connection!.verdict = () => ({ rejection: status })
@@ -435,7 +435,7 @@ describe('plugin wiring: every route rides on the host admission', () => {
     }
   })
 
-  it('answers 403 on all nine routes for a non-owner principal', async () => {
+  it('answers 403 on all ten routes for a non-owner principal', async () => {
     await mount(true, true)
     await settle(ALL_PATHS.length)
     connection!.verdict = () => ({ peer: { principal: { kind: 'guest' } } })

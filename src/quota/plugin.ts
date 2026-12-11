@@ -18,14 +18,14 @@ import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-settings'
 import { isOwnSessionEvent } from '../sync.ts'
 import { connectionAdmissionOf } from '../route-admission.ts'
-import type { QuotaPayload } from '../wire.ts'
+import type { QuotaOverviewPayload, QuotaPayload } from '../wire.ts'
 import {
   resolveQuotaCredentials, withCatalogBaseUrl,
   type CredentialRecordReader, type CredentialResolver, type ProviderDirectory, type SettingsReader,
 } from './credentials.ts'
 import { ProviderTracker, resolveCurrentSighting } from './provider-tracking.ts'
-import { createQuotaRoute } from './quota-route.ts'
-import { QuotaService } from './quota-service.ts'
+import { createQuotaOverviewRoute, createQuotaRoute } from './quota-route.ts'
+import { QuotaService, type QuotaProviderCandidate } from './quota-service.ts'
 import type { AccountBalanceReader, AccountPurseBalance } from './types.ts'
 
 export const name = 'token-usage-quota'
@@ -72,6 +72,9 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       webCtx.effect(() => webCtx.webServer.register(
         createQuotaRoute(() => Promise.resolve({ status: 'disabled', intervalSec } satisfies QuotaPayload), { admission }),
       ), 'token-usage-quota: disabled route')
+      webCtx.effect(() => webCtx.webServer.register(
+        createQuotaOverviewRoute(() => Promise.resolve({ status: 'disabled', intervalSec } satisfies QuotaOverviewPayload), { admission }),
+      ), 'token-usage-quota: disabled overview route')
     })
     return
   }
@@ -89,6 +92,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
   })
 
   let quotaDirectory: ProviderDirectory | undefined
+  let quotaProviderCandidates: (() => readonly QuotaProviderCandidate[]) | undefined
   let quotaReadSettings: SettingsReader = () => undefined
   let quotaResolveCredential: CredentialResolver | undefined
   let quotaReadRecord: CredentialRecordReader | undefined
@@ -103,7 +107,41 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
           displayName: entry.displayName,
         }
       }
-      return () => { quotaDirectory = undefined }
+      quotaProviderCandidates = () => {
+        const activeSet = new Set<string>()
+        const listProviders = (llmCtx.llm as unknown as {
+          listProviders?: () => ReadonlyArray<{ provider?: string }>
+        }).listProviders
+        if (typeof listProviders === 'function') {
+          for (const item of listProviders.call(llmCtx.llm)) {
+            if (typeof item?.provider === 'string' && item.provider !== '') {
+              activeSet.add(item.provider)
+            }
+          }
+        }
+        const candidates = new Map<string, QuotaProviderCandidate>()
+        for (const provider of activeSet) {
+          candidates.set(provider, { provider, active: true })
+        }
+        for (const entry of llmCtx.llm.listConfigurableProviders()) {
+          if (entry.provider === '') continue
+          const isActive = activeSet.has(entry.provider) || (entry as { declared?: boolean }).declared === true
+          const existing = candidates.get(entry.provider)
+          if (existing === undefined) {
+            candidates.set(entry.provider, {
+              provider: entry.provider,
+              ...(isActive ? { active: true } : {}),
+            })
+          } else if (isActive) {
+            existing.active = true
+          }
+        }
+        return [...candidates.values()]
+      }
+      return () => {
+        quotaDirectory = undefined
+        quotaProviderCandidates = undefined
+      }
     }, 'token-usage-quota: provider directory')
   })
 
@@ -185,6 +223,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       ...(quotaResolveCredential !== undefined ? { resolveCredential: quotaResolveCredential } : {}),
       ...(quotaReadRecord !== undefined ? { readRecord: quotaReadRecord } : {}),
     })),
+    listProviders: () => quotaProviderCandidates?.() ?? [],
     readAccountBalance: () => readAccountBalance?.() ?? Promise.resolve(null),
     intervalSec,
   })
@@ -194,5 +233,8 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     webCtx.effect(() => webCtx.webServer.register(
       createQuotaRoute((sessionId, providerHint, modelHint) => quotaService.snapshot(sessionId, providerHint, modelHint), { admission }),
     ), 'token-usage-quota: route')
+    webCtx.effect(() => webCtx.webServer.register(
+      createQuotaOverviewRoute(options => quotaService.snapshotAll(options), { admission }),
+    ), 'token-usage-quota: overview route')
   })
 }

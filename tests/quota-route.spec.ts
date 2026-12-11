@@ -5,8 +5,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import { createQuotaRoute, QUOTA_PATH } from '../src/quota/quota-route.ts'
-import type { QuotaPayload } from '../src/wire.ts'
+import { createQuotaOverviewRoute, createQuotaRoute, QUOTA_PATH, QUOTAS_PATH } from '../src/quota/quota-route.ts'
+import type { QuotaOverviewPayload, QuotaPayload } from '../src/wire.ts'
 
 /** One captured response for assertion. */
 interface Captured {
@@ -82,5 +82,44 @@ describe('createQuotaRoute', () => {
     await failing.handler(fakeRequest({ url: QUOTA_PATH }), res)
     expect(captured.status).toBe(500)
     expect(JSON.parse(captured.body)).toEqual({ error: 'boom' })
+  })
+})
+
+describe('createQuotaOverviewRoute', () => {
+  const okOverview: QuotaOverviewPayload = {
+    status: 'ok',
+    fetchedAt: 1_700_000_000_000,
+    intervalSec: 60,
+    items: [],
+  }
+
+  it('serves overview JSON with no-store and forwards refresh & provider params', async () => {
+    const snapshotAll = vi.fn(async () => okOverview)
+    const route = createQuotaOverviewRoute(snapshotAll)
+    const { res, captured } = fakeResponse()
+    await route.handler(fakeRequest({ url: `${QUOTAS_PATH}?refresh=1&provider=zai-coding-cn` }), res)
+    expect(captured.status).toBe(200)
+    expect(captured.headers['cache-control']).toBe('no-store')
+    expect(snapshotAll).toHaveBeenCalledWith({ forceRefresh: true, provider: 'zai-coding-cn' })
+    expect(JSON.parse(captured.body)).toEqual(okOverview)
+  })
+
+  it('refuses non-GET and cross-site requests and returns 500 on service throw', async () => {
+    const snapshotAll = vi.fn(async () => { throw new Error('overview boom') })
+    const route = createQuotaOverviewRoute(snapshotAll)
+
+    const method = fakeResponse()
+    await route.handler(fakeRequest({ method: 'POST', url: QUOTAS_PATH }), method.res)
+    expect(method.captured.status).toBe(405)
+
+    const cross = fakeResponse()
+    await route.handler(fakeRequest({ headers: { 'sec-fetch-site': 'cross-site' }, url: QUOTAS_PATH }), cross.res)
+    expect(cross.captured.status).toBe(403)
+    expect(snapshotAll).not.toHaveBeenCalled()
+
+    const fail = fakeResponse()
+    await route.handler(fakeRequest({ url: QUOTAS_PATH }), fail.res)
+    expect(fail.captured.status).toBe(500)
+    expect(JSON.parse(fail.captured.body)).toEqual({ error: 'overview boom' })
   })
 })

@@ -35,6 +35,7 @@ import { BudgetBar } from './BudgetBar.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
 import { DashboardCards } from './DashboardCards.tsx'
 import { GlobalContextHealthPanel, type ContextReasonFilter } from './GlobalContextHealthPanel.tsx'
+import { GlobalQuotaPanel } from './GlobalQuotaPanel.tsx'
 import { OverheadRows } from './OverheadRows.tsx'
 import { OverviewBoard } from './OverviewBoard.tsx'
 import { PricingDialog } from './PricingDialog.tsx'
@@ -59,7 +60,7 @@ const DETAIL_MODES = ['project', 'model', 'session', 'provider', 'aux'] as const
 type DetailMode = (typeof DETAIL_MODES)[number]
 
 /** Top-level view switch for the dedicated main page (`variant="page"`). */
-type PageView = 'usage' | 'context'
+type PageView = 'usage' | 'context' | 'quota'
 
 /** One detail mode's label key. */
 function detailLabelOf(mode: DetailMode): 'byProject.title' | 'byModel.title' | 'bySession.title' | 'byProvider.title' | 'aux.tab' {
@@ -462,13 +463,14 @@ export function TokenUsageSection({
 
   useEffect(() => {
     if (effectiveContextHealthEnabled) return
-    if (pageView !== 'usage') setPageView('usage')
+    if (pageView === 'context') setPageView('usage')
     if (contextReason !== '') setContextReason('')
     if (sessionOnlyAbnormal) setSessionOnlyAbnormal(false)
     if (sessionSort === 'loss') setSessionSort('cost')
   }, [effectiveContextHealthEnabled, pageView, contextReason, sessionOnlyAbnormal, sessionSort])
 
   const showContextPage = effectiveContextHealthEnabled && variant === 'page' && pageView === 'context'
+  const showQuotaPage = variant === 'page' && pageView === 'quota'
   // Context Analysis evaluates whole sessions (including mid-session model
   // switches), so it intentionally omits any model filter from the stats query.
   const query = filterQuery(filters, !showContextPage)
@@ -570,7 +572,7 @@ export function TokenUsageSection({
     <div ref={rootRef} className={rootClass}>
     <PricingAssociationProvider resolutions={state.value.modelResolutions} feedVersion={state.value.feedVersion} view={view} t={t}>
       {pricingOverview}
-      {variant === 'page' && effectiveContextHealthEnabled
+      {variant === 'page'
         ? (
           <div className={styles['pageViewTabs']} role="tablist" aria-label={t('page.viewSwitch.label')}>
             <button
@@ -582,38 +584,55 @@ export function TokenUsageSection({
             >
               {t('nav.label')}
             </button>
+            {effectiveContextHealthEnabled && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={pageView === 'context'}
+                className={pageView === 'context' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+                onClick={() => setPageView('context')}
+              >
+                {t('page.view.context')}
+              </button>
+            )}
             <button
               type="button"
               role="tab"
-              aria-selected={pageView === 'context'}
-              className={pageView === 'context' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
-              onClick={() => setPageView('context')}
+              aria-selected={pageView === 'quota'}
+              className={pageView === 'quota' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+              onClick={() => setPageView('quota')}
             >
-              {t('page.view.context')}
+              {t('page.view.quota')}
             </button>
           </div>
         )
         : <h2 className={styles['title']}>{t('nav.label')}</h2>}
-      <p className={styles['muted']}>{t('dataDir', { path: state.value.dataDir })}</p>
-      <FilterBar
-        filters={filters}
-        projects={projects}
-        models={models}
-        contextMode={showContextPage}
-        canExport={total.requests > 0 || (total.failures ?? 0) > 0}
-        {...(variant !== 'page' && detailMode !== 'aux' ? { activeTab: detailMode } : {})}
-        reasonFilter={contextReason}
-        onReasonFilterChange={setContextReason}
-        onChange={handleFilterChange}
-        onExportError={showToast}
-        onExportNotice={showToast}
-        onPricingTable={() => {
-          setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
-          setPricingTableOpen(true)
-        }}
-        t={t}
-      />
-      {showContextPage
+      {!showQuotaPage && (
+        <>
+          <p className={styles['muted']}>{t('dataDir', { path: state.value.dataDir })}</p>
+          <FilterBar
+            filters={filters}
+            projects={projects}
+            models={models}
+            contextMode={showContextPage}
+            canExport={total.requests > 0 || (total.failures ?? 0) > 0}
+            {...(variant !== 'page' && detailMode !== 'aux' ? { activeTab: detailMode } : {})}
+            reasonFilter={contextReason}
+            onReasonFilterChange={setContextReason}
+            onChange={handleFilterChange}
+            onExportError={showToast}
+            onExportNotice={showToast}
+            onPricingTable={() => {
+              setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
+              setPricingTableOpen(true)
+            }}
+            t={t}
+          />
+        </>
+      )}
+      {showQuotaPage
+        ? <GlobalQuotaPanel openPluginSettings={openPluginSettings} t={t} />
+        : showContextPage
         ? (
           <section className={`${surface['surface']} ${styles['contextPagePanel']}`} data-page-view="context">
             <GlobalContextHealthPanel

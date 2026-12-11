@@ -8,11 +8,12 @@
  */
 
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import { QUOTA_PATH, type QuotaPayload } from '../wire.ts'
+import { QUOTA_PATH, QUOTAS_PATH, type QuotaOverviewPayload, type QuotaPayload } from '../wire.ts'
 import { REFUSAL_HEADERS, refusalText, routeRejection, type RouteGuardOptions } from '../stats-route.ts'
+import type { QuotaOverviewOptions } from './quota-service.ts'
 
-/** The quota endpoint path, exported for tests and the client half. */
-export { QUOTA_PATH } from '../wire.ts'
+/** The quota endpoint paths, exported for tests and the client half. */
+export { QUOTA_PATH, QUOTAS_PATH } from '../wire.ts'
 
 /**
  * Build the quota route over the orchestration service.
@@ -49,6 +50,53 @@ export function createQuotaRoute(snapshot: (sessionId: string | undefined, provi
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
           // The payload changes with the provider's own meters; never cache.
+          'cache-control': 'no-store',
+        })
+        res.end(JSON.stringify(payload))
+      } catch (error) {
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+      }
+    },
+  }
+}
+
+/**
+ * Build the aggregated global quota overview route (`/token-usage/quotas`).
+ * Supports `?refresh=1` to bypass the per-provider TTL cache and `?provider=<id>`
+ * to refresh a single provider card.
+ */
+export function createQuotaOverviewRoute(
+  snapshotAll: (options: QuotaOverviewOptions) => Promise<QuotaOverviewPayload>,
+  options: RouteGuardOptions = {},
+): WebRoute {
+  return {
+    kind: 'exact',
+    path: QUOTAS_PATH,
+    handler: async (req, res) => {
+      const rejection = routeRejection(req, options.admission)
+      if (rejection !== undefined) {
+        res.writeHead(rejection, REFUSAL_HEADERS)
+        res.end(refusalText(rejection))
+        return
+      }
+      if (req.method !== 'GET') {
+        res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('method not allowed')
+        return
+      }
+      const params = new URL(req.url ?? '/', 'http://localhost').searchParams
+      const refreshParam = params.get('refresh')
+      const forceRefresh = refreshParam === '1' || refreshParam === 'true'
+      const rawProvider = params.get('provider')
+      const provider = rawProvider !== null && rawProvider !== '' ? rawProvider : undefined
+      try {
+        const payload = await snapshotAll({
+          ...(forceRefresh ? { forceRefresh: true } : {}),
+          ...(provider !== undefined ? { provider } : {}),
+        })
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',
         })
         res.end(JSON.stringify(payload))

@@ -297,6 +297,13 @@ export function decodeStatsScope(source: URL | URLSearchParams): { root: string;
  */
 export const QUOTA_PATH = '/token-usage/quota'
 
+/**
+ * The aggregated quota overview endpoint path: serves every configured,
+ * adapter-backed provider's quota snapshot in one response for the global
+ * Subscriptions tab. Unconfigured and unsupported providers are omitted.
+ */
+export const QUOTAS_PATH = '/token-usage/quotas'
+
 /** The migration-progress endpoint path, polled by the browser card. */
 export const MIGRATION_PATH = '/token-usage/migration'
 
@@ -2690,3 +2697,22 @@ export type QuotaPayload =
 export function quotaWindowsOf(payload: QuotaPayload): readonly QuotaWindow[] {
   return payload.status === 'ok' ? payload.windows : []
 }
+
+/** One provider entry inside the aggregated global quota overview. */
+export type QuotaOverviewItem = QuotaSnapshot | QuotaFailure
+
+/**
+ * Aggregated quota overview payload served at {@link QUOTAS_PATH}.
+ * Unconfigured (`no-credential` / `signed-out`) and unsupported providers are
+ * omitted so the global view only lists active subscriptions and real runtime
+ * failures.
+ */
+export type QuotaOverviewPayload =
+  | (QuotaCadence & {
+    status: 'ok'
+    fetchedAt: number
+    items: QuotaOverviewItem[]
+  })
+  | (QuotaCadence & {
+    status: 'disabled'
+  })

@@ -80,7 +80,7 @@ const PANEL_WIDTH_SINGLE = 232
 const PANEL_WIDTH_FULL = 320
 const PANEL_VIEWPORT_MARGIN = 16
 /** Tier → label key; the locale dictionaries carry both languages. */
-const TIER_LABEL_KEYS: Record<QuotaTier, 'quota.tier.fiveHour' | 'quota.tier.weekly' | 'quota.tier.monthly' | 'quota.tier.other' | 'quota.tier.balance'> = {
+export const TIER_LABEL_KEYS: Record<QuotaTier, 'quota.tier.fiveHour' | 'quota.tier.weekly' | 'quota.tier.monthly' | 'quota.tier.other' | 'quota.tier.balance'> = {
   five_hour: 'quota.tier.fiveHour',
   weekly: 'quota.tier.weekly',
   monthly: 'quota.tier.monthly',
@@ -526,7 +526,7 @@ const DETAIL_REASONS = new Set<QuotaErrorReason>([
  * troubleshooting context; pure HTTP status strings and placeholder tokens are
  * suppressed so the primary copy stays calm.
  */
-function errorDetail(error: QuotaError): string | undefined {
+export function errorDetail(error: QuotaError): string | undefined {
   if (error.reason !== undefined) {
     if (!DETAIL_REASONS.has(error.reason)) return undefined
   } else if (error.kind === 'no-credential' || error.kind === 'signed-out') {
@@ -542,7 +542,7 @@ function errorDetail(error: QuotaError): string | undefined {
 }
 
 /** Friendly locale copy for one normalized query error. */
-function errorText(error: QuotaError, t: QuotaButtonProps['t']): string {
+export function errorText(error: QuotaError, t: QuotaButtonProps['t']): string {
   switch (error.reason) {
     case 'missing-credential': {
       const ref = error.credentialEnv !== undefined && error.credentialEnv !== ''

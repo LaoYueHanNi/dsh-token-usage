@@ -16,9 +16,11 @@
  * @module token-usage/quota/quota-service
  */
 
-import type { QuotaError, QuotaFailure, QuotaPayload, QuotaSnapshot } from '../wire.ts'
+import type {
+  QuotaError, QuotaFailure, QuotaOverviewItem, QuotaOverviewPayload, QuotaPayload, QuotaSnapshot,
+} from '../wire.ts'
 import { resolveQuotaAdapter } from './registry.ts'
-import { magpieAdapter, MagpieDetector } from './adapters/magpie.ts'
+import { magpieAdapter, MagpieDetector, magpieQuotaUrl } from './adapters/magpie.ts'
 import type { ProviderSighting } from './provider-tracking.ts'
 import type { QuotaAdapter } from './types.ts'
 import { QuotaQueryError } from './types.ts'
@@ -33,6 +35,24 @@ const QUERY_TIMEOUT_MS = 10_000
  * is a dead route, not a magpie. */
 const PROBE_TIMEOUT_MS = 5_000
 
+/** One provider route candidate considered by the global quota overview. */
+export interface QuotaProviderCandidate {
+  /** Provider route key (e.g. `zai-coding-cn`, `deepseek-account`, `magpie`). */
+  provider: string
+  /** True when the route is currently active in `llm.listProviders()` or
+   * explicitly user-declared; gates gateway probing so unconfigured catalog
+   * entries never trigger outbound `/v1` probes. */
+  active?: boolean
+}
+
+/** Options for {@link QuotaService.snapshotAll}. */
+export interface QuotaOverviewOptions {
+  /** Bypass the per-provider TTL cache (in-flight dedupe still applies). */
+  forceRefresh?: boolean
+  /** Restrict the query to one provider route (used by single-card refresh/retry). */
+  provider?: string
+}
+
 /** The seams the service runs over (index.ts wires the host services in). */
 export interface QuotaServiceDeps {
   /** Route key + model of the provider the asking session uses, if
@@ -42,6 +62,8 @@ export interface QuotaServiceDeps {
   resolveSighting: (sessionId: string | undefined) => ProviderSighting | undefined
   /** Credential chain seam; see credentials.ts. */
   resolveCredentials: (provider: string) => Promise<ResolvedQuotaCredentials>
+  /** All known provider route candidates for the global overview. Absent yields an empty list. */
+  listProviders?: () => readonly QuotaProviderCandidate[]
   /** Transport (global fetch in production, a stub in tests). */
   fetchFn?: typeof fetch
   /** The poll cadence stamped on every payload (seconds). */
@@ -113,8 +135,57 @@ function displayNameOf(
   credentials: ResolvedQuotaCredentials,
   adapter: QuotaAdapter,
 ): string | undefined {
+  if (provider === 'deepseek-official' && (credentials.displayName === undefined || credentials.displayName === 'DeepSeek')) {
+    return 'DeepSeek ApiKey'
+  }
   if (adapter.routes === undefined || adapter.routes.includes(provider)) return credentials.displayName
   return `${credentials.displayName ?? provider} · ${adapter.label}`
+}
+
+/** Whether a quota failure represents an unconfigured/unauthenticated route
+ * that the global overview hides completely. */
+function isSetupFailure(item: QuotaFailure): boolean {
+  return item.error.kind === 'no-credential'
+    || item.error.kind === 'signed-out'
+    || item.error.reason === 'missing-credential'
+    || item.error.reason === 'signed-out'
+}
+
+/** Whether a base URL points to a loopback host (safe to probe for a local gateway). */
+function isLoopbackBaseUrl(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase()
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
+  } catch {
+    return false
+  }
+}
+
+/** Extract normalized host (origin) for deduplicating routes hitting the same upstream. */
+function normalizedEndpointKey(adapter: QuotaAdapter, baseUrl: string | undefined): string {
+  if (adapter.id === magpieAdapter.id) return magpieQuotaUrl(baseUrl)
+  if (baseUrl === undefined || baseUrl === '') return ''
+  try {
+    return new URL(baseUrl).host.toLowerCase()
+  } catch {
+    return baseUrl.toLowerCase()
+  }
+}
+
+/** Resolved candidate ready for deduplication and querying in the global overview. */
+interface ResolvedOverviewCandidate {
+  provider: string
+  credentials: ResolvedQuotaCredentials
+  adapter: QuotaAdapter
+  canonicalRoute: boolean
+  dedupeKey: string
+}
+
+/** Stable alphabetical ordering for overview cards by display label, then route key. */
+function compareOverviewItems(left: QuotaOverviewItem, right: QuotaOverviewItem): number {
+  const leftLabel = left.providerName ?? left.provider
+  const rightLabel = right.providerName ?? right.provider
+  return leftLabel.localeCompare(rightLabel) || left.provider.localeCompare(right.provider)
 }
 
 /** The quota orchestration service. */
@@ -203,12 +274,150 @@ export class QuotaService {
       }
     }
 
+    return this.#queryCached(provider, model, providerName, credentials, adapter, false)
+  }
+
+  /**
+   * Aggregated overview across every configured, adapter-backed provider route.
+   * Unconfigured (`no-credential` / `signed-out`) and unsupported routes are
+   * omitted completely; real runtime failures stay as error cards so the user
+   * can inspect and retry them.
+   */
+  async snapshotAll(options: QuotaOverviewOptions = {}): Promise<QuotaOverviewPayload> {
+    const { forceRefresh = false, provider: targetProvider } = options
+    const rawCandidates = this.#deps.listProviders?.() ?? []
+    const byKey = new Map<string, QuotaProviderCandidate>()
+    for (const candidate of rawCandidates) {
+      if (candidate.provider === '') continue
+      const existing = byKey.get(candidate.provider)
+      if (existing === undefined) {
+        byKey.set(candidate.provider, {
+          provider: candidate.provider,
+          ...(candidate.active === true ? { active: true } : {}),
+        })
+      } else if (candidate.active === true && existing.active !== true) {
+        existing.active = true
+      }
+    }
+    if (targetProvider !== undefined && targetProvider !== '' && !byKey.has(targetProvider)) {
+      byKey.set(targetProvider, { provider: targetProvider, active: true })
+    }
+    const candidates = targetProvider !== undefined && targetProvider !== ''
+      ? [...byKey.values()].filter(item => item.provider === targetProvider)
+      : [...byKey.values()]
+
+    const resolvedList = await Promise.allSettled(
+      candidates.map(candidate => this.#resolveOverviewCandidate(candidate)),
+    )
+    // Deduplicate routes that resolve to the exact same adapter + endpoint +
+    // credential (e.g. a Magpie gateway configured under both Chat and
+    // Responses routes, or two aliases sharing one API key). Prefer the
+    // adapter's canonical route key so the card keeps its clean display name.
+    const deduped = new Map<string, ResolvedOverviewCandidate>()
+    for (const outcome of resolvedList) {
+      if (outcome.status !== 'fulfilled' || outcome.value === undefined) continue
+      const entry = outcome.value
+      const existing = deduped.get(entry.dedupeKey)
+      if (existing === undefined) {
+        deduped.set(entry.dedupeKey, entry)
+      } else if (entry.canonicalRoute && !existing.canonicalRoute) {
+        deduped.set(entry.dedupeKey, entry)
+      }
+    }
+
+    const settled = await Promise.allSettled(
+      [...deduped.values()].map(entry => this.#queryOverviewCandidate(entry, forceRefresh)),
+    )
+    const items: QuotaOverviewItem[] = []
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled' && outcome.value !== undefined) {
+        items.push(outcome.value)
+      }
+    }
+    items.sort(compareOverviewItems)
+    return {
+      status: 'ok',
+      fetchedAt: this.#now(),
+      intervalSec: this.intervalSec,
+      items,
+    }
+  }
+
+  /** Resolve credentials + adapter for one overview candidate; undefined means hidden. */
+  async #resolveOverviewCandidate(
+    candidate: QuotaProviderCandidate,
+  ): Promise<ResolvedOverviewCandidate | undefined> {
+    const { provider } = candidate
+    const credentials = withCatalogBaseUrl(provider, await this.#deps.resolveCredentials(provider))
+    let adapter = resolveQuotaAdapter({
+      provider,
+      ...(credentials.baseUrl !== undefined ? { baseUrl: credentials.baseUrl } : {}),
+    })
+    if (
+      adapter === undefined
+      && credentials.baseUrl !== undefined
+      && (candidate.active === true || isLoopbackBaseUrl(credentials.baseUrl))
+    ) {
+      const hit = await this.#magpieDetector.detect({
+        baseUrl: credentials.baseUrl,
+        ...(credentials.apiKey !== undefined ? { apiKey: credentials.apiKey } : {}),
+        fetchFn: this.#deps.fetchFn ?? globalThis.fetch,
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      })
+      if (hit) adapter = magpieAdapter
+    }
+    if (adapter === undefined) return undefined
+    if (adapter.usesApiKey !== false && credentials.apiKey === undefined) return undefined
+
+    const endpoint = normalizedEndpointKey(adapter, credentials.baseUrl)
+    const keyPart = adapter.usesApiKey !== false ? (credentials.apiKey ?? '') : (credentials.apiKey ?? '')
+    const canonicalRoute = adapter.routes !== undefined && adapter.routes.includes(provider)
+    return {
+      provider,
+      credentials,
+      adapter,
+      canonicalRoute,
+      dedupeKey: `${adapter.id}\u0000${endpoint}\u0000${keyPart}`,
+    }
+  }
+
+  /** Query one deduplicated overview candidate; undefined hides setup failures. */
+  async #queryOverviewCandidate(
+    entry: ResolvedOverviewCandidate,
+    forceRefresh: boolean,
+  ): Promise<QuotaOverviewItem | undefined> {
+    const providerName = displayNameOf(entry.provider, entry.credentials, entry.adapter)
+    const result = await this.#queryCached(
+      entry.provider,
+      undefined,
+      providerName,
+      entry.credentials,
+      entry.adapter,
+      forceRefresh,
+    )
+    if (result.status === 'error' && isSetupFailure(result)) return undefined
+    return result
+  }
+
+  /** Serve a cached/in-flight/fresh query for one resolved provider + adapter. */
+  async #queryCached(
+    provider: string,
+    model: string | undefined,
+    providerName: string | undefined,
+    credentials: ResolvedQuotaCredentials,
+    adapter: QuotaAdapter,
+    forceRefresh: boolean,
+  ): Promise<QuotaSnapshot | QuotaFailure> {
     // The cache key includes the model: a gateway adapter's windows are a
     // function of both (the model scopes the cards), so two sessions on
     // the same route but different models keep their own snapshots.
     const cacheKey = `${provider}\u0000${model ?? ''}`
-    const cached = this.#cached(cacheKey)
-    if (cached !== undefined) return cached
+    if (forceRefresh) {
+      this.#cache.delete(cacheKey)
+    } else {
+      const cached = this.#cached(cacheKey)
+      if (cached !== undefined) return cached
+    }
     const running = this.#inflight.get(cacheKey)
     if (running !== undefined) return running
 

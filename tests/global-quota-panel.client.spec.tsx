@@ -1,0 +1,264 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ReactElement } from 'react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Tooltip: ({ children }: { children: ReactElement }) => children,
+  Toast: ({ text }: { text: string }) => <div>{text}</div>,
+  IconWarningOutlineRegular: () => null,
+}))
+
+import { clearGlobalQuotaCache, GlobalQuotaPanel } from '../src/client/GlobalQuotaPanel.tsx'
+import { TokenUsageSection } from '../src/client/TokenUsageSection.tsx'
+import { zh } from '../src/client/locales.ts'
+import { QUOTAS_PATH, STATS_PATH, type QuotaOverviewPayload, type UsageSummary } from '../src/wire.ts'
+
+const t = ((key: string, params?: Record<string, unknown>) => {
+  const template = (zh as Record<string, string>)[key] ?? key
+  if (params === undefined) return template
+  return template.replace(/\{(\w+)\}/gu, (_, name: string) => String(params[name] ?? `{${name}}`))
+}) as unknown as TranslateNS<'token-usage'>
+
+const EMPTY_SUMMARY: UsageSummary = {
+  dataDir: '/tmp/token-usage',
+  total: { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  totalCost: 0,
+  costState: 'ready',
+  currency: 'cny',
+  byModel: [],
+  byDay: [],
+  byHour: [],
+  pricing: {},
+}
+
+const SAMPLE_OVERVIEW: QuotaOverviewPayload = {
+  status: 'ok',
+  fetchedAt: 1_700_000_000_000,
+  intervalSec: 60,
+  items: [
+    {
+      status: 'ok',
+      provider: 'zai-coding-cn',
+      providerName: '智谱 Coding',
+      adapterId: 'zhipu',
+      fetchedAt: 1_700_000_000_000,
+      intervalSec: 60,
+      planTier: 'Pro',
+      windows: [
+        { tier: 'five_hour', usedPercent: 24, resetAt: Date.now() + 3_600_000 },
+        { tier: 'weekly', usedPercent: 42, resetAt: Date.now() + 86_400_000 },
+      ],
+    },
+    {
+      status: 'ok',
+      provider: 'deepseek-account',
+      providerName: 'DeepSeek Account',
+      adapterId: 'deepseek-account',
+      fetchedAt: 1_700_000_000_000,
+      intervalSec: 60,
+      windows: [
+        { tier: 'balance', remainingValue: 118.4, unit: 'cny', balanceKind: 'recharge' },
+        { tier: 'balance', remainingValue: 24.4, unit: 'cny', balanceKind: 'bonus' },
+      ],
+    },
+    {
+      status: 'ok',
+      provider: 'magpie',
+      providerName: 'Magpie Gateway',
+      adapterId: 'magpie',
+      fetchedAt: 1_700_000_000_000,
+      intervalSec: 60,
+      windows: [
+        { tier: 'five_hour', usedPercent: 30, card: 'Claude · Max' },
+        { tier: 'five_hour', usedPercent: 10, card: 'Codex · Plus' },
+      ],
+    },
+    {
+      status: 'error',
+      provider: 'openrouter',
+      providerName: 'OpenRouter',
+      adapterId: 'openrouter',
+      fetchedAt: 1_700_000_000_000,
+      intervalSec: 60,
+      error: { kind: 'http', message: 'HTTP 502', reason: 'server-error', httpStatus: 502 },
+    },
+  ],
+}
+
+afterEach(() => {
+  cleanup()
+  clearGlobalQuotaCache()
+  vi.restoreAllMocks()
+})
+
+describe('GlobalQuotaPanel', () => {
+  it('renders plan, balance, multi-card gateway, and retryable error cards and supports refresh', async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url === `${QUOTAS_PATH}?refresh=1&provider=openrouter`) {
+        return new Response(JSON.stringify({
+          status: 'ok',
+          fetchedAt: 1_700_000_005_000,
+          intervalSec: 60,
+          items: [{
+            status: 'ok',
+            provider: 'openrouter',
+            providerName: 'OpenRouter',
+            adapterId: 'openrouter',
+            fetchedAt: 1_700_000_005_000,
+            intervalSec: 60,
+            windows: [{ tier: 'balance', remainingValue: 18.4, maxValue: 50, unit: 'usd' }],
+          }],
+        } satisfies QuotaOverviewPayload), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify(SAMPLE_OVERVIEW), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<GlobalQuotaPanel t={t} />)
+
+    await screen.findByText('智谱 Coding')
+    expect(screen.getByText('DeepSeek Account')).toBeTruthy()
+    expect(screen.getByText('Claude · Max')).toBeTruthy()
+    expect(screen.getByText('Codex · Plus')).toBeTruthy()
+    expect(screen.getByText('OpenRouter')).toBeTruthy()
+    expect(screen.getByText('供应商服务暂时不可用（HTTP 502），请稍后重试。')).toBeTruthy()
+
+    // Single-card retry updates OpenRouter in place without refetching all providers
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => {
+      expect(container.querySelector('[data-quota-provider="openrouter"]')?.textContent).toContain('$18.40')
+    })
+    expect(fetchMock).toHaveBeenCalledWith(`${QUOTAS_PATH}?refresh=1&provider=openrouter`, expect.any(Object))
+
+    // Refresh all hits ?refresh=1
+    fireEvent.click(screen.getByRole('button', { name: '刷新全部' }))
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(`${QUOTAS_PATH}?refresh=1`, expect.any(Object))
+    })
+  })
+
+  it('shows disabled state on 404 and empty state when no active subscriptions exist', async () => {
+    const openPluginSettings = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('not found', { status: 404 })))
+    const { unmount } = render(<GlobalQuotaPanel openPluginSettings={openPluginSettings} t={t} />)
+    await screen.findByText(zh['globalQuota.disabled'])
+    fireEvent.click(screen.getByRole('button', { name: zh['globalQuota.openPlugins'] }))
+    expect(openPluginSettings).toHaveBeenCalledTimes(1)
+    unmount()
+    clearGlobalQuotaCache()
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      status: 'ok',
+      fetchedAt: 1_700_000_000_000,
+      intervalSec: 60,
+      items: [],
+    } satisfies QuotaOverviewPayload), { status: 200, headers: { 'content-type': 'application/json' } })))
+    render(<GlobalQuotaPanel t={t} />)
+    await screen.findByText(zh['globalQuota.empty'])
+  })
+
+  it('reuses fresh cached snapshot across remounts without re-fetching', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(SAMPLE_OVERVIEW), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const first = render(<GlobalQuotaPanel t={t} />)
+    await screen.findByText('智谱 Coding')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    // Re-entering within intervalSec renders immediately from cache with zero fetch
+    render(<GlobalQuotaPanel t={t} />)
+    expect(screen.getByText('智谱 Coding')).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('controls in-page polling and re-entry freshness via ephemeral refresh interval and stops polling on unmount', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(SAMPLE_OVERVIEW), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const scheduled: Array<{ fn: () => void; ms: number; cleared: boolean }> = []
+    vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, ms?: number) => {
+      const entry = { fn, ms: ms ?? 0, cleared: false }
+      scheduled.push(entry)
+      return entry as unknown as ReturnType<typeof setInterval>
+    }) as typeof setInterval)
+    vi.spyOn(globalThis, 'clearInterval').mockImplementation(((id: unknown) => {
+      const entry = id as { cleared?: boolean } | undefined
+      if (entry !== undefined) entry.cleared = true
+    }) as typeof clearInterval)
+
+    const view = render(<GlobalQuotaPanel t={t} />)
+    await screen.findByText('智谱 Coding')
+    expect(scheduled.at(-1)?.ms).toBe(60_000)
+
+    // Switch interval to 30s
+    fireEvent.click(screen.getByRole('button', { name: zh['globalQuota.interval.label'] }))
+    fireEvent.click(screen.getByRole('option', { name: zh['globalQuota.interval.30s'] }))
+    expect(scheduled.at(-1)?.ms).toBe(30_000)
+
+    // Triggering the active 30s timer forces a refresh
+    scheduled.at(-1)!.fn()
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(`${QUOTAS_PATH}?refresh=1`, expect.any(Object))
+    })
+
+    // Switching to manual-only clears the timer and suppresses re-entry auto-refresh even when old
+    fireEvent.click(screen.getByRole('button', { name: zh['globalQuota.interval.label'] }))
+    fireEvent.click(screen.getByRole('option', { name: zh['globalQuota.interval.off'] }))
+    expect(scheduled.every(item => item.cleared)).toBe(true)
+
+    const callsBeforeRemount = fetchMock.mock.calls.length
+    view.unmount()
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000)
+    render(<GlobalQuotaPanel t={t} />)
+    expect(screen.getByText('智谱 Coding')).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRemount)
+  })
+})
+
+describe('TokenUsageSection quota tab placement', () => {
+  it('places Subscriptions tab to the right of Context Checkup and loads on demand', async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.startsWith(STATS_PATH)) {
+        return new Response(JSON.stringify(EMPTY_SUMMARY), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.startsWith(QUOTAS_PATH)) {
+        return new Response(JSON.stringify(SAMPLE_OVERVIEW), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(
+      <TokenUsageSection t={t} variant="page" contextHealthEnabled />,
+    )
+
+    const tabs = await screen.findAllByRole('tab')
+    expect(tabs.map(tab => tab.textContent)).toEqual([
+      zh['nav.label'],
+      zh['page.view.context'],
+      zh['page.view.quota'],
+    ])
+    // Does not hit /token-usage/quotas until the Subscriptions tab is opened
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith(QUOTAS_PATH))).toBe(false)
+
+    fireEvent.click(screen.getByRole('tab', { name: zh['page.view.quota'] }))
+    await waitFor(() => {
+      expect(container.querySelector('[data-page-view="quota"]')).not.toBeNull()
+    })
+    await screen.findByText('智谱 Coding')
+  })
+})
