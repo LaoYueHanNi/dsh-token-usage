@@ -2,9 +2,10 @@
  * Per-session docking controller and lifted view-control state for UsageView
  * (browser half): coordinates mutual exclusion between the main conversation
  * "Usage" tab (`inline`) and the right sidebar tab (`rail`), caches the host
- * `openView` callback per session, drives reduced-motion-safe View Transitions,
- * and adapts between `betterSidebar` and native `ui-sidebar-right` without
- * introducing a runtime dependency on `@deepseek-ai/dsh-client-ui-sidebar-right`.
+ * `openView` callback per session, commits transitions directly so host layout
+ * and right-sidebar slide transitions stay authoritative, and adapts between
+ * `betterSidebar` and native `ui-sidebar-right` without introducing a runtime
+ * dependency on `@deepseek-ai/dsh-client-ui-sidebar-right`.
  *
  * @module token-usage/client/usage-dock
  */
@@ -12,7 +13,6 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 import type { ComponentType, ReactNode } from 'react'
-import { flushSync } from 'react-dom'
 import type { BucketKey, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 
 /** Stable id/kind shared across native rightbar and better-sidebar adapters. */
@@ -27,6 +27,9 @@ export type DockState = 'inline' | 'rail' | 'closed'
 
 /** Active right-sidebar host adapter kind. */
 export type DockHostKind = 'none' | 'better-sidebar' | 'native'
+
+/** Direction of a recent user-triggered dock transition (consumed once for lightweight entry motion). */
+export type DockTransitionDirection = 'to-rail' | 'to-inline'
 
 /** Lifted UsageView control state preserved across inline <-> rail transitions. */
 export interface UsageViewControlState {
@@ -48,6 +51,8 @@ export interface UsageViewStateStore {
     updater: Partial<UsageViewControlState> | ((prev: UsageViewControlState) => UsageViewControlState),
   ): void
   subscribe(listener: () => void): () => void
+  /** Consume a recent dock transition direction once for lightweight entry motion. */
+  consumeDockTransition?(sessionId: SessionId, target: 'inline' | 'rail'): DockTransitionDirection | null
 }
 
 /** Observable boolean source used to expose live right-sidebar availability. */
@@ -183,6 +188,8 @@ export interface UsageDockControllerOptions {
 }
 
 const DEFAULT_FALLBACK_MESSAGE = '未能自动切回主列「用量」页签，请点击对话顶部「用量」页签查看完整视图。'
+/** Maximum age (ms) for a recorded dock transition to trigger one-shot entry motion. */
+const DOCK_TRANSITION_TTL_MS = 450
 
 function createDefaultViewState(sessionId: SessionId): UsageViewControlState {
   return {
@@ -239,39 +246,12 @@ export function isSidebarRightLike(candidate: unknown): candidate is SidebarRigh
 }
 
 /**
- * Run a DOM-mutating dock transition inside `document.startViewTransition`
- * paired with `flushSync` when supported and not reduced-motion; falls back
- * directly to `commit()` on legacy runtimes, reduced motion, or any runtime throw.
+ * Commit a dock transition directly so the host's native right-sidebar slide
+ * and grid-track transitions drive motion without competing View Transition
+ * snapshots or `flushSync` main-thread stalls.
  */
 export function runDockTransition(commit: () => void): void {
-  const reducedMotion = typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const doc = typeof document !== 'undefined'
-    ? (document as Document & { startViewTransition?: (cb: () => void) => unknown })
-    : undefined
-  const hasViewTransition = doc !== undefined && typeof doc.startViewTransition === 'function'
-  if (reducedMotion || !hasViewTransition || typeof flushSync !== 'function') {
-    commit()
-    return
-  }
-  let committed = false
-  const commitOnce = (): void => {
-    if (committed) return
-    committed = true
-    commit()
-  }
-  try {
-    doc.startViewTransition(() => {
-      try {
-        flushSync(commitOnce)
-      } catch {
-        commitOnce()
-      }
-    })
-  } catch {
-    commitOnce()
-  }
+  commit()
 }
 
 const EMPTY_VIEW_STATE: UsageViewControlState = createDefaultViewState('' as SessionId)
@@ -292,6 +272,7 @@ export class UsageDockController implements UsageViewStateStore {
   private readonly nativeTabIds = new Map<SessionId, string>()
   private readonly betterSidebarTabIds = new Map<SessionId, string>()
   private readonly expandingSessions = new Set<SessionId>()
+  private readonly recentTransitions = new Map<SessionId, { readonly direction: DockTransitionDirection; readonly at: number }>()
   private readonly listeners = new Set<() => void>()
   private readonly availableListeners = new Set<() => void>()
   private readonly fallbackListeners = new Set<() => void>()
@@ -392,6 +373,22 @@ export class UsageDockController implements UsageViewStateStore {
   }
 
   /**
+   * Consume a recent user-triggered dock transition direction once when the target
+   * surface (`inline` or `rail`) mounts, so entry motion only plays on explicit
+   * dock <-> expand switches and never on routine tab/session switches.
+   */
+  consumeDockTransition(sessionId: SessionId, target: 'inline' | 'rail'): DockTransitionDirection | null {
+    if (!isValidSessionId(sessionId)) return null
+    const entry = this.recentTransitions.get(sessionId)
+    if (entry === undefined) return null
+    const expected: DockTransitionDirection = target === 'rail' ? 'to-rail' : 'to-inline'
+    if (entry.direction !== expected) return null
+    this.recentTransitions.delete(sessionId)
+    if (Date.now() - entry.at > DOCK_TRANSITION_TTL_MS) return null
+    return entry.direction
+  }
+
+  /**
    * Called when the right-sidebar `UsageRailView` mounts for `sessionId`
    * (including external opens from the right-sidebar "+" menu):
    * ensures state is `'rail'` and switches the main view back to `'chat'` so
@@ -444,6 +441,7 @@ export class UsageDockController implements UsageViewStateStore {
     this.dismissExpandFallbackNotice(sessionId)
     runDockTransition(() => {
       if (this.disposed || !this.isDockAvailable()) return
+      this.recentTransitions.set(sessionId, { direction: 'to-rail', at: Date.now() })
       this.setDockState(sessionId, 'rail')
       const openView = explicitOpenView ?? this.openViewCallbacks.get(sessionId)
       if (openView !== undefined) {
@@ -474,10 +472,10 @@ export class UsageDockController implements UsageViewStateStore {
     this.dismissExpandFallbackNotice(sessionId)
     runDockTransition(() => {
       if (this.disposed) return
-      // Keep the guard strictly around the synchronous close call inside the transition callback,
-      // because `document.startViewTransition` invokes its callback asynchronously in real browsers.
+      // Guard `onRailClosed` callbacks fired synchronously by `closeHostRailTab`.
       this.expandingSessions.add(sessionId)
       try {
+        this.recentTransitions.set(sessionId, { direction: 'to-inline', at: Date.now() })
         this.closeHostRailTab(sessionId)
         const openView = this.openViewCallbacks.get(sessionId)
         if (openView !== undefined) {
@@ -493,6 +491,7 @@ export class UsageDockController implements UsageViewStateStore {
           this.setDockState(sessionId, 'inline')
           return
         }
+        this.recentTransitions.delete(sessionId)
         this.handleExpandFallback(sessionId)
       } finally {
         this.expandingSessions.delete(sessionId)
@@ -635,6 +634,7 @@ export class UsageDockController implements UsageViewStateStore {
     this.dockStates.clear()
     this.viewStates.clear()
     this.expandingSessions.clear()
+    this.recentTransitions.clear()
     this.fallbackNotice = null
     this.listeners.clear()
     this.availableListeners.clear()

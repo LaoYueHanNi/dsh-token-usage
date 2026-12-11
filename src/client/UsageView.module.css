@@ -17,7 +17,6 @@
   height: 100%;
   min-height: 0;
   overflow-y: auto;
-  view-transition-name: usage-screen;
 }
 
 .root[data-dock-mode="rail"] {
@@ -2093,6 +2092,14 @@
     animation: usage-reveal 0.15s ease-out;
   }
 
+  .dockEnterInline {
+    animation: usage-dock-enter-inline 0.18s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .dockEnterRail {
+    animation: usage-dock-enter-rail 0.14s ease-out;
+  }
+
   @keyframes skel-reveal {
     from { opacity: 0; }
     to { opacity: 1; }
@@ -2107,20 +2114,38 @@
     from { opacity: 0; }
     to { opacity: 1; }
   }
+
+  @keyframes usage-dock-enter-inline {
+    from {
+      opacity: 0;
+      transform: translateX(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes usage-dock-enter-rail {
+    from {
+      opacity: 0.65;
+    }
+    to {
+      opacity: 1;
+    }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .root {
-    view-transition-name: none;
-  }
-
   .skelBar,
   .skelChartGridLine {
     opacity: 1;
     animation: none;
   }
 
-  .revealFade {
+  .revealFade,
+  .dockEnterInline,
+  .dockEnterRail {
     animation: none;
   }
 }

@@ -60,6 +60,7 @@ import { BUCKET_DISPLAY_ORDER, COST_BUCKET_BY_TOKEN, TrendChart, activeCostOf, a
 import type { BucketKey, TrendActivePointState, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import type {
+  DockTransitionDirection,
   ObservableBooleanSource,
   UsageScope,
   UsageViewControlState,
@@ -75,6 +76,15 @@ export type { UsageScope } from './usage-dock.ts'
  * collapse into a single fetch, so the dashboard refreshes at REQUEST
  * granularity instead of per event or per turn. */
 const REFRESH_DEBOUNCE_MS = 250
+
+/** Defer the background revalidation fetch after a dock <-> expand switch when
+ * a cached snapshot already paints the screen, so the response does not drop a
+ * full re-render into the middle of the host's 300ms column/slide transition. */
+const DOCK_REFRESH_DEFER_MS = 350
+
+/** Leading+trailing throttle window (ms) for ResizeObserver updates during
+ * host layout transitions and sidebar drag gestures. */
+const RESIZE_THROTTLE_MS = 80
 
 /**
  * Container width (px) below which TrendChart's left/right floating tooltip
@@ -154,6 +164,21 @@ export interface UsageViewProps {
   /** Notification fired when inline UsageView mounts or updates its `openView` callback. */
   onInlineMounted?: ((sessionId: SessionId, openView: ((view: string, focus: string) => void) | undefined) => void) | undefined
   t: TranslateNS<'token-usage'>
+}
+
+function waitAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise(resolve => {
+    const onAbort = (): void => {
+      window.clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /** One fetch of the session-scoped summary from the host stats route.
@@ -1156,7 +1181,17 @@ export function UsageView({
 }: UsageViewProps): ReactNode {
   const rootRef = useRef<HTMLDivElement>(null)
   useColorSchemeMirror(rootRef)
-  const [isNarrowTrend, setIsNarrowTrend] = useState(false)
+  const effectiveDockMode: 'inline' | 'rail' = dockMode ?? 'inline'
+  const [dockEnter, setDockEnter] = useState<DockTransitionDirection | null>(
+    () => viewStateStore?.consumeDockTransition?.(sessionId, effectiveDockMode) ?? null,
+  )
+  const pendingDockRefreshDeferRef = useRef(dockEnter !== null)
+  useEffect(() => {
+    if (dockEnter === null) return
+    const timer = window.setTimeout(() => { setDockEnter(null) }, 260)
+    return () => window.clearTimeout(timer)
+  }, [dockEnter])
+  const [isNarrowTrend, setIsNarrowTrend] = useState(() => effectiveDockMode === 'rail')
   useLayoutEffect(() => {
     const el = rootRef.current
     if (el === null) return
@@ -1168,13 +1203,38 @@ export function UsageView({
     }
     syncWidth(Math.round(el.getBoundingClientRect().width))
     if (typeof ResizeObserver === 'undefined') return
+    let lastEmitAt = 0
+    let trailingTimer: number | undefined
+    let pendingWidth = 0
     const observer = new ResizeObserver(entries => {
-      syncWidth(Math.round(entries[0]?.contentRect.width ?? 0))
+      const nextWidth = Math.round(entries[0]?.contentRect.width ?? 0)
+      if (nextWidth <= 0) return
+      const now = Date.now()
+      const elapsed = now - lastEmitAt
+      if (elapsed >= RESIZE_THROTTLE_MS) {
+        if (trailingTimer !== undefined) {
+          window.clearTimeout(trailingTimer)
+          trailingTimer = undefined
+        }
+        lastEmitAt = now
+        syncWidth(nextWidth)
+        return
+      }
+      pendingWidth = nextWidth
+      if (trailingTimer === undefined) {
+        trailingTimer = window.setTimeout(() => {
+          trailingTimer = undefined
+          lastEmitAt = Date.now()
+          syncWidth(pendingWidth)
+        }, RESIZE_THROTTLE_MS - elapsed)
+      }
     })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      if (trailingTimer !== undefined) window.clearTimeout(trailingTimer)
+      observer.disconnect()
+    }
   }, [])
-  const effectiveDockMode: 'inline' | 'rail' = dockMode ?? 'inline'
   const subscribeAvailable = useCallback(
     (listener: () => void) => (dockAvailableSource !== undefined ? dockAvailableSource.subscribe(listener) : () => {}),
     [dockAvailableSource],
@@ -1495,9 +1555,18 @@ export function UsageView({
       // pool shows "数据截至 …" instead of pretending to be live. A new
       // scope's first failure still lands in `error` (no snapshot to keep —
       // the scopeKey switch resets both the kept value and this stamp).
+      const deferDockRefresh = pendingDockRefreshDeferRef.current
+        && !canReuse
+        && getUsageViewCache(requestFocusId, requestScope) !== undefined
+      pendingDockRefreshDeferRef.current = false
       const request: Promise<UsageSummary> = canReuse && recent !== undefined
         ? Promise.resolve(recent.value)
-        : fetchSessionSummary(requestFocusId, requestScope, signal)
+        : deferDockRefresh
+          ? waitAbortable(DOCK_REFRESH_DEFER_MS, signal).then(ready => {
+            if (!ready) throw new Error('aborted')
+            return fetchSessionSummary(requestFocusId, requestScope, signal)
+          })
+          : fetchSessionSummary(requestFocusId, requestScope, signal)
       return request
         .then(settle)
         .catch((error: unknown) => {
@@ -1729,11 +1798,20 @@ export function UsageView({
     }
   }, [inspectCall, ensureHistoryThrough])
 
+  const dockEnterClass = dockEnter === 'to-inline'
+    ? styles['dockEnterInline']
+    : dockEnter === 'to-rail'
+      ? styles['dockEnterRail']
+      : undefined
+  const rootInnerClass = dockEnterClass !== undefined
+    ? `${styles['rootInner']} ${dockEnterClass}`
+    : styles['rootInner']
+
   if (displaySummary === undefined) {
     if (summaryState.status === 'error') {
       return (
-        <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} {...COMPOSER_OVERLAY}>
-          <div className={styles['rootInner']}>
+        <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} data-dock-enter={dockEnter ?? undefined} {...COMPOSER_OVERLAY}>
+          <div className={rootInnerClass}>
           <PricingAssociationProvider view={{ symbol: '￥', rate: 1 }} t={t}>
           {header}
           <p className={styles['error']}>{t('loadFailed', { message: summaryState.message })}</p>
@@ -1744,8 +1822,8 @@ export function UsageView({
       )
     }
     return (
-      <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} {...COMPOSER_OVERLAY}>
-        <div className={styles['rootInner']}>
+      <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} data-dock-enter={dockEnter ?? undefined} {...COMPOSER_OVERLAY}>
+        <div className={rootInnerClass}>
         <PricingAssociationProvider view={{ symbol: '￥', rate: 1 }} t={t}>
         {header}
         <div className={styles['kpiBand']} data-kpi-placeholder="true" aria-busy="true">
@@ -1867,10 +1945,11 @@ export function UsageView({
       ref={rootRef}
       className={styles['root']}
       data-dock-mode={effectiveDockMode}
+      data-dock-enter={dockEnter ?? undefined}
       data-narrow-trend={isNarrowTrend ? 'true' : undefined}
       {...COMPOSER_OVERLAY}
     >
-    <div className={styles['rootInner']}>
+    <div className={rootInnerClass}>
     <PricingAssociationProvider resolutions={summary.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
       {header}
       {summary.requestDetails === undefined && staleAt !== undefined && (

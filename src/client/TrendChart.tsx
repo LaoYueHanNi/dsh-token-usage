@@ -56,6 +56,9 @@ const HIT_TARGET_FLOOR = 6
 const TOOLTIP_MAX_WIDTH = 260
 /** Suppress passive scroll-sweep hover updates briefly after ancestor scrolls. */
 const SCROLL_HOVER_QUIET_MS = 120
+/** Leading+trailing throttle window (ms) for ResizeObserver SVG redraws during
+ * animated column transitions and sidebar drag gestures. */
+const RESIZE_THROTTLE_MS = 80
 const DEFAULT_VIEW: CurrencyView = { symbol: '￥', rate: 1 }
 
 function nowMs(): number {
@@ -464,16 +467,43 @@ function TrendChartInner({
       setMeasuredWidth(current => (Math.abs(effective - current) > 1 ? effective : current))
     }
     if (typeof ResizeObserver === 'undefined') return
+    let lastEmitAt = 0
+    let trailingTimer: number | undefined
+    let pendingRawWidth = 0
+    const applyWidth = (rawNext: number): void => {
+      if (rawNext <= 0) return
+      const next = floorWidth > 0 ? Math.max(rawNext, floorWidth) : rawNext
+      setMeasuredWidth(current => (Math.abs(next - current) > 1 ? next : current))
+    }
     const observer = new ResizeObserver(entries => {
       svgRectRef.current = null
       const rawNext = Math.round(entries[0]?.contentRect.width ?? 0)
-      if (rawNext > 0) {
-        const next = floorWidth > 0 ? Math.max(rawNext, floorWidth) : rawNext
-        setMeasuredWidth(current => (Math.abs(next - current) > 1 ? next : current))
+      if (rawNext <= 0) return
+      const now = nowMs()
+      const elapsed = now - lastEmitAt
+      if (elapsed >= RESIZE_THROTTLE_MS) {
+        if (trailingTimer !== undefined) {
+          window.clearTimeout(trailingTimer)
+          trailingTimer = undefined
+        }
+        lastEmitAt = now
+        applyWidth(rawNext)
+        return
+      }
+      pendingRawWidth = rawNext
+      if (trailingTimer === undefined) {
+        trailingTimer = window.setTimeout(() => {
+          trailingTimer = undefined
+          lastEmitAt = nowMs()
+          applyWidth(pendingRawWidth)
+        }, RESIZE_THROTTLE_MS - elapsed)
       }
     })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      if (trailingTimer !== undefined) window.clearTimeout(trailingTimer)
+      observer.disconnect()
+    }
   }, [hasSeries, floorWidth])
 
   // Dismiss hover scrub and suppress scroll-sweep mouseenter/mousemove storms

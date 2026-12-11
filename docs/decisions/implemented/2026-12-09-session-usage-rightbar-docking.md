@@ -23,9 +23,11 @@ Status: implemented
    - 原生链路在 `sr.mounted?.getSnapshot() !== sessionId`（含 `undefined`，如处于全局面板）且存在 `openTabIn` / `closeIn` 时优先调用 `*In` 接口，避免 `sr.openTab` / `sr.close` 在无 on-screen 会话时抛错。
    - `betterSidebar` 链路按 `scope?.sessionId` / props / `uiSession.adapter.current` / `sessions.list` / `lastDockedSessionId` 解析会话 ID 并登记 runtime `tab.id`；`onClose` 按 `scope.sessionId` → tab 对象字段 → `betterSidebarTabIds` 反查 `sessionId` 精准清理；无显式 `props.sessionId` 的共享右栏仅在首次挂载时认领 `'rail'`，切换其他会话时不强行把对方主列踢回 `'chat'`。
 
-4. **页签切换、异步 View Transitions 与兜底提示**：
+4. **页签切换、轻量入场动效与兜底提示**：
    - 复用 `conversation.view` 传入的 `openView` 闭包按 `sessionId` 缓存，挂载 `usage` 后调用 `completeViewRequest()` 避免残留。
-   - `expandToInline` 先调 `ctx.layout?.selectPanel?.(null)` 关闭全局面板，再在 `runDockTransition`（`document.startViewTransition` + `flushSync`，受 `prefers-reduced-motion` 与运行时异常降级）的回调内部包裹 `expandingSessions` 护栏并关闭右栏、调用 `openView('usage', '')`；缓存缺失或失效时优先尝试点击 `[data-conversation-tabs] [role="tab"]`（无该容器时回退 `[role="tablist"] [role="tab"]`），仍失败则经 `shell.overlay` 弹出引导 `Toast`。
+   - `dockToRail` 与 `expandToInline` 直接同步提交状态与宿主调用（放弃 `document.startViewTransition` + `flushSync` 及 `.root` 的 `view-transition-name`，避免与宿主 `AppFrame` / `SidebarRight` 原生 300ms `grid-template-columns` 与 `translateX` 过渡冲突、跨宽高比位图拉伸以及长对话同步重挂载阻塞）。
+   - `UsageDockController` 记录一次性短时效切换方向（`consumeDockTransition`），仅在显式停靠/展开挂载时给 `.rootInner` 播放纯合成层轻量入场动效（`opacity` / `translateX`，受 `prefers-reduced-motion` 关闭）；右栏初始直接按 `dockMode === 'rail'` 预设窄屏布局，`UsageView` 与 `TrendChart` 的 `ResizeObserver` 采用 leading+trailing 80ms 节流，命中缓存的停靠切换将后台校验请求延迟 350ms 以错开 300ms 动画窗口。
+   - `expandToInline` 先调 `ctx.layout?.selectPanel?.(null)` 关闭全局面板，再在 `expandingSessions` 护栏内关闭右栏并调用 `openView('usage', '')`；缓存缺失或失效时优先尝试点击 `[data-conversation-tabs] [role="tab"]`（无该容器时回退 `[role="tablist"] [role="tab"]`），仍失败则经 `shell.overlay` 弹出引导 `Toast`。
 
 ## Alternatives considered
 
