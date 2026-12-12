@@ -97,7 +97,8 @@ export interface SyncProgressTick {
  */
 export interface SessionHeaderFacts {
   cwd?: string
-  origin?: 'subagent'
+  /** Host origin tag; newer hosts add values beyond `'subagent'` (e.g. `'side'`), only `'subagent'` is acted on. */
+  origin?: string | undefined
   parentSession?: string
   agentPreset?: string
 }

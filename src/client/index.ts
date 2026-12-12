@@ -517,7 +517,13 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     nativeGuideIcon: IconGaugeOutlineRegular,
     getExpandFallbackMessage: () => t('view.expandFallback'),
   })
-  ctx.slots.inject('conversation.view', () => ctx.slots.register({
+  // 0.3.0-rc.1 typings drop `inject` from `conversation.view` and make `openView`'s
+  // focus an object; 0.2.x hosts still need `inject` and a string focus. Register
+  // through a loose signature so one build serves both host generations.
+  const registerView = ctx.slots as unknown as {
+    register(options: Record<string, unknown>, component: unknown): () => void
+  }
+  ctx.slots.inject('conversation.view', () => registerView.register({
     name: 'conversation.view',
     id: 'usage',
     order: 20,

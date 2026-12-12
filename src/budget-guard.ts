@@ -68,7 +68,8 @@ export function createBudgetExceededError(message: string): Error {
       return ctor.fromFailure({ code: BUDGET_EXCEEDED_CODE, message: text })
     }
     if (typeof ctor === 'function') {
-      return new ctor(text, BUDGET_EXCEEDED_CODE)
+      // Newer typings narrow the code to `BuiltinLlmFailureCode`; the legacy constructor accepts any string.
+      return new ctor(text, BUDGET_EXCEEDED_CODE as never)
     }
   }
   const fallback = new Error(text) as Error & {

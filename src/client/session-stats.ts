@@ -36,7 +36,8 @@ export interface SubagentTimingProjectionLike {
  * and the retained host-projection values). */
 export interface SessionRowLike {
   parentId?: string | undefined
-  origin?: 'subagent' | undefined
+  /** Host origin tag; newer hosts add values beyond `'subagent'` (e.g. `'side'`), only `'subagent'` is acted on. */
+  origin?: string | undefined
   running?: boolean | undefined
   updatedAt?: number | undefined
   /** The mirror's retained `title` projection, when the session has one. */

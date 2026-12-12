@@ -1,0 +1,71 @@
+# 宿主兼容矩阵：同一份源码分别对着 engines.dsh 下限（0.2.1-rc.3）与当前开发基线（0.3.0-rc.1）
+# 的 @deepseek-ai/dsh-* 类型与运行时做 typecheck + test，防止兼容层在任一代宿主上回归。
+# 基线 leg 严格按锁文件安装；下限 leg 把 devDependencies 中 dsh-* 的精确版本回写为下限后重新解析。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-compat:
+    name: dsh ${{ matrix.dsh }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dsh: "0.2.1-rc.3" # engines.dsh 下限：锁文件对应不上，需重新解析
+            frozen: false
+          - dsh: "0.3.0-rc.1" # 当前开发基线：严格按锁文件安装
+            frozen: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4 # 从 package.json 的 packageManager 读取 pnpm 版本
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 回写 devDependencies 中 dsh-* 的版本为矩阵版本
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const target = process.env.DSH_VERSION;
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            for (const name of Object.keys(pkg.devDependencies)) {
+              if (/^@deepseek-ai\/dsh-/.test(name) && /^\d/.test(pkg.devDependencies[name])) {
+                pkg.devDependencies[name] = target;
+              }
+            }
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+        env:
+          DSH_VERSION: ${{ matrix.dsh }}
+
+      - name: 安装依赖（严格锁文件）
+        if: matrix.frozen
+        run: pnpm install --frozen-lockfile
+
+      # 下限版本与锁文件对不上，丢弃锁文件从头解析，避免被锁里较新的条目干扰。
+      - name: 安装依赖（重新解析）
+        if: ${{ !matrix.frozen }}
+        run: |
+          rm -f pnpm-lock.yaml
+          pnpm install --no-frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm run typecheck
+
+      - name: 测试
+        run: pnpm test
