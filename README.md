@@ -144,10 +144,10 @@ Enable **Context checkup (Beta)** in the plugin card to unlock both surfaces. It
 - **5-bucket context composition & two-column detail panel**: the primary occupancy bar splits static base overhead into **System prompt**, **Tool definitions**, **Chat & injected**, **Reasoning**, and **Tool results**, with a standalone banner beneath the legend noting the latest significant static-base shift (tool changes, prompt edits, skill injection, or compaction). A **Composition** toggle in the card header (auto-expanded when static base ≥ 25% of the context window, or opened directly by clicking a legend item) reveals a single-surface two-column breakdown marked **Sub-items are estimates**: **Fixed overhead** on the left (prompt sections & skill-catalog share, tool definitions grouped by **Built-in tools / MCP · server / Plugin tools**, and heaviest tools) and **Chat & runtime** on the right (conversation messages, auto-injected categories such as `AGENTS.md` / skill catalog / loaded skills / runtime info, and compaction summaries). Clickable metadata rows open lightweight secondary popovers listing individual tools or injection sources without exposing prompt or schema bodies.
 - **Auto-compaction trigger formula**: the **Auto-compaction line** label in the context card is an interactive trigger. Hover, focus, or click to pin a compact academic popover rendered via a body portal. It shows the exact formula `T = ⌊min(W·R, W−O−H)⌋`, one-line plain-language definitions of the window capacity `W`, trigger ratio `R`, output reserve `O`, and compaction buffer `H` with their current values, an aligned numeric substitution derivation, and a small-window safeguard/override note when `W−O−H` falls below `⌊0.15W⌋`.
 - **Per-Preset policy resolution**: the trigger line follows the active agent's Preset-scoped compaction policy, peer agents in the same Preset, `ctx.loader` merged declarations, host-global configuration, and built-in defaults, including `modelPolicies` and `retainTokens` overrides. Cache invalidation is keyed by a policy fingerprint, so the displayed line matches the actual trigger point.
-- **Global checkup view**: the full-width dashboard gains a peer **Token Usage | Context Checkup** switch. The checkup view shows a health distribution, currency-separated cumulative extra overhead (stale-tool re-reads, cache-invalidation premium, retries), structural averages, and a paginated abnormal-session triage list (10 per page) filterable by project and trigger reason. Sort by extra loss, compaction pressure, stale output share, or recent activity; open a session's model-switch trail to see when each model/provider change happened. The **Sessions** card in the billing view also gains an **Only abnormal** toggle and an **Extra loss** sort.
+- **Global checkup & active compaction collaboration**: the full-width dashboard provides peer **Token Usage | Context Checkup | Subscriptions** tabs. The checkup view shows a health distribution, currency-separated cumulative extra overhead (stale-tool re-reads, cache-invalidation premium, retries), and structural averages, paired with a dual-column **Abnormal sessions review** (filterable by project/cause, sortable by extra overhead, compaction pressure, stale outputs, or recent activity) and session-grouped **Active compaction interactions** (tracking total advisories, acceptance rate, and total tokens saved, with clickable detail popovers). The **Sessions** card in the billing view also provides an **Issues** toggle and an **Extra overhead** sort.
 
 <p align="center">
-  <img src="docs/images/global-context-health.png" alt="Global context checkup view" width="100%" />
+  <img src="docs/images/global-context-health.png" alt="Global context checkup view with health distribution, extra overhead, abnormal sessions review, and session-grouped active compaction interactions" width="100%" />
 </p>
 
 <details>
@@ -184,7 +184,7 @@ Per-request cost is calculated live at each record's own timestamp (`¥` or `$` 
 - **Live pricing overview & alias mapping**: click a priced model name to view its full rate table (showing weekday restrictions, **excl. holidays**, and `×2` peak multipliers), or open the **Pricing table** dialog in the filter bar to browse/search all cloud models with live active peak/off-peak rates, run simulated billing, and manage local **Model alias associations** (with revocation).
 
 <p align="center">
-  <img src="docs/images/peak-pricing.png" alt="DeepSeek V4 peak/off-peak cost breakdown popover (47% peak share, save ¥2.42 off-peak) over Beijing-time peak-shaded dual-color trend bars" width="100%" />
+  <img src="docs/images/peak-pricing.png" alt="DeepSeek V4 peak/off-peak cost breakdown popover (64% peak share, save ¥2.07 off-peak) over Beijing-time peak-shaded dual-color trend bars" width="100%" />
 </p>
 
 <p align="center">
@@ -208,9 +208,14 @@ Per-request cost is calculated live at each record's own timestamp (`¥` or `$` 
 
 ---
 
-## Provider Quota
+## Provider Quota & Subscriptions Overview
 
-An input-bar button (left of the model chip) follows the currently selected provider and opens a live remaining-quota panel (API-key providers reuse the inference key; DeepSeek account reads the signed-in balance):
+- **Global Subscriptions tab**: the full-width Usage Analytics dashboard adds a peer **Subscriptions** tab listing every configured, supported subscription plan and account balance in one responsive grid (unconfigured and unsupported providers stay hidden). Each card includes an inline **Include in cost** toggle synced with the Providers billing card so flat-rate subscription providers can be excluded from pay-as-you-go spend totals with one click.
+- **Input-bar quota popover**: an input-bar button (left of the model chip) follows the currently selected provider and opens a live remaining-quota panel (API-key providers reuse the inference key; DeepSeek account reads the signed-in balance):
+
+<p align="center">
+  <img src="docs/images/global-quotas.png" alt="Global Subscriptions overview tab showing Zhipu GLM, OpenCode Go, DeepSeek account, and MiniMax Coding Plan quotas with inline Include in cost switches" width="100%" />
+</p>
 
 <table>
   <tr>
