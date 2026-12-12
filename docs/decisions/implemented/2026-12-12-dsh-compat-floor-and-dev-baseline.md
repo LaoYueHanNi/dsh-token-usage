@@ -21,13 +21,16 @@ DSH 0.3.0-rc.1 发布后，宿主在签名不变的情况下改变了运行时�
    - [src/budget-guard.ts](../../../src/budget-guard.ts) 对旧版 `new LlmError(message, code)` 路径的错误码做 `as never` 断言，绕过新版 `BuiltinLlmFailureCode` 收窄。
    - [src/client/index.ts](../../../src/client/index.ts) 的 `conversation.view` 经由宽松签名注册，因为 0.3 类型里已无 `inject` 且 `openView` 的 focus 是对象，而 0.2.x 仍依赖 `inject` 与字符串 focus；运行时逻辑保持不变。
 4. **CI 双版本矩阵**（[.github/workflows/ci.yml](../../../.github/workflows/ci.yml)）：同一份源码分别在 `devDependencies` 为 `0.2.1-rc.3`（下限，删除锁文件后重新解析）与 `0.3.0-rc.1`（基线，严格 `--frozen-lockfile`）两组下跑 typecheck 与 test。
-5. **何时抬高下限**：兼容 0.2.x 是有成本的（类型放宽、运行时分支、双路径测试）。当后续出现重大变更使这套兼容层难以维持——例如宿主彻底移除旧注册方式（`conversation.view` 的 `inject`）、旧路由准入或旧 focus 协议已无法用小范围分支兼容，或新特性必须依赖仅 0.3+ 才有的宿主能力——就应抬高 `engines.dsh` 与 `peerDependencies` 下限到相应版本，同步更新 README 徽章与说明、删除旧宿主分支与矩阵中的旧版本项，并另写决策记录取代本条中的下限部分。
+5. **`@deepseek-ai/*` 免于 `minimumReleaseAge` 冷却**（[pnpm-workspace.yaml](../../../pnpm-workspace.yaml)）：`minimumReleaseAgeExclude` 由 pnpm 升级时自动追加的 145 条 `name@version` 精确条目，收敛为一条 `'@deepseek-ai/*'` 通配符。实测精确条目在 pnpm 11.8.0 的锁文件校验中对新发布的 0.3.0-rc.1 不生效（72 项仍报 `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`），而通配符通过；`@deepseek-ai/*` 是宿主官方包，发布即信任，也避免每次升级都堆积条目。
+6. **何时抬高下限**：兼容 0.2.x 是有成本的（类型放宽、运行时分支、双路径测试）。当后续出现重大变更使这套兼容层难以维持——例如宿主彻底移除旧注册方式（`conversation.view` 的 `inject`）、旧路由准入或旧 focus 协议已无法用小范围分支兼容，或新特性必须依赖仅 0.3+ 才有的宿主能力——就应抬高 `engines.dsh` 与 `peerDependencies` 下限到相应版本，同步更新 README 徽章与说明、删除旧宿主分支与矩阵中的旧版本项，并另写决策记录取代本条中的下限部分。
 
 ## Alternatives considered
 
 - **把 `engines.dsh`、`peerDependencies` 一并升到 0.3.0-rc.1**：实现最省事、可删除兼容分支，但会把 0.2.x 宿主用户挡在安装之外，而目前适配代码以很小的代价就能同时覆盖两代宿主，收益不抵代价。
 - **只升 `devDependencies`，不加 CI 矩阵**：开发期对着新类型检查没问题，但下限版本的类型层面兼容失去把关，回退只能靠人工发现。
 - **CI 中用 `pnpm.overrides` 切换版本**：需要额外维护一张覆盖表，版本信息分散在配置里；直接回写 `devDependencies` 的精确版本更直观，与基线 leg 的安装路径一致。
+- **继续沿用 pnpm 自动追加的精确版本排除条目**：实测对新发布的包在锁文件校验中不生效，且每次升级都要提交一大批条目。
+- **临时把 `minimumReleaseAge` 调为 0**：会同时放开所有第三方包的冷却保护，范围远大于需要信任的官方包。
 - **用 `any` 全面放宽新旧签名差异**：只在无法同时满足两代类型的唯一一处（`conversation.view` 注册）使用宽松签名；其余用精确的小放宽（`origin: string`、一处 `as never`），保留类型检查对其余代码的作用。
 
 ## Consequences
@@ -37,4 +40,5 @@ DSH 0.3.0-rc.1 发布后，宿主在签名不变的情况下改变了运行时�
   - 兼容层长期存在，`origin: string`、`as never`、`conversation.view` 宽松注册三处类型放宽需要在下限抬高后清理。
   - 测试里 `openView` 仍用字符串 focus，0.3 的对象 focus 路径未被单测覆盖，需要在真实 0.3 宿主中手验。
   - CI 下限 leg 会重新解析依赖，传递依赖版本可能随上游发布而漂移；新发布的 dsh 包会受 `minimumReleaseAge` 约束，基线 leg 需等冷却期后才能在 CI 通过。
-- 重新审视条件：见 Decision 第 5 条。
+  - `@deepseek-ai/*` 发布即信任，意味着官方包被劫持或误发布时不会被冷却期拦下；第三方包的冷却保护不受影响。
+- 重新审视条件：见 Decision 第 6 条。
