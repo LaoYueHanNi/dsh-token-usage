@@ -117,8 +117,8 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
   return {
     kind: 'exact',
     path: EXPORT_PATH,
-    handler: async (req, res) => {
-      const rejection = routeRejection(req, options.admission)
+    handler: async (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) {
         res.writeHead(rejection, REFUSAL_HEADERS)
         res.end(refusalText(rejection))

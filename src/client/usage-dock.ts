@@ -411,6 +411,10 @@ export class UsageDockController implements UsageViewStateStore {
         // Ignore stale callback when session was recreated or detached.
       }
     }
+    // DSH 0.3.0-rc.1+: `openView(view, focus)` silently no-ops when `view` does
+    // not declare `accepts` for `focus.kind` (`chat` declares none). Fall back
+    // to clicking the fixed Chat tab in `[data-conversation-tabs]` when still inactive.
+    this.tryClickMainChatTab()
   }
 
   /** Cache the latest `tabId` observed inside a mounted native `UsageRailView`. */
@@ -451,6 +455,9 @@ export class UsageDockController implements UsageViewStateStore {
           // Session may have been recreated or detached; still proceed to open rail.
         }
       }
+      // DSH 0.3.0-rc.1+: `openView('chat', '')` silently no-ops; ensure the host
+      // switches back to Chat via the fixed first tab so inline & rail never coexist.
+      this.tryClickMainChatTab()
       this.openHostRailTab(sessionId)
     })
   }
@@ -478,16 +485,20 @@ export class UsageDockController implements UsageViewStateStore {
         this.recentTransitions.set(sessionId, { direction: 'to-inline', at: Date.now() })
         this.closeHostRailTab(sessionId)
         const openView = this.openViewCallbacks.get(sessionId)
+        let openViewInvoked = false
         if (openView !== undefined) {
           try {
             openView('usage', '')
-            this.setDockState(sessionId, 'inline')
-            return
+            openViewInvoked = true
           } catch {
             // Fall through to DOM tab click fallback before showing notice.
           }
         }
-        if (this.tryClickMainUsageTab()) {
+        // DSH 0.3.0-rc.1+: `openView('usage', '')` silently no-ops without throwing
+        // because `usage` declares no `accepts` focus kinds. Click the main Usage tab
+        // whenever it is present and not yet selected.
+        const clickedUsageTab = this.tryClickMainUsageTab()
+        if (openViewInvoked || clickedUsageTab) {
           this.setDockState(sessionId, 'inline')
           return
         }
@@ -658,6 +669,19 @@ export class UsageDockController implements UsageViewStateStore {
     this.notifyFallback()
   }
 
+  private tryClickMainChatTab(): boolean {
+    if (typeof document === 'undefined') return false
+    const conversationContainer = document.querySelector('[data-conversation-tabs]')
+    if (conversationContainer === null) return false
+    // DSH ConversationSessionHeader always pins `FIXED_VIEW_ID` ("chat") as the
+    // first tab inside `[data-conversation-tabs]` and never allows unpinning it.
+    const firstTab = conversationContainer.querySelector<HTMLElement>('[role="tab"]')
+    if (firstTab === null) return false
+    if (firstTab.getAttribute('aria-selected') === 'true') return true
+    firstTab.click()
+    return true
+  }
+
   private tryClickMainUsageTab(): boolean {
     if (typeof document === 'undefined') return false
     const expectedLabel = (this.options.getTabTitle?.() ?? '用量').trim()
@@ -671,7 +695,9 @@ export class UsageDockController implements UsageViewStateStore {
     for (const tab of candidates) {
       const label = (tab.getAttribute('aria-label') ?? tab.textContent ?? '').trim()
       if (label === expectedLabel) {
-        tab.click()
+        if (tab.getAttribute('aria-selected') !== 'true') {
+          tab.click()
+        }
         return true
       }
     }

@@ -27,7 +27,7 @@ Status: implemented
    - 复用 `conversation.view` 传入的 `openView` 闭包按 `sessionId` 缓存，挂载 `usage` 后调用 `completeViewRequest()` 避免残留。
    - `dockToRail` 与 `expandToInline` 直接同步提交状态与宿主调用（放弃 `document.startViewTransition` + `flushSync` 及 `.root` 的 `view-transition-name`，避免与宿主 `AppFrame` / `SidebarRight` 原生 300ms `grid-template-columns` 与 `translateX` 过渡冲突、跨宽高比位图拉伸以及长对话同步重挂载阻塞）。
    - `UsageDockController` 记录一次性短时效切换方向（`consumeDockTransition`），仅在显式停靠/展开挂载时给 `.rootInner` 播放纯合成层轻量入场动效（`opacity` / `translateX`，受 `prefers-reduced-motion` 关闭）；右栏初始直接按 `dockMode === 'rail'` 预设窄屏布局，`UsageView` 与 `TrendChart` 的 `ResizeObserver` 采用 leading+trailing 80ms 节流，命中缓存的停靠切换将后台校验请求延迟 350ms 以错开 300ms 动画窗口。
-   - `expandToInline` 先调 `ctx.layout?.selectPanel?.(null)` 关闭全局面板，再在 `expandingSessions` 护栏内关闭右栏并调用 `openView('usage', '')`；缓存缺失或失效时优先尝试点击 `[data-conversation-tabs] [role="tab"]`（无该容器时回退 `[role="tablist"] [role="tab"]`），仍失败则经 `shell.overlay` 弹出引导 `Toast`。
+   - `expandToInline` 先调 `ctx.layout?.selectPanel?.(null)` 关闭全局面板，再在 `expandingSessions` 护栏内关闭右栏并调用 `openView('usage', '')`；在 DSH 0.3.0-rc.1+ 中 `openView(view, focus)` 改为强校验 `ConversationViewDefinition.accepts.includes(focus.kind)`（对无 `accepts` 的 `chat` / `usage` 静默 return），因此 `dockToRail` / `onRailMounted` 在调 `openView('chat', '')` 后若 `[data-conversation-tabs]` 首位固定聊天 tab 仍未选中则点击之以维持主列/右栏二选一互斥，`expandToInline` 同样在 `openView('usage', '')` 后若主列「用量」tab 仍未选中则点击 `[data-conversation-tabs] [role="tab"]`（无该容器时回退 `[role="tablist"] [role="tab"]`），仍失败则经 `shell.overlay` 弹出引导 `Toast`。
 
 ## Alternatives considered
 

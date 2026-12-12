@@ -27,7 +27,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 
 /** Status a route answers with instead of running its handler, or `undefined` to proceed. */
-export type RouteAdmission = (req: IncomingMessage) => number | undefined
+export type RouteAdmission = (req: IncomingMessage, peer?: unknown) => number | undefined
 
 /**
  * The admission surface consumed here; the connection package owns the full
@@ -95,7 +95,14 @@ function statusOf(admission: unknown): number | undefined {
  * no admission API (the caller then keeps its own guard).
  */
 export function admissionOf(read: () => ConnectionAdmission | undefined): RouteAdmission {
-  return req => {
+  return (req, peer) => {
+    // DSH 0.2.3+ / 0.3.0-rc.1+: webServer defaults routes to `auth: 'required'`,
+    // authorizes the request itself via `webserver/authorize`, and passes the
+    // admitted Peer as the 3rd handler argument. Reusing that peer avoids
+    // re-invoking `connection.admit`, which on 0.3.0-rc.1+ (Cordis 4.2) hits
+    // the uninjected `connection.authentication` sub-service shadow proxy and
+    // throws -> 503.
+    if (peer !== undefined) return statusOf({ peer })
     const connection = read()
     const admit = connection?.admit
     if (typeof admit !== 'function') return undefined

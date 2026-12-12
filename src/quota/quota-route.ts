@@ -28,8 +28,8 @@ export function createQuotaRoute(snapshot: (sessionId: string | undefined, provi
   return {
     kind: 'exact',
     path: QUOTA_PATH,
-    handler: async (req, res) => {
-      const rejection = routeRejection(req, options.admission)
+    handler: async (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) {
         res.writeHead(rejection, REFUSAL_HEADERS)
         res.end(refusalText(rejection))
@@ -73,8 +73,8 @@ export function createQuotaOverviewRoute(
   return {
     kind: 'exact',
     path: QUOTAS_PATH,
-    handler: async (req, res) => {
-      const rejection = routeRejection(req, options.admission)
+    handler: async (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) {
         res.writeHead(rejection, REFUSAL_HEADERS)
         res.end(refusalText(rejection))

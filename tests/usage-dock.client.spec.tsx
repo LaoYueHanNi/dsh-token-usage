@@ -905,4 +905,64 @@ describe('runDockTransition', () => {
 
     controller.dispose()
   })
+
+  it('clicks the fixed Chat and Usage tabs in [data-conversation-tabs] when openView silently no-ops (DSH 0.3.0-rc.1+)', () => {
+    const ctx = new Context()
+    new MockService(ctx, 'sidebarRightTabs', { register: vi.fn(() => () => {}) })
+    new MockService(ctx, 'sidebarRight', {
+      openTab: vi.fn(),
+      close: vi.fn(),
+      tabsIn: () => [{ id: 'tab-s1', kind: USAGE_RAIL_TAB_KIND }],
+    })
+
+    const tablist = document.createElement('div')
+    tablist.setAttribute('role', 'tablist')
+    tablist.setAttribute('data-conversation-tabs', '')
+    const chatBtn = document.createElement('button')
+    chatBtn.setAttribute('role', 'tab')
+    chatBtn.setAttribute('aria-selected', 'false')
+    chatBtn.textContent = '聊天'
+    const usageBtn = document.createElement('button')
+    usageBtn.setAttribute('role', 'tab')
+    usageBtn.setAttribute('aria-selected', 'true')
+    usageBtn.textContent = '用量'
+    const onChatClick = vi.fn(() => {
+      chatBtn.setAttribute('aria-selected', 'true')
+      usageBtn.setAttribute('aria-selected', 'false')
+    })
+    const onUsageClick = vi.fn(() => {
+      chatBtn.setAttribute('aria-selected', 'false')
+      usageBtn.setAttribute('aria-selected', 'true')
+    })
+    chatBtn.addEventListener('click', onChatClick)
+    usageBtn.addEventListener('click', onUsageClick)
+    tablist.append(chatBtn, usageBtn)
+    document.body.append(tablist)
+
+    try {
+      const controller = new UsageDockController({ getTabTitle: () => '用量' })
+      controller.connect(ctx as never, {
+        registerNativeSlots: () => () => {},
+        betterSidebarComponent: () => null,
+      })
+
+      // Simulate DSH 0.3.0-rc.1 where openView silently returns without switching tabs.
+      const noopOpenView = vi.fn()
+      controller.onInlineMounted('s1' as SessionId, noopOpenView)
+      controller.dockToRail('s1' as SessionId, noopOpenView)
+
+      expect(noopOpenView).toHaveBeenCalledWith('chat', '')
+      expect(onChatClick).toHaveBeenCalledTimes(1)
+      expect(chatBtn.getAttribute('aria-selected')).toBe('true')
+
+      controller.expandToInline('s1' as SessionId)
+      expect(noopOpenView).toHaveBeenCalledWith('usage', '')
+      expect(onUsageClick).toHaveBeenCalledTimes(1)
+      expect(usageBtn.getAttribute('aria-selected')).toBe('true')
+
+      controller.dispose()
+    } finally {
+      tablist.remove()
+    }
+  })
 })

@@ -137,8 +137,8 @@ export interface RouteGuardOptions {
  * @param admission - the host admission check, when the composition has one.
  * @returns the status refusing the request, or `undefined` when it may proceed.
  */
-export function routeRejection(req: IncomingMessage, admission?: RouteAdmission): number | undefined {
-  const host = admission?.(req)
+export function routeRejection(req: IncomingMessage, admission?: RouteAdmission, peer?: unknown): number | undefined {
+  const host = admission?.(req, peer)
   if (host !== undefined) return host
   return isSameOriginFetch(req) ? undefined : 403
 }
@@ -238,8 +238,8 @@ export function createMigrationRoute(status: () => MigrationStatus, options: Rou
   return {
     kind: 'exact',
     path: MIGRATION_PATH,
-    handler: (req, res) => {
-      const rejection = routeRejection(req, options.admission)
+    handler: (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) {
         res.writeHead(rejection, REFUSAL_HEADERS)
         res.end(refusalText(rejection))
@@ -271,8 +271,8 @@ export function createDirectoryGuardRoute(judge: (proposed: string | undefined) 
   return {
     kind: 'exact',
     path: DIR_GUARD_PATH,
-    handler: (req, res) => {
-      const rejection = routeRejection(req, options.admission)
+    handler: (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) {
         res.writeHead(rejection, REFUSAL_HEADERS)
         res.end(refusalText(rejection))
@@ -314,9 +314,9 @@ export function createPricingSyncRoute(sync: () => Promise<PricingSyncResult>, o
   return {
     kind: 'exact',
     path: PRICING_SYNC_PATH,
-    handler: async (req, res) => {
+    handler: async (req, res, peer?: unknown) => {
       const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
-      const rejection = routeRejection(req, options.admission)
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) {
         res.writeHead(rejection, headers)
         res.end(JSON.stringify({ error: refusalCode(rejection) }))
@@ -355,8 +355,8 @@ export function createPricingRoute(dir: () => string, options: PricingRouteOptio
   return {
     kind: 'exact',
     path: PRICING_PATH,
-    handler: async (req, res) => {
-      const rejection = routeRejection(req, options.admission)
+    handler: async (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) {
         res.writeHead(rejection, REFUSAL_HEADERS)
         res.end(refusalText(rejection))
@@ -418,8 +418,8 @@ export function createFullSyncRoute(
   return {
     kind: 'exact',
     path: FULL_SYNC_PATH,
-    handler: (req, res) => {
-      const rejection = routeRejection(req, options.admission)
+    handler: (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) {
         res.writeHead(rejection, REFUSAL_HEADERS)
         res.end(refusalText(rejection))
@@ -624,8 +624,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
   return {
     kind: 'exact',
     path: STATS_PATH,
-    handler: async (req, res) => {
-      const rejection = routeRejection(req, options.admission)
+    handler: async (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) {
         res.writeHead(rejection, REFUSAL_HEADERS)
         res.end(refusalText(rejection))

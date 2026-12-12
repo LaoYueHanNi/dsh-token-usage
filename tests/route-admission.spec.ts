@@ -194,6 +194,19 @@ describe('connectionAdmissionOf', () => {
     connection.verdict = () => ({ rejection: 503 })
     expect(admission(fakeRequest())).toBe(503)
   })
+
+  it('reuses a host-admitted peer passed as the 3rd handler arg without calling connection.admit (DSH 0.3.0-rc.1+)', () => {
+    const admit = vi.fn(() => { throw new Error('uninjected connection.authentication') })
+    const admission = admissionOf(() => ({ admit }))
+    const ownerPeer = { principal: { kind: 'owner' }, signal: { aborted: false } }
+    expect(admission(fakeRequest(), ownerPeer)).toBeUndefined()
+    expect(admit).not.toHaveBeenCalled()
+
+    expect(admission(fakeRequest(), { principal: { kind: 'guest' }, signal: { aborted: false } })).toBe(403)
+    expect(admission(fakeRequest(), { principal: { kind: 'owner' }, signal: { aborted: true } })).toBe(401)
+    expect(admission(fakeRequest(), { principal: {} })).toBe(503)
+    expect(admission(fakeRequest(), null)).toBe(503)
+  })
 })
 
 describe('routeRejection', () => {

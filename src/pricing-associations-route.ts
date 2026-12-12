@@ -33,8 +33,8 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 export function createPricingAssociationsRoute(service: PricingAssociationService, logger: LoggerLike = consoleLogger, options: RouteGuardOptions = {}): WebRoute {
   return {
     kind: 'exact', path: ASSOCIATIONS_PATH,
-    handler: async (req, res) => {
-      const rejection = routeRejection(req, options.admission)
+    handler: async (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
       if (rejection !== undefined) { reply(res, rejection, { error: refusalCode(rejection) }); return }
       if (!['GET', 'POST', 'DELETE'].includes(req.method ?? '')) { reply(res, 405, { error: 'method-not-allowed' }); return }
       let sourceModel: string | undefined
