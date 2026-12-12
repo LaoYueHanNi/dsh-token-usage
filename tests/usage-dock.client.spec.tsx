@@ -965,4 +965,55 @@ describe('runDockTransition', () => {
       tablist.remove()
     }
   })
+
+  it('clicks the fixed Chat tab when openTabs externally opens the rail tab while openView silently no-ops (DSH 0.3.0-rc.1+)', () => {
+    const { ctx } = makeBaseContext()
+    const native = makeNativeRightbar()
+    new MockService(ctx, 'sidebarRightTabs', native.sidebarRightTabs)
+    new MockService(ctx, 'sidebarRight', native.sidebarRight)
+
+    const tablist = document.createElement('div')
+    tablist.setAttribute('role', 'tablist')
+    tablist.setAttribute('data-conversation-tabs', '')
+    const chatBtn = document.createElement('button')
+    chatBtn.setAttribute('role', 'tab')
+    chatBtn.setAttribute('aria-selected', 'false')
+    chatBtn.textContent = '聊天'
+    const usageBtn = document.createElement('button')
+    usageBtn.setAttribute('role', 'tab')
+    usageBtn.setAttribute('aria-selected', 'true')
+    usageBtn.textContent = '用量'
+    const onChatClick = vi.fn(() => {
+      chatBtn.setAttribute('aria-selected', 'true')
+      usageBtn.setAttribute('aria-selected', 'false')
+    })
+    chatBtn.addEventListener('click', onChatClick)
+    tablist.append(chatBtn, usageBtn)
+    document.body.append(tablist)
+
+    try {
+      const controller = new UsageDockController({ getTabTitle: () => '用量' })
+      controller.connect(ctx, {
+        registerNativeSlots: () => () => {},
+        betterSidebarComponent: () => null,
+      })
+
+      const sid = 's-ext' as SessionId
+      const noopOpenView = vi.fn()
+      controller.onInlineMounted(sid, noopOpenView)
+      native.setMountedSession(sid)
+
+      // Externally open the native rail tab via host openTabs snapshot without calling dockToRail/onRailMounted.
+      native.sidebarRight.openTab(USAGE_RAIL_TAB_KIND)
+
+      expect(controller.getDockState(sid)).toBe('rail')
+      expect(noopOpenView).toHaveBeenCalledWith('chat', '')
+      expect(onChatClick).toHaveBeenCalledTimes(1)
+      expect(chatBtn.getAttribute('aria-selected')).toBe('true')
+
+      controller.dispose()
+    } finally {
+      tablist.remove()
+    }
+  })
 })

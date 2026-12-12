@@ -65,7 +65,7 @@ dsh plugin --profile web remove @laoyuehanni/dsh-token-usage
 
 **Alpha 预览通道**
 
-想提前体验尚未转正的功能（如上下文体检子组件与主动压缩协同），可显式安装 `alpha` 标签：
+当存在进行中的预览版本时，可显式安装 `alpha` 标签提前体验即将发布的新特性：
 
 ```sh
 # 安装 / 切换到 alpha 预览版
@@ -77,7 +77,7 @@ dsh plugin --profile web add @laoyuehanni/dsh-token-usage@latest
 
 > [!NOTE]
 > - 切换版本（`latest` ↔ `alpha`）后**必须重启 DSH** 才会加载新的插件代码。
-> - Alpha 预览功能（如 `contextHealthEnabled` 与 `activeCompaction.enabled`）默认关闭，安装后需在插件配置卡中手动开启。
+> - 可选 Beta 功能（`contextHealthEnabled` 与 `activeCompaction.enabled`）已随 `latest` 发布，但默认关闭，可在插件配置卡中随时开启。
 
 <details>
 <summary>从旧版 <code>github:</code> 直装（≤ 0.3.7，包名 <code>dsh-token-usage</code>）升级？</summary>
@@ -289,9 +289,9 @@ plugins:
     enabled: true                  # 也可在插件详情页「包含的组件」中直接开关，关闭后不再读密钥或联网查余额
     intervalSec: 60                # 轮询间隔（秒，15–3600）
   token-usage-context-health:
-    contextHealthEnabled: false    # Alpha/Beta：单会话与全局上下文体检（默认关闭）
+    contextHealthEnabled: false    # Beta：单会话与全局上下文体检（默认关闭）
     activeCompaction:
-      enabled: false               # Alpha：主会话主动压缩协同与建议观测（默认关闭）
+      enabled: false               # Beta：主会话主动压缩协同与建议观测（默认关闭）
 ```
 
 > 在插件页修改 `path` 会自动迁移已有数据、无需重启；对话进行中时保存会被拒绝，等待对话结束再保存即可。消费预算按当前定价区域币种（CNY ￥ / USD $）分别存储、互不自动折算；开启 `agentToolEnabled` 后，Agent 可通过 `token_usage_stats`（支持 `range`、`from`/`to`、`groupBy`、`scope`、`sessionId`、`limit` 参数）只读查询统计、预算水位与可选单会话上下文健康，关闭后下一轮即从模型工具列表中移除。

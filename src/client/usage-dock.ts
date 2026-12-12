@@ -933,6 +933,9 @@ export class UsageDockController implements UsageViewStateStore {
                   // Ignore stale cached callback when externally opened.
                 }
               }
+              // DSH 0.3.0-rc.1+: `openView('chat', '')` silently no-ops; ensure
+              // the host switches back to Chat even if the rail view is not remounted.
+              this.tryClickMainChatTab()
             }
           }
           for (const prevSid of this.nativeOpenSessions) {

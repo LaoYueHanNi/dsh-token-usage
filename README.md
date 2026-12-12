@@ -65,7 +65,7 @@ dsh plugin --profile web remove @laoyuehanni/dsh-token-usage
 
 **Alpha Preview Channel**
 
-To try upcoming features early (such as the Context Health subcomponent and active compaction coordination), install the `alpha` dist-tag explicitly:
+When an alpha preview is active, install the `alpha` dist-tag explicitly to try upcoming features early:
 
 ```sh
 # Install or switch to the alpha preview
@@ -77,7 +77,7 @@ dsh plugin --profile web add @laoyuehanni/dsh-token-usage@latest
 
 > [!NOTE]
 > - **Restart DSH** after switching between `latest` and `alpha` so the new plugin bundle is loaded.
-> - Alpha preview features (`contextHealthEnabled` and `activeCompaction.enabled`) default to off and must be enabled manually in the plugin settings card.
+> - Optional Beta features (`contextHealthEnabled` and `activeCompaction.enabled`) default to off in `latest` and can be enabled anytime in the plugin settings card.
 
 <details>
 <summary>Upgrading from a legacy <code>github:</code> install (≤ 0.3.7, package name <code>dsh-token-usage</code>)?</summary>
@@ -289,9 +289,9 @@ plugins:
     enabled: true                  # or toggle under Components on the plugin detail page (disabling stops key reads & quota requests)
     intervalSec: 60                # poll interval in seconds (15–3600)
   token-usage-context-health:
-    contextHealthEnabled: false    # Alpha/Beta: single-session & global context checkup (off by default)
+    contextHealthEnabled: false    # Beta: single-session & global context checkup (off by default)
     activeCompaction:
-      enabled: false               # Alpha: root-session active compaction coordination & observability (off by default)
+      enabled: false               # Beta: root-session active compaction coordination & observability (off by default)
 ```
 
 > Changing `path` via the Plugins page migrates existing history automatically with no restart (blocked while a conversation is actively streaming). Spending budgets are stored separately for CNY and USD without auto-conversion. When `agentToolEnabled` is enabled, the Agent can call `token_usage_stats` (`range`, `from`/`to`, `groupBy`, `scope`, `sessionId`, `limit`) to query stats, budget status, and optional session context health; disabling it removes the tool schema on the very next turn.
