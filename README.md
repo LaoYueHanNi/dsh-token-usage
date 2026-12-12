@@ -21,7 +21,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/token-usage.png" alt="Token Usage dashboard with global budget bar, four-bucket stacked trend chart, CSV export menu, five billing boards, and the Activity habits card" width="100%" />
+  <img src="docs/images/hero.jpg" alt="dsh-token-usage — Token Analytics, Peak Billing, Context Health & Quota Monitor for DeepSeek Harness" width="100%" />
 </p>
 
 ---
@@ -103,6 +103,10 @@ Existing usage data under `$DSH_HOME/token-usage/` carries over untouched.
 - **Flexible filtering & navigation**: shared date range + project + model filters + `1d` / `7d` / `30d` shortcuts, and eight compact summary cards (with **failed** and **overhead** pills; when peak spend exists, the Cost card displays a **Peak XX%** pill whose hover popover breaks down peak vs. off-peak spend and calculates **Off-peak saves**). Sort rows by tokens, cost, or last activity; **Ctrl+click** a session row to jump directly to that conversation.
 - **Interactive stacked trend chart**: both the dashboard and Settings page share **Tokens | Cost** and **Interval | Cumulative** toggles — interval mode renders four-bucket rounded stacked bars (cache read / input / cache write / output), a dashed non-zero mean line, and cost bars (automatically split into **peak amber + off-peak emerald** segments when peak billing applies); cumulative mode renders a four-bucket smooth stacked area with a hover left-bright/right-dimmed split and a glowing end anchor. Includes an interactive four-bucket legend (click to toggle, double-click to isolate and rescale the Y-axis), an adaptive HTML rich-card tooltip, and **24h single-day drill-down** by clicking any daily bar (with Beijing-time peak shading on single-day views) plus a one-click **Back to range** button.
 - **Sidebar, budget, provider cost exclusion, export & responsive layout**: in the host **Plugins** page configuration card, toggle **Pin to sidebar**, **Show Token Usage in Settings**, **Context checkup (Beta, off by default)**, and **Enable Agent usage query tool**. Exclude flat-rate subscription routes from billing via **Include in cost** switches directly in the **Providers** list or via **Provider cost billing → Manage providers** in the plugin settings card — excluded routes zero out billed totals, daily/monthly budget spend, and hard-block checks across all history without touching raw JSONL logs while keeping usage counts and dimmed catalog reference prices, and can be toggled back anytime. When a daily or monthly **Spending budget** is configured, a compact **Global budget** progress strip appears beneath the KPI row (showing today/this month spend, exceeded tags, and an **Adjust** shortcut; enabling **Pause new chats when exceeded** synchronously blocks new main and subagent turns while allowing compaction and background calls to finish). Beside **Pricing** at the end of the filter bar, an **Export ▾** menu downloads 6 **UTF-8 BOM CSV** reports (Daily summary / By project / By model / By session / By provider / Request records) synced to the active filters and UI language, formula-injection guarded, uncapped for session summaries, and capped at the latest 50,000 rows for raw records. Dropdown popovers, KPI grids, and tables are viewport-clamped and adapted down to 390px viewports.
+
+<p align="center">
+  <img src="docs/images/token-usage.png" alt="Token Usage dashboard with global budget bar, four-bucket stacked trend chart, CSV export menu, five billing boards, and the Activity habits card" width="100%" />
+</p>
 
 <p align="center">
   <img src="docs/images/settings-usage.png" alt="Token Usage settings page with global budget strip, four-bucket stacked trend chart, CSV export menu, and five billing tabs" width="100%" />
