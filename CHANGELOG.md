@@ -4,6 +4,46 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
+`0.5.0` 正式版整合了 `0.5.0-alpha.1` ~ `0.5.0-alpha.3` 期间的全部特性，并补充了 DSH `0.3.0-rc.1` 宿主兼容适配（同时保持 `engines.dsh >= 0.2.1-rc.3` 向下兼容）。
+
+### 新增功能
+
+- **上下文体检独立子组件与主动压缩协同（Beta，默认关闭）**：
+  - 将上下文体检抽离为独立包内子组件（`@laoyuehanni/dsh-token-usage/context-health`），通过 `ctx.tokenUsageCore` 与主插件解耦，并在插件配置卡中独立管理开关与策略；`contextHealthEnabled` 与 `activeCompaction.enabled` 均默认关闭。
+  - 新增主动压缩协同与全链路观测能力（含建议台账 `context-advisories.jsonl`、`defer_compaction` 协调工具及会话页工具行观测视图），并在宿主严重剪枝后强化并行登记指令兜底。
+  - 上下文体检页拆分为顶部概览卡片 + 「异常会话复盘」与「主动压缩协同记录」双栏等高网格（窄屏自动回退单列），协同记录按会话分组折叠并支持锚点浮层查看模型决策与释放量详情。
+- **主页面新增全局「订阅额度」总览页签**：
+  - 在主页面顶层页签（「上下文体检」右侧）新增「订阅额度」总览页签及 `/token-usage/quotas` 接口，并发聚合所有已配置且受支持的供应商配额，自动合并同网关多协议路由并静默隐藏未配置/未登录项。
+  - 双列自适应卡片网格支持 Magpie 多上游子卡、模块级快照缓存、临时定时刷新与单卡手动刷新/重试（离开页签即停止轮询），卡片头部内置紧凑型「计入费用」快捷开关与「不计入」标识。
+- **会话用量视图支持停靠右侧栏**：
+  - 支持将单会话「用量」页签一键停靠至右侧栏并随时展开回主列，按会话 ID 隔离停靠状态并跨停靠保留交互状态，同时兼容 DSH 原生右侧栏与 `dsh-better-sidebar` 双宿主互斥热切换（旧宿主静默降级）。
+- **按供应商路由键排除账单费用计算**：
+  - 新增 `excludedCostProviders` 热更新配置，支持将包月订阅等供应商路由排除出应付账单费用、日/月消费预算与硬熔断（不修改原始 JSONL 账本，保留用量、缓存命中率与灰色目录参考价）；支持在全局「供应商」列表、「订阅额度」卡片与插件设置页「管理供应商」弹窗中即时切换，CSV 导出与 Agent 工具口径一致。
+- **新增四家供应商配额适配器**：
+  - 新增硅基流动（SiliconFlow）、Ollama Cloud、OpenKodo 与 Cline Pass 额度查询适配器，直接复用模型路由已有推理密钥并通过 host 精确匹配。
+- **会话趋势图默认请求序与窄宽零闪烁检视**：
+  - 会话趋势图默认横轴切换为请求序；窄宽（`< 540px`）下将四桶占比卡下沉至趋势图下方随悬停/点击锁定实时联动，收敛头部分段控件并固定事件提醒区高度防抖动。
+
+### 宿主兼容与问题修复
+
+- **兼容 DSH `0.3.0-rc.1` 宿主（同时保留 `0.2.1-rc.3` ~ `0.2.2` 兼容）**：
+  - 全部 10 条自有 HTTP 路由透传宿主第 3 参数 `peer` 给路由准入校验，避免在 `0.3.0-rc.1`（Cordis 4.2）下重复调用 `connection.admit` 触发未注入 `connection.authentication` 导致的 503。
+  - 补齐 `dockToRail`、`onRailMounted`、`expandToInline` 与 `syncOpenTabs` 外部打开右栏路径的 `[data-conversation-tabs]` DOM 点击兜底，解决 `0.3.0-rc.1` 下 `openView` 静默 no-op 导致主列与右栏未能互斥切换的问题。
+  - 兼容 `0.3.0-rc.1` 新增的 `SessionOrigin`（`'side'` / `'rewind'`）、`LlmError` 错误码收窄与 `conversation.view` 签名变化，开发依赖基线升至 `0.3.0-rc.1` 并新增 `0.2.1-rc.3` + `0.3.0-rc.1` 双版本兼容 CI。
+- **双时钟单轮工具滞留统一进核心体检引擎与 UI**：消除单 Turn 长循环下实时请求已告警但下方体检卡片仍显示健康的割裂问题，统一主动压缩门控口径。
+- **停靠、排费与窄屏边界修复**：移除会话趋势图 `minWidth` 硬编码恢复窄宽自适应折叠；修复滚动 GPU 开销、窄屏容器查询与费用胶囊挤压、纯排费模型误画峰谷色带、供应商管理弹窗加载失败态缺失、无 usage 失败请求导出占位及部分配额适配器数字字符串重置时间解析等问题。
+
+### 性能与体验优化
+
+- **停靠切换与会话页滚动流畅度优化**：移除与宿主侧栏过渡冲突的 `startViewTransition` / `flushSync`，改用轻量合成层入场动画、`80ms` `ResizeObserver` 节流与命中缓存后的延迟后台校验，并降低长列表滚动重绘开销。
+
+### 变更与维护
+
+- 汇总索引 `rollup` 升级至 v5 以补齐按小时与辅助请求的供应商维度，升级后首次读取自动重建；原始日文件与账本格式保持完全向后兼容，无需手工迁移。
+- 刷新中英文 README（含首页 Hero 横幅图与最新双语功能截图）与 `docs/DETAIL(.zh).md`，并补充单主干 `alpha` 预览发布通道。
+
 ## [0.5.0-alpha.3] - 2026-12-11
 
 ### 新增功能
@@ -653,7 +693,8 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.0-alpha.3...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.25...v0.5.0
 [0.5.0-alpha.3]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.0-alpha.2...v0.5.0-alpha.3
 [0.5.0-alpha.2]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.0-alpha.1...v0.5.0-alpha.2
 [0.5.0-alpha.1]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.4.25...v0.5.0-alpha.1
