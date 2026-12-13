@@ -1,6 +1,6 @@
 # DR: 0.3.0+ 能力演进索引：会话活动项动作与可选 SQLite 派生索引
 
-Status: proposed
+Status: rejected — 0.3.0-rc.1 实际无 conversation.session.panel.activity.item.actions 插槽且现有三处入口已覆盖主动压缩；常态冷启动已由 rollup.json 与 record-cache 承接，待出现实测瓶颈再重评 SQLite
 
 ## Problem
 

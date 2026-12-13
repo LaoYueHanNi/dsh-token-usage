@@ -14,7 +14,7 @@ DSH 0.3.0-rc.1 发布后，宿主在签名不变的情况下改变了运行时�
 
 ## Decision
 
-1. **运行时下限不变**：`package.json` 的 `engines.dsh` 与 `peerDependencies` 继续是 `0.2.1-rc.3`（README 徽章与 "Requires dsh `0.2.1-rc.3` or newer" 同步不变）。当前代码同时兼容 `0.2.1-rc.3` ~ `0.2.2-rc.x` 与 `0.3.0-rc.1+` 宿主。
+1. **运行时下限不变**：`package.json` 的 `engines.dsh` 保持 `>=0.2.1-rc.3`，4 个 `@deepseek-ai/dsh-*` 的 `peerDependencies` 声明为 `>=0.2.1-rc.3 || >=0.3.0-rc.1`（覆盖 `0.2.1-rc.3+` 正式版与 `0.3.0-rc.1+` 预发布版本，消除 `^0.2.1-rc.3` 在 `0.3.0-rc.1` 下的 pnpm peer 冲突警告；README 徽章与 "Requires dsh `0.2.1-rc.3` or newer" 同步不变）。当前代码同时兼容 `0.2.1-rc.3` ~ `0.2.2-rc.x` 与 `0.3.0-rc.1+` 宿主。
 2. **开发依赖基线升到 `0.3.0-rc.1`**：`devDependencies` 中所有精确钉死的 `@deepseek-ai/dsh-*` 改为 `0.3.0-rc.1`，类型检查与测试以新宿主为准，使新宿主的类型漂移第一时间暴露。
 3. **类型层面放宽而不改运行时**，让同一份源码在两代宿主下都通过类型检查：
    - `origin` 在 [src/sync.ts](../../../src/sync.ts) 与 [src/client/session-stats.ts](../../../src/client/session-stats.ts) 中由 `'subagent'` 放宽为 `string`，仅在等于 `'subagent'` 时才处理，新增的 `'side'` 等取值一律不计入子代理。
