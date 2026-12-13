@@ -203,15 +203,27 @@ describe('GlobalQuotaPanel', () => {
     }))
     vi.stubGlobal('fetch', fetchMock)
 
+    const realSetInterval = globalThis.setInterval.bind(globalThis)
+    const realClearInterval = globalThis.clearInterval.bind(globalThis)
     const scheduled: Array<{ fn: () => void; ms: number; cleared: boolean }> = []
-    vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, ms?: number) => {
-      const entry = { fn, ms: ms ?? 0, cleared: false }
-      scheduled.push(entry)
-      return entry as unknown as ReturnType<typeof setInterval>
+    const scheduledHandles = new Set<object>()
+    // Only intercept second-level component polling intervals; pass short
+    // timers (e.g. Testing Library's 50ms waitFor polling) through untouched.
+    vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (typeof fn === 'function' && (ms ?? 0) >= 1_000) {
+        const entry = { fn: () => fn(...args), ms: ms ?? 0, cleared: false }
+        scheduled.push(entry)
+        scheduledHandles.add(entry)
+        return entry as unknown as ReturnType<typeof setInterval>
+      }
+      return realSetInterval(fn, ms, ...args)
     }) as typeof setInterval)
     vi.spyOn(globalThis, 'clearInterval').mockImplementation(((id: unknown) => {
-      const entry = id as { cleared?: boolean } | undefined
-      if (entry !== undefined) entry.cleared = true
+      if (id !== null && typeof id === 'object' && scheduledHandles.has(id)) {
+        ;(id as { cleared: boolean }).cleared = true
+        return
+      }
+      realClearInterval(id as ReturnType<typeof setInterval>)
     }) as typeof clearInterval)
 
     const view = render(<GlobalQuotaPanel t={t} />)
