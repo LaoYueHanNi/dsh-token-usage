@@ -57,6 +57,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { QuotaError, QuotaErrorReason, QuotaPayload, QuotaTier, QuotaWindow } from '../wire.ts'
 import { QUOTA_PATH } from '../wire.ts'
+import { localizedProviderLabel } from './format.ts'
 import { useAsyncResource } from './async-resource.ts'
 import {
   finestQuotaWindow, formatQuotaClock, formatQuotaMoney, formatQuotaPercent, formatResetCountdown,
@@ -244,7 +245,7 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
   // The hover tooltip carries the exact figure the ring approximates:
   // provider name + the finest window's remaining share (its amount when
   // no ratio exists); error payloads keep provider name + clear status cue.
-  const providerLabel = payload.providerName ?? payload.provider
+  const providerLabel = localizedProviderLabel(payload.provider, payload.providerName, t)
   const figure = quotaTriggerFigure(finest)
   let triggerTip: string
   if (isError) {

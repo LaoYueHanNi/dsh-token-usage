@@ -21,6 +21,7 @@ import {
   type QuotaOverviewPayload,
   type QuotaWindow,
 } from '../wire.ts'
+import { localizedProviderLabel } from './format.ts'
 import {
   formatQuotaClock,
   formatQuotaMoney,
@@ -477,7 +478,7 @@ export function GlobalQuotaPanel({
       {phase === 'ready' && payload !== null && payload.status === 'ok' && payload.items.length > 0 && (
         <div className={styles['grid']}>
           {payload.items.map(item => {
-            const label = item.providerName ?? item.provider
+            const label = localizedProviderLabel(item.provider, item.providerName, t)
             const groups = item.status === 'ok' ? groupWindowsByCard(item.windows) : []
             const isMultiCard = groups.length > 1
             const busy = refreshingAll || refreshingProviders.has(item.provider)

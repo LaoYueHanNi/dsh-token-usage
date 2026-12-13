@@ -446,10 +446,12 @@ export function TokenUsageSection({
   const handleOpenPluginSettings = useCallback(() => {
     if (openPluginSettings !== undefined) {
       openPluginSettings()
+      if (variant !== 'page') close?.()
       return
     }
     showToast(t('globalContext.goScanHint'))
-  }, [openPluginSettings, showToast, t])
+  }, [openPluginSettings, variant, close, showToast, t])
+  const openPluginSettingsAction = openPluginSettings === undefined ? undefined : handleOpenPluginSettings
   const [models, setModels] = useState<string[]>([])
   const [projects, setProjects] = useState<{ value: string; label: string }[]>([])
   // The model whose pricing dialog is open (null = none). Refetched
@@ -639,7 +641,7 @@ export function TokenUsageSection({
       {showQuotaPage
         ? (
           <GlobalQuotaPanel
-            openPluginSettings={openPluginSettings}
+            openPluginSettings={openPluginSettingsAction}
             excludedCostProviders={excludedCostProviders}
             onToggleProviderCost={onToggleProviderCost}
             t={t}
@@ -669,7 +671,7 @@ export function TokenUsageSection({
           // filter selection, so an empty selection renders none of it.
           <>
             {state.value.budget !== undefined
-              ? <BudgetBar budget={state.value.budget} onOpenSettings={openPluginSettings} t={t} />
+              ? <BudgetBar budget={state.value.budget} onOpenSettings={openPluginSettingsAction} t={t} />
               : null}
             <p className={styles['empty']}>
               {t('empty')}
@@ -701,7 +703,7 @@ export function TokenUsageSection({
               {...variant === 'page' ? {} : { compact: true }}
               view={view}
               budget={state.value.budget}
-              onOpenSettings={openPluginSettings}
+              onOpenSettings={openPluginSettingsAction}
               t={t}
             />
             {variant === 'page'
@@ -741,7 +743,7 @@ export function TokenUsageSection({
                   onModelName={setDetailModel}
                   unpricedModels={state.value.unpricedModels}
                   onToggleProviderCost={onToggleProviderCost}
-                  onOpenSettings={openPluginSettings}
+                  onOpenSettings={openPluginSettingsAction}
                   overheadCardRef={overheadCardRef}
                   overheadFlash={overheadFlash}
                 />
@@ -776,8 +778,8 @@ export function TokenUsageSection({
                           />
                         </span>
                         {detailMode === 'model' && <PerfToggle compact pressed={modelPerfView} onToggle={setModelPerfView} t={t} />}
-                        {detailMode === 'provider' && openPluginSettings !== undefined && (
-                          <button type="button" className={styles['allSettingsBtn']} onClick={openPluginSettings}>
+                        {detailMode === 'provider' && openPluginSettingsAction !== undefined && (
+                          <button type="button" className={styles['allSettingsBtn']} onClick={openPluginSettingsAction}>
                             {t('providerCost.allSettings')}
                           </button>
                         )}

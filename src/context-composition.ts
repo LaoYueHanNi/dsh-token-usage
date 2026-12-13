@@ -159,15 +159,27 @@ function nonNegativeInt(value: unknown): number {
 }
 
 /**
- * Script-aware heuristic token estimate (~4 ASCII chars/tok, ~1.5 non-ASCII
- * chars/tok). Shared by the surface classifier and the composition builder so
- * every weight in one allocation uses the same basis.
+ * Fixed visual-token estimate per retained image block, matching
+ * `@earendil-works/pi-ai` 1.9.0 (`estimateTextAndImageContentTokens` counts
+ * retained image occurrences independently of their encoded base64 bytes).
  */
-export function estimateHeuristicTokens(value: unknown): number {
-  if (value === null || value === undefined) return 0
-  const text = typeof value === 'string' ? value : (() => {
-    try { return JSON.stringify(value) } catch { return '' }
-  })()
+export const PI_AI_IMAGE_VISUAL_TOKENS = 1372
+
+function isImageContentBlock(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const type = (value as Record<string, unknown>)['type']
+  return type === 'image' || type === 'image_url'
+}
+
+function estimateImageBlockTokens(block: Record<string, unknown>): number {
+  const textEstimate = typeof block['text'] === 'string' && block['text'].length > 0
+    ? estimateTextTokens(block['text'])
+    : 0
+  if (block['offloaded'] === true) return textEstimate
+  return PI_AI_IMAGE_VISUAL_TOKENS + textEstimate
+}
+
+function estimateTextTokens(text: string): number {
   if (text.length === 0) return 0
   let ascii = 0
   let nonAscii = 0
@@ -176,6 +188,35 @@ export function estimateHeuristicTokens(value: unknown): number {
     else nonAscii += 1
   }
   return Math.max(1, Math.ceil(ascii / 4 + nonAscii / 1.5))
+}
+
+/**
+ * Script-aware heuristic token estimate (~4 ASCII chars/tok, ~1.5 non-ASCII
+ * chars/tok), with `pi-ai 1.9.0`-aligned fixed visual-token estimation for
+ * retained image blocks (and 0 visual tokens for offloaded images) so inline
+ * base64 data never inflates fallback estimates or per-node weights.
+ */
+export function estimateHeuristicTokens(value: unknown): number {
+  if (value === null || value === undefined) return 0
+  if (typeof value === 'string') return estimateTextTokens(value)
+  if (isImageContentBlock(value)) return estimateImageBlockTokens(value)
+  if (Array.isArray(value) && value.some(isImageContentBlock)) {
+    let total = 0
+    for (const item of value) total += estimateHeuristicTokens(item)
+    return total
+  }
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>
+    if (Array.isArray(rec['content']) && rec['content'].some(isImageContentBlock)) {
+      const { content, ...rest } = rec
+      const restKeys = Object.keys(rest)
+      return estimateHeuristicTokens(content) + (restKeys.length > 0 ? estimateHeuristicTokens(rest) : 0)
+    }
+  }
+  const text = (() => {
+    try { return JSON.stringify(value) } catch { return '' }
+  })()
+  return estimateTextTokens(text)
 }
 
 /** Collapse a raw string to one trimmed line of at most `maxLen` characters. */

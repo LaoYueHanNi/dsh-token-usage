@@ -20,7 +20,7 @@ import {
   excludedCostProvidersEqual,
   normalizeExcludedCostProviders,
 } from '../wire.ts'
-import { providerLabel } from './format.ts'
+import { localizedProviderLabel } from './format.ts'
 import shared from './PricingDialog.module.css'
 import css from './ExcludedProvidersDialog.module.css'
 
@@ -177,10 +177,10 @@ export function ExcludedProvidersDialog({
   const visibleKeys = useMemo(() => {
     if (!showSearch || normalizedQuery === '') return unionKeys
     return unionKeys.filter(key => {
-      const displayName = providerLabel(key, ledger.names).toLowerCase()
+      const displayName = localizedProviderLabel(key, ledger.names[key], t).toLowerCase()
       return displayName.includes(normalizedQuery) || key.toLowerCase().includes(normalizedQuery)
     })
-  }, [showSearch, normalizedQuery, unionKeys, ledger.names])
+  }, [showSearch, normalizedQuery, unionKeys, ledger.names, t])
 
   const hasNoHistory = ledger.status === 'loaded' && unionKeys.some(key => !ledgerSet.has(key))
 
@@ -290,7 +290,7 @@ export function ExcludedProvidersDialog({
                       aria-label={t('card.excludedProviders.title')}
                     >
                   {visibleKeys.map(providerKey => {
-                    const displayName = providerLabel(providerKey, ledger.names)
+                    const displayName = localizedProviderLabel(providerKey, ledger.names[providerKey], t)
                     const included = !excludedSet.has(providerKey)
                     const noHistory = ledger.status === 'loaded' && !ledgerSet.has(providerKey)
                     return (

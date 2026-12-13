@@ -502,7 +502,7 @@ describe('QuotaButton', () => {
     render(<QuotaButton {...propsOf()} />)
     const trigger = await screen.findByLabelText('供应商配额')
     expect(trigger.className).toMatch(/icon-warn/)
-    expect(tooltipProps.at(-1)?.label).toBe('DeepSeek Account · 未登录 DeepSeek')
+    expect(tooltipProps.at(-1)?.label).toBe('DeepSeek 账号 · 未登录 DeepSeek')
     fireEvent.click(trigger)
     const panel = screen.getByRole('dialog')
     expect(panel.textContent).toContain('尚未登录 DeepSeek 账号')
@@ -661,7 +661,9 @@ describe('QuotaButton', () => {
     await screen.findByLabelText('供应商配额')
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/token-usage/quota?session=session-7')
     // The payload's intervalSec (60) drives the poll cadence.
-    await vi.advanceTimersByTimeAsync(60_000)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
     await waitFor(() => {
       expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2)
     })

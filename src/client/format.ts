@@ -58,6 +58,25 @@ const FAILURE_CODE_LABEL_KEYS = {
  * The rule is shared with the host side (`src/provider-label.ts`). */
 export { providerLabel } from '../provider-label.ts'
 
+/**
+ * Locale-aware provider display label for client UI surfaces: aligns
+ * `deepseek-account` with DSH 0.3's localized label ("DeepSeek 账号" /
+ * "DeepSeek Account") and `deepseek-official` with "DeepSeek API".
+ */
+export function localizedProviderLabel(
+  id: string,
+  rawName: string | undefined,
+  t: TranslateNS<'token-usage'>,
+): string {
+  if (id === 'deepseek-account' && (rawName === undefined || rawName === '' || rawName === 'DeepSeek Account' || rawName === 'DeepSeek')) {
+    return t('byProvider.deepseekAccount')
+  }
+  if (id === 'deepseek-official' && (rawName === undefined || rawName === '' || rawName === 'DeepSeek' || rawName === 'DeepSeek ApiKey')) {
+    return 'DeepSeek API'
+  }
+  return rawName !== undefined && rawName !== '' ? rawName : id
+}
+
 /** One decimal below 10, integer otherwise, trailing `.0` stripped. */
 function scale(value: number): string {
   if (value >= 10) return String(Math.round(value))

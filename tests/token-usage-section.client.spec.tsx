@@ -532,7 +532,7 @@ describe('TokenUsageSection', () => {
     // The named route renders the registry's display name, never the raw
     // key; the unattributed remainder renders last with its question-mark
     // badge, whose hover lists the closed set of no-route-key reasons.
-    expect(within(list).getByText('DeepSeek')).toBeTruthy()
+    expect(within(list).getByText('DeepSeek API')).toBeTruthy()
     expect(within(list).queryByText('deepseek-official')).toBeNull()
     const unattributed = within(list).getByText('缺失供应商')
     expect(unattributed.textContent).toContain('?')
@@ -575,7 +575,7 @@ describe('TokenUsageSection', () => {
     // The providers card reads the registry display name; the
     // unattributed remainder renders with its question badge.
     const providerCard = screen.getByRole('list', { name: '按供应商' })
-    expect(within(providerCard).getByText('DeepSeek')).toBeTruthy()
+    expect(within(providerCard).getByText('DeepSeek API')).toBeTruthy()
     expect(within(providerCard).getByText('缺失供应商')).toBeTruthy()
     // Card heads: the counts ride beside the titles (two directory tails
     // fold into two projects; one model row; one NAMED provider — the

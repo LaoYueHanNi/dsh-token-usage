@@ -32,7 +32,7 @@ import { costsAvailable } from './PricingStatus.tsx'
 import { ExcludedCostValue } from './ExcludedCostText.tsx'
 import { dayKeyOf, totalTokens } from './day.ts'
 import type { CurrencyView } from './format.ts'
-import { formatCost, formatSpeed, formatTokens, formatTtft, hitRateDisplay, providerLabel } from './format.ts'
+import { formatCost, formatSpeed, formatTokens, formatTtft, hitRateDisplay, localizedProviderLabel } from './format.ts'
 import { formatHealthAmount } from './GlobalContextHealthPanel.tsx'
 import { ModelAssociationBadge, UnpricedModelTag } from './PricingAssociations.tsx'
 import type { ProjectUsageRow } from './project-rows.ts'
@@ -638,7 +638,9 @@ export function UsageRows({
             if (kind === 'provider') {
               const provider = row as CostedProviderRow
               const unattributed = provider.provider === ''
-              const displayName = unattributed ? t('byProvider.unattributed') : providerLabel(provider.provider, providerNames)
+              const displayName = unattributed
+                ? t('byProvider.unattributed')
+                : localizedProviderLabel(provider.provider, providerNames?.[provider.provider], t)
               const showSwitch = !unattributed && onToggleProviderCost !== undefined
               const optimistic = optimisticExcluded.get(provider.provider)
               const costExcluded = optimistic ?? (provider.costExcluded === true)

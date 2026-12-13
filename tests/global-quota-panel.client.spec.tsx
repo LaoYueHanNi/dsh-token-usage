@@ -138,7 +138,7 @@ describe('GlobalQuotaPanel', () => {
     const { container } = render(<GlobalQuotaPanel t={t} />)
 
     await screen.findByText('智谱 Coding')
-    expect(screen.getByText('DeepSeek Account')).toBeTruthy()
+    expect(screen.getByText('DeepSeek 账号')).toBeTruthy()
     expect(screen.getByText('Claude · Max')).toBeTruthy()
     expect(screen.getByText('Codex · Plus')).toBeTruthy()
     expect(screen.getByText('OpenRouter')).toBeTruthy()

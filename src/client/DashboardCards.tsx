@@ -91,7 +91,7 @@ export interface DashboardCardsProps {
   /** Open the plugin's settings card (used by the Providers card's "All settings" button). */
   onOpenSettings?: (() => void) | undefined
   /** The overhead card's ref: the metric card's pill scrolls here. */
-  overheadCardRef: RefObject<HTMLDivElement>
+  overheadCardRef: RefObject<HTMLDivElement | null>
   /** True while the overhead card flashes (pill just clicked). */
   overheadFlash: boolean
 }

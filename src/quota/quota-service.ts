@@ -135,8 +135,8 @@ function displayNameOf(
   credentials: ResolvedQuotaCredentials,
   adapter: QuotaAdapter,
 ): string | undefined {
-  if (provider === 'deepseek-official' && (credentials.displayName === undefined || credentials.displayName === 'DeepSeek')) {
-    return 'DeepSeek ApiKey'
+  if (provider === 'deepseek-official' && (credentials.displayName === undefined || credentials.displayName === 'DeepSeek' || credentials.displayName === 'DeepSeek ApiKey')) {
+    return 'DeepSeek API'
   }
   if (adapter.routes === undefined || adapter.routes.includes(provider)) return credentials.displayName
   return `${credentials.displayName ?? provider} · ${adapter.label}`

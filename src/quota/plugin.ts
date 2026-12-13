@@ -21,7 +21,7 @@ import { connectionAdmissionOf } from '../route-admission.ts'
 import type { QuotaOverviewPayload, QuotaPayload } from '../wire.ts'
 import {
   resolveQuotaCredentials, withCatalogBaseUrl,
-  type CredentialRecordReader, type CredentialResolver, type ProviderDirectory, type SettingsReader,
+  type CredentialRecordReader, type CredentialResolver, type DeepSeekApiKeyAuthorizer, type ProviderDirectory, type SettingsReader,
 } from './credentials.ts'
 import { ProviderTracker, resolveCurrentSighting } from './provider-tracking.ts'
 import { createQuotaOverviewRoute, createQuotaRoute } from './quota-route.ts'
@@ -193,6 +193,52 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     }, 'token-usage-quota: deepseek account balance')
   })
 
+  let authorizeDeepSeekApiKey: DeepSeekApiKeyAuthorizer | undefined
+  ctx.inject(['deepseekAuth'], (authCtx) => {
+    authCtx.effect(() => {
+      const auth = (authCtx as unknown as {
+        deepseekAuth?: {
+          authorize?: (request: {
+            consumer: string
+            accepts: readonly ('api-key' | 'account')[]
+            billing?: 'auto' | 'api-key' | 'account'
+            route?: string
+            destination: { path: string }
+          }) => Promise<{
+            endpoint?: string
+            reference?: string
+            headers?: Record<string, string>
+          } | undefined>
+        }
+      }).deepseekAuth
+      const authorize = auth?.authorize
+      if (typeof authorize !== 'function') return () => {}
+      authorizeDeepSeekApiKey = async () => {
+        const result = await authorize.call(auth, {
+          consumer: 'token-usage-quota',
+          accepts: ['api-key'],
+          billing: 'api-key',
+          route: 'deepseek-official',
+          destination: { path: '/user/balance' },
+        })
+        if (result === undefined) return undefined
+        const headers = result.headers ?? {}
+        const authHeader = headers['authorization'] ?? headers['Authorization']
+        const bearer = typeof authHeader === 'string' ? /^Bearer\s+(.+)$/iu.exec(authHeader)?.[1]?.trim() : undefined
+        let baseUrl: string | undefined
+        if (typeof result.endpoint === 'string' && result.endpoint !== '') {
+          try { baseUrl = new URL(result.endpoint).origin } catch { /* ignore malformed endpoint */ }
+        }
+        return {
+          ...(bearer !== undefined && bearer !== '' ? { apiKey: bearer } : {}),
+          ...(baseUrl !== undefined ? { baseUrl } : {}),
+          ...(typeof result.reference === 'string' && result.reference !== '' ? { apiKeyEnv: result.reference } : {}),
+        }
+      }
+      return () => { authorizeDeepSeekApiKey = undefined }
+    }, 'token-usage-quota: deepseekAuth api-key bridge')
+  })
+
   ctx.inject(['credentials'], (credentialsCtx) => {
     credentialsCtx.effect(() => {
       quotaResolveCredential = async ref =>
@@ -222,6 +268,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       readSettings: quotaReadSettings,
       ...(quotaResolveCredential !== undefined ? { resolveCredential: quotaResolveCredential } : {}),
       ...(quotaReadRecord !== undefined ? { readRecord: quotaReadRecord } : {}),
+      ...(authorizeDeepSeekApiKey !== undefined ? { authorizeDeepSeekApiKey } : {}),
     })),
     listProviders: () => quotaProviderCandidates?.() ?? [],
     readAccountBalance: () => readAccountBalance?.() ?? Promise.resolve(null),

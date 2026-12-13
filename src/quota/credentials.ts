@@ -59,9 +59,16 @@ export type CredentialResolver = (ref: string) => Promise<string | undefined>
  * `scope/provider` record key → its api-key material, if stored. */
 export type CredentialRecordReader = (key: string) => Promise<{ key?: string } | undefined>
 
+/** Optional DSH 0.3+ `ctx.deepseekAuth` bridge for the official API-key route. */
+export type DeepSeekApiKeyAuthorizer = () => Promise<{
+  apiKey?: string
+  baseUrl?: string
+  apiKeyEnv?: string
+} | undefined>
+
 /** The built-in directory fallback for the known non-pi-ai settings shapes. */
 const BUILTIN_DIRECTORY: Record<string, ProviderDirectoryEntry> = {
-  'deepseek-official': { settingsNs: 'llm-deepseek', settingsPath: [] },
+  'deepseek-official': { settingsNs: 'llm-deepseek', settingsPath: [], displayName: 'DeepSeek API' },
   'deepseek-account': { settingsNs: 'llm-deepseek-account', settingsPath: [], displayName: 'DeepSeek Account' },
 }
 
@@ -126,6 +133,7 @@ export async function resolveQuotaCredentials(input: {
   readSettings: SettingsReader
   resolveCredential?: CredentialResolver
   readRecord?: CredentialRecordReader
+  authorizeDeepSeekApiKey?: DeepSeekApiKeyAuthorizer
 }): Promise<ResolvedQuotaCredentials> {
   const { provider } = input
   // Directory entry: the host's llm service when injected, else the
@@ -140,10 +148,28 @@ export async function resolveQuotaCredentials(input: {
   const baseURL = stringField(record.baseURL)
   const ref = apiKeyEnv ?? KNOWN_ENV_NAMES[provider] ?? defaultEnvNameOf(provider)
 
+  // On DSH 0.3+, `ctx.deepseekAuth` owns the official API-key deployment
+  // (baseURL + normalized key + credential reference). Prefer it when mounted,
+  // falling back cleanly to the settings/credentials/env chain on 0.2.x hosts.
+  let authBaseUrl: string | undefined
+  let authApiKeyEnv: string | undefined
+  let apiKey: string | undefined
+  if (provider === 'deepseek-official' && input.authorizeDeepSeekApiKey !== undefined) {
+    try {
+      const authorized = await input.authorizeDeepSeekApiKey()
+      if (authorized !== undefined) {
+        apiKey = stringField(authorized.apiKey)
+        authBaseUrl = stringField(authorized.baseUrl)
+        authApiKeyEnv = stringField(authorized.apiKeyEnv)
+      }
+    } catch {
+      // Fall through to the direct settings/credentials chain if deepseekAuth cannot resolve.
+    }
+  }
+
   // Chain: credentials seam → pi-ai record store → process env. Each
   // layer is per-call by contract; no layer caches across queries.
-  let apiKey: string | undefined
-  if (input.resolveCredential !== undefined) {
+  if (apiKey === undefined && input.resolveCredential !== undefined) {
     apiKey = await input.resolveCredential(ref)
   }
   if (apiKey === undefined && input.readRecord !== undefined) {
@@ -154,10 +180,11 @@ export async function resolveQuotaCredentials(input: {
     apiKey = stringField(process.env[ref])
   }
 
+  const effectiveBaseUrl = baseURL ?? authBaseUrl
   return {
     ...(apiKey !== undefined ? { apiKey } : {}),
-    apiKeyEnv: ref,
-    ...(baseURL !== undefined ? { baseUrl: baseURL } : {}),
+    apiKeyEnv: authApiKeyEnv ?? ref,
+    ...(effectiveBaseUrl !== undefined ? { baseUrl: effectiveBaseUrl } : {}),
     ...(entry.displayName !== undefined ? { displayName: entry.displayName } : {}),
   }
 }

@@ -20,5 +20,11 @@ export type ProviderNameIndex = Record<string, string>
  */
 export function providerLabel(id: string, names?: Readonly<ProviderNameIndex>): string {
   const name = names?.[id]
+  if (id === 'deepseek-official' && (name === undefined || name === '' || name === 'DeepSeek' || name === 'DeepSeek ApiKey')) {
+    return 'DeepSeek API'
+  }
+  if (id === 'deepseek-account' && (name === undefined || name === '' || name === 'DeepSeek')) {
+    return 'DeepSeek Account'
+  }
   return name !== undefined && name !== '' ? name : id
 }

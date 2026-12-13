@@ -507,7 +507,7 @@ describe('QuotaService', () => {
     expect(await service.snapshot()).toMatchObject({ providerName: '智谱 Coding Plan' })
   })
 
-  it('labels deepseek-official as DeepSeek ApiKey to pair with DeepSeek Account', async () => {
+  it('labels deepseek-official as DeepSeek API to pair with DeepSeek Account', async () => {
     const { service } = serviceOf({
       provider: 'deepseek-official',
       credentials: { apiKey: 'sk-ds', displayName: 'DeepSeek' },
@@ -516,7 +516,7 @@ describe('QuotaService', () => {
         balance_infos: [{ currency: 'CNY', total_balance: '162.53' }],
       }),
     })
-    expect(await service.snapshot()).toMatchObject({ providerName: 'DeepSeek ApiKey' })
+    expect(await service.snapshot()).toMatchObject({ providerName: 'DeepSeek API' })
   })
 
   describe('snapshotAll (global overview)', () => {
