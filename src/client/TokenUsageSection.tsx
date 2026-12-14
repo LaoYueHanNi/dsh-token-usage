@@ -31,9 +31,19 @@ import {
   type SectionValue,
 } from './card-form.ts'
 import { DateRangePicker } from './DateRangePicker.tsx'
-import { shiftedDayKey } from './day.ts'
+import { monthToDateRange, shiftedDayKey, yesterdayRange } from './day.ts'
 import { ExportMenu } from './ExportMenu.tsx'
 import { auxCallCount, currencyViewOf } from './format.ts'
+import { formatQuotaClock } from './quota-format.ts'
+import {
+  loadUiPrefs,
+  updateUiPrefs,
+  type CustomDateRange,
+  type DatePreset,
+  type DetailModePref,
+  type PageViewPref,
+  type UiPrefs,
+} from './ui-prefs.ts'
 import { BudgetBar } from './BudgetBar.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
 import { DashboardCards } from './DashboardCards.tsx'
@@ -60,10 +70,10 @@ const SESSION_SORT: readonly RowSort[] = ['tokens', 'cost', 'recent']
 
 /** The settings detail switch's tab labels (pure 5-tab billing view). */
 const DETAIL_MODES = ['project', 'model', 'session', 'provider', 'aux'] as const
-type DetailMode = (typeof DETAIL_MODES)[number]
+type DetailMode = DetailModePref
 
 /** Top-level view switch for the dedicated main page (`variant="page"`). */
-type PageView = 'usage' | 'context' | 'quota'
+type PageView = PageViewPref
 
 /** One detail mode's label key. */
 function detailLabelOf(mode: DetailMode): 'byProject.title' | 'byModel.title' | 'bySession.title' | 'byProvider.title' | 'aux.tab' {
@@ -126,24 +136,78 @@ function quickRange(days: number): { from: string; to: string } {
   return { from: shiftedDayKey(-(days - 1)), to: shiftedDayKey(0) }
 }
 
-/** Whether the filters exactly hold one quick range. */
-function isQuickActive(days: number, filters: Filters): boolean {
-  const range = quickRange(days)
-  return filters.from === range.from && filters.to === range.to
+const PRESET_CHECK_ORDER: readonly Exclude<DatePreset, 'all' | 'custom'>[] = [
+  '1d',
+  'yesterday',
+  '7d',
+  '30d',
+  'thisMonth',
+]
+
+/** Resolve a {@link DatePreset} into concrete local `YYYY-MM-DD` bounds. */
+function rangeForDatePreset(preset: DatePreset, customRange?: CustomDateRange): { from: string; to: string } {
+  switch (preset) {
+    case '1d':
+      return quickRange(1)
+    case 'yesterday':
+      return yesterdayRange()
+    case '7d':
+      return quickRange(7)
+    case '30d':
+      return quickRange(30)
+    case 'thisMonth':
+      return monthToDateRange()
+    case 'all':
+      return { from: '', to: '' }
+    case 'custom':
+      return customRange ?? quickRange(1)
+  }
 }
 
-/** Quick-range menu entries (labels are locale-free day counts). */
-const QUICK_OPTIONS = [
-  { value: '1', label: '1d' },
-  { value: '7', label: '7d' },
-  { value: '30', label: '30d' },
-] as const
+/** Match concrete `[from, to]` bounds back to a preset, respecting `preferredPreset` on overlaps (e.g. 1st of month). */
+function detectDatePreset(
+  filters: Pick<Filters, 'from' | 'to'>,
+  preferredPreset?: DatePreset,
+): DatePreset {
+  if (filters.from === '' && filters.to === '') return 'all'
+  if (preferredPreset !== undefined && preferredPreset !== 'all' && preferredPreset !== 'custom') {
+    const preferredRange = rangeForDatePreset(preferredPreset)
+    if (filters.from === preferredRange.from && filters.to === preferredRange.to) {
+      return preferredPreset
+    }
+  }
+  for (const preset of PRESET_CHECK_ORDER) {
+    const range = rangeForDatePreset(preset)
+    if (filters.from === range.from && filters.to === range.to) return preset
+  }
+  return 'custom'
+}
+
+function RefreshIcon({ spinning }: { spinning: boolean }): ReactNode {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={spinning ? styles['spinning'] : undefined}
+    >
+      <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.4h-2.4" />
+    </svg>
+  )
+}
 
 /** The filter bar: quick range menu, day-range picker popover, model
  * menu — one row, one popover language. The row's tail link is an action,
  * not a selector: it opens the filter-free pricing overview. */
 function FilterBar({
   filters,
+  activePreset,
   projects,
   models,
   contextMode,
@@ -158,6 +222,7 @@ function FilterBar({
   t,
 }: {
   filters: Filters
+  activePreset: DatePreset
   projects: readonly { value: string; label: string }[]
   models: readonly string[]
   contextMode: boolean
@@ -165,33 +230,33 @@ function FilterBar({
   activeTab?: ExportKind
   reasonFilter: ContextReasonFilter
   onReasonFilterChange: (next: ContextReasonFilter) => void
-  onChange: (next: Filters) => void
+  onChange: (next: Filters, presetHint?: DatePreset) => void
   onExportError: (message: string) => void
   onExportNotice: (message: string) => void
   onPricingTable: () => void
   t: TranslateNS<'token-usage'>
 }): ReactNode {
-  // 'all' when the range is unconstrained, 'custom' when it no longer
-  // holds one of the quick ranges.
-  const quickValue = QUICK_OPTIONS.find(option => isQuickActive(Number(option.value), filters))?.value
-    ?? (filters.from === '' && filters.to === '' ? 'all' : 'custom')
+  const quickValue = detectDatePreset(filters, activePreset)
   return (
     <div className={styles['filters']}>
       <MenuSelect
         ariaLabel={t('filter.quickRange')}
         value={quickValue}
         options={[
-          ...QUICK_OPTIONS,
+          { value: '1d', label: '1d' },
+          { value: 'yesterday', label: t('filter.yesterday') },
+          { value: '7d', label: '7d' },
+          { value: '30d', label: '30d' },
+          { value: 'thisMonth', label: t('filter.thisMonth') },
           { value: 'all', label: t('filter.allDates') },
           { value: 'custom', label: t('filter.custom') },
         ]}
         onChange={value => {
-          // 'all' releases the range back to unconstrained; the 'custom'
-          // entry is informational: it mirrors the day range and never
+          // 'custom' is informational: it mirrors the day range and never
           // rewrites it.
-          if (value === 'all') onChange({ ...filters, from: '', to: '' })
-          const days = Number(value)
-          if (days > 0) onChange({ ...filters, ...quickRange(days) })
+          if (value === 'custom') return
+          const preset = value as DatePreset
+          onChange({ ...filters, ...rangeForDatePreset(preset) }, preset)
         }}
       />
       <DateRangePicker
@@ -367,12 +432,30 @@ export function TokenUsageSection({
     }
   }, [openSession, close, showToast, t])
 
-  // Entering the page starts on today's window (the 1d quick range).
-  const [filters, setFilters] = useState<Filters>(() => ({ project: '', model: '', ...quickRange(1) }))
+  const initialPrefsRef = useRef<UiPrefs | null>(null)
+  if (initialPrefsRef.current === null) {
+    initialPrefsRef.current = loadUiPrefs()
+  }
+  const initialPrefs = initialPrefsRef.current
+
+  // Entering the page restores the persisted date preset (default 1d).
+  const [datePreset, setDatePreset] = useState<DatePreset>(initialPrefs.datePreset)
+  const [filters, setFilters] = useState<Filters>(() => ({
+    project: '',
+    model: '',
+    ...rangeForDatePreset(initialPrefs.datePreset, initialPrefs.customRange),
+  }))
   const [drillOrigin, setDrillOrigin] = useState<{ from: string; to: string } | null>(null)
-  const handleFilterChange = useCallback((next: Filters) => {
+  const handleFilterChange = useCallback((next: Filters, presetHint?: DatePreset) => {
     setDrillOrigin(null)
     setFilters(next)
+    const nextPreset = detectDatePreset(next, presetHint)
+    setDatePreset(nextPreset)
+    updateUiPrefs(
+      nextPreset === 'custom'
+        ? { datePreset: 'custom', customRange: { from: next.from, to: next.to } }
+        : { datePreset: nextPreset, customRange: undefined },
+    )
   }, [])
   const handleDrillDay = useCallback((day: string) => {
     setFilters(previous => {
@@ -390,25 +473,45 @@ export function TokenUsageSection({
     })
   }, [])
   const [contextReason, setContextReason] = useState<ContextReasonFilter>('')
-  // The detail-table block's mode: by project (default — the dashboards'
-  // first tab), by model, by session, by provider, or the runtime-overhead
-  // breakdown of the auxiliary (bypass) model requests. Pure presentation
-  // state — every row set arrives on the SAME summary response, so
-  // switching never refetches (session-local, not persisted, the usage
-  // tab's scope-switch tradeoff).
-  const [detailMode, setDetailMode] = useState<DetailMode>('project')
-  const [pageView, setPageView] = useState<PageView>('usage')
-  // The lists' sorts, each its own state (the page's cards and the panel's
-  // tabs render the same lists, so one state drives both): projects,
-  // models and providers pick token size vs billed cost, sessions add last
-  // activity. A pick matching the native order passes it straight through.
-  const [projectSort, setProjectSort] = useState<RowSort>('tokens')
-  const [modelSort, setModelSort] = useState<RowSort>('tokens')
+  // The detail-table block's mode and sorts: pure presentation state
+  // restored from UI preferences (never refetches on switch).
+  const [detailMode, setDetailModeState] = useState<DetailMode>(initialPrefs.detailMode)
+  const setDetailMode = useCallback((next: DetailMode) => {
+    setDetailModeState(next)
+    updateUiPrefs({ detailMode: next })
+  }, [])
+  const [pageView, setPageViewState] = useState<PageView>(initialPrefs.pageView)
+  const setPageView = useCallback((next: PageView) => {
+    setPageViewState(next)
+    updateUiPrefs({ pageView: next })
+  }, [])
+  const [projectSort, setProjectSortState] = useState<RowSort>(initialPrefs.projectSort)
+  const setProjectSort = useCallback((next: RowSort) => {
+    setProjectSortState(next)
+    if (next === 'tokens' || next === 'cost') updateUiPrefs({ projectSort: next })
+  }, [])
+  const [modelSort, setModelSortState] = useState<RowSort>(initialPrefs.modelSort)
+  const setModelSort = useCallback((next: RowSort) => {
+    setModelSortState(next)
+    if (next === 'tokens' || next === 'cost') updateUiPrefs({ modelSort: next })
+  }, [])
   // The models' performance view — a content switch next to the sort
   // control (shared by the page card and the panel tab, like the sorts).
-  const [modelPerfView, setModelPerfView] = useState(false)
-  const [providerSort, setProviderSort] = useState<RowSort>('tokens')
-  const [sessionSort, setSessionSort] = useState<RowSort>('cost')
+  const [modelPerfView, setModelPerfViewState] = useState(initialPrefs.modelPerfView)
+  const setModelPerfView = useCallback((next: boolean) => {
+    setModelPerfViewState(next)
+    updateUiPrefs({ modelPerfView: next })
+  }, [])
+  const [providerSort, setProviderSortState] = useState<RowSort>(initialPrefs.providerSort)
+  const setProviderSort = useCallback((next: RowSort) => {
+    setProviderSortState(next)
+    if (next === 'tokens' || next === 'cost') updateUiPrefs({ providerSort: next })
+  }, [])
+  const [sessionSort, setSessionSortState] = useState<RowSort>(initialPrefs.sessionSort)
+  const setSessionSort = useCallback((next: RowSort) => {
+    setSessionSortState(next)
+    updateUiPrefs({ sessionSort: next })
+  }, [])
   const [sessionOnlyAbnormal, setSessionOnlyAbnormal] = useState(false)
   // Ctrl+click on a model row toggles the model filter to just that model
   // (a single pick — clicking the filtered model again clears it).
@@ -455,16 +558,19 @@ export function TokenUsageSection({
   const [pricingTableOpen, setPricingTableOpen] = useState(false)
   const [usedSnapshot, setUsedSnapshot] = useState<ReadonlySet<string>>(() => new Set())
   const [retryToken, setRetryToken] = useState(0)
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const activeFetchId = useRef(0)
   const lastSummary = useRef<WholeStatsView | null>(null)
   const retry = useCallback(() => { setRetryToken(previous => previous + 1) }, [])
   usePricingAssociationRefresh(retry)
 
   useEffect(() => {
     if (effectiveContextHealthEnabled) return
-    if (pageView === 'context') setPageView('usage')
+    if (pageView === 'context') setPageViewState('usage')
     if (contextReason !== '') setContextReason('')
     if (sessionOnlyAbnormal) setSessionOnlyAbnormal(false)
-    if (sessionSort === 'loss') setSessionSort('cost')
+    if (sessionSort === 'loss') setSessionSortState('cost')
   }, [effectiveContextHealthEnabled, pageView, contextReason, sessionOnlyAbnormal, sessionSort])
 
   const showContextPage = effectiveContextHealthEnabled && variant === 'page' && pageView === 'context'
@@ -477,7 +583,21 @@ export function TokenUsageSection({
   const activeRequest = request ?? lastValidRequestRef.current
   const activeQueryKey = statsQueryUrl(activeRequest)
   const [state] = useAsyncResource<WholeStatsView>(
-    signal => fetchStats(activeRequest, { signal }),
+    async signal => {
+      const fetchId = ++activeFetchId.current
+      setRefreshing(true)
+      try {
+        const summary = await fetchStats(activeRequest, { signal })
+        if (!signal.aborted && activeFetchId.current === fetchId) {
+          setLastUpdatedAt(Date.now())
+        }
+        return summary
+      } finally {
+        if (!signal.aborted && activeFetchId.current === fetchId) {
+          setRefreshing(false)
+        }
+      }
+    },
     [activeQueryKey, retryToken, effectiveContextHealthEnabled],
     { silentAfterFirst: true, retryToken, scopeKey: activeQueryKey },
   )
@@ -603,9 +723,29 @@ export function TokenUsageSection({
         : <h2 className={styles['title']}>{t('nav.label')}</h2>}
       {!showQuotaPage && (
         <>
-          <p className={styles['muted']}>{t('dataDir', { path: state.value.dataDir })}</p>
+          <div className={styles['metaRow']}>
+            <p className={styles['muted']}>{t('dataDir', { path: state.value.dataDir })}</p>
+            <div className={styles['metaActions']}>
+              {lastUpdatedAt !== null && (
+                <span className={styles['updated']}>
+                  {t('stats.updatedAt', { time: formatQuotaClock(lastUpdatedAt) })}
+                </span>
+              )}
+              <button
+                type="button"
+                className={styles['refreshBtn']}
+                disabled={refreshing}
+                aria-label={refreshing ? t('stats.refreshing') : t('stats.refresh')}
+                onClick={retry}
+              >
+                <RefreshIcon spinning={refreshing} />
+                <span>{refreshing ? t('stats.refreshing') : t('stats.refresh')}</span>
+              </button>
+            </div>
+          </div>
           <FilterBar
             filters={filters}
+            activePreset={datePreset}
             projects={projects}
             models={models}
             contextMode={showContextPage}

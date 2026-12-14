@@ -148,6 +148,22 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.projected {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.projectedWarn {
+  color: light-dark(#b45309, #fbbf24);
+  font-weight: 500;
+}
+
+.projectedExceeded {
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 500;
+}
+
 .pausedPill {
   display: inline-flex;
   align-items: center;

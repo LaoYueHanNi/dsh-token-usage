@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { QUOTAS_PATH, type QuotaOverviewItem, type QuotaOverviewPayload } from '../wire.ts'
 import type { AsyncResource } from './async-resource.ts'
+import { clearUiPrefsCache, loadUiPrefs, updateUiPrefs, type QuotaIntervalSec } from './ui-prefs.ts'
 
 type EnabledOverview = Extract<QuotaOverviewPayload, { status: 'ok' }>
 
@@ -11,7 +12,6 @@ interface CachedOverview {
 
 const DEFAULT_INTERVAL_SEC = 60
 let cachedOverview: CachedOverview | null = null
-let selectedIntervalSec = DEFAULT_INTERVAL_SEC
 
 export const REFRESH_INTERVAL_OPTIONS = [
   { value: '0', sec: 0, labelKey: 'globalQuota.interval.off' },
@@ -23,7 +23,7 @@ export const REFRESH_INTERVAL_OPTIONS = [
 
 export function clearGlobalQuotaCache(): void {
   cachedOverview = null
-  selectedIntervalSec = DEFAULT_INTERVAL_SEC
+  clearUiPrefsCache()
 }
 
 function looksLikeOverviewPayload(value: unknown): value is QuotaOverviewPayload {
@@ -84,7 +84,7 @@ export function useQuotaOverview() {
   const [refreshingProviders, setRefreshingProviders] = useState<ReadonlySet<string>>(() => new Set())
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [cardErrors, setCardErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
-  const [intervalSec, setIntervalSec] = useState(selectedIntervalSec)
+  const [intervalSec, setIntervalSec] = useState<QuotaIntervalSec>(() => loadUiPrefs().quotaIntervalSec)
 
   const cancelCards = useCallback(() => {
     for (const controller of cardRequests.current.values()) controller.abort()
@@ -171,7 +171,7 @@ export function useQuotaOverview() {
 
   useEffect(() => {
     const entry = overview.current
-    const interval = selectedIntervalSec
+    const interval = loadUiPrefs().quotaIntervalSec
     if (entry === null || (interval > 0 && Date.now() - entry.allFetchedAt >= interval * 1000)) {
       void refreshAll(entry !== null && interval < DEFAULT_INTERVAL_SEC)
     }
@@ -190,8 +190,9 @@ export function useQuotaOverview() {
   }, [enabled, intervalSec, refreshAll])
 
   const changeInterval = (value: string): void => {
-    selectedIntervalSec = REFRESH_INTERVAL_OPTIONS.find(option => option.value === value)?.sec ?? DEFAULT_INTERVAL_SEC
-    setIntervalSec(selectedIntervalSec)
+    const nextSec: QuotaIntervalSec = REFRESH_INTERVAL_OPTIONS.find(option => option.value === value)?.sec ?? DEFAULT_INTERVAL_SEC
+    const updated = updateUiPrefs({ quotaIntervalSec: nextSec })
+    setIntervalSec(updated.quotaIntervalSec)
   }
 
   return { resource, intervalSec, changeInterval, refreshingAll, refreshingProviders, refreshError, cardErrors, refreshAll, refreshOne }

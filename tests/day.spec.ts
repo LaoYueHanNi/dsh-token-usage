@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { daySeries, hourSeries, hourKeyOf, shiftedDayKey } from '../src/client/day.ts'
+import { daySeries, hourSeries, hourKeyOf, monthToDateRange, shiftedDayKey, yesterdayRange } from '../src/client/day.ts'
 import type { UsageDayRow, UsageHourRow } from '../src/wire.ts'
 
 function dayRow(day: string, tokens: number): UsageDayRow {
@@ -95,5 +95,22 @@ describe('hourSeries', () => {
 
   it('returns an empty series for an inverted range', () => {
     expect(hourSeries([hourRow('2026-01-15T09', 'deepseek-chat', 5)], '2026-01-16', '2026-01-15')).toEqual([])
+  })
+})
+
+describe('yesterdayRange', () => {
+  it('returns [yesterday, yesterday] across month, year, and leap-year boundaries', () => {
+    expect(yesterdayRange(() => new Date(2026, 2, 1, 10, 0))).toEqual({ from: '2026-02-28', to: '2026-02-28' })
+    expect(yesterdayRange(() => new Date(2024, 2, 1, 10, 0))).toEqual({ from: '2024-02-29', to: '2024-02-29' })
+    expect(yesterdayRange(() => new Date(2026, 0, 1, 0, 5))).toEqual({ from: '2025-12-31', to: '2025-12-31' })
+  })
+})
+
+describe('monthToDateRange', () => {
+  it('returns [YYYY-MM-01, today] including 1st of month, year boundary, and leap Feb 29', () => {
+    expect(monthToDateRange(() => new Date(2026, 11, 1, 9, 0))).toEqual({ from: '2026-12-01', to: '2026-12-01' })
+    expect(monthToDateRange(() => new Date(2026, 11, 14, 21, 0))).toEqual({ from: '2026-12-01', to: '2026-12-14' })
+    expect(monthToDateRange(() => new Date(2024, 1, 29, 12, 0))).toEqual({ from: '2024-02-01', to: '2024-02-29' })
+    expect(monthToDateRange(() => new Date(2026, 0, 15, 8, 0))).toEqual({ from: '2026-01-01', to: '2026-01-15' })
   })
 })

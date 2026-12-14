@@ -28,6 +28,19 @@ export function shiftedDayKey(deltaDays: number, now: () => Date = () => new Dat
   return dayKeyOf(date)
 }
 
+/** Local `[yesterday, yesterday]` inclusive day range (test seam on `now`). */
+export function yesterdayRange(now: () => Date = () => new Date()): { from: string; to: string } {
+  const day = shiftedDayKey(-1, now)
+  return { from: day, to: day }
+}
+
+/** Local month-to-date `[YYYY-MM-01, today]` inclusive day range (test seam on `now`). */
+export function monthToDateRange(now: () => Date = () => new Date()): { from: string; to: string } {
+  const today = now()
+  const first = new Date(today.getFullYear(), today.getMonth(), 1)
+  return { from: dayKeyOf(first), to: dayKeyOf(today) }
+}
+
 /** A month the calendar panel shows (month is 0-based like Date). */
 export interface MonthView {
   year: number

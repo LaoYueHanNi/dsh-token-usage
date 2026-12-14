@@ -13,6 +13,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CardFormTarget, CardFormTargetSnapshot, SectionValue } from '../src/client/card-form.ts'
 import { formatHitRate, formatTokens, TokenUsageSection, totalTokens } from '../src/client/TokenUsageSection.tsx'
+import { shiftedDayKey } from '../src/client/day.ts'
+import { clearUiPrefsCache } from '../src/client/ui-prefs.ts'
 import { zh } from '../src/client/locales.ts'
 import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
 import type { PricingOverviewPayload, PricingAssociationsPayload, ModelResolution, UsageSummary } from '../src/wire.ts'
@@ -173,6 +175,7 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup()
+  clearUiPrefsCache()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -795,11 +798,12 @@ describe('TokenUsageSection filtering', () => {
     return `${date.getFullYear()}-${month}-${day}`
   }
 
-  it('renders no refresh button once ready', async () => {
+  it('renders the manual refresh button and updated timestamp once ready', async () => {
     stubFetch(async () => ({ ok: true, json: async () => SUMMARY }))
     render(<TokenUsageSection close={() => {}} t={t} />)
     await screen.findAllByText('总 token')
-    expect(screen.queryByText('刷新')).toBeNull()
+    expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy()
+    expect(screen.getByText(/^更新于 \d{2}:\d{2}$/)).toBeTruthy()
   })
 
   it('mirrors the shell root color-scheme and follows theme switches', async () => {
@@ -1335,11 +1339,14 @@ describe('MenuSelect', () => {
     // The selected row's text carries its check mark, hence toContain.
     expect((document.activeElement as HTMLElement).textContent).toContain('1d')
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect((document.activeElement as HTMLElement).textContent).toContain('昨天')
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     expect((document.activeElement as HTMLElement).textContent).toContain('7d')
     fireEvent.keyDown(document.activeElement!, { key: 'End' })
     expect((document.activeElement as HTMLElement).textContent).toContain('自定义')
     fireEvent.keyDown(document.activeElement!, { key: 'Home' })
     expect((document.activeElement as HTMLElement).textContent).toContain('1d')
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
     // Committing closes the menu. (Focus refocusing on the trigger happens
@@ -1662,5 +1669,72 @@ describe('TokenUsageSection provider cost integration', () => {
       expect(screen.getByText('不计入 10.00￥')).toBeTruthy()
     })
     expect(providerList.isConnected).toBe(true)
+  })
+
+  it('supports yesterday and thisMonth quick presets, manual refresh, and preference persistence', async () => {
+    let resolveManualRefresh: (() => void) | null = null
+    let callIndex = 0
+    const fetch = vi.fn(async () => {
+      callIndex += 1
+      if (callIndex === 4) {
+        await new Promise<void>(resolve => { resolveManualRefresh = resolve })
+      }
+      return Response.json(SUMMARY)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const { unmount } = render(<TokenUsageSection close={() => {}} t={t} />)
+    await screen.findAllByText('总 token')
+
+    // Initial load records updatedAt stamp.
+    expect(screen.getByText(/^更新于 \d{2}:\d{2}$/)).toBeTruthy()
+
+    // Switch quick preset to '昨天'.
+    fireEvent.click(screen.getByRole('button', { name: '快捷区间' }))
+    fireEvent.click(screen.getByRole('option', { name: '昨天' }))
+    await waitForCall(fetch, 2)
+    const yesterdayUrl = new URL(String(fetch.mock.calls[1]![0]), 'http://localhost')
+    expect(yesterdayUrl.searchParams.get('from')).toBe(shiftedDayKey(-1))
+    expect(yesterdayUrl.searchParams.get('to')).toBe(shiftedDayKey(-1))
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('昨天')
+
+    // Switch quick preset to '本月'.
+    fireEvent.click(screen.getByRole('button', { name: '快捷区间' }))
+    fireEvent.click(screen.getByRole('option', { name: '本月' }))
+    await waitForCall(fetch, 3)
+    const now = new Date()
+    const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+    const monthUrl = new URL(String(fetch.mock.calls[2]![0]), 'http://localhost')
+    expect(monthUrl.searchParams.get('from')).toBe(monthStart)
+    expect(monthUrl.searchParams.get('to')).toBe(shiftedDayKey(0))
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('本月')
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement).disabled).toBe(false)
+    })
+
+    // Switch detail tab to 按模型 and sort by 费用.
+    fireEvent.click(screen.getByRole('button', { name: '按模型' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '按模型' })).getByRole('button', { name: '费用' }))
+
+    // Trigger manual refresh: button disables while in flight, then re-enables.
+    const refreshBtn = screen.getByRole('button', { name: '刷新' })
+    fireEvent.click(refreshBtn)
+    await waitForCall(fetch, 4)
+    expect((screen.getByRole('button', { name: '刷新中…' }) as HTMLButtonElement).disabled).toBe(true)
+    resolveManualRefresh?.()
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement).disabled).toBe(false)
+    })
+
+    // Unmount and remount: datePreset ('thisMonth'), detailMode ('model'), and modelSort ('cost') restore,
+    // while transient project/model filters are never persisted.
+    unmount()
+    render(<TokenUsageSection close={() => {}} t={t} />)
+    await screen.findAllByText('总 token')
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('本月')
+    expect(screen.getByRole('button', { name: '按模型' }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(screen.getByRole('group', { name: '按模型' })).getByRole('button', { name: '费用' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '项目' }).textContent).toBe('全部项目')
+    expect(screen.getByRole('button', { name: '模型' }).textContent).toBe('全部模型')
   })
 })

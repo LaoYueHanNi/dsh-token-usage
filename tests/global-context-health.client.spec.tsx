@@ -18,6 +18,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { TokenUsageSection } from '../src/client/TokenUsageSection.tsx'
+import { clearUiPrefsCache } from '../src/client/ui-prefs.ts'
 import { ABNORMAL_REVIEW_PAGE_SIZE, GlobalContextHealthPanel } from '../src/client/GlobalContextHealthPanel.tsx'
 import { zh } from '../src/client/locales.ts'
 import type { GlobalContextHealthOverview, SessionUsageRow, UsageSummary } from '../src/wire.ts'
@@ -311,6 +312,7 @@ function mockFetchOnce(payload: UsageSummary): void {
 
 afterEach(() => {
   cleanup()
+  clearUiPrefsCache()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })

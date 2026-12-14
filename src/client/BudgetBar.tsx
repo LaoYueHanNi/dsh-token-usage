@@ -9,9 +9,48 @@
 import { Fragment, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { BudgetLevel, BudgetPeriodStatus, BudgetSnapshot } from '../wire.ts'
-import { formatBudgetPair } from './format.ts'
+import { formatBudgetAmount, formatBudgetPair } from './format.ts'
 import styles from './BudgetBar.module.css'
 import surface from './surface.module.css'
+
+/** Monthly spending linear projection result. */
+export interface MonthlyBudgetProjection {
+  projected: number
+  overLimit: boolean
+}
+
+/**
+ * Linearly extrapolate month-end spending from month-to-date spent and local
+ * calendar day (`spent / elapsedDays * totalDaysInMonth`). Returns `null` when
+ * pricing is unready, the period is not monthly, spent is non-positive, or
+ * inputs are non-finite.
+ */
+export function projectMonthlyBudget(
+  item: BudgetPeriodStatus,
+  costReady: boolean,
+  now: () => Date = () => new Date(),
+): MonthlyBudgetProjection | null {
+  if (
+    !costReady
+    || item.period !== 'monthly'
+    || item.spent === null
+    || !Number.isFinite(item.spent)
+    || item.spent <= 0
+    || !Number.isFinite(item.limit)
+    || item.limit <= 0
+  ) {
+    return null
+  }
+  const today = now()
+  const elapsedDays = today.getDate()
+  const totalDaysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate()
+  if (!Number.isFinite(elapsedDays) || elapsedDays <= 0 || !Number.isFinite(totalDaysInMonth) || totalDaysInMonth <= 0) {
+    return null
+  }
+  const projected = (item.spent / elapsedDays) * totalDaysInMonth
+  if (!Number.isFinite(projected) || projected <= 0) return null
+  return { projected, overLimit: projected > item.limit }
+}
 
 /** Props for {@link BudgetBar}. */
 export interface BudgetBarProps {
@@ -19,6 +58,8 @@ export interface BudgetBarProps {
   budget?: BudgetSnapshot | undefined
   /** Optional navigation callback to the plugin settings card. */
   onOpenSettings?: (() => void) | undefined
+  /** Optional clock override for deterministic tests. */
+  now?: (() => Date) | undefined
   t: TranslateNS<'token-usage'>
 }
 
@@ -58,7 +99,7 @@ function periodClasses(level: BudgetLevel | null, ready: boolean): {
  * Render the single-line compact global spending budget bar, or `null` when
  * no budget period is configured for the active display currency.
  */
-export function BudgetBar({ budget, onOpenSettings, t }: BudgetBarProps): ReactNode {
+export function BudgetBar({ budget, onOpenSettings, now, t }: BudgetBarProps): ReactNode {
   if (budget === undefined || budget.periods.length === 0) return null
 
   const surfaceTone = budget.overall === 'exceeded'
@@ -83,6 +124,10 @@ export function BudgetBar({ budget, onOpenSettings, t }: BudgetBarProps): ReactN
             : (isExceeded ? 'budget.monthlyExceeded' : 'budget.monthly')
           const fillPct = budgetFillPercent(item, budget.costReady)
           const amountsText = formatBudgetPair(ready ? item.spent : null, item.limit, budget.currency, false)
+          const projection = projectMonthlyBudget(item, budget.costReady, now)
+          const projectedClass = projection?.overLimit === true
+            ? (isExceeded ? `${styles['projected']} ${styles['projectedExceeded']}` : `${styles['projected']} ${styles['projectedWarn']}`)
+            : styles['projected']
 
           return (
             <Fragment key={item.period}>
@@ -98,6 +143,13 @@ export function BudgetBar({ budget, onOpenSettings, t }: BudgetBarProps): ReactN
                 <span className={styles['amounts']}>{amountsText}</span>
                 {ready && item.ratio !== null
                   ? <span className={`${styles['pct']} ${cls.pct}`}>{`${String(Math.round(item.ratio * 100))}%`}</span>
+                  : null}
+                {projection !== null
+                  ? (
+                    <span className={projectedClass} data-budget-projected={projection.overLimit ? 'over' : 'ok'}>
+                      {t('budget.projected', { amount: formatBudgetAmount(projection.projected, budget.currency) })}
+                    </span>
+                  )
                   : null}
               </div>
             </Fragment>

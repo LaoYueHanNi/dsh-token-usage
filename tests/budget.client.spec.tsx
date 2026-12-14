@@ -18,13 +18,14 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import type { SettingsScope, SettingsScopeSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
-import { BudgetBar } from '../src/client/BudgetBar.tsx'
+import { BudgetBar, projectMonthlyBudget } from '../src/client/BudgetBar.tsx'
 import { CostPill, type CostPillProps } from '../src/client/CostPill.tsx'
 import { OverviewBoard } from '../src/client/OverviewBoard.tsx'
 import { TokenUsageCard, type TokenUsageCardProps } from '../src/client/TokenUsageCard.tsx'
 import { TokenUsageSection } from '../src/client/TokenUsageSection.tsx'
 import { budgetEquals, CardForm, type CardState, type SectionValue } from '../src/client/card-form.ts'
 import { clearUsageViewCache } from '../src/client/usage-view-cache.ts'
+import { clearUiPrefsCache } from '../src/client/ui-prefs.ts'
 import { zh } from '../src/client/locales.ts'
 import type { BudgetSnapshot, UsageSummary } from '../src/wire.ts'
 import { makeUseProjection, useSessionsFromState } from './test-kit.ts'
@@ -198,6 +199,7 @@ function cardPropsOf(scope: FakeScope): TokenUsageCardProps {
 afterEach(() => {
   cleanup()
   clearUsageViewCache()
+  clearUiPrefsCache()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -309,6 +311,92 @@ describe('BudgetBar', () => {
     expect(screen.queryByText('已暂停新对话')).toBeNull()
     const fill = container.querySelector('[class*="fill"]') as HTMLElement
     expect(fill.style.width).toBe('0%')
+  })
+
+  it('computes monthly linear projection and guards invalid boundaries', () => {
+    // 15th of a 30-day month (June): 150 spent -> 300 projected.
+    expect(projectMonthlyBudget(
+      { period: 'monthly', key: '2026-06', limit: 500, spent: 150, ratio: 0.3, level: 'ok' },
+      true,
+      () => new Date(2026, 5, 15, 12, 0),
+    )).toEqual({ projected: 300, overLimit: false })
+
+    // Leap-year February (29 days): 1st day spent 10 -> 290 projected (> 200 limit).
+    expect(projectMonthlyBudget(
+      { period: 'monthly', key: '2024-02', limit: 200, spent: 10, ratio: 0.05, level: 'ok' },
+      true,
+      () => new Date(2024, 1, 1, 8, 0),
+    )).toEqual({ projected: 290, overLimit: true })
+
+    // Guards: daily period, cost unready, spent <= 0, limit <= 0, NaN/Infinity.
+    expect(projectMonthlyBudget(
+      { period: 'daily', key: '2026-06-15', limit: 50, spent: 10, ratio: 0.2, level: 'ok' },
+      true,
+      () => new Date(2026, 5, 15),
+    )).toBeNull()
+    expect(projectMonthlyBudget(
+      { period: 'monthly', key: '2026-06', limit: 500, spent: 100, ratio: 0.2, level: 'ok' },
+      false,
+      () => new Date(2026, 5, 15),
+    )).toBeNull()
+    expect(projectMonthlyBudget(
+      { period: 'monthly', key: '2026-06', limit: 500, spent: 0, ratio: 0, level: 'ok' },
+      true,
+      () => new Date(2026, 5, 15),
+    )).toBeNull()
+    expect(projectMonthlyBudget(
+      { period: 'monthly', key: '2026-06', limit: 0, spent: 10, ratio: null, level: null },
+      true,
+      () => new Date(2026, 5, 15),
+    )).toBeNull()
+    expect(projectMonthlyBudget(
+      { period: 'monthly', key: '2026-06', limit: 500, spent: Number.NaN, ratio: null, level: null },
+      true,
+      () => new Date(2026, 5, 15),
+    )).toBeNull()
+  })
+
+  it('renders monthly projected spend and highlights over-limit projection', () => {
+    const { rerender } = render(
+      <BudgetBar
+        budget={{
+          currency: 'CNY',
+          warnRatio: 0.8,
+          hardBlock: false,
+          costReady: true,
+          periods: [
+            { period: 'daily', key: '2026-06-15', limit: 50, spent: 10, ratio: 0.2, level: 'ok' },
+            { period: 'monthly', key: '2026-06', limit: 500, spent: 150, ratio: 0.3, level: 'ok' },
+          ],
+          overall: 'ok',
+          blocked: false,
+        }}
+        now={() => new Date(2026, 5, 15, 12, 0)}
+        t={t}
+      />,
+    )
+    const okNode = screen.getByText('预计 300￥')
+    expect(okNode.getAttribute('data-budget-projected')).toBe('ok')
+
+    rerender(
+      <BudgetBar
+        budget={{
+          currency: 'USD',
+          warnRatio: 0.8,
+          hardBlock: false,
+          costReady: true,
+          periods: [
+            { period: 'monthly', key: '2026-06', limit: 200, spent: 150, ratio: 0.75, level: 'ok' },
+          ],
+          overall: 'ok',
+          blocked: false,
+        }}
+        now={() => new Date(2026, 5, 15, 12, 0)}
+        t={t}
+      />,
+    )
+    const overNode = screen.getByText('预计 300$')
+    expect(overNode.getAttribute('data-budget-projected')).toBe('over')
   })
 
   it('mounts on OverviewBoard and on TokenUsageSection empty filter branch', async () => {
