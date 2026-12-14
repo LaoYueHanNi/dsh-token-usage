@@ -23,13 +23,16 @@ DSH `0.2.2-rc.3`（`deepseek-refusal-code`）在 `LLM_FAILURE_CODES` 中新增�
    - [stats.ts](../../../src/stats.ts) 的 `addUsage()` 遇到 `record.kind === 'failure' || record.failureCode !== undefined` 时统一走失败维度（增 `failures` / `failuresByCode`，不增 `requests`、不计 timing），若记录带有 `usage` 则累加四桶 token 进入全维度与 `rateRows` 计费；`requestSeriesOf()` 保留带 `usage` 的失败行，无 `usage` 的失败行仍被排除。请求池（[session-request-details.ts](../../../src/session-request-details.ts)）对带 `failureCode` 的记录统一展示为 `failed` 状态，同时对带 `usage` 的记录计算费用并按非完成态排除低缓存误报。
 3. **保留辅助流 `CONTENT_REFUSED` 计费且统一失败口径**：
    [src/index.ts](../../../src/index.ts) 的 `llm/stream` 旁路监听器捕获 `finish` 失败或生成器抛错中的 `CONTENT_REFUSED`：当 `failure.code === 'CONTENT_REFUSED'` 且此前收到了有效 `usage`（`projectUsage(usage) !== undefined`）时，打日志说明保留计费并通过 `recordFromAuxRequest` 写入 `kind: 'aux'` + `failureCode: 'CONTENT_REFUSED'`（保留 `auxKind`、归属与 `reconcile` 豁免，同时由 `stats.ts` 统一记入 `failures` 与 `failuresByCode` 而不计入成功 `requests`）；[format.ts](../../../src/client/format.ts) 导出共享 helper `auxCallCount`（`requests + (failures ?? 0)`），供 [OverheadRows.tsx](../../../src/client/OverheadRows.tsx)、[OverviewBoard.tsx](../../../src/client/OverviewBoard.tsx)、[TokenUsageSection.tsx](../../../src/client/TokenUsageSection.tsx) 与 `overheadTooltip` 统一统计运行开销总次数，确保仅含失败计费的辅助调用在看板 pill、明细行、提示与详情页签门控均不会隐匿成空态。其余无 `usage` 或常规错误失败仍保持原样仅记日志不落盘。
+4. **请求池分别说明失败原因和用量记录情况**。最新页脚和最新、历史状态提示共用请求失败描述。已知失败码展示本地化原因及原始码，未知码直接展示，缺码使用通用说明。任一 token 字段有值即说明用量已记录，显式零也算。仅当 token 和费用字段均缺失时提示未记录用量。重试沿用同一套原因文案，页脚继续遵循[会话级对话状态优先级](2026-10-27-conversation-state-in-request-pool.md)，并保留失败尝试本身的说明。重试与请求的失败码相同时只读到一次原因，不同则分别展示。
 
 ## Alternatives considered
 
 - **仅修辅助流 `CONTENT_REFUSED`，忽略主对话流** —— 放弃：绝大多数内容拒绝发生在主对话，且上游 `token-meter` 已从 `assistant/attempt` 统计主对话拒绝用量；只修辅助流会导致主账本与官方消耗持续不一致。
 - **主对话拒绝时改为写一条额外的 `kind: 'request'` 行** —— 放弃：会虚增「成功请求数」，且与既有 `failure:<sessionId>:<seq>` 单事件一行的去重协调模型冲突。将 `usage` 附着在既有 `failure` 行上既保留失败归因，又能准确计费。
+- **只给 `CONTENT_REFUSED` 修正无用量文案**。失败码标识失败原因。是否有用量取决于快照字段，同一失败码在记录完整程度不同的两次尝试中可能有不同说明。
 
 ## Consequences
 
 - 代价：带 `usage` 的 `failure` 行会在「失败数」与「总 token / 总费用」中同时体现（不计入成功请求数），需要测试覆盖其不被重复统计或跨重试串用。
 - 换来：用户悬停可看到中文「内容安全拒绝」等精确失败原因；无论主对话还是辅助请求在 `CONTENT_REFUSED` 前产生的已计费 token 都能准确进入统计、曲线与账单费用。
+- 代价：快照只有费用、没有 token 明细时，失败说明省略用量状态，避免把不完整快照解释为未报告用量。

@@ -5,18 +5,22 @@ import { clearUsageViewCache } from './usage-view-cache.ts'
 const CHANGED_EVENT = 'token-usage:pricing-associations-changed'
 const TABLE_CHANGED_EVENT = 'token-usage:pricing-table-changed'
 const EXCLUDED_COST_PROVIDERS_CHANGED_EVENT = 'token-usage:excluded-cost-providers-changed'
+let pricingRevision = 0
 
-/** All mounted usage views refresh their existing query after a real commit. */
-export function pricingAssociationsChanged(): void { window.dispatchEvent(new Event(CHANGED_EVENT)) }
-export function pricingTableChanged(): void { window.dispatchEvent(new Event(TABLE_CHANGED_EVENT)) }
+export function getPricingRevision(): number { return pricingRevision }
 
-/** Clear client summary caches and notify all mounted usage views when excluded-cost providers change. */
-export function excludedCostProvidersChanged(): void {
+function publishPricingChange(event: string): void {
+  pricingRevision += 1
   clearUsageViewCache()
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT))
+    window.dispatchEvent(new Event(event))
   }
 }
+
+/** Clear every cached summary and refresh mounted usage views after a real commit. */
+export function pricingAssociationsChanged(): void { publishPricingChange(CHANGED_EVENT) }
+export function pricingTableChanged(): void { publishPricingChange(TABLE_CHANGED_EVENT) }
+export function excludedCostProvidersChanged(): void { publishPricingChange(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT) }
 
 export function usePricingAssociationRefresh(refresh: () => void): void {
   const latest = useRef(refresh)

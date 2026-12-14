@@ -85,6 +85,7 @@ function makeSnapshot(overrides: {
             targetSummary: 'src/index.ts',
             estimatedTokens: 25_000,
             stayedTurns: 12,
+            overAgeTurns: 3,
             dragCost: 0.06,
           },
         ],
@@ -164,6 +165,9 @@ describe('active-compaction-policy', () => {
     expect(gate.effectiveReason).toBe('intra-turn-step-rot')
     expect(gate.staleBasis).toBe('intra-turn')
     expect(gate.topStaleItems[0]?.targetSummary).toBe('src/large-a.ts')
+    const advisory = renderContextAdvisory({ snapshot: snap, gate, toolAvailable: true })
+    expect(advisory.text).toContain('Stale tool outputs (intra-turn >= 10 steps)')
+    expect(advisory.text).toContain('age=14 steps')
 
     // When the unified UI snapshot itself already escalated via intra-turn step-age rot,
     // the gate preserves `intra-turn-step-rot` instead of flattening it to `axis-rot`.
@@ -219,6 +223,109 @@ describe('active-compaction-policy', () => {
     expect(gatedResult.allow).toBe(false)
     expect(gatedResult.effectiveLevel).toBe('ok')
     expect(gatedResult.suppressionReason).toBe('healthy')
+  })
+
+  describe.each([
+    { mode: 'ordinary', hostPrune: undefined },
+    { mode: 'host prune', hostPrune: { prunedCount: 2, shadowedTokens: 30_000 } },
+  ])('$mode stale telemetry', ({ hostPrune }) => {
+    it.each([
+      { basis: 'intra-turn', stepAge: 11, trigger: 'axis-rot', reason: 'intra-turn-step-rot', window: 'intra-turn >= 11 steps' },
+      { basis: 'intra-turn', stepAge: undefined, trigger: 'axis-pressure', reason: 'axis-pressure', window: 'intra-turn >= 10 steps' },
+      { basis: 'user-turn', stepAge: undefined, trigger: 'axis-rot', reason: 'axis-rot', window: '> 3 user turns' },
+      { basis: undefined, stepAge: undefined, trigger: 'axis-rot', reason: 'axis-rot', window: '> 3 user turns' },
+    ] as const)('uses snapshot basis $basis with trigger $trigger', ({ basis, stepAge, trigger, reason, window }) => {
+      const snapshot = makeSnapshot({ triggerReason: trigger })
+      if (basis !== undefined) snapshot.axes.rot.basis = basis
+      if (stepAge !== undefined) snapshot.axes.rot.intraTurnStepAgeTurns = stepAge
+      const gate = evaluateActiveCompactionGate({
+        snapshot,
+        activeToolItems: [
+          { toolName: 'read_file', targetSummary: 'live.ts', estimatedTokens: 58_000, stayedTurns: 18, stayedUserTurns: 0 },
+        ],
+        currentStep: 24,
+        memory: createEmptySessionCompactionState(),
+        compactionRetainRatio: 0.16,
+        ...(hostPrune === undefined ? {} : { hostPrune }),
+      })
+
+      expect(gate).toMatchObject({
+        allow: true,
+        effectiveLevel: hostPrune === undefined ? 'warn' : 'critical',
+        effectiveReason: hostPrune === undefined ? reason : 'host-prune-only',
+        staleBasis: basis ?? 'user-turn',
+        staleCount: 4,
+        staleTokens: 55_000,
+        staleRatio: 0.46,
+        topStaleItems: [{ targetSummary: 'src/index.ts', ageDescriptor: '12 steps' }],
+      })
+      const advisory = renderContextAdvisory({ snapshot, gate, toolAvailable: true })
+      expect(advisory.text).toContain(`Stale tool outputs (${window})`)
+      expect(advisory.text).toContain('age=12 steps')
+      expect(advisory.text).not.toContain('live.ts')
+      expect(advisory.meta).toMatchObject({ staleCount: 4, staleTokens: 55_000, staleRatioPct: 46 })
+    })
+
+    it('uses live step-age data for an empty legacy snapshot without changing the trigger', () => {
+      const snapshot = makeSnapshot({ triggerReason: 'axis-pressure', staleCount: 0, staleTokens: 0, rotRatio: 0 })
+      snapshot.axes.rot.topStaleItems = []
+      const policy = resolveActiveCompactionPolicy({ intraTurnStepAgeTurns: 12 })
+      const gate = evaluateActiveCompactionGate({
+        snapshot,
+        activeToolItems: [
+          { toolName: 'read_file', targetSummary: 'live.ts', estimatedTokens: 12_000, stayedTurns: 12, stayedUserTurns: 0 },
+        ],
+        currentStep: 24,
+        memory: createEmptySessionCompactionState(),
+        compactionRetainRatio: 0.16,
+        policy,
+        ...(hostPrune === undefined ? {} : { hostPrune }),
+      })
+
+      expect(gate).toMatchObject({
+        allow: true,
+        effectiveReason: hostPrune === undefined ? 'axis-pressure' : 'host-prune-only',
+        staleBasis: 'intra-turn',
+        staleCount: 1,
+        staleTokens: 12_000,
+        staleRatio: 0.10,
+        topStaleItems: [{ targetSummary: 'live.ts', ageDescriptor: '12 steps' }],
+      })
+      const advisory = renderContextAdvisory({ snapshot, gate, toolAvailable: true })
+      expect(advisory.text).toContain('Stale tool outputs (intra-turn >= 12 steps)')
+      expect(advisory.text).toContain('age=12 steps')
+    })
+
+    it('uses the live threshold only when live step-age takes over the snapshot', () => {
+      const snapshot = makeSnapshot()
+      snapshot.axes.rot.basis = 'intra-turn'
+      snapshot.axes.rot.intraTurnStepAgeTurns = 10
+      const policy = resolveActiveCompactionPolicy({ intraTurnStepAgeTurns: 12 })
+      const gate = evaluateActiveCompactionGate({
+        snapshot,
+        activeToolItems: [
+          { toolName: 'read_file', targetSummary: 'live.ts', estimatedTokens: 80_000, stayedTurns: 12, stayedUserTurns: 0 },
+        ],
+        currentStep: 24,
+        memory: createEmptySessionCompactionState(),
+        compactionRetainRatio: 0.16,
+        policy,
+        ...(hostPrune === undefined ? {} : { hostPrune }),
+      })
+
+      const usesLive = hostPrune === undefined
+      expect(gate).toMatchObject({
+        allow: true,
+        effectiveLevel: 'critical',
+        effectiveReason: usesLive ? 'intra-turn-step-rot' : 'host-prune-only',
+        staleBasis: 'intra-turn',
+        staleCount: usesLive ? 1 : 4,
+        staleTokens: usesLive ? 80_000 : 55_000,
+        topStaleItems: [{ targetSummary: usesLive ? 'live.ts' : 'src/index.ts', ageDescriptor: '12 steps' }],
+      })
+      const advisory = renderContextAdvisory({ snapshot, gate, toolAvailable: true })
+      expect(advisory.text).toContain(`Stale tool outputs (intra-turn >= ${usesLive ? 12 : 10} steps)`)
+    })
   })
 
   it('filters out non-actionable trigger reasons (compaction-page-fault and low-pressure axis-locality)', () => {

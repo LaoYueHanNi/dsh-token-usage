@@ -324,7 +324,7 @@ export function UsageRows({
   onToggleProviderCost,
 }: UsageRowsProps): ReactNode {
   const ctrlHeld = useCtrlHeld()
-  const [pendingProviders, setPendingProviders] = useState<ReadonlySet<string>>(() => new Set())
+  const [pendingProviders, setPendingProviders] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const [optimisticExcluded, setOptimisticExcluded] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -339,7 +339,6 @@ export function UsageRows({
       let changed = false
       const next = new Map(prev)
       for (const [key, expectedExcluded] of prev) {
-        if (pendingProviders.has(key)) continue
         const row = providerRows.find(item => item.provider === key)
         if (row === undefined || (row.costExcluded === true) === expectedExcluded) {
           next.delete(key)
@@ -348,7 +347,25 @@ export function UsageRows({
       }
       return changed ? next : prev
     })
-  }, [providerRows, pendingProviders, optimisticExcluded.size])
+  }, [providerRows, optimisticExcluded])
+  const handleProviderToggle = async (provider: string, includeInCost: boolean): Promise<void> => {
+    if (onToggleProviderCost === undefined || pendingProviders.has(provider)) return
+    const excluded = !includeInCost
+    setPendingProviders(previous => new Map(previous).set(provider, excluded))
+    let saved = false
+    try {
+      saved = (await onToggleProviderCost(provider, includeInCost)) !== false
+    } catch {
+      saved = false
+    }
+    if (!mountedRef.current) return
+    if (saved) setOptimisticExcluded(previous => new Map(previous).set(provider, excluded))
+    setPendingProviders(previous => {
+      const next = new Map(previous)
+      next.delete(provider)
+      return next
+    })
+  }
   const unpricedSet = useMemo(
     () => (unpricedModels !== undefined ? new Set(unpricedModels) : undefined),
     [unpricedModels],
@@ -377,11 +394,12 @@ export function UsageRows({
   const perfMode = perfView === true && kind === 'model'
   const active = sort ?? (kind === 'session' ? 'cost' : 'tokens')
   const displayCurrency = displayCurrencyOfView(view)
+  const providerCostExcluded = (row: CostedProviderRow): boolean => (
+    pendingProviders.get(row.provider) ?? optimisticExcluded.get(row.provider) ?? (row.costExcluded === true)
+  )
   const effectiveProviderCost = (row: CostedProviderRow): number => {
     if (row.provider === '') return row.cost
-    const optimistic = optimisticExcluded.get(row.provider)
-    const excluded = optimistic ?? (row.costExcluded === true)
-    if (excluded) return 0
+    if (providerCostExcluded(row)) return 0
     return row.cost > 0 ? row.cost : (row.excludedCost ?? 0)
   }
 
@@ -438,7 +456,7 @@ export function UsageRows({
     return models.sort(active === 'tokens'
       ? (left, right) => totalTokens(right.totals) - totalTokens(left.totals) || (left.model < right.model ? -1 : 1)
       : (left, right) => right.cost - left.cost || (left.model < right.model ? -1 : 1))
-  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode, onlyAbnormal, displayCurrency, optimisticExcluded])
+  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode, onlyAbnormal, displayCurrency, optimisticExcluded, pendingProviders])
 
   // The bar scale: the tallest row of the *rendered* set is 100%,
   // measured in the active unit — a cost-sorted list bars by cost, the
@@ -642,8 +660,7 @@ export function UsageRows({
                 ? t('byProvider.unattributed')
                 : localizedProviderLabel(provider.provider, providerNames?.[provider.provider], t)
               const showSwitch = !unattributed && onToggleProviderCost !== undefined
-              const optimistic = optimisticExcluded.get(provider.provider)
-              const costExcluded = optimistic ?? (provider.costExcluded === true)
+              const costExcluded = providerCostExcluded(provider)
               const included = !costExcluded
               const isPending = pendingProviders.has(provider.provider)
               const effectiveExcludedCost = provider.excludedCost ?? (costExcluded && provider.cost > 0 ? provider.cost : undefined)
@@ -710,48 +727,7 @@ export function UsageRows({
                           label={t('providerCost.toggleAria', { provider: displayName })}
                           disabled={isPending}
                           onChange={nextInclude => {
-                            if (isPending) return
-                            const nextExcluded = !nextInclude
-                            setPendingProviders(prev => {
-                              const next = new Set(prev)
-                              next.add(provider.provider)
-                              return next
-                            })
-                            setOptimisticExcluded(prev => {
-                              const next = new Map(prev)
-                              next.set(provider.provider, nextExcluded)
-                              return next
-                            })
-                            void Promise.resolve(onToggleProviderCost(provider.provider, nextInclude))
-                              .then(result => {
-                                if (!mountedRef.current) return
-                                if (result === false) {
-                                  setOptimisticExcluded(prev => {
-                                    if (!prev.has(provider.provider)) return prev
-                                    const next = new Map(prev)
-                                    next.delete(provider.provider)
-                                    return next
-                                  })
-                                }
-                              })
-                              .catch(() => {
-                                if (!mountedRef.current) return
-                                setOptimisticExcluded(prev => {
-                                  if (!prev.has(provider.provider)) return prev
-                                  const next = new Map(prev)
-                                  next.delete(provider.provider)
-                                  return next
-                                })
-                              })
-                              .finally(() => {
-                                if (!mountedRef.current) return
-                                setPendingProviders(prev => {
-                                  if (!prev.has(provider.provider)) return prev
-                                  const next = new Set(prev)
-                                  next.delete(provider.provider)
-                                  return next
-                                })
-                              })
+                            void handleProviderToggle(provider.provider, nextInclude)
                           }}
                         />
                         <span className={styles['costSwitchLabel']} aria-hidden="true">

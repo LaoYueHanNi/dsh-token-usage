@@ -17,6 +17,7 @@ Status: implemented
 
 1. **共享统计查询管线（[src/stats-query.ts](../../../src/stats-query.ts)）**：
    - 将 `/token-usage/stats` 的日期范围校验、项目归属（含 worktree 与子代理血统折叠）、`SessionMetaStore` 缓存、定价解析与 `loadCostedStats` 抽离为共享模块，供 `/token-usage/stats`、`/token-usage/export` 与 `token_usage_stats` 工具共用，确保三处读路径口径完全一致。
+   - 三个入口共用真实公历日期校验。显式边界必须是 `YYYY-MM-DD` 格式的有效日期，双侧边界须满足 `from <= to`。HTTP 查询把空字符串视为缺省，Agent 保留预设补全、`custom` 双侧必填以及逐字段错误提示。
 2. **服务端 UTF-8 BOM CSV 导出（[src/csv-export.ts](../../../src/csv-export.ts)、[src/export-route.ts](../../../src/export-route.ts)、[src/wire.ts](../../../src/wire.ts)）**：
    - `wire.ts` 声明 `EXPORT_PATH = '/token-usage/export'`、`EXPORT_KINDS`（`daily`、`project`、`model`、`session`、`provider`、`records`）与 `ExportLang`（`zh` / `en`）。
    - `csv-export.ts` 纯函数序列化 6 种双语报表：文件头显式写入 `\uFEFF`（UTF-8 BOM）与 `\r\n` 换行；`escapeCsvTextCell` 对首字符为 `=`、`+`、`-`、`@`、`\t`、`\r` 或去前导空白后以 `=`、`+`、`-`、`@` 开头的文本单元格前置单引号 `'` 并执行 RFC 4180 引号转义；数值列由 `formatCsvNumberCell` 输出纯 ASCII 数字（未定价模型或无 usage 账单的明细行留空，不谎称 `0.0000`）；`session` 维度基于全量 `allSessionRows` 导出不截断 Top-N；`records` 维度按时间升序最多导出最新 `50,000` 条并通过响应头 `x-token-usage-truncated: true` 告知客户端。

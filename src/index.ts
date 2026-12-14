@@ -712,7 +712,6 @@ export function apply(ctx: Context, config: Config = {}) {
    * open (and the one the startup pricing sync targets).
    */
   const currentDir = (): string => current?.dir ?? resolveDataDir(sectionSource().path)
-  const associations = new PricingAssociationService(currentDir, logger)
 
   /**
    * The startup chain: the first-run history sync and the marker writes
@@ -847,9 +846,15 @@ export function apply(ctx: Context, config: Config = {}) {
     if (running !== undefined) return running
     lastSyncedUrl = url
     const task = syncCloudPricing(dir, url, () => currentDir() === dir && resolvePricingUrl(effectiveInput()) === url)
-      .then((result) => {
+      .then(async (result) => {
+        if (currentDir() === dir) {
+          const context = await readPricingContext(dir, logger)
+          if (currentDir() === dir) {
+            budgetGuard.invalidateChangedPricing(context)
+            refreshBudgetGuardIfNeeded()
+          }
+        }
         logger.info(`[token-usage] pricing sync (${url}): version ${result.version} (${result.models} models, ${result.aliasPatterns} alias patterns, USD rate ${result.usdExchangeRate})`)
-        refreshBudgetGuardIfNeeded()
         return result
       })
       .catch((error: unknown) => {
@@ -1118,6 +1123,11 @@ export function apply(ctx: Context, config: Config = {}) {
       budgetGuard.scheduleRefresh()
     }
   }
+  const invalidateBudgetPricing = (): void => {
+    budgetGuard.clear()
+    refreshBudgetGuardIfNeeded()
+  }
+  const associations = new PricingAssociationService(currentDir, logger, invalidateBudgetPricing)
   const recordAndRefreshBudget = (log: UsageLog, row: import('./usage-record.ts').UsageRecord): Promise<boolean> =>
     log.record(row).then((appended) => {
       if (appended) refreshBudgetGuardIfNeeded()

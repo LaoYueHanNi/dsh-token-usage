@@ -201,9 +201,18 @@ describe('token_usage_stats agent tool', () => {
     const { dir, nowMs } = await seedToolDataDir()
     const tool = createTokenUsageStatsTool({ dir: () => dir, now: () => nowMs })
 
-    await expect(tool.execute({ range: 'custom', from: '2026-12-01' }, makeExec())).rejects.toBeInstanceOf(ToolArgsError)
-    await expect(tool.execute({ range: 'custom', from: '2026-02-31', to: '2026-03-01' }, makeExec())).rejects.toBeInstanceOf(ToolArgsError)
-    await expect(tool.execute({ range: 'custom', from: '2026-12-06', to: '2026-12-01' }, makeExec())).rejects.toBeInstanceOf(ToolArgsError)
+    await expect(tool.execute({ range: 'custom', from: '2026-12-01' }, makeExec())).rejects.toMatchObject({
+      violations: ['from and to are required when range is custom'],
+    })
+    await expect(tool.execute({ range: 'custom', from: '2026-02-31', to: '1900-02-29' }, makeExec())).rejects.toMatchObject({
+      violations: ['from must be a valid YYYY-MM-DD date', 'to must be a valid YYYY-MM-DD date'],
+    })
+    await expect(tool.execute({ range: 'custom', from: '2026-12-06', to: '2026-12-01' }, makeExec())).rejects.toMatchObject({
+      violations: ['from must not be after to'],
+    })
+    await expect(tool.execute({ range: 'all', from: '' }, makeExec())).rejects.toMatchObject({
+      violations: ['from must be a valid YYYY-MM-DD date'],
+    })
     await expect(tool.execute({ limit: 0 }, makeExec())).rejects.toBeInstanceOf(ToolArgsError)
     await expect(tool.execute({ limit: 21 }, makeExec())).rejects.toBeInstanceOf(ToolArgsError)
     await expect(tool.execute({ limit: 2.5 }, makeExec())).rejects.toBeInstanceOf(ToolArgsError)
@@ -213,6 +222,18 @@ describe('token_usage_stats agent tool', () => {
     const ac = new AbortController()
     ac.abort(new Error('cancelled by caller'))
     await expect(tool.execute({}, makeExec({ signal: ac.signal }))).rejects.toThrow('cancelled by caller')
+  })
+
+  it('accepts leap days and preserves omitted range bounds for the all preset', async () => {
+    const { dir, nowMs } = await seedToolDataDir()
+    const tool = createTokenUsageStatsTool({ dir: () => dir, now: () => nowMs })
+
+    const from = await tool.execute({ range: 'all', from: '0004-02-29' }, makeExec())
+    const to = await tool.execute({ range: 'all', to: '2028-02-29' }, makeExec())
+    expect(from).toMatchObject({ range: { preset: 'all', scope: 'global', from: '0004-02-29' }, totals: { requests: 5 } })
+    expect(from).not.toHaveProperty('range.to')
+    expect(to).toMatchObject({ range: { preset: 'all', scope: 'global', to: '2028-02-29' }, totals: { requests: 5 } })
+    expect(to).not.toHaveProperty('range.from')
   })
 
   it('produces schema-valid compact JSON across ranges, groupBy dimensions, budget, and contextHealth', async () => {

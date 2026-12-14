@@ -35,20 +35,32 @@ import {
 } from './wire.ts'
 
 /** A day query key must be exactly `YYYY-MM-DD`. */
-export const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/u
+const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/u
+
+/** Whether a day key identifies a real Gregorian calendar day. */
+export function isRealCalendarDay(day: string): boolean {
+  if (!DAY_KEY.test(day)) return false
+  const year = Number(day.slice(0, 4))
+  const month = Number(day.slice(5, 7))
+  const dayOfMonth = Number(day.slice(8, 10))
+  if (year === 0) return false
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, dayOfMonth)
+  return date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month && date.getUTCDate() === dayOfMonth
+}
 
 /** Sentinel query value representing sessions without a working directory. */
 export const UNTITLED_PROJECT_KEY = '__untitled__'
 
 /**
- * Whether every present day key is well-formed (`YYYY-MM-DD`) and ordered (`from <= to`).
+ * Whether every present day key is a real Gregorian day and ordered (`from <= to`).
  * @param from - optional inclusive start day key.
  * @param to - optional inclusive end day key.
  * @returns true when all present bounds are valid and ordered.
  */
 export function isValidDayRange(from: string | undefined, to: string | undefined): boolean {
-  if (from !== undefined && !DAY_KEY.test(from)) return false
-  if (to !== undefined && !DAY_KEY.test(to)) return false
+  if (from !== undefined && !isRealCalendarDay(from)) return false
+  if (to !== undefined && !isRealCalendarDay(to)) return false
   if (from !== undefined && to !== undefined && from > to) return false
   return true
 }

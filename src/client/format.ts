@@ -10,6 +10,7 @@
  */
 
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { normalizeProviderName } from '../provider-label.ts'
 import type { DisplayCurrency, UsageAuxKindRow, UsageSummary, UsageTotals } from '../wire.ts'
 import type { TokenUsageKey } from './locales.ts'
 
@@ -52,10 +53,6 @@ const FAILURE_CODE_LABEL_KEYS = {
   UNSUPPORTED_REASONING_EFFORT: 'fail.UNSUPPORTED_REASONING_EFFORT',
 } as const satisfies Record<string, TokenUsageKey>
 
-/** Display label of a provider route key: the payload's name registry
- * (route key → latest display name) wins; a missing or empty entry falls
- * back to the key itself, so a route the registry never saw still shows.
- * The rule is shared with the host side (`src/provider-label.ts`). */
 export { providerLabel } from '../provider-label.ts'
 
 /**
@@ -68,13 +65,11 @@ export function localizedProviderLabel(
   rawName: string | undefined,
   t: TranslateNS<'token-usage'>,
 ): string {
-  if (id === 'deepseek-account' && (rawName === undefined || rawName === '' || rawName === 'DeepSeek Account' || rawName === 'DeepSeek')) {
+  const name = normalizeProviderName(id, rawName)
+  if (id === 'deepseek-account' && name === 'DeepSeek Account') {
     return t('byProvider.deepseekAccount')
   }
-  if (id === 'deepseek-official' && (rawName === undefined || rawName === '' || rawName === 'DeepSeek' || rawName === 'DeepSeek ApiKey')) {
-    return 'DeepSeek API'
-  }
-  return rawName !== undefined && rawName !== '' ? rawName : id
+  return name || id
 }
 
 /** One decimal below 10, integer otherwise, trailing `.0` stripped. */

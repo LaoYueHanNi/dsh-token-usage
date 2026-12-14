@@ -115,15 +115,18 @@ export function StatCard({ label, value, size, labelExtra, icon, accent, subline
   )
 }
 
-export function FailureHint({ label, children, className, accessibleName, code }: {
+export function FailureHint({ label, children, className, accessibleName, side = 'bottom', tone = 'error' }: {
   label: string
   children: ReactNode
   className?: string | undefined
   accessibleName?: string
-  code?: string
+  side?: 'top' | 'bottom'
+  tone?: 'error' | 'pending' | 'neutral'
 }): ReactNode {
   const anchor = useRef<HTMLSpanElement>(null)
   const bubble = useRef<HTMLDivElement>(null)
+  const hovered = useRef(false)
+  const focused = useRef(false)
   const id = useId()
   const [open, setOpen] = useState(false)
   const visible = open && label !== ''
@@ -135,12 +138,22 @@ export function FailureHint({ label, children, className, accessibleName, code }
     const left = rect.left + (rect.width - panel.offsetWidth) / 2
     const above = rect.top - panel.offsetHeight - 8
     const below = rect.bottom + 8
-    const top = below + panel.offsetHeight <= window.innerHeight - 12 ? below : above
+    const fitsAbove = above >= 12
+    const fitsBelow = below + panel.offsetHeight <= window.innerHeight - 12
+    const showAbove = side === 'top' ? fitsAbove || !fitsBelow : !fitsBelow
+    const top = showAbove ? above : below
+    panel.dataset.side = showAbove ? 'top' : 'bottom'
     panel.style.left = `${Math.max(12, Math.min(left, window.innerWidth - panel.offsetWidth - 12))}px`
     panel.style.top = `${Math.max(12, Math.min(top, window.innerHeight - panel.offsetHeight - 12))}px`
-    const close = (): void => setOpen(false)
+    const close = (): void => {
+      hovered.current = false
+      setOpen(false)
+    }
     const dismiss = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') close()
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        close()
+      }
     }
     window.addEventListener('scroll', close, true)
     window.addEventListener('resize', close)
@@ -150,7 +163,7 @@ export function FailureHint({ label, children, className, accessibleName, code }
       window.removeEventListener('resize', close)
       window.removeEventListener('keydown', dismiss)
     }
-  }, [visible, label, code])
+  }, [visible, label, side])
   return (
     <span
       ref={anchor}
@@ -158,15 +171,27 @@ export function FailureHint({ label, children, className, accessibleName, code }
       tabIndex={label ? 0 : undefined}
       aria-label={accessibleName}
       aria-describedby={visible ? id : undefined}
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-      onFocus={() => setOpen(true)}
-      onBlur={() => setOpen(false)}
+      onMouseEnter={() => {
+        hovered.current = true
+        setOpen(true)
+      }}
+      onMouseLeave={() => {
+        hovered.current = false
+        if (!focused.current) setOpen(false)
+      }}
+      onFocus={() => {
+        focused.current = true
+        setOpen(true)
+      }}
+      onBlur={() => {
+        focused.current = false
+        if (!hovered.current) setOpen(false)
+      }}
     >
       {children}
       {visible && createPortal(
-        <div ref={bubble} id={id} role="tooltip" className={styles['failurePopover']}>
-          {label}{code && code !== label && <code> ({code})</code>}
+        <div ref={bubble} id={id} role="tooltip" className={styles['failurePopover']} data-tone={tone}>
+          {label}
         </div>,
         anchor.current?.closest('dialog') ?? document.body,
       )}

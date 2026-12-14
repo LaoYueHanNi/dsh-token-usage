@@ -11,7 +11,11 @@ export class PricingAssociationService {
   private directoryKey = ''
   private directoryToken = randomUUID()
 
-  constructor(private readonly directory: () => string, private readonly logger: LoggerLike = consoleLogger) {}
+  constructor(
+    private readonly directory: () => string,
+    private readonly logger: LoggerLike = consoleLogger,
+    private readonly onCommitted?: () => void,
+  ) {}
 
   directoryChanged(): void {
     this.directoryKey = pricingDirectoryKey(this.directory())
@@ -88,6 +92,7 @@ export class PricingAssociationService {
       if (target !== undefined) associations.push({ sourceModel: current?.sourceModel ?? input.sourceModel, targetModelId: target })
       associations.sort((a, b) => modelKey(a.sourceModel).localeCompare(modelKey(b.sourceModel)))
       await writeAssociations(snapshot.dir, stored, { version: 1, revision: stored.file.revision + 1, associations }, () => this.verify(input.directoryToken))
+      this.onCommitted?.()
       const updated = await readPricingContextLocked(snapshot.dir, this.logger)
       this.verify(input.directoryToken)
       return this.payload(updated, snapshot.token, input.sourceModel)

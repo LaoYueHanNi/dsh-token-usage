@@ -257,10 +257,11 @@ export function evaluateBudgetSnapshot(input: EvaluateBudgetInput): BudgetSnapsh
 /**
  * Synchronously re-evaluate a cached {@link BudgetSnapshot} against updated
  * `nextConfig` using the cached `spent` amounts for the same currency and
- * current local day/month. Returns `undefined` (fail-open) if pricing was not
- * ready, the snapshot has crossed a local day/month boundary, `nextConfig` has
- * no positive limits for `snapshot.currency`, or `nextConfig` enables a period
- * whose `spent` is missing from `snapshot`.
+ * current period keys. Returns `undefined` (fail-open) if pricing was not
+ * ready, a period key has expired, `nextConfig` has no positive limits for
+ * `snapshot.currency`, or `nextConfig` enables a period whose `spent` is
+ * missing from `snapshot`. `BudgetGuard` also checks the evaluation day,
+ * since a monthly period key stays the same across most local midnights.
  * @param snapshot - previously evaluated snapshot.
  * @param nextConfig - latest budget configuration.
  * @param nowMs - wall-clock timestamp (defaults to `Date.now()`).

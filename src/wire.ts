@@ -581,17 +581,20 @@ export interface UsageHourRow {
   /** Route key of the requests in this cell; absent when unattributed. */
   provider?: string
   totals: UsageTotals
-  /** Estimated billed cost (¥) of this hour × model row under the active
-   * pricing table; attached at the cost layer when pricing is ready. */
+  /** Billed cost (¥) under the active pricing table when hourly rates are available. */
   cost?: number
-  /** Estimated per-bucket billed costs (¥) when pricing is ready. */
+  /** Per-bucket billed costs (¥) when hourly rates are available. */
   inputCost?: number
   outputCost?: number
   cacheReadCost?: number
   cacheWriteCost?: number
-  /** Estimated peak-slot billed cost (¥) of this hour × model row when its
-   * midpoint falls in a peak slot (`key.slot >= 0`) and billed > 0. */
+  /** Billed cost (¥) of peak-slot requests in this row, present only when > 0. */
   peakCost?: number
+}
+
+/** A token-only hourly cell with the rate identity shared by its requests. */
+export interface UsageHourRateRow extends Pick<UsageHourRow, 'hour' | 'model' | 'provider' | 'totals'> {
+  rate: RateKey
 }
 
 /** One per-model aggregation row (token counts only; see the cost layer below). */
@@ -1314,9 +1317,10 @@ export interface TokenSummary {
   total: UsageTotals
   /** Per-local-day rows, ascending by day. */
   byDay: UsageDayRow[]
-  /** Per-hour × per-model rows, ascending by hour then model; the web page
-   * folds them by hour to draw the single-day trend chart. */
+  /** Per-hour × per-model × per-provider rows, sorted by those keys. */
   byHour: UsageHourRow[]
+  /** Hourly pricing cells for the server. Absent when a legacy aggregate lacks them. */
+  hourRateRows?: UsageHourRateRow[]
   /** Per-model rows, descending by request count. */
   byModel: UsageModelRow[]
   /** Per-provider rows (route key → totals; `''` = unattributed), descending
@@ -1489,7 +1493,7 @@ export interface PeakCostBreakdown {
  * The token aggregation plus the cost layer — what {@link attachCosts}
  * produces before the route stamps the display-currency metadata.
  */
-export interface CostedSummary extends TokenSummary {
+export interface CostedSummary extends Omit<TokenSummary, 'hourRateRows'> {
   feedVersion?: number
   associationStorageError?: AssociationStorageError
   pricingUnavailableReason?: PricingUnavailableReason

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { localizedProviderLabel } from '../src/client/format.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { estimateHeuristicTokens, estimateUserMessageTokens, PI_AI_IMAGE_VISUAL_TOKENS } from '../src/context-composition.ts'
+import { exportProviderCsv } from '../src/csv-export.ts'
 import { providerLabel } from '../src/provider-label.ts'
 import { resolveQuotaCredentials } from '../src/quota/credentials.ts'
 
@@ -35,13 +39,39 @@ describe('DSH 0.3.0-rc.1 compatibility: deepseekAuth, provider labels, and pi-ai
     expect(resolveCredential).toHaveBeenCalledTimes(1)
   })
 
-  it('normalizes built-in DeepSeek provider labels consistently', () => {
-    expect(providerLabel('deepseek-official', { 'deepseek-official': 'DeepSeek' })).toBe('DeepSeek API')
-    expect(providerLabel('deepseek-official', { 'deepseek-official': 'DeepSeek ApiKey' })).toBe('DeepSeek API')
-    expect(providerLabel('deepseek-official')).toBe('DeepSeek API')
-    expect(providerLabel('deepseek-account')).toBe('DeepSeek Account')
-    expect(providerLabel('deepseek-account', { 'deepseek-account': 'DeepSeek' })).toBe('DeepSeek Account')
-    expect(providerLabel('deepseek-official', { 'deepseek-official': 'Custom Alias' })).toBe('Custom Alias')
+  it.each([
+    ['deepseek-official', undefined, 'DeepSeek API', 'DeepSeek API'],
+    ['deepseek-official', '', 'DeepSeek API', 'DeepSeek API'],
+    ['deepseek-official', 'DeepSeek', 'DeepSeek API', 'DeepSeek API'],
+    ['deepseek-official', 'DeepSeek ApiKey', 'DeepSeek API', 'DeepSeek API'],
+    ['deepseek-official', 'Custom Alias', 'Custom Alias', 'Custom Alias'],
+    ['deepseek-account', undefined, 'DeepSeek Account', 'DeepSeek 账号'],
+    ['deepseek-account', '', 'DeepSeek Account', 'DeepSeek 账号'],
+    ['deepseek-account', 'DeepSeek', 'DeepSeek Account', 'DeepSeek 账号'],
+    ['deepseek-account', 'DeepSeek Account', 'DeepSeek Account', 'DeepSeek 账号'],
+    ['deepseek-account', 'DeepSeek ApiKey', 'DeepSeek ApiKey', 'DeepSeek ApiKey'],
+    ['deepseek-account', 'Custom Account', 'Custom Account', 'Custom Account'],
+    ['custom-route', 'DeepSeek', 'DeepSeek', 'DeepSeek'],
+    ['custom-route', '', 'custom-route', 'custom-route'],
+  ] as const)('labels %s named %s consistently across host and UI', (id, name, english, chinese) => {
+    const uiEn = ((key: keyof typeof en) => en[key]) as TranslateNS<'token-usage'>
+    const uiZh = ((key: keyof typeof zh) => zh[key]) as TranslateNS<'token-usage'>
+    expect(providerLabel(id, name === undefined ? undefined : { [id]: name })).toBe(english)
+    expect(localizedProviderLabel(id, name, uiEn)).toBe(english)
+    expect(localizedProviderLabel(id, name, uiZh)).toBe(chinese)
+  })
+
+  it.each(['zh', 'en'] as const)('exports canonical DeepSeek labels and route keys in %s provider CSV', lang => {
+    const totals = { requests: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    const csv = exportProviderCsv([
+      { provider: 'deepseek-official', totals, cost: 0 },
+      { provider: 'deepseek-account', totals, cost: 0 },
+    ], {
+      lang, currency: 'CNY', usdExchangeRate: 7, costReady: true,
+      providerNames: { 'deepseek-official': 'DeepSeek ApiKey', 'deepseek-account': 'DeepSeek' },
+    })
+    expect(csv).toContain('\r\nDeepSeek API,deepseek-official,')
+    expect(csv).toContain('\r\nDeepSeek Account,deepseek-account,')
   })
 
   it('estimates retained images with pi-ai 1.9.0 fixed visual tokens instead of base64 byte length', () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import type { CardFormTarget, CardFormTargetSnapshot, SectionValue } from '../src/client/card-form.ts'
+import { saveExcludedCostProviders, toggleExcludedCostProvider, toggleExcludedCostProviders, type CardFormTarget, type CardFormTargetSnapshot, type SectionValue } from '../src/client/card-form.ts'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconChevronDownOutlineMedium: (props: { className?: string }) => <span className={props.className} />,
@@ -110,6 +110,100 @@ class MockConfigForms extends Service {
     return this.mirror
   }
 }
+
+describe('provider exclusion writes through ConfigForm', () => {
+  it('queues replacement, single-route and merged-route writes against the latest snapshot', async () => {
+    const beforeCommit = Promise.withResolvers<void>()
+    const firstCommitStarted = Promise.withResolvers<void>()
+    let snapshot: CardFormTargetSnapshot<SectionValue> = {
+      status: 'ready', writable: true, value: { excludedCostProviders: ['old'] }, user: {}, base: {},
+    }
+    const set = vi.fn(async (field: string, value: unknown) => {
+      if (set.mock.calls.length === 1) {
+        firstCommitStarted.resolve()
+        await beforeCommit.promise
+      }
+      snapshot = { ...snapshot, user: { [field]: value }, value: { [field]: value } }
+      return true
+    })
+    const unset = vi.fn(async () => true)
+    const target: CardFormTarget = { getSnapshot: () => snapshot, subscribe: () => () => {}, set, unset }
+    const onChanged = vi.fn()
+    window.addEventListener('token-usage:excluded-cost-providers-changed', onChanged)
+    try {
+      const replacement = saveExcludedCostProviders(target, ['replacement', 'main'])
+      const single = toggleExcludedCostProvider(target, 'single', false)
+      const merged = toggleExcludedCostProviders(target, ['main', 'alias', 'alias'], false)
+      const unchanged = toggleExcludedCostProviders(target, ['alias', 'main'], false)
+      await firstCommitStarted.promise
+      expect(set).toHaveBeenCalledTimes(1)
+      beforeCommit.resolve()
+      expect(await Promise.all([replacement, single, merged, unchanged])).toEqual([true, true, true, true])
+      expect(set.mock.calls).toEqual([
+        ['excludedCostProviders', ['main', 'replacement']],
+        ['excludedCostProviders', ['main', 'replacement', 'single']],
+        ['excludedCostProviders', ['alias', 'main', 'replacement', 'single']],
+      ])
+      expect(unset).not.toHaveBeenCalled()
+      expect(onChanged).toHaveBeenCalledTimes(3)
+    } finally {
+      window.removeEventListener('token-usage:excluded-cost-providers-changed', onChanged)
+    }
+  })
+
+  it('accepts legacy void writes only after the user and effective layers both confirm them', async () => {
+    let snapshot: CardFormTargetSnapshot<SectionValue> = {
+      status: 'ready', writable: true, value: { excludedCostProviders: ['main', 'alias'] },
+      base: { excludedCostProviders: ['main', 'alias'] },
+    }
+    const set = vi.fn<(field: string, value: unknown) => Promise<boolean | void>>()
+      .mockImplementationOnce(async (field, value) => {
+        snapshot = { ...snapshot, user: { [field]: value } }
+      })
+      .mockImplementationOnce(async (field, value) => {
+        snapshot = { ...snapshot, user: { [field]: value }, value: { [field]: value } }
+        return false
+      })
+      .mockImplementationOnce(async (field, value) => {
+        snapshot = { ...snapshot, user: { [field]: value }, value: { [field]: value } }
+      })
+    const unset = vi.fn(async () => {})
+    const target: CardFormTarget = { getSnapshot: () => snapshot, subscribe: () => () => {}, set, unset }
+    const onChanged = vi.fn()
+    window.addEventListener('token-usage:excluded-cost-providers-changed', onChanged)
+    try {
+      expect(await toggleExcludedCostProviders(target, ['main', 'alias'], true)).toBe(false)
+      expect(set).toHaveBeenNthCalledWith(1, 'excludedCostProviders', [])
+      expect(await toggleExcludedCostProviders(target, ['main', 'alias'], true)).toBe(false)
+      expect(set).toHaveBeenNthCalledWith(2, 'excludedCostProviders', [])
+      expect(onChanged).not.toHaveBeenCalled()
+      expect(await toggleExcludedCostProviders(target, ['main', 'alias'], false)).toBe(true)
+      expect(set).toHaveBeenNthCalledWith(3, 'excludedCostProviders', ['alias', 'main'])
+      expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(unset).not.toHaveBeenCalled()
+
+      expect(await toggleExcludedCostProviders(target, ['main', ''], true)).toBe(false)
+      expect(set).toHaveBeenCalledTimes(3)
+    } finally {
+      window.removeEventListener('token-usage:excluded-cost-providers-changed', onChanged)
+    }
+  })
+
+  it('uses one empty override when an older snapshot omits the inherited layer', async () => {
+    let snapshot: CardFormTargetSnapshot<SectionValue> = {
+      status: 'ready', writable: true,
+      value: { excludedCostProviders: ['main', 'alias'] }, user: { excludedCostProviders: ['main', 'alias'] },
+    }
+    const set = vi.fn(async (field: string, value: unknown) => {
+      snapshot = { ...snapshot, user: { [field]: value }, value: { [field]: value } }
+    })
+    const unset = vi.fn(async () => {})
+    const target: CardFormTarget = { getSnapshot: () => snapshot, subscribe: () => () => {}, set, unset }
+    expect(await toggleExcludedCostProviders(target, ['main', 'alias'], true)).toBe(true)
+    expect(set.mock.calls).toEqual([['excludedCostProviders', []]])
+    expect(unset).not.toHaveBeenCalled()
+  })
+})
 
 function createClientApp(): { ctx: Context; slots: MockSlots } {
   const ctx = new Context()

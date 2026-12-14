@@ -24,6 +24,7 @@ import { useAsyncResource } from './async-resource.ts'
 import { normalizeExcludedCostProviders } from '../wire.ts'
 import {
   toggleExcludedCostProvider,
+  toggleExcludedCostProviders,
   type CardFormTarget,
   type ContextHealthFeatureSource,
   type SectionValue,
@@ -345,9 +346,7 @@ export function TokenUsageSection({
     sync()
     return configTarget.subscribe(sync)
   }, [configTarget])
-  const onToggleProviderCost = configTarget !== undefined && configWritable
-    ? (providerKey: string, includeInCost: boolean) => toggleExcludedCostProvider(configTarget, providerKey, includeInCost)
-    : undefined
+  const writableConfigTarget = configWritable ? configTarget : undefined
   const rootClass = variant === 'page' ? `${styles['section']} ${styles['pageVariant']}` : styles['section']
   const rootRef = useRef<HTMLDivElement>(null)
   useColorSchemeMirror(rootRef)
@@ -357,6 +356,11 @@ export function TokenUsageSection({
     setToastSeq(previous => previous + 1)
     setToastText(text)
   }, [])
+  const onToggleProviderCost = writableConfigTarget === undefined ? undefined : async (providerKey: string, includeInCost: boolean) => {
+    const saved = await toggleExcludedCostProvider(writableConfigTarget, providerKey, includeInCost)
+    if (!saved) showToast(t('card.excludedProviders.saveFailed'))
+    return saved
+  }
   const dismissToast = useCallback(() => {
     setToastText(null)
   }, [])
@@ -643,7 +647,9 @@ export function TokenUsageSection({
           <GlobalQuotaPanel
             openPluginSettings={openPluginSettingsAction}
             excludedCostProviders={excludedCostProviders}
-            onToggleProviderCost={onToggleProviderCost}
+            onToggleProviderCosts={writableConfigTarget === undefined ? undefined : (providerKeys, includeInCost) => (
+              toggleExcludedCostProviders(writableConfigTarget, providerKeys, includeInCost)
+            )}
             t={t}
           />
         )

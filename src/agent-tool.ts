@@ -13,15 +13,16 @@ import {
   type GenericResultView,
   type ToolDefinition,
 } from '@deepseek-ai/dsh-tools'
-import { evaluateBudgetSnapshot, hasConfiguredBudget, localDayAndMonthKeys } from './budget.ts'
+import { localDayAndMonthKeys } from './budget.ts'
+import { evaluateGlobalBudget } from './budget-summary.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import type { PricingContext } from './pricing.ts'
 import { belongedCwdOf, dirTailOf, projectRowsOf } from './project-rows.ts'
 import { providerLabel } from './provider-label.ts'
-import { attachCosts, buildSessionRows, filterSummary } from './stats.ts'
+import { buildSessionRows } from './stats.ts'
 import {
   createMetaStoreReader,
-  DAY_KEY,
+  isRealCalendarDay,
   loadCostedStats,
   throwIfAborted,
 } from './stats-query.ts'
@@ -73,17 +74,6 @@ export interface TokenUsageToolOptions {
   now?: () => number
   /** Diagnostic sink. */
   logger?: LoggerLike
-}
-
-function isRealCalendarDay(day: string): boolean {
-  if (!DAY_KEY.test(day)) return false
-  const parts = day.split('-').map(Number)
-  const y = parts[0]
-  const m = parts[1]
-  const d = parts[2]
-  if (y === undefined || m === undefined || d === undefined) return false
-  const dt = new Date(Date.UTC(y, m - 1, d))
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d
 }
 
 function shiftLocalDayKey(nowMs: number, deltaDays: number): string {
@@ -513,30 +503,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         : undefined
       throwIfAborted(exec.signal)
 
-      const budgetCfg = options.budgetConfig?.()
-      const budgetSnapshot = hasConfiguredBudget(budgetCfg, currency)
-        ? (() => {
-          const { day, month } = localDayAndMonthKeys(nowMs)
-          const monthSummary = attachCosts(
-            {
-              ...filterSummary(whole, `${month}-01`, day, undefined, canonical),
-              ...(whole.costState !== undefined ? { costState: whole.costState } : {}),
-            },
-            context.table,
-            canonical,
-            context,
-            excludedCostProviders,
-          )
-          return evaluateBudgetSnapshot({
-            config: budgetCfg,
-            currency,
-            costState: monthSummary.costState,
-            usdExchangeRate,
-            byDay: monthSummary.byDay,
-            nowMs,
-          })
-        })()
-        : undefined
+      const budgetSnapshot = evaluateGlobalBudget(whole, context, options.budgetConfig?.(), currency, nowMs, excludedCostProviders)
 
       const healthSnapshot = effectiveScope === 'current_session'
         && targetSessionId !== undefined

@@ -49,7 +49,7 @@ import type { CurrencyView } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import { costCardDisplay, ExcludedCostValue, excludedCostSubline } from './ExcludedCostText.tsx'
 import { ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
-import { usePricingAssociationRefresh } from './pricing-associations.ts'
+import { getPricingRevision, usePricingAssociationRefresh } from './pricing-associations.ts'
 import { HitRateText } from './HitRateText.tsx'
 import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, ContextHealthPill, type ManualCompactResult } from './ContextHealthCard.tsx'
 import { RequestPoolSections } from './RequestPool.tsx'
@@ -66,7 +66,7 @@ import type {
   UsageViewControlState,
   UsageViewStateStore,
 } from './usage-dock.ts'
-import { clearUsageViewCache, deleteUsageViewCache, getUsageViewCache, setUsageViewCache } from './usage-view-cache.ts'
+import { deleteUsageViewCache, getUsageViewCache, setUsageViewCache } from './usage-view-cache.ts'
 import styles from './UsageView.module.css'
 import surface from './surface.module.css'
 
@@ -1391,7 +1391,6 @@ export function UsageView({
     setRetryToken(token => token + 1)
   }
   usePricingAssociationRefresh(() => {
-    clearUsageViewCache()
     setRetryToken(token => token + 1)
   })
   const [healthExpandSignal, setHealthExpandSignal] = useState(0)
@@ -1518,6 +1517,7 @@ export function UsageView({
       const requestFocusId = focusId
       const requestScope = scope
       const requestScopeKey = scopeKey
+      const pricingRevision = getPricingRevision()
       // Only a mirror delivery coalesces: the id SET changed while the
       // scope / retry / poll intent stayed the same. A projection or
       // updatedAt churn (a real settled request) keeps the same ids and must
@@ -1532,18 +1532,18 @@ export function UsageView({
         && recent.contextHealthEnabled === effectiveContextHealthEnabled
         && Date.now() - recent.at < REFRESH_DEBOUNCE_MS * 2
       const settle = (value: UsageSummary): { scopeKey: string; summary: UsageSummary } => {
-        const now = Date.now()
-        recentRef.current = {
-          scopeKey: requestScopeKey,
-          idsKey: scopeIdsKey,
-          retryToken,
-          pollTick,
-          contextHealthEnabled: effectiveContextHealthEnabled,
-          at: now,
-          value,
-          coalesced: canReuse,
-        }
-        if (!signal.aborted) {
+        if (!signal.aborted && pricingRevision === getPricingRevision()) {
+          const now = Date.now()
+          recentRef.current = {
+            scopeKey: requestScopeKey,
+            idsKey: scopeIdsKey,
+            retryToken,
+            pollTick,
+            contextHealthEnabled: effectiveContextHealthEnabled,
+            at: now,
+            value,
+            coalesced: canReuse,
+          }
           setUsageViewCache(requestFocusId, requestScope, value, now)
           lastOkAtRef.current = now
           setStaleAt(undefined)

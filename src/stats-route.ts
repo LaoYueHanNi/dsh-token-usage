@@ -22,7 +22,7 @@ import type { LiveSnapshot } from './request-observe.ts'
 import { readSyncState } from './sync-state.ts'
 import { projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets, sequenceSeries } from './trend-bucket.ts'
-import { evaluateBudgetSnapshot, hasConfiguredBudget, localDayAndMonthKeys } from './budget.ts'
+import { evaluateGlobalBudget } from './budget-summary.ts'
 import { computeActivityInsights } from './activity-insights.ts'
 import {
   attachAdvisoriesToRequestDetails,
@@ -758,30 +758,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // capped at `settled-only` (persisted records alone).
         const liveObserver = scoped !== undefined && filter.fields === 'session' ? options.live?.() : undefined
         const asOf = Date.now()
-        const budgetCfg = options.budgetConfig?.()
-        const budget = hasConfiguredBudget(budgetCfg, currency)
-          ? (() => {
-            const { day, month } = localDayAndMonthKeys(asOf)
-            const monthSummary = attachCosts(
-              {
-                ...filterSummary(whole, `${month}-01`, day, undefined, canonical),
-                ...(whole.costState !== undefined ? { costState: whole.costState } : {}),
-              },
-              pricing,
-              canonical,
-              context,
-              excludedCostProviders,
-            )
-            return evaluateBudgetSnapshot({
-              config: budgetCfg,
-              currency,
-              costState: monthSummary.costState,
-              usdExchangeRate,
-              byDay: monthSummary.byDay,
-              nowMs: asOf,
-            })
-          })()
-          : undefined
+        const budget = evaluateGlobalBudget(whole, context, options.budgetConfig?.(), currency, asOf, excludedCostProviders)
         const sessionAdvisories = healthEnabled
           && scoped !== undefined
           && filter.fields === 'session'

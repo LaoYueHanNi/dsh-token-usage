@@ -18,11 +18,11 @@ Status: implemented
 
 1. **关闭面板保留快照，同指纹重开跳过请求（`src/client/CostPill.tsx`）**：
    - 将面板两路读取从 `useAsyncResource` 的 `Promise.resolve(null)` 改为专用 `useLazyCachedSummary`：关闭面板（`open=false`）仅中止未完成的在途请求，绝不把已持有的快照覆写为 `null`。
-   - 维护组件级已结算指纹 `sessionId + debouncedFreshnessKey + associationTick`：若再次打开时指纹未变化，首帧直接渲染已有模型列表与拆分结果且不重发请求；若期间产生了新请求或定价关联变更，首帧先保留旧快照撑稳布局，同时后台静默刷新并在返回后就地更新。
+   - 维护组件级已结算指纹 `sessionId + debouncedFreshnessKey + associationTick`。指纹相同则重开时直接复用快照。会话用量更新时复用旧快照并静默刷新。计价变更时，已打开的明细静默刷新，关闭的明细等到下次打开再请求。
    - 切换 `sessionId` 时同步回退到目标会话的缓存或 `null`，绝不把上一会话数据渲染进新会话面板。
 2. **复用并扩展模块级 LRU 缓存（`src/client/usage-view-cache.ts`）**：
    - 抽取共享 `createSummaryLruCache` 工厂维护两个上限为 `32`（`USAGE_VIEW_CACHE_MAX_ENTRIES`）的内存 LRU 缓存：`CostPill` 的 `detail`（`subtree` + `fields=session`）直接与 `UsageView` 的 `'tree'` 条目双向共享；`CostPill` 的 `self`（`self` + `fields=chip`）存入独立的 `costPillSelfCache`（读取时可回退读取 `UsageView` 的 `'session'` 超集缓存，写入时绝不把精简 `chip` 载荷写入 `'session'` 槽位）。
-   - `clearUsageViewCache()` 同步清空全部缓存；`CostPill` 的 `usePricingAssociationRefresh` 回调与测试清理钩子统一调用它以防定价/关联变更后读到过期缓存。
+   - [计价变更发布端](../../../src/client/pricing-associations.ts) 在广播前调用 `clearUsageViewCache()` 同步清空两个缓存。挂载中的 `CostPill` 收到事件后刷新胶囊，明细仍按打开状态加载。明细请求返回时核对计价修订号，防止旧请求补回已清空的缓存。
 
 ## Alternatives considered
 
@@ -32,5 +32,5 @@ Status: implemented
 
 ## Consequences
 
-- 代价：`usage-view-cache.ts` 额外常驻最多 32 条轻量 `self` `chip` 快照；测试隔离（`tests/cost-pill.client.spec.tsx`）需在用例前后调用 `clearUsageViewCache()`，并在 `CostPill` 定价关联变更时同步清空缓存。
-- 换来：同一会话点开过一次明细或刚查看过「用量」页签后，后续每次关闭再打开（无论是否发生新请求）或切页重挂载点开，第一帧即直出完整模型列表与本会话拆分，零 `…` 回退、零高度跳变，且指纹未变时不重复发请求。
+- 代价：`usage-view-cache.ts` 额外常驻最多 32 条轻量 `self` `chip` 快照。测试隔离（`tests/cost-pill.client.spec.tsx`）在用例前后调用 `clearUsageViewCache()`。
+- 换来：仍有可复用快照时，重开明细或切页重挂载后打开，首帧可直接显示模型列表与本会话拆分。指纹相同的重开可省下重复请求。

@@ -22,7 +22,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { CostPill, FETCH_FAILURE_RETRY_MS, type CostPillProps } from '../src/client/CostPill.tsx'
-import { excludedCostProvidersChanged } from '../src/client/pricing-associations.ts'
+import { excludedCostProvidersChanged, pricingAssociationsChanged, pricingTableChanged } from '../src/client/pricing-associations.ts'
 import { clearUsageViewCache, getCostPillSelfCache, getUsageViewCache, setCostPillSelfCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
 import { zh } from '../src/client/locales.ts'
 import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
@@ -861,6 +861,60 @@ describe('CostPill', () => {
 
     releaseDetail()
     await waitFor(() => { expect(screen.getByRole('dialog').textContent).toContain('new-model-after-remount') })
+  })
+
+  it.each([
+    ['token-usage:pricing-associations-changed', pricingAssociationsChanged],
+    ['token-usage:pricing-table-changed', pricingTableChanged],
+    ['token-usage:excluded-cost-providers-changed', excludedCostProvidersChanged],
+  ] as const)('clears every snapshot before publishing %s with no usage UI mounted', (event, publish) => {
+    setUsageViewCache('session-a', 'session', SELF_SUMMARY)
+    setUsageViewCache('session-b', 'tree', TREE_DETAIL)
+    setCostPillSelfCache('session-b', SELF_SUMMARY)
+    const observe = vi.fn(() => [
+      getUsageViewCache('session-a', 'session'),
+      getUsageViewCache('session-b', 'tree'),
+      getCostPillSelfCache('session-b'),
+    ])
+    window.addEventListener(event, observe, { once: true })
+    try {
+      publish()
+      expect(observe).toHaveBeenCalledTimes(1)
+      expect(observe).toHaveReturnedWith([undefined, undefined, undefined])
+    } finally {
+      window.removeEventListener(event, observe)
+    }
+  })
+
+  it('ignores an in-flight detail response from before a pricing change', async () => {
+    let finishOldDetail!: (response: Response) => void
+    const oldDetail = new Promise<Response>(resolve => { finishOldDetail = resolve })
+    let finishNewDetail!: (response: Response) => void
+    const newDetail = new Promise<Response>(resolve => { finishNewDetail = resolve })
+    let detailReads = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.searchParams.get('fields') === 'session') {
+        detailReads += 1
+        return detailReads === 1 ? oldDetail : newDetail
+      }
+      return Response.json(TREE_SUMMARY)
+    }))
+
+    render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} />)
+    fireEvent.click(await screen.findByRole('button'))
+    expect(detailReads).toBe(1)
+
+    await act(async () => {
+      pricingTableChanged()
+      finishOldDetail(Response.json(TREE_DETAIL))
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+      expect(getUsageViewCache('session-a', 'tree')).toBeUndefined()
+    })
+    expect(detailReads).toBe(2)
+    const updated = { ...TREE_DETAIL, totalCost: 20 }
+    await act(async () => { finishNewDetail(Response.json(updated)) })
+    expect(getUsageViewCache('session-a', 'tree')?.summary.totalCost).toBe(20)
   })
 
   it('renders excluded subline and per-model reference cost in panel, omits unpriced footnote for excluded models, and invalidates on excludedCostProvidersChanged', async () => {

@@ -469,7 +469,12 @@ describe('QuotaService', () => {
     expect(await service.snapshot()).toMatchObject({ providerName: 'my-gw · OpenCode Go' })
   })
 
-  it('reads DeepSeek account wallets without an API key', async () => {
+  it.each([
+    [{}, 'DeepSeek Account'],
+    [{ displayName: '' }, 'DeepSeek Account'],
+    [{ displayName: 'DeepSeek' }, 'DeepSeek Account'],
+    [{ displayName: 'Custom Account' }, 'Custom Account'],
+  ] as const)('reads DeepSeek account wallets without an API key for %j', async (credentials, providerName) => {
     const readAccountBalance = vi.fn(async () => ({
       status: 'ready' as const,
       value: [{ currency: 'CNY', balance: '42.00' }],
@@ -478,7 +483,7 @@ describe('QuotaService', () => {
     const fetchFn = fetchOf(ZHIPU_BODY)
     const service = new QuotaService({
       resolveSighting: () => sightingOf('deepseek-account'),
-      resolveCredentials: async () => ({ displayName: 'DeepSeek Account' }),
+      resolveCredentials: async () => credentials,
       fetchFn,
       readAccountBalance,
       intervalSec: 30,
@@ -487,7 +492,7 @@ describe('QuotaService', () => {
     expect(payload).toMatchObject({
       status: 'ok',
       provider: 'deepseek-account',
-      providerName: 'DeepSeek Account',
+      providerName,
       adapterId: 'deepseek-account',
       windows: [
         { tier: 'balance', remainingValue: 42, unit: 'cny', balanceKind: 'recharge' },
@@ -517,6 +522,23 @@ describe('QuotaService', () => {
       }),
     })
     expect(await service.snapshot()).toMatchObject({ providerName: 'DeepSeek API' })
+  })
+
+  it.each([
+    ['DeepSeek ApiKey', 'DeepSeek API'],
+    ['Custom API', 'Custom API · Zhipu GLM Coding Plan'],
+  ])('preserves the official label fallback and the host-matched custom alias for %s', async (displayName, providerName) => {
+    const { service } = serviceOf({
+      provider: 'deepseek-official',
+      credentials: { baseUrl: 'https://open.bigmodel.cn', displayName },
+    })
+    expect(await service.snapshot()).toMatchObject({
+      status: 'error',
+      provider: 'deepseek-official',
+      providerName,
+      adapterId: 'zhipu-coding-plan',
+      error: { kind: 'no-credential' },
+    })
   })
 
   describe('snapshotAll (global overview)', () => {

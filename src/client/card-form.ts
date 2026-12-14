@@ -36,6 +36,8 @@ export interface CardFormTargetSnapshot<T = SectionValue> {
   status: 'loading' | 'ready' | 'unavailable'
   /** Resolved section value. */
   value?: T
+  /** Composition layer, when exposed by the host. */
+  base?: unknown
   /** Raw user override layer, if present. */
   user?: unknown
   /** Whether the scope accepts writes. */
@@ -51,10 +53,10 @@ export interface CardFormTarget<T = SectionValue> {
   getSnapshot(): CardFormTargetSnapshot<T>
   /** Subscribe to snapshot changes. Returns disposer. */
   subscribe(listener: () => void): () => void
-  /** Write one scalar field. */
-  set(field: string, value: unknown): Promise<boolean>
-  /** Clear one scalar field back to inherited configuration. */
-  unset(field: string): Promise<boolean>
+  /** Write one scalar field. Legacy targets can resolve without an acceptance flag. */
+  set(field: string, value: unknown): Promise<boolean | void>
+  /** Clear one scalar field back to inherited configuration. Legacy targets can resolve void. */
+  unset(field: string): Promise<boolean | void>
 }
 
 /** Read-only observable flag source backing live Beta feature gating in UI slots. */
@@ -116,16 +118,11 @@ type ExcludedProviderWrite =
   | { action: 'unset' }
 
 function hasInheritedExcludedCostProviders(snapshot: CardFormTargetSnapshot<SectionValue>): boolean {
-  const rawBase = (snapshot as { base?: unknown }).base
+  const rawBase = snapshot.base
   if (isPlainRecord(rawBase)) {
     return normalizeExcludedCostProviders(rawBase['excludedCostProviders'] as readonly string[] | undefined).length > 0
   }
-  const userLayer = isPlainRecord(snapshot.user) ? snapshot.user : undefined
-  const hasUserOverride = userLayer !== undefined && Object.hasOwn(userLayer, 'excludedCostProviders')
-  const effList = normalizeExcludedCostProviders(snapshot.value?.excludedCostProviders)
-  if (!hasUserOverride && effList.length > 0) return true
-  const userVal = userLayer?.['excludedCostProviders']
-  return Array.isArray(userVal) && normalizeExcludedCostProviders(userVal).length === 0 && effList.length === 0
+  return !Object.hasOwn(snapshot, 'base')
 }
 
 function resolveExcludedProviderWrite(
@@ -142,7 +139,10 @@ function resolveExcludedProviderWrite(
 function verifyExcludedProviderWrite(
   snapshot: CardFormTargetSnapshot<SectionValue>,
   write: ExcludedProviderWrite,
+  expected: readonly string[],
 ): boolean {
+  if (snapshot.status !== 'ready' || snapshot.value === undefined) return false
+  if (!excludedCostProvidersEqual(snapshot.value.excludedCostProviders, expected)) return false
   const userLayer = isPlainRecord(snapshot.user) ? snapshot.user : undefined
   const hasKey = userLayer !== undefined && Object.hasOwn(userLayer, 'excludedCostProviders')
   if (write.action === 'unset') return !hasKey
@@ -151,79 +151,64 @@ function verifyExcludedProviderWrite(
 
 const excludedProviderWriteQueues = new WeakMap<CardFormTarget<SectionValue>, Promise<void>>()
 
-/**
- * Serialized writer that replaces `excludedCostProviders` on a shared
- * `ConfigForm` target: queues concurrent writes per target, normalizes keys,
- * preserves explicit `[]` overrides over inherited layers, verifies read-back,
- * and broadcasts cache invalidation on verified commits.
- */
+function queueExcludedProviderWrite(
+  target: CardFormTarget<SectionValue>,
+  update: (current: readonly string[]) => readonly string[],
+): Promise<boolean> {
+  const tail = excludedProviderWriteQueues.get(target) ?? Promise.resolve()
+  const result = tail.then(async () => {
+    try {
+      const snapshot = target.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable || snapshot.value === undefined) return false
+      const current = normalizeExcludedCostProviders(snapshot.value.excludedCostProviders)
+      const next = update(current)
+      if (excludedCostProvidersEqual(current, next)) return true
+      const write = resolveExcludedProviderWrite(snapshot, next)
+      const ok = write.action === 'set'
+        ? await target.set('excludedCostProviders', write.value)
+        : await target.unset('excludedCostProviders')
+      if (ok === false || !verifyExcludedProviderWrite(target.getSnapshot(), write, next)) return false
+    } catch {
+      return false
+    }
+    excludedCostProvidersChanged()
+    return true
+  })
+  excludedProviderWriteQueues.set(target, result.then(() => undefined, () => undefined))
+  return result
+}
+
+/** Replace the entire exclusion list in the shared write queue. */
 export function saveExcludedCostProviders(
   target: CardFormTarget<SectionValue>,
   nextList: readonly string[],
 ): Promise<boolean> {
   const normalizedNext = normalizeExcludedCostProviders(nextList)
-  const runTask = async (): Promise<boolean> => {
-    const snap = target.getSnapshot()
-    if (snap.status !== 'ready' || !snap.writable) return false
-    const current = normalizeExcludedCostProviders(snap.value?.excludedCostProviders)
-    if (excludedCostProvidersEqual(current, normalizedNext)) return true
-    const write = resolveExcludedProviderWrite(snap, normalizedNext)
-    try {
-      const ok = write.action === 'set'
-        ? await target.set('excludedCostProviders', write.value)
-        : await target.unset('excludedCostProviders')
-      const landed = ok !== false && verifyExcludedProviderWrite(target.getSnapshot(), write)
-      if (landed) excludedCostProvidersChanged()
-      return landed
-    } catch (_writeFailure) {
-      return false
-    }
-  }
-  const tail = excludedProviderWriteQueues.get(target) ?? Promise.resolve()
-  const resultPromise = tail.then(runTask, runTask)
-  excludedProviderWriteQueues.set(target, resultPromise.then(() => undefined, () => undefined))
-  return resultPromise
+  return queueExcludedProviderWrite(target, () => normalizedNext)
 }
 
-/**
- * Serialized immediate toggle writer for `excludedCostProviders` on a shared
- * `ConfigForm` target: queues concurrent clicks per target, re-reads the latest
- * snapshot before each mutation, rejects empty route keys, preserves explicit
- * `[]` overrides over inherited layers, and broadcasts cache invalidation on
- * verified commits.
- */
+/** Update all route keys of a provider in one settings mutation. */
+export function toggleExcludedCostProviders(
+  target: CardFormTarget<SectionValue>,
+  providerKeys: readonly string[],
+  includeInCost: boolean,
+): Promise<boolean> {
+  if (providerKeys.length === 0 || providerKeys.some(key => typeof key !== 'string' || key === '')) {
+    return Promise.resolve(false)
+  }
+  const keys = new Set(providerKeys)
+  return queueExcludedProviderWrite(target, current => includeInCost
+    ? current.filter(key => !keys.has(key))
+    : [...current, ...keys])
+}
+
+/** Update one provider route in the shared write queue. */
 export function toggleExcludedCostProvider(
   target: CardFormTarget<SectionValue>,
   providerKey: string,
   includeInCost: boolean,
 ): Promise<boolean> {
-  if (typeof providerKey !== 'string' || providerKey === '') {
-    return Promise.resolve(false)
-  }
-  const runTask = async (): Promise<boolean> => {
-    const snap = target.getSnapshot()
-    if (snap.status !== 'ready' || !snap.writable) return false
-    const current = normalizeExcludedCostProviders(snap.value?.excludedCostProviders)
-    const next = includeInCost
-      ? current.filter(item => item !== providerKey)
-      : normalizeExcludedCostProviders([...current, providerKey])
-    if (excludedCostProvidersEqual(current, next)) return true
-    const write = resolveExcludedProviderWrite(snap, next)
-    try {
-      const ok = write.action === 'set'
-        ? await target.set('excludedCostProviders', write.value)
-        : await target.unset('excludedCostProviders')
-      const landed = ok !== false && verifyExcludedProviderWrite(target.getSnapshot(), write)
-      if (landed) excludedCostProvidersChanged()
-      return landed
-    } catch (_writeFailure) {
-      return false
-    }
-  }
-  const tail = excludedProviderWriteQueues.get(target) ?? Promise.resolve()
-  const resultPromise = tail.then(runTask, runTask)
-  excludedProviderWriteQueues.set(target, resultPromise.then(() => undefined, () => undefined))
-  return resultPromise
+  return toggleExcludedCostProviders(target, [providerKey], includeInCost)
 }
 
 /** Create a serialized toggle callback bound to a single configuration target. */

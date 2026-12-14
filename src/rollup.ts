@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { coerceRecord, AUX_KINDS, isWebTool, WEB_SEARCH_TOOL } from './usage-record.ts'
 import type { AuxKind, UsageRecord } from './usage-record.ts'
-import type { ContextHealthRollupSummary, ContextHealthTriggerReason, DisplayCurrency, HealthLevel, ModelSwitchSegment, RateKey, UsageAuxRow, UsageDayRow, UsageHourRow, UsageModelRow, UsageProviderRow, UsageRateRow, UsageSessionRow, UsageTotals, UsageWebRow } from './wire.ts'
+import type { ContextHealthRollupSummary, ContextHealthTriggerReason, DisplayCurrency, HealthLevel, ModelSwitchSegment, RateKey, UsageAuxRow, UsageDayRow, UsageHourRateRow, UsageHourRow, UsageModelRow, UsageProviderRow, UsageRateRow, UsageSessionRow, UsageTotals, UsageWebRow } from './wire.ts'
 import { MAX_PERSISTED_MODEL_TRAIL_SEGMENTS } from './wire.ts'
 
 const ROLLUP_FILE = 'rollup.json'
@@ -47,13 +47,12 @@ export async function withRollupLock<T>(dir: string, task: () => Promise<T>): Pr
  * behind the performance view made shape 2, its valid latency count made
  * shape 3, the provider route key on rate/session cells plus the
  * byProvider dimension made shape 4, and the provider route key on
- * byHour/auxRows made shape 5): a stored rollup under an older
- * value — or without the key, the pre-field shape 1 — is discarded and
- * rebuilt from the day files on the next stats read, the same path a
- * pricing-fingerprint change takes. Shape 1 carried every token dimension,
- * so a rebuild only backfills the new accumulators; usage never changes.
+ * byHour/auxRows made shape 5, and hourly rate cells made shape 6).
+ * An older shape rebuilds from the day files on the next stats read, through
+ * the same path as a pricing-fingerprint change. If the source is unavailable,
+ * the previous aggregate still supplies usage.
  */
-export const ROLLUP_AGGREGATE_FORMAT = 5
+export const ROLLUP_AGGREGATE_FORMAT = 6
 
 /** The rollup file name, exported so callers (e.g. the post-sync
  * invalidation in index.ts) can drop the derived state by one authority. */
@@ -62,7 +61,7 @@ export { TMP_FILE as ROLLUP_TMP_FILE_NAME }
 
 /** The on-disk rollup: the aggregate of every day file named ≤ {@link RollupFile.upto}. */
 export interface RollupFile {
-  /** In-memory marker for readable legacy aggregates missing session cells. */
+  /** Marker for readable aggregates missing a dimension needed for billing. */
   requiresRebuild?: true
   /** Identification algorithm and feed rules used to select stored RateKeys. */
   pricingFingerprint?: string
@@ -81,10 +80,11 @@ export interface RollupFile {
   total: UsageTotals
   /** Per-local-day rows of the absorbed records, ascending by day. */
   byDay: UsageDayRow[]
-  /** Per-hour × per-model rows of the absorbed records, ascending by hour
-   * then model — feeds the single-day hourly trend chart without rereading
-   * the frozen day files. */
-  byHour: UsageHourRow[]
+  /** Legacy hourly usage, kept when the rate cells needed to derive it are unavailable. */
+  byHour?: UsageHourRow[]
+  /** Per-hour × model × provider × rate identity cells, with token totals only.
+   * When requiresRebuild is set, these cells can supply available usage. */
+  hourRateRows?: UsageHourRateRow[]
   /** Per-model rows of the absorbed records, descending on request count. */
   byModel: UsageModelRow[]
   /** Per-provider rows of the absorbed records (route key → totals; `''` =
@@ -162,12 +162,24 @@ function isRateKey(value: unknown): value is RateKey {
   return ['ruleStart', 'ruleEnd', 'tier', 'slot'].every(field => typeof key[field] === 'number' && Number.isFinite(key[field]))
 }
 
+function isHourRateRow(value: unknown): value is UsageHourRateRow {
+  return isHourRow(value) && 'rate' in value && isRateKey(value.rate)
+}
+
 function isRateRow(value: unknown): value is UsageRateRow {
   if (typeof value !== 'object' || value === null) return false
   const row = value as Record<string, unknown>
   return typeof row.day === 'string' && DAY_KEY.test(row.day)
     && typeof row.model === 'string' && isRateKey(row.rate) && isTotals(row.totals)
     && (row.provider === undefined || typeof row.provider === 'string')
+}
+
+function modeledActivityCount(rows: readonly (UsageHourRateRow | UsageRateRow)[]): number {
+  let count = 0
+  for (const row of rows) {
+    if (row.model !== '') count += row.totals.requests + (row.totals.failures ?? 0)
+  }
+  return count
 }
 
 function isSessionRow(value: unknown): value is UsageSessionRow {
@@ -316,9 +328,10 @@ function isWebRow(value: unknown): value is StoredWebRow {
  * missing provider dimension asks for a rebuild (the vendor table would
  * otherwise be empty next to whole totals); `aggregateFormat` sends the
  * whole rollup through that rebuild anyway. */
-type StoredRollupFile = Omit<RollupFile, 'auxRows' | 'byProvider' | 'webRows'> & {
+type StoredRollupFile = Omit<RollupFile, 'auxRows' | 'byProvider' | 'hourRateRows' | 'webRows'> & {
   auxRows?: UsageAuxRow[]
   byProvider?: UsageProviderRow[]
+  hourRateRows?: unknown
   webRows?: StoredWebRow[]
 }
 
@@ -332,7 +345,8 @@ function isRollupFile(value: unknown): value is StoredRollupFile {
       && rollup.sourceFiles.every(name => typeof name === 'string' && /^usage-\d{4}-\d{2}-\d{2}\.jsonl$/u.test(name))))
     && isTotals(rollup.total)
     && Array.isArray(rollup.byDay) && rollup.byDay.every(isDayRow)
-    && Array.isArray(rollup.byHour) && rollup.byHour.every(isHourRow)
+    && (rollup.byHour === undefined ? typeof rollup.aggregateFormat === 'number' && rollup.aggregateFormat >= 6
+      : Array.isArray(rollup.byHour) && rollup.byHour.every(isHourRow))
     && Array.isArray(rollup.byModel) && rollup.byModel.every(isModelRow)
     && (rollup.byProvider === undefined || (Array.isArray(rollup.byProvider) && rollup.byProvider.every(isProviderRow)))
     && Array.isArray(rollup.rateRows) && rollup.rateRows.every(isRateRow)
@@ -373,7 +387,11 @@ export async function readRollup(dir: string, logger: LoggerLike = consoleLogger
     .map(coerceRecord)
     .filter((record): record is UsageRecord => record !== null)
   const contextHealthBySession = coerceContextHealthMap((value as Record<string, unknown>).contextHealthBySession)
-  const { contextHealthBySession: _rawContextHealth, ...rest } = value
+  const { contextHealthBySession: _rawContextHealth, hourRateRows, ...rest } = value
+  const validHourRates = Array.isArray(hourRateRows) && hourRateRows.every(isHourRateRow)
+    && (hourRateRows.length > 0 || (value.byModel.length === 0 && !value.byHour?.length))
+  const completeHourRates = validHourRates && (value.aggregateFormat !== ROLLUP_AGGREGATE_FORMAT
+    || modeledActivityCount(hourRateRows) === modeledActivityCount(value.rateRows))
   return {
     ...rest,
     recent,
@@ -381,6 +399,8 @@ export async function readRollup(dir: string, logger: LoggerLike = consoleLogger
     webRows: (value.webRows ?? []).map(row => ({ ...row, tool: row.tool ?? WEB_SEARCH_TOOL })),
     byProvider: value.byProvider ?? [],
     ...(contextHealthBySession !== undefined ? { contextHealthBySession } : {}),
+    ...(validHourRates ? { hourRateRows } : {}),
+    ...(!completeHourRates ? { requiresRebuild: true as const } : {}),
     // A missing provider dimension needs the rebuild, like the missing
     // session dimension: the aggregate rebuilds from the day files, so the
     // dimension backfills over the absorbed history. Reading it as an empty
@@ -402,12 +422,14 @@ export async function writeRollup(dir: string, rollup: RollupFile): Promise<void
   rollupTmpSeq += 1
   const tmp = join(dir, `${TMP_FILE}.${String(process.pid)}.${String(rollupTmpSeq)}`)
   const sanitizedHealth = coerceContextHealthMap(rollup.contextHealthBySession)
-  const toWrite: RollupFile = sanitizedHealth !== undefined
-    ? { ...rollup, contextHealthBySession: sanitizedHealth }
-    : (() => {
-        const { contextHealthBySession: _dropped, ...plain } = rollup
-        return plain
-      })()
+  const { byHour, contextHealthBySession: _dropped, ...plain } = rollup
+  const deriveHours = rollup.aggregateFormat === ROLLUP_AGGREGATE_FORMAT && !rollup.requiresRebuild && rollup.hourRateRows !== undefined
+    && (rollup.hourRateRows.length > 0 || (rollup.byModel.length === 0 && !byHour?.length))
+  const toWrite: RollupFile = {
+    ...plain,
+    ...(!deriveHours && byHour !== undefined ? { byHour } : {}),
+    ...(sanitizedHealth !== undefined ? { contextHealthBySession: sanitizedHealth } : {}),
+  }
   try {
     await writeFile(tmp, JSON.stringify(toWrite), 'utf8')
     await rename(tmp, target)

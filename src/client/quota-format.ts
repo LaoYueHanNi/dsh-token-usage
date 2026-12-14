@@ -17,6 +17,19 @@
 
 import type { QuotaWindow } from '../wire.ts'
 
+export function groupQuotaWindows(windows: readonly QuotaWindow[]): Array<{ card?: string; windows: QuotaWindow[] }> {
+  const groups: Array<{ card?: string; windows: QuotaWindow[] }> = []
+  for (const window of windows) {
+    const last = groups.at(-1)
+    if (last !== undefined && (last.card ?? '') === (window.card ?? '')) {
+      last.windows.push(window)
+    } else {
+      groups.push({ ...(window.card !== undefined ? { card: window.card } : {}), windows: [window] })
+    }
+  }
+  return groups
+}
+
 /** The three color stops the quota surfaces use, best → worst. */
 export type QuotaSeverity = 'ok' | 'warn' | 'exhausted'
 

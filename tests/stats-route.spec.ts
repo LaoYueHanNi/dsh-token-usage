@@ -158,6 +158,9 @@ describe('createStatsRoute', () => {
     }
     const whole = await query()
     expect(whole).toMatchObject({ costState: 'ready', totalCost: 6, usdExchangeRate: 8, total: { requests: 5 }, unpricedModels: ['other/missing'] })
+    expect(whole).not.toHaveProperty('hourRateRows')
+    expect(whole.byHour).not.toHaveLength(0)
+    expect(whole.byHour[0]).not.toHaveProperty('rate')
     expect(whole.byModel.find((row: { model: string }) => row.model === 'm').totals.requests).toBe(3)
     expect(whole.pricing['ns/M-HIGH']).toEqual(whole.pricing.m)
     expect(whole.modelResolutions.find((row: { rawName: string }) => row.rawName === 'ns/M-HIGH')).toMatchObject({ modelId: 'm', method: 'pattern' })
@@ -165,6 +168,7 @@ describe('createStatsRoute', () => {
     for (const fields of ['full', 'session', 'chip']) {
       const scoped = await query(search + '&fields=' + fields)
       expect(scoped).toMatchObject({ totalCost: 6, costState: 'ready', total: { requests: 5 } })
+      expect(scoped).not.toHaveProperty('hourRateRows')
       expect(scoped.children.child).toMatchObject({ costState: 'ready', totalCost: 2, total: { requests: 1 } })
     }
     const selected = await query('?sessionId=root&sessionId=child&fields=session&model=NS%2FM-HIGH')
@@ -189,6 +193,10 @@ describe('createStatsRoute', () => {
     const after = await query()
     expect(after.total).toEqual(before.total)
     expect(after).toMatchObject({ costState: 'history-incomplete', totalCost: 0 })
+    expect(after.byHour).not.toHaveLength(0)
+    const { cost: _cost, inputCost: _input, outputCost: _output, cacheReadCost: _read, cacheWriteCost: _write, ...hourUsage } = before.byHour[0]
+    expect(after.byHour[0]).toEqual(hourUsage)
+    expect(after).not.toHaveProperty('hourRateRows')
     for (const fields of ['chip', 'session', 'full']) {
       expect(await query(`${STATS_PATH}?sessionId=alpha&sessionId=child&childId=child&fields=${fields}`)).toMatchObject({ costState: 'history-incomplete', totalCost: 0, total: before.total,
         children: { child: { costState: 'history-incomplete', totalCost: 0, total: { requests: 1 } } } })
@@ -435,12 +443,29 @@ describe('createStatsRoute', () => {
     expect(JSON.parse(captured.body).total.requests).toBe(6)
   })
 
-  it('rejects a malformed day key with 400', async () => {
+  it.each([
+    'from=2026-1-1',
+    'from=2026-04-31',
+    'to=1900-02-29',
+    'to=2026-00-10',
+    'from=0000-01-01',
+  ])('rejects invalid day key %s with 400', async (query) => {
+    const dir = vi.fn(() => { throw new Error('invalid dates must be rejected before loading data') })
+    const route = createStatsRoute(dir)
+    const { res, captured } = fakeResponse()
+    await route.handler(fakeRequest({ url: `${STATS_PATH}?${query}` }), res)
+    expect(captured.status).toBe(400)
+    expect(captured.body).toBe('invalid filter')
+    expect(dir).not.toHaveBeenCalled()
+  })
+
+  it('accepts a valid leap day with an empty lower bound', async () => {
     const dir = await filteredDataDir()
     const route = createStatsRoute(() => dir)
     const { res, captured } = fakeResponse()
-    await route.handler(fakeRequest({ url: `${STATS_PATH}?from=2026-1-1` }), res)
-    expect(captured.status).toBe(400)
+    await route.handler(fakeRequest({ url: `${STATS_PATH}?from=&to=2028-02-29` }), res)
+    expect(captured.status).toBe(200)
+    expect(JSON.parse(captured.body).total.requests).toBe(6)
   })
 
   it('rejects an inverted day range with 400', async () => {
@@ -449,6 +474,7 @@ describe('createStatsRoute', () => {
     const { res, captured } = fakeResponse()
     await route.handler(fakeRequest({ url: `${STATS_PATH}?from=2026-01-12&to=2026-01-10` }), res)
     expect(captured.status).toBe(400)
+    expect(captured.body).toBe('invalid filter')
   })
 
   it('serves an empty cost layer without a pricing table', async () => {

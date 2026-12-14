@@ -17,12 +17,14 @@ Status: implemented
 1. **升级开发依赖至 Cordis 4.2.0 / React 19.3，保持运行时下限不变**：`devDependencies` 升级 `@deepseek-ai/cordis@^4.2.0`、`@deepseek-ai/cordis-plugin-loader@^1.2.0`、`@deepseek-ai/schemastery@^3.20.0`、`react@^19.3.1`、`react-dom@^19.3.1`、`@types/react@^19.3.0`；`engines.dsh` 与 `peerDependencies` 继续守住 `0.2.1-rc.3` 下限。将 `DashboardCards.tsx` 的 `overheadCardRef` 放宽为 `RefObject<HTMLDivElement | null>`，同时兼容 React 18 与 React 19。
 2. **可选桥接 `ctx.deepseekAuth` 并统一 DeepSeek 提供方标签**：
    - 在 [src/quota/plugin.ts](../../../src/quota/plugin.ts) 通过可选 `ctx.inject(['deepseekAuth'], ...)` 优先为 `deepseek-official` 调用 `deepseekAuth.authorize({ consumer: 'token-usage-quota', accepts: ['api-key'], billing: 'api-key', route: 'deepseek-official', destination: { path: '/user/balance' } })`；`deepseek-account` 继续使用 `ctx.deepseekAccount.getBalance`（上游 0.3 保留）。旧宿主或未解析时回退至既有 `settings`/`credentials`/`env` 链。
-   - 在 [src/quota/quota-service.ts](../../../src/quota/quota-service.ts)、[src/quota/credentials.ts](../../../src/quota/credentials.ts) 与 [src/provider-label.ts](../../../src/provider-label.ts) 统一将 `deepseek-official` 的默认与旧版 `'DeepSeek'`/`'DeepSeek ApiKey'` 归一化为 `'DeepSeek API'`；在客户端 [src/client/format.ts](../../../src/client/format.ts) 与 [src/client/locales.ts](../../../src/client/locales.ts) 新增 `localizedProviderLabel`，中文界面将 `deepseek-account` 展示为「DeepSeek 账号」、英文展示为「DeepSeek Account」，与上游 0.3 模型选择器一致。
+   - [src/provider-label.ts](../../../src/provider-label.ts) 集中维护按路由匹配的旧名和默认名。`deepseek-official` 的空值、`DeepSeek`、`DeepSeek ApiKey` 归一为 `DeepSeek API`，`deepseek-account` 的空值和 `DeepSeek` 归一为 `DeepSeek Account`。两条路由保留自定义名和路由键，历史名称在读取时处理。
+   - Agent 和两种语言的 CSV 由 `providerLabel` 取得规范名称。[客户端格式化](../../../src/client/format.ts) 将账号路由的规范名称显示为当前语言的「DeepSeek 账号」或「DeepSeek Account」。[配额服务](../../../src/quota/quota-service.ts) 同样调用共享函数，同时保留按主机命中的「别名 · 适配器家族名」以及官方 API 路由旧名或缺名时直接显示 `DeepSeek API` 的回退。
 3. **对齐 `pi-ai 1.9.0` 固定视觉 Token 估算**：在 [src/context-composition.ts](../../../src/context-composition.ts) 导出 `PI_AI_IMAGE_VISUAL_TOKENS = 1372`，使 `estimateHeuristicTokens` 识别 `type: 'image' | 'image_url'` 块（已 `offloaded: true` 计 `0`，否则计 `1372` 固定视觉 token），不再序列化 base64 数据；非图片数组路径保持原有行为不变。
 4. **修复设置弹窗内跳转至插件页的路径**：[src/client/TokenUsageSection.tsx](../../../src/client/TokenUsageSection.tsx) 的 `handleOpenPluginSettings` 在调用 `openPluginSettings()` 后，仅当 `variant !== 'page'`（即位于 Settings 模态窗内）时调用 `close?.()` 关闭设置窗；主面板 `variant === 'page'` 下不调用 `close`（其指向 `selectPanel(null)`），避免覆盖刚切换的 `plugins` 面板。
 
 ## Alternatives considered
 
+- **各入口独立判定旧名** —— 配额响应、客户端和导出需要同步维护同一组历史名称，容易遗漏其中一个入口。
 - **直接移除 `QuotaButton` 的 `<Tooltip portal>` 或 `UsageDock` 的 DOM 回退**：`engines.dsh` 仍支持 `0.2.1-rc.3` 宿主，且 `0.3.0-rc.1` 的 `openView` 仍要求目标视图声明 `accepts`，现阶段移除会破坏 0.2.x 或 0.3.0-rc.1 的标签切换；留待未来抬高 `engines.dsh` 下限后集中清理。
 - **把自定义 `PeakCostPillInner` / `TriggerFormulaLabel` 改写为宿主 `HoverCard`**：两者均承担“点击钉选 + 鼠标移入卡片交互”语义，宿主 `HoverCard` 在点击锚点时会主动关闭且不支持钉选，不能直接替代。
 - **在 `handleOpenPluginSettings` 中无条件调用 `close?.()`**：在 `UsagePanelPage`（`variant === 'page'`）上 `close` 绑定为 `selectPanel(null)`，无条件调用会把刚刚切开的 `plugins` 面板立刻关回对话页，故必须按 `variant !== 'page'` 门控。

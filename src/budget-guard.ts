@@ -9,19 +9,18 @@
 
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import {
-  evaluateBudgetSnapshot,
   formatBudgetExceededMessage,
   hasConfiguredBudget,
   localDayAndMonthKeys,
   reapplyBudgetConfig,
 } from './budget.ts'
+import { evaluateGlobalBudget } from './budget-summary.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
-import { readPricingContext, resolveRate } from './pricing.ts'
-import { attachCosts, buildSummary, filterSummary, type RateResolver } from './stats.ts'
-import { effectiveModelOf } from './usage-record.ts'
+import { readPricingContext, type PricingContext } from './pricing.ts'
+import { createPricingRateResolver } from './stats-query.ts'
+import { buildSummary } from './stats.ts'
 import {
   BUDGET_EXCEEDED_CODE,
-  UNPRICED_KEY,
   type BudgetConfig,
   type BudgetSnapshot,
   type DisplayCurrency,
@@ -49,6 +48,14 @@ export interface BudgetGuardDeps {
 export interface BudgetBlockVerdict {
   snapshot: BudgetSnapshot
   message: string
+}
+
+type BudgetPricing = Pick<PricingContext, 'fingerprint' | 'usdExchangeRate'> & { currency: DisplayCurrency }
+
+interface CachedBudget {
+  snapshot: BudgetSnapshot
+  day: string
+  pricing: BudgetPricing | undefined
 }
 
 /**
@@ -89,7 +96,8 @@ export function createBudgetExceededError(message: string): Error {
 export class BudgetGuard {
   private readonly logger: LoggerLike
   private readonly now: () => number
-  private cached: BudgetSnapshot | undefined
+  private cached: CachedBudget | undefined
+  private evaluatingPricing: BudgetPricing | undefined
   private inflight: Promise<void> | undefined
   private rerunRequested = false
   private generation = 0
@@ -101,13 +109,24 @@ export class BudgetGuard {
 
   /** Return the latest cached snapshot (primarily for diagnostics and tests). */
   getSnapshot(): BudgetSnapshot | undefined {
-    return this.cached
+    return this.cached?.snapshot
   }
 
   /** Drop the cached snapshot and invalidate any in-flight refresh result. */
   clear(): void {
     this.generation += 1
     this.cached = undefined
+  }
+
+  invalidateChangedPricing(context: PricingContext): void {
+    const changed = (pricing: BudgetPricing | undefined): boolean => pricing !== undefined
+      && (pricing.fingerprint !== context.fingerprint
+        || (pricing.currency === 'USD' && pricing.usdExchangeRate !== context.usdExchangeRate))
+    if (changed(this.cached?.pricing)) {
+      this.clear()
+    } else if (changed(this.evaluatingPricing)) {
+      this.generation += 1
+    }
   }
 
   /** Wait until any active refresh cycle settles. */
@@ -125,73 +144,56 @@ export class BudgetGuard {
       this.rerunRequested = true
       return
     }
-    this.inflight = this.runLoop().finally(() => {
-      this.inflight = undefined
-    })
+    this.inflight = Promise.resolve().then(() => this.runLoop())
   }
 
   private async runLoop(): Promise<void> {
-    do {
-      this.rerunRequested = false
-      const gen = this.generation
-      try {
-        const next = this.deps.evaluate !== undefined
-          ? await this.deps.evaluate()
-          : await this.computeSnapshot()
-        if (this.generation === gen) {
-          this.cached = next
+    try {
+      do {
+        this.rerunRequested = false
+        const gen = this.generation
+        try {
+          const nowMs = this.now()
+          const next = this.deps.evaluate !== undefined
+            ? await this.deps.evaluate()
+            : await this.computeSnapshot(nowMs)
+          if (this.generation === gen) {
+            this.cached = next === undefined ? undefined : {
+              snapshot: next,
+              day: localDayAndMonthKeys(nowMs).day,
+              pricing: this.evaluatingPricing,
+            }
+          }
+        } catch (error: unknown) {
+          this.logger.warn(
+            '[token-usage] budget snapshot refresh failed:',
+            error instanceof Error ? error.message : String(error),
+          )
+        } finally {
+          this.evaluatingPricing = undefined
         }
-      } catch (error: unknown) {
-        this.logger.warn(
-          '[token-usage] budget snapshot refresh failed:',
-          error instanceof Error ? error.message : String(error),
-        )
-      }
-    } while (this.rerunRequested)
+      } while (this.rerunRequested)
+    } finally {
+      this.inflight = undefined
+    }
   }
 
-  private async computeSnapshot(): Promise<BudgetSnapshot | undefined> {
+  private async computeSnapshot(nowMs: number): Promise<BudgetSnapshot | undefined> {
     const config = this.deps.config()
     const currency = this.deps.currency()
     if (!hasConfiguredBudget(config, currency)) return undefined
 
     const dataDir = this.deps.dir()
-    const nowMs = this.now()
+    const excludedCostProviders = this.deps.excludedCostProviders?.()
     const context = await readPricingContext(dataDir, this.logger)
-    const resolve: RateResolver = record => {
-      const rules = context.ratesForModel(effectiveModelOf(record))
-      if (rules === undefined) return UNPRICED_KEY
-      const tokens = record.usage
-      const contextSize = tokens === undefined
-        ? 0
-        : tokens.inputTokens + (tokens.cacheReadTokens ?? 0) + (tokens.cacheWriteTokens ?? 0)
-      return resolveRate(rules, record.time, contextSize).key
-    }
-    const whole = await buildSummary(dataDir, undefined, resolve, this.logger, {
+    this.evaluatingPricing = { fingerprint: context.fingerprint, usdExchangeRate: context.usdExchangeRate, currency }
+    const whole = await buildSummary(dataDir, undefined, createPricingRateResolver(context), this.logger, {
       fingerprint: context.fingerprint,
       isCurrent: async () =>
         this.deps.dir() === dataDir
         && (await readPricingContext(dataDir, this.logger)).fingerprint === context.fingerprint,
     })
-    const { day, month } = localDayAndMonthKeys(nowMs)
-    const monthSummary = attachCosts(
-      {
-        ...filterSummary(whole, `${month}-01`, day, undefined, context.canonical),
-        ...(whole.costState !== undefined ? { costState: whole.costState } : {}),
-      },
-      context.table,
-      context.canonical,
-      context,
-      this.deps.excludedCostProviders?.(),
-    )
-    return evaluateBudgetSnapshot({
-      config,
-      currency,
-      costState: monthSummary.costState,
-      usdExchangeRate: context.usdExchangeRate,
-      byDay: monthSummary.byDay,
-      nowMs,
-    })
+    return evaluateGlobalBudget(whole, context, config, currency, nowMs, excludedCostProviders)
   }
 
   /**
@@ -212,23 +214,14 @@ export class BudgetGuard {
       return undefined
     }
     const cached = this.cached
-    if (cached === undefined || cached.currency !== currency) {
+    if (cached === undefined || cached.snapshot.currency !== currency || cached.day !== localDayAndMonthKeys(nowMs).day) {
       this.scheduleRefresh()
       return undefined
     }
-    const { day, month } = localDayAndMonthKeys(nowMs)
-    const expired = cached.periods.some(
-      period => (period.period === 'daily' && period.key !== day)
-        || (period.period === 'monthly' && period.key !== month),
-    )
-    if (expired) {
-      this.scheduleRefresh()
+    if (!cached.snapshot.costReady) {
       return undefined
     }
-    if (!cached.costReady) {
-      return undefined
-    }
-    const effective = reapplyBudgetConfig(cached, config, nowMs)
+    const effective = reapplyBudgetConfig(cached.snapshot, config, nowMs)
     if (effective === undefined) {
       this.scheduleRefresh()
       return undefined

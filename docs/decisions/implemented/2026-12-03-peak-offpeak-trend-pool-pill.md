@@ -13,13 +13,16 @@ Status: implemented
 ## Decision
 
 > [!NOTE]
+> 本决策中的小时中点估价已于 2026-12-14 由 [DR: 小时趋势沿用逐请求费率身份](./2026-12-14-hourly-rate-aggregation.md) 取代。
+
+> [!NOTE]
 > 本决策中的「费用口径存在峰时费用时启用绿/琥珀双色分段柱」视觉逻辑已于 2026-12-04 由 [DR: 费用模式下四桶占比与趋势图按费用分桶并保持可筛选](./2026-12-04-token-mix-cost-mode-bucket-split.md) 取代；`peakSchedule` 轻量载荷、请求池「峰」微标与药丸实时峰谷感知继续生效。
 
-在不改动磁盘 rollup 格式、不增加平价模型载荷与定时器的前提下，补齐三类端到端峰谷展示与交互：
+补齐三类端到端峰谷展示与交互，省略平价模型的实时峰谷信息和定时器。
 
 - **线协议与纯计算层（`src/wire.ts`、`src/stats.ts`、`src/trend-bucket.ts`、`src/session-request-details.ts`、`src/stats-route.ts`）**：
   - `src/wire.ts` 新增无 Node 依赖的 `ActivePeakSchedule`、`peakMultiplierOf`、`activePeakScheduleOf`、`peakWindowsInEpochSpan`、`peakWindowsOnLocalDay`、`peakScheduleStatus`；统一以北京时间（UTC+8）整数日历展开并合并峰时区间，使单日 24h 背景带能准确投影到任意宿主本地时区（含夏令时），且倒计时能自然跨越周末定位至下周一早高峰。
-  - `UsageDayRow` / `UsageHourRow` / `RequestPoint` 增加可选 `peakCost?: number`（仅 `costState === 'ready'` 且 > 0 时附带），`RequestPoint` 与 `RequestDetailView` 增加可选 `peak?: true`（请求池明细额外携带 `peakMultiplier?: number`），全部在既有遍历中顺手派生，零额外扫描、零 rollup 升级。
+  - `UsageDayRow` / `UsageHourRow` / `RequestPoint` 增加可选 `peakCost?: number`（仅 `costState === 'ready'` 且 > 0 时附带），`RequestPoint` 与 `RequestDetailView` 增加可选 `peak?: true`（请求池明细额外携带 `peakMultiplier?: number`）。小时 `peakCost` 累加该小时内实际命中峰槽的请求费用。
   - 会话统计路由（`fields=chip` / `session` / `full`）对当前活跃模型含 `dailySlots` 的会话附带轻量 `peakSchedule`；选取活跃模型时跳过 `kind === 'aux'` 的旁路调用（如标题生成），避免轻量平价旁路模型遮蔽会话主模型的峰谷状态；平价模型完全省略该字段。
 - **趋势图峰时背景带与峰谷分段费用柱（`src/client/day.ts`、`src/client/trend-chart/*`、`src/client/TrendChart.tsx`、`src/client/OverviewBoard.tsx`、`src/client/TokenUsageSection.tsx`、`src/client/UsageView.tsx`）**：
   - 单日 24h 图与跨度 ≤ 7 天的单会话时间轴图，当活跃模型含 `dailySlots` 且目标日期命中对应星期时，在网格线下方渲染极轻浅琥珀峰时背景带与顶部细线（周末或纯平价视图不绘制）。
@@ -38,4 +41,4 @@ Status: implemented
 ## Consequences
 
 - 换来：用户从输入栏药丸、单条请求明细到单日/会话趋势图形成完整的峰谷闭环感知——发请求前知晓当前档位与倒计时、发完后可在请求池与趋势图回溯峰谷费用构成，且对无峰谷模型保持零额外载荷、零定时器与零视觉噪声。
-- 代价：单日 24h 柱状图的每小时 `peakCost` 沿用现有 `byHour` 按小时中点估算费率的粒度（整点整小时切换的常规峰槽完全精确，若未来出现半点起止的峰槽则按中点近似）；跨度超过 7 天的单会话时间轴图主动省略峰时背景带以避免密集竖纹干扰阅读。
+- 跨度超过 7 天的单会话时间轴图主动省略峰时背景带，以避免密集竖纹干扰阅读。

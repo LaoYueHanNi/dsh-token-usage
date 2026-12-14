@@ -3,17 +3,18 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Tooltip: ({ children }: { children: ReactElement }) => children,
   Toast: ({ text }: { text: string }) => <div>{text}</div>,
   IconWarningOutlineRegular: () => null,
-  Switch: ({ checked, label, disabled, onChange }: {
+  Switch: ({ checked, label, disabled, describedBy, onChange }: {
     checked: boolean
     label: string
     disabled?: boolean
+    describedBy?: string
     onChange: (next: boolean) => void
   }) => (
     <button
@@ -21,6 +22,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      aria-describedby={describedBy}
       disabled={disabled}
       onClick={() => onChange(!checked)}
     />
@@ -29,6 +31,8 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 
 import { clearGlobalQuotaCache, GlobalQuotaPanel } from '../src/client/GlobalQuotaPanel.tsx'
 import { TokenUsageSection } from '../src/client/TokenUsageSection.tsx'
+import type { CardFormTarget, CardFormTargetSnapshot } from '../src/client/card-form.ts'
+import { useQuotaOverview } from '../src/client/quota-overview.ts'
 import { zh } from '../src/client/locales.ts'
 import { QUOTAS_PATH, STATS_PATH, type QuotaOverviewPayload, type UsageSummary } from '../src/wire.ts'
 
@@ -50,7 +54,7 @@ const EMPTY_SUMMARY: UsageSummary = {
   pricing: {},
 }
 
-const SAMPLE_OVERVIEW: QuotaOverviewPayload = {
+const SAMPLE_OVERVIEW: Extract<QuotaOverviewPayload, { status: 'ok' }> = {
   status: 'ok',
   fetchedAt: 1_700_000_000_000,
   intervalSec: 60,
@@ -105,9 +109,14 @@ const SAMPLE_OVERVIEW: QuotaOverviewPayload = {
   ],
 }
 
+function overviewResponse(payload: QuotaOverviewPayload = SAMPLE_OVERVIEW): Response {
+  return Response.json(payload)
+}
+
 afterEach(() => {
   cleanup()
   clearGlobalQuotaCache()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -255,17 +264,22 @@ describe('GlobalQuotaPanel', () => {
     expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRemount)
   })
 
-  it('toggles provider cost inclusion directly on quota cards including merged gateway aliases', async () => {
+  it('sends one cost toggle for all routes and renders mixed and failed states from effective settings', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(SAMPLE_OVERVIEW), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     })))
-    const onToggle = vi.fn(async () => true)
+    const mixedWrite = Promise.withResolvers<boolean>()
+    const onToggle = vi.fn<(keys: readonly string[], include: boolean) => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockReturnValueOnce(mixedWrite.promise)
+      .mockRejectedValueOnce(new Error('transport failed'))
+      .mockResolvedValueOnce(true)
 
-    const { container } = render(
+    const { container, rerender } = render(
       <GlobalQuotaPanel
-        excludedCostProviders={['zai-coding-cn']}
-        onToggleProviderCost={onToggle}
+        excludedCostProviders={['zai-coding-cn', 'magpie-responses']}
+        onToggleProviderCosts={onToggle}
         t={t}
       />,
     )
@@ -277,18 +291,165 @@ describe('GlobalQuotaPanel', () => {
     const zhipuSwitch = screen.getByRole('switch', { name: '智谱 Coding：计入费用' })
     expect(zhipuSwitch.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(zhipuSwitch)
-    await waitFor(() => {
-      expect(onToggle).toHaveBeenCalledWith('zai-coding-cn', true)
-    })
+    expect(onToggle).toHaveBeenNthCalledWith(1, ['zai-coding-cn'], true)
 
-    // Toggling a deduplicated Magpie card toggles both primary and merged alias routes
-    const magpieSwitch = screen.getByRole('switch', { name: 'Magpie Gateway：计入费用' })
-    expect(magpieSwitch.getAttribute('aria-checked')).toBe('true')
+    const magpieCard = within(container.querySelector<HTMLElement>('[data-quota-provider="magpie"]')!)
+    const magpieSwitch = magpieCard.getByRole<HTMLButtonElement>('switch', { name: 'Magpie Gateway：计入费用' })
+    const mixedBadge = magpieCard.getByText(zh['globalQuota.costMixed'])
+    expect(magpieSwitch.getAttribute('aria-describedby')).toBe(mixedBadge.id)
+    expect(magpieSwitch.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(magpieSwitch)
-    await waitFor(() => {
-      expect(onToggle).toHaveBeenCalledWith('magpie', false)
-      expect(onToggle).toHaveBeenCalledWith('magpie-responses', false)
+    expect(onToggle).toHaveBeenNthCalledWith(2, ['magpie', 'magpie-responses'], true)
+    expect(magpieSwitch.disabled).toBe(true)
+    expect(magpieCard.getByText(zh['globalQuota.costMixed'])).toBeTruthy()
+
+    rerender(<GlobalQuotaPanel excludedCostProviders={['magpie', 'magpie-responses']} onToggleProviderCosts={onToggle} t={t} />)
+    await act(async () => { mixedWrite.resolve(false) })
+    expect(magpieSwitch.disabled).toBe(false)
+    expect(magpieCard.queryByText(zh['globalQuota.costMixed'])).toBeNull()
+    expect(magpieCard.getByText(zh['providerCost.excludedBadge'])).toBeTruthy()
+    expect(magpieCard.getByRole('alert').textContent).toBe(zh['globalQuota.costSaveFailed'])
+
+    fireEvent.click(magpieSwitch)
+    await magpieCard.findByRole('alert')
+    expect(magpieSwitch.disabled).toBe(false)
+    expect(magpieSwitch.getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(magpieSwitch)
+    rerender(<GlobalQuotaPanel excludedCostProviders={[]} onToggleProviderCosts={onToggle} t={t} />)
+    await waitFor(() => { expect(magpieSwitch.disabled).toBe(false) })
+    expect(magpieSwitch.getAttribute('aria-checked')).toBe('true')
+    expect(magpieCard.queryByRole('alert')).toBeNull()
+    expect(onToggle).toHaveBeenCalledTimes(4)
+  })
+
+  it.each(['404 on all', 'disabled on one'] as const)('recovers from %s on retry and re-entry in manual mode', async (disabledKind) => {
+    const disabledResponse = (): Response => disabledKind === '404 on all'
+      ? new Response(null, { status: 404 })
+      : overviewResponse({ status: 'disabled', intervalSec: 60 })
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(overviewResponse()))
+      .mockImplementationOnce(() => Promise.resolve(disabledResponse()))
+      .mockImplementationOnce(() => Promise.resolve(overviewResponse()))
+      .mockImplementationOnce(() => Promise.resolve(disabledResponse()))
+      .mockImplementationOnce(() => Promise.resolve(overviewResponse()))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = render(<GlobalQuotaPanel t={t} />)
+    await screen.findByText('智谱 Coding')
+    fireEvent.click(screen.getByRole('button', { name: zh['globalQuota.interval.label'] }))
+    fireEvent.click(screen.getByRole('option', { name: zh['globalQuota.interval.off'] }))
+    const disable = (): void => {
+      fireEvent.click(disabledKind === '404 on all'
+        ? screen.getByRole('button', { name: zh['globalQuota.refreshAll'] })
+        : screen.getAllByRole('button', { name: zh['globalQuota.refreshOne'] })[0]!)
+    }
+    disable()
+    await screen.findByText(zh['globalQuota.disabled'])
+    fireEvent.click(screen.getByRole('button', { name: zh['quota.retry'] }))
+    await screen.findByText('智谱 Coding')
+    expect(fetchMock).toHaveBeenNthCalledWith(3, `${QUOTAS_PATH}?refresh=1`, expect.any(Object))
+
+    disable()
+    await screen.findByText(zh['globalQuota.disabled'])
+    view.unmount()
+    render(<GlobalQuotaPanel t={t} />)
+    await screen.findByText('智谱 Coding')
+    expect(fetchMock).toHaveBeenNthCalledWith(5, QUOTAS_PATH, expect.any(Object))
+    expect(screen.getByRole('button', { name: zh['globalQuota.interval.label'] }).textContent).toContain(zh['globalQuota.interval.off'])
+  })
+
+  it('retains merged aliases and revalidates an old overview even after a recent card refresh', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(SAMPLE_OVERVIEW.fetchedAt)
+    const magpie = SAMPLE_OVERVIEW.items.find(item => item.provider === 'magpie')!
+    const { mergedProviders: _mergedProviders, ...singleMagpie } = magpie
+    const refreshedAt = SAMPLE_OVERVIEW.fetchedAt + 59_000
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(overviewResponse()))
+      .mockImplementationOnce(() => Promise.resolve(overviewResponse({
+        ...SAMPLE_OVERVIEW, fetchedAt: refreshedAt, items: [{ ...singleMagpie, fetchedAt: refreshedAt }],
+      })))
+      .mockImplementationOnce(() => Promise.resolve(overviewResponse({ ...SAMPLE_OVERVIEW, items: [] })))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const onToggle = vi.fn(async () => true)
+    const view = render(<GlobalQuotaPanel t={t} onToggleProviderCosts={onToggle} />)
+    const card = (await screen.findByText('Magpie Gateway')).closest('article')!
+    const refresh = within(card).getByRole<HTMLButtonElement>('button', { name: zh['globalQuota.refreshOne'] })
+    const updated = view.container.querySelector('[data-page-view="quota"] p')?.parentElement?.textContent
+    clock.mockReturnValue(refreshedAt)
+    fireEvent.click(refresh)
+    await waitFor(() => { expect(refresh.disabled).toBe(false) })
+    expect(view.container.querySelector('[data-page-view="quota"] p')?.parentElement?.textContent).toBe(updated)
+    fireEvent.click(within(card).getByRole('switch'))
+    expect(onToggle).toHaveBeenCalledWith(['magpie', 'magpie-responses'], false)
+    await waitFor(() => { expect(within(card).getByRole<HTMLButtonElement>('switch').disabled).toBe(false) })
+
+    view.unmount()
+    clock.mockReturnValue(SAMPLE_OVERVIEW.fetchedAt + 60_000)
+    render(<GlobalQuotaPanel t={t} />)
+    await screen.findByText(zh['globalQuota.empty'])
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('ignores superseded card and overview responses, even when fetch resolves after abort', async () => {
+    const deferred = Array.from({ length: 5 }, () => Promise.withResolvers<Response>())
+    const fetchMock = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockImplementationOnce(async () => overviewResponse())
+    for (const response of deferred) fetchMock.mockReturnValueOnce(response.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const { result } = renderHook(useQuotaOverview)
+    await waitFor(() => { expect(result.current.resource.status).toBe('ready') })
+    act(() => {
+      void result.current.refreshOne('magpie')
+      void result.current.refreshOne('magpie')
     })
+    const [, oldCard, newCard] = fetchMock.mock.calls
+    expect(oldCard?.[1].signal?.aborted).toBe(true)
+    await act(async () => { deferred[1]!.resolve(overviewResponse({ ...SAMPLE_OVERVIEW, items: [] })) })
+    await act(async () => { deferred[0]!.resolve(new Response(null, { status: 404 })) })
+    expect(result.current.resource).toMatchObject({ status: 'ready', value: { status: 'ok', items: expect.arrayContaining([
+      expect.objectContaining({ provider: 'zai-coding-cn' }),
+    ]) } })
+    expect(result.current.resource).not.toMatchObject({ value: { items: expect.arrayContaining([
+      expect.objectContaining({ provider: 'magpie' }),
+    ]) } })
+    expect(newCard?.[1].signal?.aborted).toBe(false)
+
+    act(() => {
+      void result.current.refreshOne('openrouter')
+      void result.current.refreshAll()
+      void result.current.refreshAll()
+    })
+    const [, , , canceledCard, oldAll, newAll] = fetchMock.mock.calls
+    expect(canceledCard?.[1].signal?.aborted).toBe(true)
+    expect(oldAll?.[1].signal?.aborted).toBe(true)
+    expect(newAll?.[1].signal?.aborted).toBe(false)
+    await act(async () => { deferred[4]!.resolve(overviewResponse()) })
+    await act(async () => {
+      deferred[2]!.resolve(new Response(null, { status: 404 }))
+      deferred[3]!.resolve(overviewResponse({ ...SAMPLE_OVERVIEW, items: [] }))
+    })
+    expect(result.current.resource).toEqual({ status: 'ready', value: SAMPLE_OVERVIEW })
+    expect(result.current.refreshingAll).toBe(false)
+    expect(result.current.refreshingProviders.size).toBe(0)
+  })
+
+  it('aborts card requests at unmount and leaves the cached snapshot safe for re-entry', async () => {
+    const response = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockImplementationOnce(async () => overviewResponse())
+      .mockReturnValueOnce(response.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const view = render(<GlobalQuotaPanel t={t} />)
+    await screen.findByText('Magpie Gateway')
+    fireEvent.click(screen.getAllByRole('button', { name: zh['globalQuota.refreshOne'] })[0]!)
+    view.unmount()
+    expect(fetchMock.mock.calls[1]?.[1].signal?.aborted).toBe(true)
+    await act(async () => { response.resolve(new Response(null, { status: 404 })) })
+    render(<GlobalQuotaPanel t={t} />)
+    expect(screen.getByText('Magpie Gateway')).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -324,5 +485,56 @@ describe('TokenUsageSection quota tab placement', () => {
       expect(container.querySelector('[data-page-view="quota"]')).not.toBeNull()
     })
     await screen.findByText('智谱 Coding')
+  })
+
+  it('commits every route behind a merged card in one host write and refreshes usage once', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo) => String(input) === QUOTAS_PATH
+      ? overviewResponse()
+      : Response.json(EMPTY_SUMMARY))
+    vi.stubGlobal('fetch', fetchMock)
+    let snapshot: CardFormTargetSnapshot = {
+      status: 'ready', writable: true, base: { excludedCostProviders: ['magpie-responses'] },
+      value: { excludedCostProviders: ['magpie-responses'] },
+    }
+    const listeners = new Set<() => void>()
+    const set = vi.fn(async (field: string, value: unknown) => {
+      snapshot = { ...snapshot, value: { [field]: value }, user: { [field]: value } }
+      for (const listener of listeners) listener()
+    })
+    const unset = vi.fn(async () => true)
+    const configTarget: CardFormTarget = {
+      getSnapshot: () => snapshot,
+      subscribe: listener => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      set,
+      unset,
+    }
+    render(<TokenUsageSection t={t} variant="page" configTarget={configTarget} />)
+    fireEvent.click(await screen.findByRole('tab', { name: zh['page.view.quota'] }))
+    const card = within((await screen.findByText('Magpie Gateway')).closest('article')!)
+    expect(card.getByText(zh['globalQuota.costMixed'])).toBeTruthy()
+    const toggle = card.getByRole('switch')
+    fireEvent.click(toggle)
+
+    await waitFor(() => {
+      expect(toggle.getAttribute('aria-checked')).toBe('true')
+      expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith(STATS_PATH))).toHaveLength(2)
+    })
+    expect(set.mock.calls).toEqual([['excludedCostProviders', []]])
+    expect(unset).not.toHaveBeenCalled()
+    expect(card.queryByRole('alert')).toBeNull()
+
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(toggle.getAttribute('aria-checked')).toBe('false')
+      expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith(STATS_PATH))).toHaveLength(3)
+    })
+    expect(set.mock.calls).toEqual([
+      ['excludedCostProviders', []],
+      ['excludedCostProviders', ['magpie', 'magpie-responses']],
+    ])
+    expect(card.getByText(zh['providerCost.excludedBadge'])).toBeTruthy()
   })
 })

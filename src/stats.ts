@@ -55,6 +55,7 @@ import type {
   TokenSummary,
   UsageAuxRow,
   UsageDayRow,
+  UsageHourRateRow,
   UsageHourRow,
   UsageModelRow,
   UsageProviderRow,
@@ -78,8 +79,8 @@ export const RECENT_LIMIT = 20
 export type RateResolver = (record: UsageRecord) => RateKey
 
 /** Empty rollup used as the merge base when no rollup exists on disk yet. */
-function emptyRollup(): RollupFile {
-  return { upto: '', total: emptyTotals(), byDay: [], byHour: [], byModel: [], byProvider: [], rateRows: [], auxRows: [], bySession: [], webRows: [], recent: [] }
+function emptyRollup(): RollupFile & TokenSummary {
+  return { upto: '', total: emptyTotals(), byDay: [], byHour: [], hourRateRows: [], byModel: [], byProvider: [], rateRows: [], auxRows: [], bySession: [], webRows: [], recent: [] }
 }
 
 /** Zeroed totals; requests counts rows, the token buckets sum reported usage. */
@@ -176,10 +177,10 @@ function rateRowsSorted(rows: Iterable<UsageRateRow>): UsageRateRow[] {
           : compareKeys(left.rate, right.rate))
 }
 
-/** Map key of one (day, model, rate, provider) cell; an absent provider is
+/** Map key of one (day or hour, model, rate, provider) cell; an absent provider is
  * the unattributed group, the same key an explicit `''` produces. */
-function rateRowKey(day: string, model: string, rate: RateKey, provider = ''): string {
-  return `${day}\n${model}\n${rateKeyText(rate)}\n${provider}`
+function rateRowKey(period: string, model: string, rate: RateKey, provider = ''): string {
+  return `${period}\n${model}\n${rateKeyText(rate)}\n${provider}`
 }
 
 /** Deterministic session-cell order: session id, day, model, route key, rate identity. */
@@ -344,13 +345,26 @@ function hourRowKey(hour: string, model: string, provider = ''): string {
   return `${hour}\n${model}\n${provider}`
 }
 
-/** Sort an hour row map by hour ascending, model name, then route key, matching {@link summarizeRecords}. */
-function hourRows(hours: Map<string, UsageHourRow>): UsageHourRow[] {
-  return [...hours.values()].sort((left, right) =>
-    left.hour < right.hour ? -1 : left.hour > right.hour ? 1
-      : left.model < right.model ? -1 : left.model > right.model ? 1
-        : (left.provider ?? '') < (right.provider ?? '') ? -1 : (left.provider ?? '') > (right.provider ?? '') ? 1
-          : 0)
+function compareHourRows(left: UsageHourRow, right: UsageHourRow): number {
+  return left.hour < right.hour ? -1 : left.hour > right.hour ? 1
+    : left.model < right.model ? -1 : left.model > right.model ? 1
+      : (left.provider ?? '') < (right.provider ?? '') ? -1 : (left.provider ?? '') > (right.provider ?? '') ? 1
+        : 0
+}
+
+function hourRateRowsSorted(rows: Iterable<UsageHourRateRow>): UsageHourRateRow[] {
+  return [...rows].sort((left, right) => compareHourRows(left, right) || compareKeys(left.rate, right.rate))
+}
+
+function foldHourRows(rows: Iterable<UsageHourRow>): UsageHourRow[] {
+  const hours = new Map<string, UsageHourRow>()
+  for (const { hour, model, provider, totals } of rows) {
+    const key = hourRowKey(hour, model, provider)
+    const cell = hours.get(key) ?? { hour, model, ...(provider ? { provider } : {}), totals: emptyTotals() }
+    addTotals(cell.totals, totals)
+    hours.set(key, cell)
+  }
+  return [...hours.values()].sort(compareHourRows)
 }
 
 /**
@@ -369,7 +383,7 @@ function hourRows(hours: Map<string, UsageHourRow>): UsageHourRow[] {
 export function summarizeRecords(records: readonly UsageRecord[], resolve: RateResolver = () => UNPRICED_KEY): TokenSummary {
   const total = emptyTotals()
   const days = new Map<string, UsageTotals>()
-  const hours = new Map<string, UsageHourRow>()
+  const hourlyRated = new Map<string, UsageHourRateRow>()
   const models = new Map<string, UsageTotals>()
   const providers = new Map<string, UsageTotals>()
   const rated = new Map<string, UsageRateRow>()
@@ -407,6 +421,7 @@ export function summarizeRecords(records: readonly UsageRecord[], resolve: RateR
     const providerTotals = providers.get(provider) ?? emptyTotals()
     addUsage(providerTotals, record)
     providers.set(provider, providerTotals)
+    const rate = resolve(record)
     // An unattributed failure (`model === ''`) still folds into totals,
     // byDay, and rateRows (so a day-range filter keeps the count). It
     // stays out of byModel / byHour — a blank table row would pretend
@@ -415,16 +430,15 @@ export function summarizeRecords(records: readonly UsageRecord[], resolve: RateR
     // session even when no model was ever observed.
     if (model !== '') {
       const hour = hourKey(record.time)
-      const hKey = hourRowKey(hour, model, provider)
-      const hourCell = hours.get(hKey)
-        ?? { hour, model, ...(provider !== '' ? { provider } : {}), totals: emptyTotals() }
-      addUsage(hourCell.totals, record)
-      hours.set(hKey, hourCell)
+      const hourlyRateKey = rateRowKey(hour, model, rate, provider)
+      const hourlyRateCell = hourlyRated.get(hourlyRateKey)
+        ?? { hour, model, rate, ...(provider !== '' ? { provider } : {}), totals: emptyTotals() }
+      addUsage(hourlyRateCell.totals, record)
+      hourlyRated.set(hourlyRateKey, hourlyRateCell)
       const modelTotals = models.get(model) ?? emptyTotals()
       addUsage(modelTotals, record)
       models.set(model, modelTotals)
     }
-    const rate = resolve(record)
     const rowKey = rateRowKey(day, model, rate, provider)
     const cell = rated.get(rowKey)
       ?? { day, model, rate, ...(provider !== '' ? { provider } : {}), totals: emptyTotals() }
@@ -466,14 +480,15 @@ export function summarizeRecords(records: readonly UsageRecord[], resolve: RateR
     }
   }
   const byDay: UsageDayRow[] = dayRows(days)
-  const byHour: UsageHourRow[] = hourRows(hours)
+  const hourRateRows = hourRateRowsSorted(hourlyRated.values())
   const byModel: UsageModelRow[] = modelRows(models)
   const byProvider: UsageProviderRow[] = providerRows(providers)
   recent.sort((left, right) => right.time - left.time)
   return {
     total,
     byDay,
-    byHour,
+    byHour: foldHourRows(hourRateRows),
+    hourRateRows,
     byModel,
     byProvider,
     rateRows: rateRowsSorted(rated.values()),
@@ -838,7 +853,10 @@ export function mergeSummaries(
   addTotals(total, left.total)
   addTotals(total, right.total)
   const days = new Map<string, UsageTotals>()
-  const hours = new Map<string, UsageHourRow>()
+  const hourlyRated = (left.byHour.length > 0 && !left.hourRateRows?.length)
+    || (right.byHour.length > 0 && !right.hourRateRows?.length)
+    ? undefined
+    : new Map<string, UsageHourRateRow>()
   const models = new Map<string, UsageTotals>()
   const providers = new Map<string, UsageTotals>()
   const rated = new Map<string, UsageRateRow>()
@@ -850,13 +868,13 @@ export function mergeSummaries(
     addTotals(day, row.totals)
     days.set(row.day, day)
   }
-  for (const row of [...left.byHour, ...right.byHour]) {
-    const provider = row.provider ?? ''
-    const key = hourRowKey(row.hour, row.model, provider)
-    const cell = hours.get(key)
-      ?? { hour: row.hour, model: row.model, ...(provider !== '' ? { provider } : {}), totals: emptyTotals() }
-    addTotals(cell.totals, row.totals)
-    hours.set(key, cell)
+  if (hourlyRated !== undefined) {
+    for (const row of [...left.hourRateRows ?? [], ...right.hourRateRows ?? []]) {
+      const key = rateRowKey(row.hour, row.model, row.rate, row.provider)
+      const cell = hourlyRated.get(key) ?? { ...row, totals: emptyTotals() }
+      addTotals(cell.totals, row.totals)
+      hourlyRated.set(key, cell)
+    }
   }
   for (const row of [...left.byModel, ...right.byModel]) {
     const model = models.get(row.model) ?? emptyTotals()
@@ -921,10 +939,12 @@ export function mergeSummaries(
   const recent = [...left.recent, ...right.recent]
     .sort((a, b) => b.time - a.time)
     .slice(0, RECENT_LIMIT)
+  const hourRateRows = hourlyRated !== undefined ? hourRateRowsSorted(hourlyRated.values()) : undefined
   return {
     total,
     byDay: dayRows(days),
-    byHour: hourRows(hours),
+    byHour: foldHourRows(hourRateRows ?? [...left.byHour, ...right.byHour]),
+    ...(hourRateRows !== undefined ? { hourRateRows } : {}),
     byModel: modelRows(models),
     byProvider: providerRows(providers),
     rateRows: rateRowsSorted(rated.values()),
@@ -971,10 +991,12 @@ export function filterSummary(
     && (to === undefined || row.day <= to)
     && matchesModel(row.model, model, canonical))
   // Hour rows filter on their day prefix (the `YYYY-MM-DD` part of the key).
-  const byHour = summary.byHour.filter(row =>
+  const matchesHour = (row: UsageHourRow): boolean =>
     (from === undefined || row.hour.slice(0, 10) >= from)
     && (to === undefined || row.hour.slice(0, 10) <= to)
-    && matchesModel(row.model, model, canonical))
+    && matchesModel(row.model, model, canonical)
+  const byHour = summary.byHour.filter(matchesHour)
+  const hourRateRows = summary.hourRateRows?.filter(matchesHour)
   // Session cells keep the same granule the rate rows carry (day × model ×
   // rate per session), so the filtered fold stays the exact source the cost
   // layer bills from — same pattern as `rows`, one dimension wider.
@@ -1015,7 +1037,8 @@ export function filterSummary(
     providers.set(provider, perProvider)
   }
   const recent = filterRecordsByRange(summary.recent, undefined, dayRangeFilter(from, to, model, canonical))
-  return { dataDir: summary.dataDir, total, byDay: dayRows(days), byHour, byModel: modelRows(models), byProvider: providerRows(providers), rateRows: rateRowsSorted(rows), auxRows: auxRowsSorted(auxRows), webRows: webRowsSorted(webRows), bySession, recent }
+  return { dataDir: summary.dataDir, total, byDay: dayRows(days), byHour,
+    ...(hourRateRows !== undefined ? { hourRateRows } : {}), byModel: modelRows(models), byProvider: providerRows(providers), rateRows: rateRowsSorted(rows), auxRows: auxRowsSorted(auxRows), webRows: webRowsSorted(webRows), bySession, recent }
 }
 
 /** Available cached session cells retain usage even if raw history is lost.
@@ -1068,6 +1091,21 @@ function perfOf(totals: UsageTotals): ModelPerf | undefined {
   }
 }
 
+function emptyBucketCosts(): BucketCosts {
+  return { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
+}
+
+function addBucketCosts(target: BucketCosts, source: BucketCosts): void {
+  target.inputCost += source.inputCost
+  target.outputCost += source.outputCost
+  target.cacheReadCost += source.cacheReadCost
+  target.cacheWriteCost += source.cacheWriteCost
+}
+
+function totalBucketCost(buckets: BucketCosts): number {
+  return buckets.inputCost + buckets.outputCost + buckets.cacheReadCost + buckets.cacheWriteCost
+}
+
 /**
  * Attach the cost layer to a token-only summary: each rate row is priced at
  * the prices its rate identity resolves to under the current table, folded
@@ -1094,8 +1132,11 @@ export function attachCosts(
   context?: PricingContext,
   excludedCostProviders?: ReadonlySet<string>,
 ): CostedSummary {
-  const costState = summary.costState
+  const requestedCostState = summary.costState
     ?? (context?.available === false ? 'pricing-unavailable' : 'ready')
+  const costState = requestedCostState === 'ready' && summary.byHour.length > 0 && !summary.hourRateRows?.length
+    ? 'history-incomplete'
+    : requestedCostState
   const rulesOf = (name: string): ModelRates | undefined => costState !== 'ready' ? undefined
     : context !== undefined ? context.ratesForModel(name) : pricing[name]
   const costs = new Map<string, number>()
@@ -1110,7 +1151,7 @@ export function attachCosts(
   const providerExcludedCosts = new Map<string, number>()
   const pricedExcludedProviders = new Set<string>()
   const excludedProvidersInWindow = new Set<string>()
-  const bucketCosts: BucketCosts = { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
+  const bucketCosts = emptyBucketCosts()
   let totalCost = 0
   let excludedCost = 0
   let peakCost = 0
@@ -1128,7 +1169,7 @@ export function attachCosts(
       if (canonicalModelKey !== '') excludedModelKeys.add(canonicalModelKey)
       if (rules === undefined) continue
       const rowBuckets = costBucketsOf(row.totals, ratesForKey(rules, row.rate))
-      const refCost = rowBuckets.inputCost + rowBuckets.outputCost + rowBuckets.cacheReadCost + rowBuckets.cacheWriteCost
+      const refCost = totalBucketCost(rowBuckets)
       excludedCost += refCost
       providerExcludedCosts.set(provider, (providerExcludedCosts.get(provider) ?? 0) + refCost)
       pricedExcludedProviders.add(provider)
@@ -1139,18 +1180,12 @@ export function attachCosts(
     if (canonicalModelKey !== '') billedModelKeys.add(canonicalModelKey)
     if (rules === undefined) continue
     const rowBuckets = costBucketsOf(row.totals, ratesForKey(rules, row.rate))
-    const cost = rowBuckets.inputCost + rowBuckets.outputCost + rowBuckets.cacheReadCost + rowBuckets.cacheWriteCost
-    bucketCosts.inputCost += rowBuckets.inputCost
-    bucketCosts.outputCost += rowBuckets.outputCost
-    bucketCosts.cacheReadCost += rowBuckets.cacheReadCost
-    bucketCosts.cacheWriteCost += rowBuckets.cacheWriteCost
+    const cost = totalBucketCost(rowBuckets)
+    addBucketCosts(bucketCosts, rowBuckets)
     costs.set(row.model, (costs.get(row.model) ?? 0) + cost)
     dayCosts.set(row.day, (dayCosts.get(row.day) ?? 0) + cost)
-    const dayBuckets = dayBucketCosts.get(row.day) ?? { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
-    dayBuckets.inputCost += rowBuckets.inputCost
-    dayBuckets.outputCost += rowBuckets.outputCost
-    dayBuckets.cacheReadCost += rowBuckets.cacheReadCost
-    dayBuckets.cacheWriteCost += rowBuckets.cacheWriteCost
+    const dayBuckets = dayBucketCosts.get(row.day) ?? emptyBucketCosts()
+    addBucketCosts(dayBuckets, rowBuckets)
     dayBucketCosts.set(row.day, dayBuckets)
     providerCosts.set(provider, (providerCosts.get(provider) ?? 0) + cost)
     totalCost += cost
@@ -1333,44 +1368,31 @@ export function attachCosts(
       }
     })
     : summary.byDay
-  const byHour: UsageHourRow[] = costState === 'ready'
-    ? summary.byHour.map(row => {
-      if (isProviderCostExcluded(row.provider, excludedCostProviders)) {
-        return {
-          ...row,
-          cost: 0,
-          inputCost: 0,
-          outputCost: 0,
-          cacheReadCost: 0,
-          cacheWriteCost: 0,
-        }
-      }
+  let byHour = summary.byHour
+  if (costState === 'ready' && summary.hourRateRows !== undefined) {
+    const hourlyCosts = new Map<string, { buckets: BucketCosts; peakCost: number }>()
+    for (const row of summary.hourRateRows) {
+      const key = hourRowKey(row.hour, row.model, row.provider)
+      const cell = hourlyCosts.get(key) ?? { buckets: emptyBucketCosts(), peakCost: 0 }
+      hourlyCosts.set(key, cell)
+      if (isProviderCostExcluded(row.provider, excludedCostProviders)) continue
       const rules = rulesOf(row.model)
-      if (rules === undefined) {
-        return {
-          ...row,
-          cost: 0,
-          inputCost: 0,
-          outputCost: 0,
-          cacheReadCost: 0,
-          cacheWriteCost: 0,
-        }
-      }
-      const midpoint = new Date(`${row.hour.slice(0, 10)}T${row.hour.slice(11)}:30:00`).getTime()
-      const avgContext = row.totals.requests > 0
-        ? (row.totals.inputTokens + row.totals.cacheReadTokens + row.totals.cacheWriteTokens) / row.totals.requests
-        : 0
-      const resolved = resolveRate(rules, Number.isFinite(midpoint) ? midpoint : 0, avgContext)
-      const hourBuckets = costBucketsOf(row.totals, resolved.prices)
-      const cost = hourBuckets.inputCost + hourBuckets.outputCost + hourBuckets.cacheReadCost + hourBuckets.cacheWriteCost
+      if (rules === undefined) continue
+      const buckets = costBucketsOf(row.totals, ratesForKey(rules, row.rate))
+      addBucketCosts(cell.buckets, buckets)
+      if (row.rate.slot >= 0) cell.peakCost += totalBucketCost(buckets)
+    }
+    byHour = summary.byHour.map(row => {
+      const cell = hourlyCosts.get(hourRowKey(row.hour, row.model, row.provider))
+      if (cell === undefined) return row
       return {
         ...row,
-        cost,
-        ...hourBuckets,
-        ...(resolved.key.slot >= 0 && cost > 0 ? { peakCost: cost } : {}),
+        cost: totalBucketCost(cell.buckets),
+        ...cell.buckets,
+        ...(cell.peakCost > 0 ? { peakCost: cell.peakCost } : {}),
       }
     })
-    : summary.byHour
+  }
   const hasExcludedInWindow = excludedProvidersInWindow.size > 0
   return {
     dataDir: summary.dataDir,
@@ -2098,10 +2120,11 @@ async function buildSummaryLocked(
   contextHealthBySession?: Record<string, ContextHealthRollupSummary>
 }> {
   const today = dayKey(now().getTime())
-  const stored = (await readRollup(dir, logger)) ?? emptyRollup()
+  const cached = (await readRollup(dir, logger)) ?? emptyRollup()
+  const stored = { ...cached, byHour: cached.byHour ?? [] }
   // A stale aggregate shape rebuilds exactly like a pricing-fingerprint
   // change: the day files are re-absorbed so dimensions the old shape never
-  // carried (the performance accumulators) backfill over the whole history.
+  // carried backfill over the whole history.
   // The rebuild runs once — the rewritten rollup carries the new format.
   const rebuild = stored.requiresRebuild === true
     || (pricing !== undefined && stored.pricingFingerprint !== pricing.fingerprint)
@@ -2117,11 +2140,19 @@ async function buildSummaryLocked(
     else hot.push(name)
   }
   let absorbed = rollup
+  const usageFields = ['requests', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'failures', 'compactions'] as const
   const incomplete = async (): Promise<TokenSummary & { dataDir: string; costState: CostState }> => {
     logger.warn('[token-usage] historical source records are incomplete; retaining usage and hiding costs')
     const newer: UsageRecord[] = []
     for (const name of names) if (fileDay(name)! > stored.upto) newer.push(...await readDayFile(dir, name, logger))
-    return { dataDir: dir, ...mergeSummaries(stored, summarizeRecords(newer, resolve)), costState: 'history-incomplete' }
+    const { hourRateRows, ...cachedUsage } = stored
+    cachedUsage.byHour = cached.byHour ?? foldHourRows(hourRateRows ?? [])
+    return {
+      dataDir: dir,
+      ...mergeSummaries(cachedUsage, summarizeRecords(newer, resolve)),
+      costState: 'history-incomplete',
+      ...(stored.contextHealthBySession !== undefined ? { contextHealthBySession: stored.contextHealthBySession } : {}),
+    }
   }
   if (rebuild && stored.sourceFiles?.some(name => !names.includes(name))) return incomplete()
   if (cold.length > 0) {
@@ -2130,15 +2161,14 @@ async function buildSummaryLocked(
     const oldRecords: UsageRecord[] = []
     for (const name of cold) {
       const parsed = await readDayFileChecked(dir, name, logger)
-      if (pricing !== undefined && !parsed.complete) return incomplete()
+      if (!parsed.complete && (pricing !== undefined || (rebuild && stored.upto !== ''))) return incomplete()
       const rows = parsed.records
       records.push(...rows)
       if (fileDay(name)! <= stored.upto) oldRecords.push(...rows)
     }
     if (rebuild && stored.upto !== '') {
       const recovered = summarizeRecords(oldRecords).total
-      const fields = ['requests', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'failures', 'compactions'] as const
-      if (fields.some(field => (recovered[field] ?? 0) < (stored.total[field] ?? 0))) {
+      if (usageFields.some(field => (recovered[field] ?? 0) < (stored.total[field] ?? 0))) {
         return incomplete()
       }
     }
@@ -2155,7 +2185,7 @@ async function buildSummaryLocked(
         logger.error('[token-usage] cannot write rollup:', error)
       })
     }
-  } else if (rebuild && (stored.total.requests > 0 || (stored.total.failures ?? 0) > 0)) {
+  } else if (rebuild && usageFields.some(field => (stored.total[field] ?? 0) > 0)) {
     return incomplete()
   }
   const fresh: UsageRecord[] = []

@@ -173,9 +173,8 @@ function ModelCell({ detail, cache, t }: { detail: RequestDetailView; cache: Req
  * as another. */
 function stateTextOf(detail: RequestDetailView, t: TranslateNS<'token-usage'>): ReactNode {
   const text = t(`pool.state.${detail.state}`)
-  const code = detail.failureCode
-  if (detail.state !== 'failed' || !code) return text
-  return <FailureHint label={failureCodeLabel(code, t)} code={code}>{text}</FailureHint>
+  if (detail.state !== 'failed') return text
+  return <FailureHint label={failureNoticeOf(detail, t).full}>{text}</FailureHint>
 }
 
 /** Latency column: settled rows show their measured latency; in-flight rows
@@ -269,12 +268,32 @@ interface PanelNotice {
   tone: 'pending' | 'error' | 'neutral'
 }
 
+function failureReasonOf(code: string | undefined, t: TranslateNS<'token-usage'>): string | undefined {
+  if (code === undefined || code.trim() === '') return undefined
+  const label = failureCodeLabel(code, t)
+  return label === code ? code : t('pool.note.failureReason', { label, code })
+}
+
+function hasReportedUsage(detail: RequestDetailView): boolean {
+  return [detail.inputTokens, detail.outputTokens, detail.cacheReadTokens, detail.cacheWriteTokens]
+    .some(tokens => tokens !== undefined)
+}
+
+function failureNoticeOf(detail: RequestDetailView, t: TranslateNS<'token-usage'>): PanelNotice {
+  const text = failureReasonOf(detail.failureCode, t) ?? t('pool.note.failed')
+  const usage = hasReportedUsage(detail) ? t('pool.note.failedUsageRecorded')
+    : detail.cost === undefined && detail.excludedCost === undefined
+      ? t('pool.note.failedUsageMissing')
+      : ''
+  return { text, full: [text, usage, t('pool.note.failedAttempt')].filter(Boolean).join(' · '), tone: 'error' }
+}
+
 /** 已结算请求自身的诊断说明：辅助请求不重复解释（紧凑标记已经说明），
  * 缓存排除与计时/用量/定价的缺口各自说明自己。 */
 function diagnosticOf(detail: RequestDetailView, t: TranslateNS<'token-usage'>): string {
   if (detail.kind === 'aux') return ''
   if (detail.pricingStatus === 'unpriced') return t('pool.note.unpriced')
-  if (detail.inputTokens === undefined || detail.outputTokens === undefined) return t('pool.note.noUsage')
+  if (!hasReportedUsage(detail) && detail.cost === undefined && detail.excludedCost === undefined) return t('pool.note.noUsage')
   if (detail.latencyMs === undefined || detail.firstTokenLatencyMs === undefined) return t('pool.note.untimed')
   if (detail.cache.band === 'excluded' || detail.cache.band === 'unknown') {
     return detail.cache.reason !== undefined ? t(`pool.excluded.${detail.cache.reason}`) : ''
@@ -300,7 +319,7 @@ function noticeOf(
       case 'streaming': return one(t('pool.note.streaming'), 'pending')
       case 'cancelled': return one(t('pool.note.cancelled'), 'pending')
       case 'interrupted': return one(t('pool.note.interrupted'), 'pending')
-      case 'failed': return one(t('pool.note.failed', { code: detail.failureCode ?? '' }), 'error')
+      case 'failed': return failureNoticeOf(detail, t)
       default: return undefined
     }
   })()
@@ -309,9 +328,9 @@ function noticeOf(
   const diagnostic = detail.state === 'completed' ? diagnosticOf(detail, t) : ''
   // The conversation's state is the headline; everything it outranks follows
   // it into the tooltip.
-  const conversationNotice = (text: string, tone: PanelNotice['tone'], rest: string): PanelNotice => ({
+  const conversationNotice = (text: string, tone: PanelNotice['tone'], ...rest: string[]): PanelNotice => ({
     text,
-    full: [text, rest, own?.text ?? '', diagnostic].filter(part => part !== '').join(' · '),
+    full: [text, ...rest, own?.full, diagnostic].filter(Boolean).join(' · '),
     tone,
   })
   if (conversation?.state === 'retrying') {
@@ -324,18 +343,20 @@ function noticeOf(
       ? ''
       : t('pool.note.retryWait', {
           seconds: String(Math.max(1, Math.round(retry.delayMs / 1000))),
-          code: retry.code ?? '—',
         })
-    return conversationNotice(text, 'pending', wait)
+    const reason = detail.state === 'failed' && retry?.code === detail.failureCode
+      ? undefined
+      : failureReasonOf(retry?.code, t)
+    return conversationNotice(text, 'pending', wait, reason ?? '')
   }
   if (conversation?.state === 'awaiting-tool') {
-    return conversationNotice(t('pool.note.awaitingTool'), 'pending', '')
+    return conversationNotice(t('pool.note.awaitingTool'), 'pending')
   }
   if (conversation?.state === 'turn-complete') {
-    return conversationNotice(t('pool.note.turnComplete'), 'neutral', '')
+    return conversationNotice(t('pool.note.turnComplete'), 'neutral')
   }
   if (own !== undefined) {
-    return diagnostic === '' ? own : { ...own, full: `${own.full} · ${diagnostic}` }
+    return own
   }
   return diagnostic === '' ? undefined : one(diagnostic, 'neutral')
 }
@@ -705,11 +726,7 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
                      * height whether a note exists or not. It is one line with
                      * an ellipsis; the full text is in the tooltip. */}
                     {notice !== undefined
-                      ? (
-                          <Tooltip label={notice.full} side="top" delayMs={100} portal>
-                            <span className={noteClass} tabIndex={0}>{notice.text}</span>
-                          </Tooltip>
-                        )
+                      ? <FailureHint label={notice.full} className={noteClass} side="top" tone={notice.tone}>{notice.text}</FailureHint>
                       : staleAt !== undefined
                         ? <span className={styles['poolContext']}>{t('pool.asOf', { time: formatTimeOfDay(staleAt) })}</span>
                         : null}

@@ -22,7 +22,6 @@ import type {
   ContextHealthTriggerReason,
   HealthLevel,
   SessionContextHealthSnapshot,
-  StaleToolDragItem,
 } from '../wire.ts'
 import type { ActiveCompactionPolicyConfig } from './contract.ts'
 
@@ -169,6 +168,7 @@ export interface ActiveCompactionGateResult {
   physical: PhysicalCompactableEstimate
   intraTurnRot: IntraTurnStepRotEvaluation
   staleBasis: 'user-turn' | 'intra-turn'
+  staleAgeThreshold: number
   staleCount: number
   staleTokens: number
   staleRatio: number
@@ -312,12 +312,7 @@ export function evaluateIntraTurnStepRot(
   const topItems: AdvisoryStaleItemView[] = [...stale]
     .sort((a, b) => (b.estimatedTokens - a.estimatedTokens) || (b.stayedTurns - a.stayedTurns))
     .slice(0, 3)
-    .map(item => ({
-      toolName: item.toolName,
-      targetSummary: item.targetSummary,
-      estimatedTokens: Math.round(item.estimatedTokens),
-      ageDescriptor: `${String(item.stayedTurns)} steps`,
-    }))
+    .map(staleItemToView)
   return {
     level,
     rotRatio,
@@ -359,13 +354,13 @@ export function estimatePhysicalCompactable(input: {
   }
 }
 
-function uiStaleToView(items: readonly StaleToolDragItem[]): AdvisoryStaleItemView[] {
-  return items.slice(0, 3).map(item => ({
+function staleItemToView(item: Pick<ActiveToolResultItem, 'toolName' | 'targetSummary' | 'estimatedTokens' | 'stayedTurns'>): AdvisoryStaleItemView {
+  return {
     toolName: item.toolName,
     targetSummary: item.targetSummary,
     estimatedTokens: Math.round(item.estimatedTokens),
-    ageDescriptor: `${String(item.stayedTurns)} turns`,
-  }))
+    ageDescriptor: `${String(item.stayedTurns)} steps`,
+  }
 }
 
 /**
@@ -399,21 +394,36 @@ export function evaluateActiveCompactionGate(input: {
     policy,
   })
 
+  const snapshotRot = snapshot.axes.rot
+  const isHostPrune = hostPrune !== undefined && hostPrune.prunedCount > 0
+  const materialitySuppressed = snapshot.materialityGateApplied
+    && snapshot.triggerReason === 'materiality-gated'
+  const stepRotHigher = !isHostPrune && !materialitySuppressed
+    && LEVEL_RANK[intraTurnRot.level] > LEVEL_RANK[snapshot.level]
+  const usePolicyStale = stepRotHigher
+    || (snapshotRot.basis !== 'intra-turn' && snapshotRot.staleCount === 0 && intraTurnRot.staleCount > 0)
+  const staleRot = usePolicyStale ? intraTurnRot : snapshotRot
+  const staleBasis = usePolicyStale ? 'intra-turn' : (snapshotRot.basis ?? 'user-turn')
+  const staleAgeThreshold = usePolicyStale
+    ? policy.intraTurnStepAgeTurns
+    : staleBasis === 'intra-turn'
+      ? (snapshotRot.intraTurnStepAgeTurns ?? policy.intraTurnStepAgeTurns)
+      : snapshotRot.graceTurnsTau
+  const stale = {
+    staleBasis,
+    staleAgeThreshold,
+    staleCount: staleRot.staleCount,
+    staleTokens: staleRot.staleTokens,
+    staleRatio: staleRot.rotRatio,
+    topStaleItems: usePolicyStale ? intraTurnRot.topItems : snapshotRot.topStaleItems.slice(0, 3).map(staleItemToView),
+  }
+
   // Escalation when the host just performed mechanical tool-result pruning
   // without a summary compaction: bypass normal cooldowns/breakers so the model
   // knows prefix cache was already rebuilt, but respect the physical compactable
   // floor and grade severity by post-prune residual pressure (demote to `warn`
   // when pruning already restored healthy headroom < 70%).
-  if (hostPrune !== undefined && hostPrune.prunedCount > 0) {
-    const staleBasis: 'user-turn' | 'intra-turn' = snapshot.axes.rot.staleCount === 0 && intraTurnRot.staleCount > 0
-      ? 'intra-turn'
-      : 'user-turn'
-    const staleCount = staleBasis === 'intra-turn' ? intraTurnRot.staleCount : snapshot.axes.rot.staleCount
-    const staleTokens = staleBasis === 'intra-turn' ? intraTurnRot.staleTokens : snapshot.axes.rot.staleTokens
-    const staleRatio = staleBasis === 'intra-turn' ? intraTurnRot.rotRatio : snapshot.axes.rot.rotRatio
-    const topStaleItems = staleBasis === 'intra-turn'
-      ? intraTurnRot.topItems
-      : uiStaleToView(snapshot.axes.rot.topStaleItems)
+  if (isHostPrune) {
     const residualSevere = snapshot.axes.pressure.effectivePressure >= 0.70
       || snapshot.level !== 'ok'
       || intraTurnRot.level !== 'ok'
@@ -424,11 +434,7 @@ export function evaluateActiveCompactionGate(input: {
       escalated: pruneLevel === 'critical',
       physical,
       intraTurnRot,
-      staleBasis,
-      staleCount,
-      staleTokens,
-      staleRatio,
-      topStaleItems,
+      ...stale,
       hostPrune,
     }
     if (!physical.passesGuard) {
@@ -440,40 +446,12 @@ export function evaluateActiveCompactionGate(input: {
   // Dual-clock merge: higher severity wins; ties preserve the authoritative UI trigger reason,
   // and when the unified UI rot axis itself already fired via the intra-turn step-age clock,
   // attribute it explicitly as `intra-turn-step-rot` so advisories stay aligned with the card.
-  // Respect an explicit materiality-gate suppression from the unified engine so active advisories
-  // never disagree with a card that intentionally stayed healthy on a light/low-waste session.
-  const materialitySuppressed = snapshot.materialityGateApplied
-    && snapshot.triggerReason === 'materiality-gated'
   const snapshotUsedIntraTurnRot = snapshot.triggerReason === 'axis-rot'
-    && snapshot.axes.rot.basis === 'intra-turn'
-  const stepRotHigher = !materialitySuppressed
-    && LEVEL_RANK[intraTurnRot.level] > LEVEL_RANK[snapshot.level]
-  const useStepRot = stepRotHigher || snapshotUsedIntraTurnRot
+    && snapshotRot.basis === 'intra-turn'
   const effectiveLevel: HealthLevel = stepRotHigher ? intraTurnRot.level : snapshot.level
-  const effectiveReason: ActiveCompactionTriggerReason = useStepRot
+  const effectiveReason: ActiveCompactionTriggerReason = stepRotHigher || snapshotUsedIntraTurnRot
     ? 'intra-turn-step-rot'
     : snapshot.triggerReason
-
-  const staleBasis: 'user-turn' | 'intra-turn' = useStepRot
-    || snapshot.axes.rot.basis === 'intra-turn'
-    || (snapshot.axes.rot.staleCount === 0 && intraTurnRot.staleCount > 0)
-    ? 'intra-turn'
-    : 'user-turn'
-  const preferPolicyIntraTurn = stepRotHigher
-    || (staleBasis === 'intra-turn' && snapshot.axes.rot.basis !== 'intra-turn')
-  const staleCount = preferPolicyIntraTurn ? intraTurnRot.staleCount : snapshot.axes.rot.staleCount
-  const staleTokens = preferPolicyIntraTurn ? intraTurnRot.staleTokens : snapshot.axes.rot.staleTokens
-  const staleRatio = preferPolicyIntraTurn ? intraTurnRot.rotRatio : snapshot.axes.rot.rotRatio
-  const topStaleItems = preferPolicyIntraTurn
-    ? intraTurnRot.topItems
-    : snapshot.axes.rot.basis === 'intra-turn'
-      ? snapshot.axes.rot.topStaleItems.slice(0, 3).map(item => ({
-          toolName: item.toolName,
-          targetSummary: item.targetSummary,
-          estimatedTokens: Math.round(item.estimatedTokens),
-          ageDescriptor: `${String(item.stayedTurns)} steps`,
-        }))
-      : uiStaleToView(snapshot.axes.rot.topStaleItems)
 
   const escalated = effectiveLevel === 'critical' && memory.lastAdvisoryLevel !== 'critical'
 
@@ -483,11 +461,7 @@ export function evaluateActiveCompactionGate(input: {
     escalated,
     physical,
     intraTurnRot,
-    staleBasis,
-    staleCount,
-    staleTokens,
-    staleRatio,
-    topStaleItems,
+    ...stale,
   }
 
   if (effectiveLevel === 'ok') {
@@ -615,9 +589,7 @@ export function renderContextAdvisory(input: {
   snapshot: SessionContextHealthSnapshot
   gate: ActiveCompactionGateResult
   toolAvailable: boolean
-  policy?: ResolvedActiveCompactionPolicy
 }): RenderedContextAdvisory {
-  const policy = input.policy ?? DEFAULT_ACTIVE_COMPACTION_POLICY
   const { snapshot, gate, toolAvailable } = input
   const level: 'warn' | 'critical' = gate.effectiveLevel === 'critical' ? 'critical' : 'warn'
   const comp = snapshot.composition
@@ -627,8 +599,8 @@ export function renderContextAdvisory(input: {
     : 'unpriced'
   const retentionText = formatPct(snapshot.axes.locality.recentAvgPrefixRetention)
   const staleWindowDesc = gate.staleBasis === 'intra-turn'
-    ? `intra-turn >= ${String(policy.intraTurnStepAgeTurns)} steps`
-    : `user-turn > ${String(snapshot.axes.rot.graceTurnsTau)}`
+    ? `intra-turn >= ${String(gate.staleAgeThreshold)} steps`
+    : `> ${String(gate.staleAgeThreshold)} user turns`
 
   const snapshotLines: string[] = [
     '[Context Health Snapshot]',

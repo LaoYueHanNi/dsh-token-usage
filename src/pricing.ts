@@ -589,6 +589,8 @@ export function resolveRate(
  * the re-pricing path for aggregated rows. Structural drift (a rule window
  * or tier threshold that no longer exists) falls back toward the base rates,
  * so an edited table degrades gracefully instead of mis-billing.
+ * A zero tier key selects the zero-threshold tier if the active rules have one.
+ * For non-negative context sizes, that tier always matches below higher tiers.
  * @param rates - the model's full rule set.
  * @param key - the identity one aggregation row carries.
  * @returns the prices the key resolves to.
@@ -598,7 +600,7 @@ export function ratesForKey(rates: ModelRates, key: RateKey): ModelPricing {
     ? rates.timeRules.find(r => r.startTime === key.ruleStart && r.endTime === key.ruleEnd) ?? null
     : null
   const tiers = rule?.contextTiers ?? rates.contextTiers
-  const tier = key.tier > 0 ? tiers.find(t => t.threshold === key.tier) ?? null : null
+  const tier = tiers.find(tier => tier.threshold === key.tier) ?? null
   // Same node chain as resolveRate: peak slots hang on the node itself.
   const node: RateNode = tier !== null
     ? { rates: tier.rates, slots: tier.dailySlots ?? [] }

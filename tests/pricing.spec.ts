@@ -225,6 +225,49 @@ describe('resolveRate (the analyzer rule chain)', () => {
     expect(ratesForKey(rules, { ruleStart: 0, ruleEnd: 0, tier: 512_000, slot: -1 }).inputPerMillion).toBe(3)
   })
 
+  const zeroTierRules: ModelRates = {
+    ...rules,
+    contextTiers: [
+      { threshold: 512_000, rates: { inputPerMillion: 8, outputPerMillion: 16 } },
+      {
+        threshold: 0,
+        rates: { inputPerMillion: 5, outputPerMillion: 10 },
+        dailySlots: [{ windows: [{ startMinute: 540, endMinute: 720 }], rates: { inputPerMillion: 7, outputPerMillion: 14 } }],
+      },
+    ],
+    timeRules: [{
+      startTime: 0,
+      endTime: RULE_END,
+      rates: { inputPerMillion: 11, outputPerMillion: 22 },
+      contextTiers: [{
+        threshold: 0,
+        rates: { inputPerMillion: 13, outputPerMillion: 26 },
+        dailySlots: [{ windows: [{ startMinute: 540, endMinute: 630 }], rates: { inputPerMillion: 17, outputPerMillion: 34 } }],
+      }],
+    }],
+  }
+
+  it.each([
+    { label: 'no tiers', table: flat(1, 2), day: 15, hour: 10, context: 0, rate: 1, tier: 0, slot: -1, ruleEnd: 0 },
+    { label: 'below the first positive tier', table: rules, day: 15, hour: 20, context: 1, rate: 1.5, tier: 0, slot: -1, ruleEnd: 0 },
+    { label: 'zero tier at the root off-peak', table: zeroTierRules, day: 15, hour: 20, context: 0, rate: 5, tier: 0, slot: -1, ruleEnd: 0 },
+    { label: 'zero tier at the root in peak', table: zeroTierRules, day: 15, hour: 10, context: 1, rate: 7, tier: 0, slot: 0, ruleEnd: 0 },
+    { label: 'higher positive tier', table: zeroTierRules, day: 15, hour: 10, context: 512_000, rate: 8, tier: 512_000, slot: -1, ruleEnd: 0 },
+    { label: 'zero tier in a time rule off-peak', table: zeroTierRules, day: 14, hour: 11, context: 0, rate: 13, tier: 0, slot: -1, ruleEnd: RULE_END },
+    { label: 'zero tier in a time rule in peak', table: zeroTierRules, day: 14, hour: 10, context: 512_000, rate: 17, tier: 0, slot: 0, ruleEnd: RULE_END },
+  ])('round-trips an existing rate key for $label', ({ table, day, hour, context, rate, tier, slot, ruleEnd }) => {
+    const at = Date.UTC(2026, 7, day, hour)
+    const key = { ruleStart: 0, ruleEnd, tier, slot }
+    const resolved = resolveRate(table, at, context, TZ)
+    expect(resolved.key).toEqual(key)
+    expect(resolved.prices.inputPerMillion).toBe(rate)
+    expect(ratesForKey(table, key)).toEqual(resolved.prices)
+    if (slot >= 0) {
+      const offPeak = resolveRate(table, at + 2 * 60 * 60 * 1000, context, TZ)
+      expect(ratesForKey(table, { ...key, slot: -1 })).toEqual(offPeak.prices)
+    }
+  })
+
   it('ratesForKey falls back to the base rates on structural drift', () => {
     // The rule window no longer exists in a trimmed table.
     const trimmed: ModelRates = { ...rules, timeRules: [], contextTiers: [], dailySlots: [] }

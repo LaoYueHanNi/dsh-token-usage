@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { readRollup, writeRollup, ROLLUP_AGGREGATE_FORMAT } from '../src/rollup.ts'
 import { clearRecordCache, readCachedRecords } from '../src/record-cache.ts'
 import { RECENT_LIMIT, attachCosts, buildSummary, filterRecordsBySessions, filterSummary, mergeSummaries, readAllRecords, requestSeriesOf, requestSeriesSplitOf, summarizeRecords, summaryForSessions } from '../src/stats.ts'
-import { coerceCloudPricing, pricingContextOf } from '../src/pricing.ts'
+import { coerceCloudPricing, pricingContextOf, resolveRate } from '../src/pricing.ts'
+import { hourSeries } from '../src/client/day.ts'
 import { SessionMetaStore } from '../src/session-meta.ts'
-import { loadCostedStats } from '../src/stats-query.ts'
+import { createPricingRateResolver, loadCostedStats } from '../src/stats-query.ts'
 import type { RateResolver } from '../src/stats.ts'
 import type { PricingTable } from '../src/wire.ts'
+import { localMinuteOfDay } from '../src/wire.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
 
 /** One record with the given time and usage buckets (usage optional); pass
@@ -902,6 +904,113 @@ describe('buildSummary rollup (cold/hot split)', () => {
     ])
   })
 
+  it.each([
+    { aggregateFormat: 5 },
+    { aggregateFormat: ROLLUP_AGGREGATE_FORMAT },
+    { aggregateFormat: ROLLUP_AGGREGATE_FORMAT, hourRateRows: [] },
+  ])('rebuilds hourly rates and bills the same hour across frozen and live files at each context tier (%o)', async shape => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-hourly-rates-'))
+    const frozenName = 'usage-2026-01-15.jsonl'
+    const hotName = 'usage-2026-01-16.jsonl'
+    const at = new Date(2026, 0, 15, 10).getTime()
+    const short = record(at, 'tiered', { input: 20_000 }, undefined, 'api')
+    const long = record(at + 1000, 'tiered', { input: 160_000 }, undefined, 'api')
+    const context = pricingContextOf(coerceCloudPricing({
+      currency: 'RMB',
+      models: [{
+        modelId: 'tiered', inputCostPerMillion: 10, outputCostPerMillion: 10,
+        contextTiers: [{ threshold: 100_000, inputCostPerMillion: 20, outputCostPerMillion: 20 }],
+      }],
+    }))
+    const resolve = createPricingRateResolver(context)
+    const options = { fingerprint: context.fingerprint, isCurrent: async () => true }
+    await writeDayFile(dir, frozenName, [short])
+    await writeDayFile(dir, hotName, [long])
+    const { hourRateRows: _rates, ...legacy } = summarizeRecords([short], resolve)
+    await writeRollup(dir, { upto: '2026-01-15', ...legacy, ...shape, pricingFingerprint: context.fingerprint, sourceFiles: [frozenName] })
+
+    const built = await buildSummary(dir, today, resolve, undefined, options)
+    expect(built.hourRateRows?.map(row => row.rate.tier)).toEqual([0, 100_000])
+    const costed = attachCosts(filterSummary(built, '2026-01-15', '2026-01-15', 'tiered'), context.table)
+    expect(costed.byHour).toHaveLength(1)
+    expect(costed.byHour[0]?.totals).toMatchObject({ requests: 2, inputTokens: 180_000 })
+    expect(costed.byHour[0]?.cost).toBeCloseTo(3.4, 12)
+    expect(costed.byHour[0]?.inputCost).toBeCloseTo(3.4, 12)
+    expect(costed.totalCost).toBeCloseTo(3.4, 12)
+    const persisted = JSON.parse(await readFile(join(dir, 'rollup.json'), 'utf8'))
+    expect(persisted).toMatchObject({ aggregateFormat: ROLLUP_AGGREGATE_FORMAT, hourRateRows: [{ rate: { tier: 0 } }] })
+    expect(persisted).not.toHaveProperty('byHour')
+    await expect(readFile(join(dir, frozenName), 'utf8')).resolves.toBe(`${JSON.stringify(short)}\n`)
+    await expect(readFile(join(dir, hotName), 'utf8')).resolves.toBe(`${JSON.stringify(long)}\n`)
+    await unlink(join(dir, frozenName))
+    await expect(buildSummary(dir, today, resolve, undefined, options)).resolves.toEqual(built)
+    const tomorrow = (): Date => new Date(2026, 0, 17, 12)
+    await expect(buildSummary(dir, tomorrow, resolve, undefined, options)).resolves.toEqual(built)
+    const frozen = await readRollup(dir)
+    expect(frozen?.hourRateRows?.map(row => row.rate.tier)).toEqual([0, 100_000])
+  })
+
+  it.each([
+    { aggregateFormat: 5 },
+    { aggregateFormat: ROLLUP_AGGREGATE_FORMAT },
+    { aggregateFormat: ROLLUP_AGGREGATE_FORMAT, hourRateRows: [] },
+  ])('keeps cached hourly usage and hides costs when hourly rates cannot be recovered (%o)', async shape => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-hourly-incomplete-'))
+    const at = new Date(2026, 0, 15, 10).getTime()
+    const { hourRateRows: _rates, ...legacy } = summarizeRecords([record(at, 'm', { input: 20_000 })])
+    const rollup = { upto: '2026-01-15', ...legacy, ...shape, pricingFingerprint: 'same' }
+    await writeRollup(dir, rollup)
+    const path = join(dir, 'rollup.json')
+    const original = await readFile(path, 'utf8')
+    await writeDayFile(dir, 'usage-2026-01-16.jsonl', [record(at + 1000, 'm', { input: 160_000 })])
+
+    const built = await buildSummary(dir, today, undefined, undefined, { fingerprint: 'same', isCurrent: async () => true })
+    expect(built.costState).toBe('history-incomplete')
+    expect(built.hourRateRows).toBeUndefined()
+    const costed = attachCosts(built, { m: { base: { inputPerMillion: 10, outputPerMillion: 10 }, contextTiers: [], dailySlots: [], timeRules: [] } })
+    expect(costed.byHour).toHaveLength(1)
+    expect(costed.byHour[0]?.totals.inputTokens).toBe(180_000)
+    expect(costed.byHour[0]).not.toHaveProperty('cost')
+    expect(costed.byHour[0]).not.toHaveProperty('inputCost')
+    expect(costed.byHour[0]).not.toHaveProperty('peakCost')
+    expect(costed.bucketCosts).toBeUndefined()
+    await expect(readFile(path, 'utf8')).resolves.toBe(original)
+  })
+
+  it.each([true, false])('handles a partially missing current-format hourly cache (source available: %s)', async sourceAvailable => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-hourly-partial-'))
+    const frozenName = 'usage-2026-01-15.jsonl'
+    const path = join(dir, 'rollup.json')
+    const records = [9, 10].map(hour => record(new Date(2026, 0, 15, hour).getTime(), 'm', { input: 100_000 }))
+    const options = { fingerprint: 'same', isCurrent: async () => true }
+    await writeDayFile(dir, frozenName, records)
+    const initial = await buildSummary(dir, today, undefined, undefined, options)
+    const stored = JSON.parse(await readFile(path, 'utf8')) as { hourRateRows: unknown[] }
+    expect(stored.hourRateRows).toHaveLength(2)
+    stored.hourRateRows.pop()
+    const partial = JSON.stringify(stored)
+    await writeFile(path, partial)
+    if (!sourceAvailable) await unlink(join(dir, frozenName))
+
+    const summary = await buildSummary(dir, today, undefined, undefined, options)
+    const costed = attachCosts(summary, { m: {
+      base: { inputPerMillion: 10, outputPerMillion: 10 }, contextTiers: [], dailySlots: [], timeRules: [],
+    } })
+    expect(summary.total).toEqual(initial.total)
+    if (sourceAvailable) {
+      expect(costed.costState).toBe('ready')
+      expect(costed.byDay[0]?.cost).toBe(2)
+      expect(costed.byHour.map(row => row.cost)).toEqual([1, 1])
+      expect((await readRollup(dir))?.hourRateRows).toEqual(initial.hourRateRows)
+    } else {
+      expect(costed.costState).toBe('history-incomplete')
+      expect(costed.byDay).toEqual(initial.byDay)
+      expect(costed.byHour).toEqual(initial.byHour.slice(0, 1))
+      expect(summary.hourRateRows).toBeUndefined()
+      await expect(readFile(path, 'utf8')).resolves.toBe(partial)
+    }
+  })
+
   it('rebuilds a corrupt rollup from the day files', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'token-usage-split-'))
     await writeDayFile(dir, 'usage-2026-01-14.jsonl', [record(new Date(2026, 0, 14, 12).getTime(), 'deepseek-chat')])
@@ -1517,6 +1626,59 @@ describe('attachCosts peakBreakdown', () => {
 })
 
 describe('four-bucket cost split across attachCosts and requestSeriesSplitOf', () => {
+  it('treats missing or empty hourly rates as incomplete when hourly usage exists', () => {
+    const pricing: PricingTable = {
+      m: { base: { inputPerMillion: 10, outputPerMillion: 10 }, contextTiers: [], dailySlots: [], timeRules: [] },
+    }
+    const { hourRateRows: _rates, ...usage } = summarizeRecords([record(new Date(2026, 0, 15, 10).getTime(), 'm', { input: 20_000 })])
+    for (const summary of [usage, { ...usage, hourRateRows: [] }]) {
+      const costed = attachCosts({ ...summary, dataDir: '/x', costState: 'ready' }, pricing)
+      expect(costed.costState).toBe('history-incomplete')
+      expect(costed.byHour).toEqual(usage.byHour)
+      expect(hourSeries(costed.byHour)[0]).not.toHaveProperty('cost')
+    }
+  })
+
+  it('folds half-hour slots and time-rule changes into the legacy hourly chart fields', () => {
+    const start = new Date(Date.UTC(2026, 0, 15, 2))
+    start.setMinutes(0, 0, 0)
+    const timeAt = (minute: number): number => start.getTime() + minute * 60_000
+    const peakStart = localMinuteOfDay(timeAt(30) / 1000)
+    const pricesAt = (factor: number) => ({
+      inputPerMillion: 10 * factor, outputPerMillion: 20 * factor,
+      cacheReadPerMillion: 30 * factor, cacheWritePerMillion: 40 * factor,
+    })
+    const rules = {
+      base: pricesAt(1),
+      contextTiers: [],
+      dailySlots: [{ windows: [{ startMinute: peakStart, endMinute: peakStart + 20 }], rates: pricesAt(2) }],
+      timeRules: [{ startTime: timeAt(50) / 1000, endTime: timeAt(59) / 1000, rates: pricesAt(3) }],
+    }
+    const tokens = { input: 100_000, output: 100_000, cacheRead: 100_000, cacheWrite: 100_000 }
+    const records = [
+      record(timeAt(5), 'm', tokens, undefined, 'api'),
+      record(timeAt(35), 'm', tokens, undefined, 'api'),
+      record(timeAt(36), 'm', tokens, undefined, 'subscription'),
+      record(timeAt(55), 'm', tokens, undefined, 'api'),
+    ]
+    const raw = summarizeRecords(records, row => resolveRate(rules, row.time, 300_000).key)
+    const costed = attachCosts({ dataDir: '/x', ...raw }, { m: rules }, new Map(), undefined, new Set(['subscription']))
+    const buckets = { inputCost: 6, outputCost: 12, cacheReadCost: 18, cacheWriteCost: 24 }
+    expect(costed.totalCost).toBe(60)
+    expect(costed.excludedCost).toBe(20)
+    expect(costed.bucketCosts).toEqual(buckets)
+    expect(costed.byDay).toEqual([expect.objectContaining({ cost: 60, peakCost: 20, ...buckets })])
+    expect(costed.peakBreakdown).toMatchObject({ peakCost: 20, offPeakCost: 40, peakRequests: 1 })
+    expect(costed.byHour).toEqual([
+      { ...raw.byHour[0], cost: 60, peakCost: 20, ...buckets },
+      { ...raw.byHour[1], cost: 0, inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 },
+    ])
+    expect(hourSeries(costed.byHour)).toEqual([
+      expect.objectContaining({ cost: 60, peakCost: 20, ...buckets, requests: 4, tokens: 1_600_000 }),
+    ])
+    expect(costed).not.toHaveProperty('hourRateRows')
+  })
+
   it('accumulates bucketCosts, byDay, and byHour four-bucket costs and zeroes unpriced models', () => {
     const pricing: PricingTable = {
       'deepseek-chat': {
@@ -1663,7 +1825,7 @@ describe('four-bucket cost split across attachCosts and requestSeriesSplitOf', (
   })
 })
 
-describe('provider-keyed byHour, rollup v5 rebuild, and excludedCostProviders', () => {
+describe('provider-keyed byHour, rollup upgrade, and excludedCostProviders', () => {
   it('splits, merges, and filters byHour rows by provider route key', () => {
     const t = new Date(2026, 0, 15, 10, 0).getTime()
     const t2 = new Date(2026, 0, 16, 10, 0).getTime()
@@ -1688,8 +1850,8 @@ describe('provider-keyed byHour, rollup v5 rebuild, and excludedCostProviders', 
     expect(filtered.byHour.map(row => row.provider)).toEqual([undefined, 'deepseek-official', 'zai-coding-cn'])
   })
 
-  it('rebuilds a format-4 rollup to format 5 so byHour and auxRows backfill provider route keys', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'token-usage-v5-'))
+  it('rebuilds a format-4 rollup so hourly rate cells and auxRows backfill provider route keys', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-provider-upgrade-'))
     const frozenAt = new Date(2026, 0, 15, 10).getTime()
     const today = (): Date => new Date(2026, 0, 16, 12)
     const frozenRecords: UsageRecord[] = [
@@ -1708,7 +1870,7 @@ describe('provider-keyed byHour, rollup v5 rebuild, and excludedCostProviders', 
     ]
     await writeFile(join(dir, 'usage-2026-01-15.jsonl'), frozenRecords.map(r => JSON.stringify(r)).join('\n') + '\n')
     await writeFile(join(dir, 'usage-2026-01-16.jsonl'), JSON.stringify(record(new Date(2026, 0, 16, 12).getTime(), 'deepseek-chat')) + '\n')
-    const legacy = summarizeRecords(frozenRecords)
+    const { hourRateRows: _rates, ...legacy } = summarizeRecords(frozenRecords)
     // Strip provider from byHour & auxRows to simulate format-4 rollup.
     const v4 = {
       upto: '2026-01-15',
@@ -1727,8 +1889,8 @@ describe('provider-keyed byHour, rollup v5 rebuild, and excludedCostProviders', 
     ])
     expect(summary.auxRows.map(r => r.provider)).toEqual(['zai-coding-cn'])
     const stored = await readRollup(dir)
-    expect(stored?.aggregateFormat).toBe(5)
-    expect(stored?.byHour.map(r => r.provider)).toEqual(['deepseek-official', 'zai-coding-cn'])
+    expect(stored?.aggregateFormat).toBe(ROLLUP_AGGREGATE_FORMAT)
+    expect(stored?.hourRateRows?.map(r => r.provider)).toEqual(['deepseek-official', 'zai-coding-cn'])
     expect(stored?.auxRows.map(r => r.provider)).toEqual(['zai-coding-cn'])
   })
 

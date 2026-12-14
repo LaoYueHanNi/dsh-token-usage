@@ -556,7 +556,7 @@ describe('buildSessionRequestDetails — derived figures', () => {
     expect(details.items[1]!.cache.reason).toBe('not-success')
   })
 
-  it('marks refused billed aux records as failed with auxKind and failureCode preserved', () => {
+  it('prices durable refusals while preserving failed state, usage and auxiliary attribution', () => {
     const details = buildSessionRequestDetails({
       records: [
         record({
@@ -567,9 +567,20 @@ describe('buildSessionRequestDetails — derived figures', () => {
           failureCode: 'CONTENT_REFUSED',
           usage: { inputTokens: 80, outputTokens: 12 },
         }),
+        record({
+          requestId: 'failure:s1:2',
+          kind: 'failure',
+          time: 1_000,
+          failureCode: 'CONTENT_REFUSED',
+          usage: { inputTokens: 100, outputTokens: 0 },
+        }),
       ],
       live: { attempts: [], activeCount: 0 },
-      pricing: NO_PRICING,
+      pricing: {
+        ...NO_PRICING,
+        ready: true,
+        rulesOf: () => ({ base: { inputPerMillion: 10_000, outputPerMillion: 10_000 }, contextTiers: [], dailySlots: [], timeRules: [] }),
+      },
       asOf: 3_000,
       liveCapability: 'lifecycle',
     })
@@ -580,6 +591,18 @@ describe('buildSessionRequestDetails — derived figures', () => {
       failureCode: 'CONTENT_REFUSED',
       inputTokens: 80,
       outputTokens: 12,
+      pricingStatus: 'priced',
+    })
+    expect(details.items[0]?.cost).toBeCloseTo(0.92)
+    expect(details.items[1]).toMatchObject({
+      state: 'failed',
+      kind: 'failure',
+      failureCode: 'CONTENT_REFUSED',
+      inputTokens: 100,
+      outputTokens: 0,
+      pricingStatus: 'priced',
+      cost: 1,
+      cache: { band: 'excluded', reason: 'not-success' },
     })
   })
 

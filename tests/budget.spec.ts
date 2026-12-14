@@ -2,8 +2,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
+import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { LlmError, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import * as plugin from '../src/index.ts'
 import {
@@ -19,11 +21,13 @@ import { BudgetGuard, createBudgetExceededError } from '../src/budget-guard.ts'
 import { createStatsRoute, STATS_PATH } from '../src/stats-route.ts'
 import { recordFromTurnEnd } from '../src/usage-record.ts'
 import {
+  ASSOCIATIONS_PATH,
   BUDGET_EXCEEDED_CODE,
   BUDGET_WARN_RATIO_DEFAULT,
   BUDGET_WARN_RATIO_MAX,
   BUDGET_WARN_RATIO_MIN,
   DEFAULT_USD_EXCHANGE_RATE,
+  PRICING_SYNC_PATH,
   type BudgetConfig,
   type BudgetSnapshot,
   type UsageDayRow,
@@ -40,6 +44,7 @@ async function makeTempDir(prefix = 'token-usage-budget-'): Promise<string> {
 
 afterEach(async () => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
     await rm(dir, { recursive: true, force: true }).catch(() => {})
@@ -121,6 +126,46 @@ class MockLlm extends Service {
       waterfall: (event: string, opts: GenerateOptions, fallback: () => AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>
     }).waterfall('llm/stream', options, next)
   }
+}
+
+class BudgetTestWebServer extends Service {
+  private readonly routes = new Map<string, WebRoute>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'webServer')
+  }
+
+  register(route: WebRoute): () => void {
+    this.routes.set(route.path, route)
+    return () => { this.routes.delete(route.path) }
+  }
+
+  async request(path: string, method = 'GET', body?: unknown) {
+    const route = this.routes.get(path)
+    if (route === undefined) throw new Error(`route not registered: ${path}`)
+    const req = Object.assign(Readable.from(body === undefined ? [] : [JSON.stringify(body)]), {
+      method,
+      url: path,
+      headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+    }) as unknown as IncomingMessage
+    const response = fakeResponse()
+    await route.handler(req, response.res)
+    return { status: response.status(), body: response.readJson() }
+  }
+}
+
+async function mountBudgetRoutes(dir: string, budget: BudgetConfig, model: string, pricingRegion: 'domestic' | 'overseas' = 'domestic') {
+  const app = new Context()
+  await app.plugin(MockSessionPersistence)
+  await app.plugin(MockSessions)
+  await app.plugin(MockConnection)
+  const web = new BudgetTestWebServer(app)
+  const llm = new MockLlm(app)
+  const schedules = vi.spyOn(BudgetGuard.prototype, 'scheduleRefresh')
+  await app.plugin(plugin, { path: dir, budget, pricingRegion })
+  const guard = schedules.mock.contexts[0] as BudgetGuard
+  const stream = () => llm.stream({ provider: 'test', model, messages: [], sessionId: 'seed-session' } as unknown as GenerateOptions)
+  return { app, web, guard, stream, dispose: () => { app.registry.delete(plugin) } }
 }
 
 function updateVolatileBudget(ctx: Context, budget: BudgetConfig | undefined): void {
@@ -516,6 +561,8 @@ describe('BudgetGuard & hard-block integration', () => {
 
     // Cold cache fails open and triggers one async refresh.
     expect(guard.checkBlock({ daily: { cny: 10 }, hardBlock: true }, 'CNY', now)).toBeUndefined()
+    expect(evalCalls).toBe(0)
+    await Promise.resolve()
     // Burst refreshes while first is in flight coalesce into at most one rerun.
     guard.scheduleRefresh()
     guard.scheduleRefresh()
@@ -541,6 +588,223 @@ describe('BudgetGuard & hard-block integration', () => {
     // clear() drops snapshot cleanly.
     guard.clear()
     expect(guard.getSnapshot()).toBeUndefined()
+  })
+
+  it('refreshes a monthly-only guard across local midnight and retains spend from earlier days of the month', async () => {
+    const dir = await makeTempDir('token-usage-guard-month-rollover-')
+    const config = { monthly: { cny: 5 }, hardBlock: true }
+    const model = 'monthly-budget-model'
+    let now = new Date(2020, 0, 10, 23, 59).getTime()
+    for (const [time, inputTokens] of [
+      [new Date(2019, 11, 31, 12).getTime(), 500_000],
+      [new Date(2020, 0, 9, 12).getTime(), 600_000],
+      [new Date(2020, 0, 10, 12).getTime(), 400_000],
+      [new Date(2020, 0, 11, 0, 0).getTime(), 200_000],
+    ] as const) {
+      await writeFile(join(dir, `usage-${localDayAndMonthKeys(time).day}.jsonl`), JSON.stringify({
+        requestId: String(time), time, sessionId: 'seed-session', model,
+        usage: { inputTokens, outputTokens: 0 },
+      }) + '\n')
+    }
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      currency: 'RMB', models: [{ modelId: model, inputCostPerMillion: 10, outputCostPerMillion: 0 }],
+    }))
+    const guard = new BudgetGuard({ dir: () => dir, config: () => config, currency: () => 'CNY', now: () => now })
+    const check = () => guard.checkBlock(config, 'CNY')
+
+    expect(check()).toBeUndefined()
+    await guard.waitForIdle()
+    expect(check()?.snapshot.periods).toMatchObject([{ period: 'monthly', key: '2020-01', spent: 10 }])
+
+    now = new Date(2020, 0, 11, 0, 1).getTime()
+    expect(check()).toBeUndefined()
+    await guard.waitForIdle()
+    expect(check()?.snapshot.periods).toMatchObject([{ period: 'monthly', key: '2020-01', spent: 12 }])
+
+    now = new Date(2020, 1, 1, 0, 1).getTime()
+    expect(check()).toBeUndefined()
+    await guard.waitForIdle()
+    expect(guard.getSnapshot()?.periods).toMatchObject([{ period: 'monthly', key: '2020-02', spent: 0 }])
+    expect(check()).toBeUndefined()
+  })
+
+  it('does not treat a monthly refresh that completes after midnight as calculated on the new day', async () => {
+    let now = new Date(2020, 0, 10, 23, 59).getTime()
+    const config = { monthly: { cny: 5 }, hardBlock: true }
+    const delayed = Promise.withResolvers<BudgetSnapshot | undefined>()
+    const snapshot = (cost: number) => evaluateBudgetSnapshot({
+      config, currency: 'CNY', costState: 'ready', usdExchangeRate: 7,
+      byDay: [dayRow('2020-01-10', cost)], nowMs: now,
+    })
+    const evaluate = vi.fn<() => Promise<BudgetSnapshot | undefined>>()
+      .mockImplementationOnce(() => delayed.promise)
+      .mockImplementation(async () => snapshot(12))
+    const guard = new BudgetGuard({ dir: () => '/tmp/unused', config: () => config, currency: () => 'CNY', now: () => now, evaluate })
+
+    guard.scheduleRefresh()
+    await Promise.resolve()
+    const previousDay = snapshot(10)
+    now = new Date(2020, 0, 11, 0, 1).getTime()
+    delayed.resolve(previousDay)
+    await guard.waitForIdle()
+    expect(guard.checkBlock(config, 'CNY')).toBeUndefined()
+    await guard.waitForIdle()
+    expect(guard.checkBlock(config, 'CNY')?.snapshot.periods[0]?.spent).toBe(12)
+  })
+
+  it('discards an in-flight pre-commit evaluation and publishes only its replacement', async () => {
+    const nowMs = new Date(2026, 11, 6, 12).getTime()
+    const config = { daily: { cny: 5 }, hardBlock: true }
+    const snapshot = (cost: number) => evaluateBudgetSnapshot({
+      config, currency: 'CNY', costState: 'ready', usdExchangeRate: 7,
+      byDay: [dayRow(localDayAndMonthKeys(nowMs).day, cost)], nowMs,
+    })
+    const older = Promise.withResolvers<BudgetSnapshot | undefined>()
+    const newer = Promise.withResolvers<BudgetSnapshot | undefined>()
+    const evaluate = vi.fn<() => Promise<BudgetSnapshot | undefined>>()
+      .mockImplementationOnce(() => older.promise)
+      .mockImplementationOnce(() => newer.promise)
+    const guard = new BudgetGuard({ dir: () => '/tmp/unused', config: () => config, currency: () => 'CNY', now: () => nowMs, evaluate })
+
+    guard.scheduleRefresh()
+    await Promise.resolve()
+    expect(evaluate).toHaveBeenCalledTimes(1)
+    guard.clear()
+    guard.scheduleRefresh()
+    older.resolve(snapshot(10))
+    await Promise.resolve()
+    expect(evaluate).toHaveBeenCalledTimes(2)
+    expect(guard.getSnapshot()).toBeUndefined()
+    newer.resolve(snapshot(1))
+    await guard.waitForIdle()
+    expect(guard.getSnapshot()?.periods[0]?.spent).toBe(1)
+  })
+
+  it('reprices the live guard only after real association commits through the registered route', async () => {
+    const dir = await makeTempDir('token-usage-guard-associations-')
+    const time = Date.now()
+    const { day } = localDayAndMonthKeys(time)
+    const sourceModel = 'private/custom-model'
+    await writeFile(join(dir, `usage-${day}.jsonl`), JSON.stringify({
+      requestId: 'seed-association', time, sessionId: 'seed-session', model: sourceModel,
+      usage: { inputTokens: 1_000_000, outputTokens: 0 },
+    }) + '\n')
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      currency: 'RMB',
+      models: [
+        { modelId: 'expensive', inputCostPerMillion: 10, outputCostPerMillion: 0 },
+        { modelId: 'cheap', inputCostPerMillion: 1, outputCostPerMillion: 0 },
+      ],
+    }))
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })))
+
+    const { web, guard, stream, dispose } = await mountBudgetRoutes(dir, { daily: { cny: 5 }, hardBlock: true }, sourceModel)
+    const clear = vi.spyOn(guard, 'clear')
+    try {
+      const read = await web.request(ASSOCIATIONS_PATH)
+      expect(read).toMatchObject({ status: 200, body: { revision: 0 } })
+      const { directoryToken } = read.body
+      const request = (method: 'POST' | 'DELETE', revision: number, fields: Record<string, unknown> = {}) =>
+        web.request(ASSOCIATIONS_PATH, method, { sourceModel, revision, directoryToken, ...fields })
+
+      expect(await request('POST', 0, { targetModelId: 'expensive' })).toMatchObject({ status: 200, body: { revision: 1 } })
+      expect(clear).toHaveBeenCalledTimes(1)
+      await guard.waitForIdle()
+      expect(stream).toThrowError(/今日已用 ¥10\.00/)
+
+      expect(await request('POST', 1, { targetModelId: 'EXPENSIVE' })).toMatchObject({ status: 200, body: { revision: 1 } })
+      expect(await request('DELETE', 1, { sourceModel: 'missing' })).toMatchObject({ status: 200, body: { revision: 1 } })
+      expect(await request('POST', 0, { targetModelId: 'expensive' })).toMatchObject({ status: 409, body: { error: 'revision-conflict' } })
+      expect(await request('DELETE', 1, { directoryToken: 'expired' })).toMatchObject({ status: 409, body: { error: 'directory-conflict' } })
+      expect(clear).toHaveBeenCalledTimes(1)
+      expect(stream).toThrowError(/今日已用 ¥10\.00/)
+
+      expect(await request('POST', 1, { targetModelId: 'cheap' })).toMatchObject({ status: 200, body: { revision: 2 } })
+      expect(clear).toHaveBeenCalledTimes(2)
+      expect(stream).not.toThrow()
+      await guard.waitForIdle()
+      expect(guard.getSnapshot()?.periods[0]?.spent).toBe(1)
+
+      expect(await request('POST', 2, { targetModelId: 'expensive' })).toMatchObject({ status: 200, body: { revision: 3 } })
+      expect(clear).toHaveBeenCalledTimes(3)
+      await guard.waitForIdle()
+      expect(stream).toThrowError(/今日已用 ¥10\.00/)
+
+      expect(await request('DELETE', 3)).toMatchObject({ status: 200, body: { revision: 4 } })
+      expect(clear).toHaveBeenCalledTimes(4)
+      expect(stream).not.toThrow()
+      await guard.waitForIdle()
+      expect(guard.getSnapshot()?.periods[0]?.spent).toBe(0)
+    } finally {
+      await guard.waitForIdle()
+      dispose()
+    }
+  })
+
+  it('preserves the live guard on identical or failed cloud sync, and invalidates it after an exchange-rate change', async () => {
+    const dir = await makeTempDir('token-usage-guard-feed-')
+    const time = Date.now()
+    const { day } = localDayAndMonthKeys(time)
+    const model = 'test-feed-model'
+    await writeFile(join(dir, `usage-${day}.jsonl`), JSON.stringify({
+      requestId: 'seed-feed', time, sessionId: 'seed-session', model,
+      usage: { inputTokens: 1_000_000, outputTokens: 0 },
+    }) + '\n')
+    const feed = (usdExchangeRate: number) => JSON.stringify({
+      version: 1, currency: 'RMB', usdExchangeRate,
+      models: [{ modelId: model, inputCostPerMillion: 10, outputCostPerMillion: 0 }],
+    })
+    await writeFile(join(dir, 'pricing.ccsa.json'), feed(2))
+    const fetch = vi.fn(async () => new Response(null, { status: 503 }))
+    vi.stubGlobal('fetch', fetch)
+
+    const { app, web, guard, stream, dispose } = await mountBudgetRoutes(dir, { daily: { usd: 3 }, hardBlock: true }, model, 'overseas')
+    const clear = vi.spyOn(guard, 'clear')
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
+      await guard.waitForIdle()
+      expect(stream).toThrowError(/今日已用 \$5\.00/)
+
+      expect(await web.request(PRICING_SYNC_PATH, 'POST')).toMatchObject({ status: 502 })
+      expect(clear).not.toHaveBeenCalled()
+      expect(stream).toThrowError(/今日已用 \$5\.00/)
+
+      fetch.mockImplementationOnce(async () => new Response(feed(2)))
+      expect(await web.request(PRICING_SYNC_PATH, 'POST')).toMatchObject({ status: 200 })
+      expect(clear).not.toHaveBeenCalled()
+      expect(stream).toThrowError(/今日已用 \$5\.00/)
+      await guard.waitForIdle()
+
+      fetch.mockImplementationOnce(async () => new Response(feed(10)))
+      expect(await web.request(PRICING_SYNC_PATH, 'POST')).toMatchObject({ status: 200 })
+      expect(clear).toHaveBeenCalledTimes(1)
+      expect(stream).not.toThrow()
+      await guard.waitForIdle()
+      expect(guard.getSnapshot()?.periods[0]?.spent).toBe(1)
+
+      const nextDir = await makeTempDir('token-usage-guard-feed-moved-')
+      await writeFile(join(nextDir, 'pricing.ccsa.json'), feed(2))
+      const staleDownload = Promise.withResolvers<Response>()
+      fetch.mockImplementationOnce(() => staleDownload.promise)
+      const fetchCount = fetch.mock.calls.length
+      const staleSync = web.request(PRICING_SYNC_PATH, 'POST')
+      try {
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(fetchCount + 1))
+        updateVolatileField(app, 'path', nextDir)
+        await vi.waitFor(() => expect(stream).toThrowError(/今日已用 \$5\.00/))
+        const clearsAfterMove = clear.mock.calls.length
+        staleDownload.resolve(new Response(feed(10)))
+        expect(await staleSync).toMatchObject({ status: 409, body: { error: 'directory-conflict' } })
+        expect(clear).toHaveBeenCalledTimes(clearsAfterMove)
+        expect(stream).toThrowError(/今日已用 \$5\.00/)
+      } finally {
+        staleDownload.resolve(new Response(null, { status: 503 }))
+        await staleSync
+      }
+    } finally {
+      await guard.waitForIdle()
+      dispose()
+    }
   })
 
   it('logs warning and stays non-throwing when refresh fails', async () => {

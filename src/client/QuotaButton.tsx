@@ -55,16 +55,16 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 // Type-only: pulls the `conversation.input.right` SlotMap key.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { QuotaError, QuotaErrorReason, QuotaPayload, QuotaTier, QuotaWindow } from '../wire.ts'
+import type { QuotaError, QuotaErrorReason, QuotaPayload, QuotaWindow } from '../wire.ts'
 import { QUOTA_PATH } from '../wire.ts'
 import { localizedProviderLabel } from './format.ts'
 import { useAsyncResource } from './async-resource.ts'
 import {
-  finestQuotaWindow, formatQuotaClock, formatQuotaMoney, formatQuotaPercent, formatResetCountdown,
-  poolQuotaWindows, quotaIconFillShare, quotaPoolSeverityOf, quotaRemainingPercent, quotaSeverityOf,
+  finestQuotaWindow, formatQuotaClock, groupQuotaWindows,
+  poolQuotaWindows, quotaIconFillShare, quotaPoolSeverityOf, quotaRemainingPercent,
   quotaTriggerFigure, quotaUsedPercent,
 } from './quota-format.ts'
-import type { QuotaSeverity } from './quota-format.ts'
+import { QuotaWindowColumn } from './QuotaWindowColumn.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
 import styles from './QuotaButton.module.css'
@@ -80,15 +80,6 @@ const PANEL_WIDTH_BALANCE = 200
 const PANEL_WIDTH_SINGLE = 232
 const PANEL_WIDTH_FULL = 320
 const PANEL_VIEWPORT_MARGIN = 16
-/** Tier → label key; the locale dictionaries carry both languages. */
-export const TIER_LABEL_KEYS: Record<QuotaTier, 'quota.tier.fiveHour' | 'quota.tier.weekly' | 'quota.tier.monthly' | 'quota.tier.other' | 'quota.tier.balance'> = {
-  five_hour: 'quota.tier.fiveHour',
-  weekly: 'quota.tier.weekly',
-  monthly: 'quota.tier.monthly',
-  other: 'quota.tier.other',
-  balance: 'quota.tier.balance',
-}
-
 /**
  * Structural view of the shell's model-selection service
  * (`ctx.modelDirectories`, owned by ui-model-selection) — the same shared
@@ -345,15 +336,7 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
  * change shape.
  */
 function QuotaCardGroups({ windows, t }: { windows: readonly QuotaWindow[]; t: QuotaButtonProps['t'] }): ReactNode {
-  const groups: Array<{ card?: string; windows: QuotaWindow[] }> = []
-  for (const window of windows) {
-    const last = groups[groups.length - 1]
-    if (last !== undefined && (last.card ?? '') === (window.card ?? '')) {
-      last.windows.push(window)
-    } else {
-      groups.push({ ...(window.card !== undefined ? { card: window.card } : {}), windows: [window] })
-    }
-  }
+  const groups = groupQuotaWindows(windows)
   if (groups.length <= 1) {
     const flat = groups[0]?.windows ?? []
     return (
@@ -362,7 +345,7 @@ function QuotaCardGroups({ windows, t }: { windows: readonly QuotaWindow[]; t: Q
         style={{ '--cols': String(Math.min(flat.length, 3)) } as CSSProperties}
       >
         {flat.map((window, index) =>
-          <QuotaColumn key={`${window.tier}:${String(index)}`} window={window} t={t} />)}
+          <QuotaWindowColumn key={`${window.tier}:${String(index)}`} window={window} t={t} styles={styles} />)}
       </div>
     )
   }
@@ -376,7 +359,7 @@ function QuotaCardGroups({ windows, t }: { windows: readonly QuotaWindow[]; t: Q
             style={{ '--cols': String(Math.min(group.windows.length, 3)) } as CSSProperties}
           >
             {group.windows.map((window, index) =>
-              <QuotaColumn key={`${window.tier}:${String(index)}`} window={window} t={t} />)}
+              <QuotaWindowColumn key={`${window.tier}:${String(index)}`} window={window} t={t} styles={styles} />)}
           </div>
         </div>
       ))}
@@ -433,63 +416,6 @@ function QuotaGlyph({ share }: { share: number }): ReactNode {
         )
         : null}
     </svg>
-  )
-}
-
-/** One progress column: label / value / bar / aux. The value and the bar
- * both carry the REMAINING share (the traffic-light standard reads what is
- * left), colored by severity. */
-function QuotaColumn({ window, t }: { window: QuotaWindow; t: QuotaButtonProps['t'] }): ReactNode {
-  const remaining = quotaRemainingPercent(window)
-  const severity: QuotaSeverity = quotaSeverityOf(window)
-  // An `other` window keeps the vendor's own name ("Credits",
-  // "Allowance"); the known tiers read the localized period label.
-  const label = window.balanceKind === 'recharge'
-    ? t('quota.tier.recharge')
-    : window.balanceKind === 'bonus'
-      ? t('quota.tier.bonus')
-      : window.name !== undefined && window.tier === 'other'
-        ? window.name
-        : t(TIER_LABEL_KEYS[window.tier])
-
-  // Balance windows lead with the amount (the figure the user manages
-  // against); ratio windows with the remaining share. The `meta` suffix
-  // carries the balance's total.
-  let value: string
-  let meta: string | undefined
-  if (window.tier === 'balance' && window.remainingValue !== undefined) {
-    const unit = window.unit ?? 'cny'
-    value = formatQuotaMoney(window.remainingValue, unit)
-    if (window.maxValue !== undefined) meta = `/ ${formatQuotaMoney(window.maxValue, unit)}`
-  } else {
-    value = remaining !== undefined ? formatQuotaPercent(remaining) : '—'
-  }
-  const aux = window.resetAt !== undefined
-    ? t('quota.resetIn', { time: formatResetCountdown(window.resetAt, Date.now()) })
-    : undefined
-
-  return (
-    <div className={styles.col}>
-      <div className={styles.label}>{label}</div>
-      <div className={styles.value}>
-        {value}
-        {meta !== undefined ? <span className={styles.meta}> {meta}</span> : null}
-      </div>
-      {remaining !== undefined && (
-        <div className={styles.bar}>
-          <div
-            className={`${styles.fill} ${styles[severity]}`}
-            style={{ width: `${String(Math.round(remaining))}%` }}
-          />
-        </div>
-      )}
-      {aux !== undefined && (
-        <div className={styles.aux}>
-          <span className={`${styles.dot} ${styles[severity]}`} />
-          {aux}
-        </div>
-      )}
-    </div>
   )
 }
 

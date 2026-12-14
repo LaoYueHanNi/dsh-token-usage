@@ -148,11 +148,28 @@ describe('createExportRoute', () => {
       expect(captured.status).toBe(400)
     }
 
-    // 400 for invalid date format or reversed range
-    for (const badQuery of ['?from=2026-12', '?to=bad', '?from=2026-12-10&to=2026-12-01']) {
+    // 400 for invalid dates or reversed range
+    for (const badQuery of ['?from=2026-12', '?to=bad', '?from=2026-02-29', '?to=2026-12-32', '?from=2026-12-10&to=2026-12-01']) {
       const { res, captured } = fakeResponse()
       await route.handler(fakeRequest({ url: EXPORT_PATH + badQuery }), res)
       expect(captured.status).toBe(400)
+      expect(captured.body).toBe('invalid filter')
+    }
+  })
+
+  it('preserves the default daily export and accepts blank and one-sided leap-day filters', async () => {
+    const dir = await seedFixtureDir()
+    const route = createExportRoute(() => dir)
+    for (const [query, suffix] of [
+      ['?from=&to=', 'all'],
+      ['?from=2000-02-29&to=', '2000-02-29_onwards'],
+      ['?from=&to=2028-02-29', 'until_2028-02-29'],
+    ]) {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url: EXPORT_PATH + query }), res)
+      expect(captured.status).toBe(200)
+      expect(captured.headers['content-disposition']).toBe(`attachment; filename="token-usage-daily-${suffix}.csv"`)
+      expect(captured.body.startsWith(UTF8_BOM)).toBe(true)
     }
   })
 

@@ -11,12 +11,13 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { UsageView } from '../src/client/UsageView.tsx'
+import { RequestPoolSections } from '../src/client/RequestPool.tsx'
 import { hasScopedRunningSession } from '../src/client/session-stats.ts'
 import { bandClassOf } from '../src/client/HitRateText.tsx'
 import { excludedCostProvidersChanged, pricingAssociationsChanged, pricingTableChanged } from '../src/client/pricing-associations.ts'
 import { USAGE_VIEW_CACHE_MAX_ENTRIES, clearUsageViewCache, getUsageViewCache, setUsageViewCache } from '../src/client/usage-view-cache.ts'
 import { buildSessionRequestDetails } from '../src/session-request-details.ts'
-import { zh } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
 import type { ConversationStatus, ModelResolution, PricingAssociationsPayload, SubagentRoster, UsageSummary } from '../src/wire.ts'
 import {
@@ -206,6 +207,7 @@ function renderView(overrides: {
   sessionId?: string
   state?: SessionListState
   running?: boolean
+  translate?: TranslateNS<'token-usage'>
 } = {}): {
   setMirror: (next: SessionListState) => void
   setRunning: (running: boolean) => void
@@ -229,7 +231,7 @@ function renderView(overrides: {
     useSessions: kit.hook,
     useProjection: makeUseProjection(overrides.liveStats),
     sessionId,
-    t,
+    t: overrides.translate ?? t,
   }
   const view = render(<UsageView {...props} />)
   return {
@@ -841,6 +843,22 @@ describe('UsageView request pool', () => {
     pricingStatus: 'unknown' as const,
     cache: { eligibility: 'unknown' as const, band: 'excluded' as const, reason: 'in-flight' as const },
   }
+  const FAILED_ROW = {
+    ...WAITING_ROW,
+    id: 'failed-attempt',
+    sessionId: 'root',
+    state: 'failed' as const,
+    kind: 'failure' as const,
+    cache: { ...WAITING_ROW.cache, reason: 'not-success' as const },
+  }
+  const REFUSED_ROW = {
+    ...FAILED_ROW,
+    failureCode: 'CONTENT_REFUSED',
+    inputTokens: 1_100,
+    outputTokens: 116,
+    cost: 0.01,
+    pricingStatus: 'priced' as const,
+  }
 
   function summaryWithRequestDetails(items: readonly unknown[], activeCount = 0, conversation?: ConversationStatus): UsageSummary {
     return {
@@ -1018,32 +1036,96 @@ describe('UsageView request pool', () => {
     expect(footer.textContent).toContain('等待tool结果')
   })
 
-  it('shows the failure reason on latest and history status hover', async () => {
-    const failed = { ...LOSS_ROW, state: 'failed' as const, failureCode: 'RATE_LIMIT' }
-    stubFetch({ root: summaryWithRequestDetails([failed, { ...failed, id: 'older', failureCode: 'AUTH' }], 0) })
-    renderView()
-    await waitFor(() => expectText('最新请求'))
-    const statuses = screen.getAllByText('失败')
-    fireEvent.mouseEnter(statuses[0]!)
-    expect(screen.getByRole('tooltip').textContent).toBe('限流 (RATE_LIMIT)')
-    fireEvent.mouseLeave(statuses[0]!)
-    fireEvent.mouseEnter(statuses[1]!)
-    expect(screen.getByRole('tooltip').textContent).toBe('鉴权失败 (AUTH)')
-    fireEvent.mouseLeave(statuses[1]!)
-    fireEvent.focus(statuses[0]!)
-    const hint = screen.getByRole('tooltip')
-    expect(hint.id).toBe(statuses[0]!.getAttribute('aria-describedby'))
-    expect(hint.querySelector('code')?.textContent).toContain('RATE_LIMIT')
-    fireEvent.keyDown(statuses[0]!, { key: 'Escape' })
-    expect(screen.queryByRole('tooltip')).toBeNull()
+  it.each([{ language: 'Chinese', locale: zh }, { language: 'English', locale: en }])('shares the billed refusal explanation across latest and history in $language', async ({ locale }) => {
+    const translate: TranslateNS<'token-usage'> = (key, params) => (locale[key as keyof typeof zh] ?? key)
+      .replace(/\{(\w+)\}/g, (_, name: string) => String((params as Record<string, unknown> | undefined)?.[name] ?? ''))
+    stubFetch({ root: summaryWithRequestDetails([REFUSED_ROW, { ...REFUSED_ROW, id: 'older' }]) })
+    renderView({ translate })
+    const latest = await screen.findByRole('region', { name: locale['pool.latest.title'] })
+    const history = screen.getByRole('table', { name: locale['pool.title'] })
+    const reason = `${locale['fail.CONTENT_REFUSED']} (CONTENT_REFUSED)`
+    const note = within(latest).getByText(reason)
+    expect(latest.textContent).toContain('0.01￥')
+    expect(history.textContent).toContain('0.01￥')
+    for (const anchor of [note, within(latest).getByText(locale['pool.state.failed']), within(history).getByText(locale['pool.state.failed'])]) {
+      fireEvent.focus(anchor)
+      const hint = screen.getByRole('tooltip')
+      expect(hint.id).toBe(anchor.getAttribute('aria-describedby'))
+      expect(hint.textContent).toBe(`${reason} · ${locale['pool.note.failedUsageRecorded']} · ${locale['pool.note.failedAttempt']}`)
+      fireEvent.blur(anchor)
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    }
   })
 
-  it('says the conversation is retrying after a failure, with the attempt count', async () => {
-    const failed = { ...LOSS_ROW, state: 'failed' as const, failureCode: 'RATE_LIMIT', speed: undefined }
+  it.each([
+    { row: FAILED_ROW, headline: '请求失败', usage: zh['pool.note.failedUsageMissing'] },
+    { row: { ...FAILED_ROW, failureCode: 'FUTURE_FAILURE', cacheReadTokens: 0 }, headline: 'FUTURE_FAILURE', usage: zh['pool.note.failedUsageRecorded'] },
+    { row: { ...FAILED_ROW, failureCode: '', excludedCost: 0, pricingStatus: 'excluded' }, headline: '请求失败', usage: '' },
+  ])('describes legacy or partial failure data for $headline', async ({ row, headline, usage }) => {
+    stubFetch({ root: summaryWithRequestDetails([row]) })
+    renderView()
+    const note = within(await screen.findByRole('region', { name: '最新请求' })).getByText(headline)
+    fireEvent.mouseEnter(note)
+    expect(screen.getByRole('tooltip').textContent).toBe([headline, usage, zh['pool.note.failedAttempt']].filter(Boolean).join(' · '))
+  })
+
+  it('opens the footer hint above and flips down when space is limited', async () => {
+    stubFetch({ root: summaryWithRequestDetails([REFUSED_ROW]) })
+    renderView()
+    const note = await screen.findByText('内容安全拒绝 (CONTENT_REFUSED)')
+    const bounds = vi.spyOn(note, 'getBoundingClientRect').mockReturnValue(new DOMRect(140, 180, 180, 20))
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(60)
+    try {
+      fireEvent.focus(note)
+      const hint = screen.getByRole('tooltip')
+      expect(hint.parentElement).toBe(document.body)
+      expect(hint.dataset.side).toBe('top')
+      expect(hint.dataset.tone).toBe('error')
+      expect(hint.style.top).toBe('112px')
+      fireEvent.mouseEnter(note)
+      fireEvent.mouseLeave(note, { relatedTarget: hint })
+      fireEvent.blur(note)
+      expect(screen.getByRole('tooltip')).toBe(hint)
+      fireEvent.mouseLeave(hint)
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      bounds.mockReturnValue(new DOMRect(140, 25, 180, 20))
+      fireEvent.mouseEnter(note)
+      const flipped = screen.getByRole('tooltip')
+      expect(flipped.dataset.side).toBe('bottom')
+      expect(flipped.style.top).toBe('53px')
+      fireEvent.focus(note)
+      fireEvent.mouseLeave(note)
+      expect(screen.getByRole('tooltip')).toBe(flipped)
+      fireEvent.keyDown(note, { key: 'Escape' })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      expect(note.hasAttribute('aria-describedby')).toBe(false)
+      fireEvent.blur(note)
+      fireEvent.mouseEnter(note)
+      fireEvent.scroll(window)
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    } finally {
+      bounds.mockRestore()
+      height.mockRestore()
+    }
+  })
+
+  it('keeps keyboard focus on the footer as a request settles into a refusal', () => {
+    const props = { focusId: 'root', view: { symbol: '￥' as const, rate: 1 }, t }
+    const waiting = { ...WAITING_ROW, id: REFUSED_ROW.id, sessionId: REFUSED_ROW.sessionId }
+    const view = render(<RequestPoolSections {...props} details={summaryWithRequestDetails([waiting], 1).requestDetails!} />)
+    const note = screen.getByText(zh['pool.note.waiting'])
+    act(() => note.focus())
+    expect(screen.getByRole('tooltip').textContent).toBe(zh['pool.note.waiting'])
+    view.rerender(<RequestPoolSections {...props} details={summaryWithRequestDetails([REFUSED_ROW]).requestDetails!} />)
+    expect(document.activeElement).toBe(note)
+    expect(screen.getByRole('tooltip').textContent).toContain('内容安全拒绝 (CONTENT_REFUSED)')
+  })
+
+  it.each(['CONTENT_REFUSED', 'RATE_LIMIT', undefined])('keeps retry priority and explains retry cause %s', async code => {
     stubFetch({
-      root: summaryWithRequestDetails([failed], 0, {
+      root: summaryWithRequestDetails([REFUSED_ROW], 0, {
         state: 'retrying',
-        retry: { count: 2, max: 5, delayMs: 3_000, code: 'RATE_LIMIT' },
+        retry: { count: 2, max: 5, delayMs: 3_000, ...(code !== undefined ? { code } : {}) },
       }),
     })
     renderView()
@@ -1051,11 +1133,14 @@ describe('UsageView request pool', () => {
     const latest = screen.getByRole('region', { name: '最新请求' })
     const footer = latest.querySelector('[class*="requestFooter"]')!
     expect(footer.textContent).toContain('请求失败，正在重试（2/5）')
-    // The failure code and the backoff wait stay readable in the tooltip.
-    fireEvent.mouseEnter(latest.querySelector('[class*="requestNote"]')!)
-    const tooltip = screen.getByRole('tooltip').textContent!
-    expect(tooltip).toContain('RATE_LIMIT')
-    expect(tooltip).toContain('3 秒后重试')
+    fireEvent.focus(within(footer as HTMLElement).getByText('请求失败，正在重试（2/5）'))
+    const hint = screen.getByRole('tooltip')
+    expect(hint.dataset.tone).toBe('pending')
+    expect(hint.textContent).toBe([
+      '请求失败，正在重试（2/5）', '3 秒后重试',
+      ...(code === 'RATE_LIMIT' ? ['限流 (RATE_LIMIT)'] : []),
+      '内容安全拒绝 (CONTENT_REFUSED)', zh['pool.note.failedUsageRecorded'], zh['pool.note.failedAttempt'],
+    ].join(' · '))
   })
 
   it('lets the conversation state outrank the request’s own note, and keeps the latter in the tooltip', async () => {

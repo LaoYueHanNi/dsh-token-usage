@@ -9,22 +9,24 @@
 /** Route key → latest display name. Absent keys are not stored as empty strings. */
 export type ProviderNameIndex = Record<string, string>
 
+/** Normalize the built-in DeepSeek names while preserving custom route names. */
+export function normalizeProviderName(id: string, name: string | undefined): string | undefined {
+  const missingOrLegacy = name === undefined || name === '' || name === 'DeepSeek'
+  if (id === 'deepseek-official' && (missingOrLegacy || name === 'DeepSeek ApiKey')) {
+    return 'DeepSeek API'
+  }
+  if (id === 'deepseek-account' && missingOrLegacy) {
+    return 'DeepSeek Account'
+  }
+  return name
+}
+
 /**
- * Label for a route key. The name registry wins; a missing or empty entry
- * falls back to the key itself, so a route the registry never saw still
- * displays. A route without a name is not an error — the registry is a
- * convenience, the route key is the identity.
+ * Label for a route key, with the built-in names or the route key as fallbacks.
  * @param id - the route key.
  * @param names - the name registry, when the caller has one.
  * @returns the display name, or the route key itself.
  */
 export function providerLabel(id: string, names?: Readonly<ProviderNameIndex>): string {
-  const name = names?.[id]
-  if (id === 'deepseek-official' && (name === undefined || name === '' || name === 'DeepSeek' || name === 'DeepSeek ApiKey')) {
-    return 'DeepSeek API'
-  }
-  if (id === 'deepseek-account' && (name === undefined || name === '' || name === 'DeepSeek')) {
-    return 'DeepSeek Account'
-  }
-  return name !== undefined && name !== '' ? name : id
+  return normalizeProviderName(id, names?.[id]) || id
 }

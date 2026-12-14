@@ -6,6 +6,7 @@ import { readRollup, ROLLUP_AGGREGATE_FORMAT, writeRollup } from '../src/rollup.
 import type { RollupFile } from '../src/rollup.ts'
 import { summarizeRecords } from '../src/stats.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
+import type { TokenSummary } from '../src/wire.ts'
 
 function record(time: number, model: string, usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }, kind?: 'compaction'): UsageRecord {
   const fields = usage ?? { input: 10, output: 5, cacheRead: 3 }
@@ -24,7 +25,7 @@ function record(time: number, model: string, usage?: { input?: number; output?: 
   }
 }
 
-function rollupWith(upto: string, records: readonly UsageRecord[]): RollupFile {
+function rollupWith(upto: string, records: readonly UsageRecord[]): RollupFile & TokenSummary {
   return { upto, ...summarizeRecords(records) }
 }
 
@@ -99,7 +100,7 @@ describe('readRollup / writeRollup', () => {
     ])
     await writeRollup(dir, rollup)
     const loaded = await readRollup(dir)
-    expect(loaded?.byHour.map(row => [row.hour, row.model])).toEqual([
+    expect(loaded?.byHour?.map(row => [row.hour, row.model])).toEqual([
       ['2026-01-15T09', 'deepseek-chat'],
       ['2026-01-15T09', 'deepseek-reasoner'],
       ['2026-01-15T14', 'deepseek-chat'],
@@ -165,8 +166,8 @@ describe('readRollup / writeRollup', () => {
     ])
   })
 
-  it('uses aggregate format 5 and round-trips optional provider on byHour and auxRows', async () => {
-    expect(ROLLUP_AGGREGATE_FORMAT).toBe(5)
+  it('uses aggregate format 6 and persists hour rates and providers without duplicate hourly totals', async () => {
+    expect(ROLLUP_AGGREGATE_FORMAT).toBe(6)
     const dir = await mkdtemp(join(tmpdir(), 'token-usage-rollup-'))
     const t = new Date(2026, 0, 15, 9).getTime()
     const rollup = rollupWith('2026-01-15', [
@@ -185,13 +186,48 @@ describe('readRollup / writeRollup', () => {
     ])
     await writeRollup(dir, { ...rollup, aggregateFormat: ROLLUP_AGGREGATE_FORMAT })
     const loaded = await readRollup(dir)
-    expect(loaded?.byHour.map(row => row.provider)).toEqual([undefined, 'kimi-coding', 'zai-coding-cn'])
+    expect(loaded?.hourRateRows?.map(row => row.provider)).toEqual([undefined, 'kimi-coding', 'zai-coding-cn'])
     expect(loaded?.auxRows.map(row => row.provider)).toEqual(['kimi-coding'])
+    expect(loaded?.byHour).toBeUndefined()
 
-    // Invalid provider type on byHour or auxRows rejects the rollup cleanly.
-    const invalidHour = JSON.parse(await readFile(join(dir, 'rollup.json'), 'utf8')) as { byHour: Record<string, unknown>[] }
-    invalidHour.byHour[0]!.provider = 123
+    const invalidHour = JSON.parse(await readFile(join(dir, 'rollup.json'), 'utf8')) as { hourRateRows: Record<string, unknown>[] }
+    expect(invalidHour).not.toHaveProperty('byHour')
+    invalidHour.hourRateRows[0]!.rate = { tier: 100_000 }
     await writeFile(join(dir, 'rollup.json'), JSON.stringify(invalidHour))
-    await expect(readRollup(dir)).resolves.toBeNull()
+    const fallback = await readRollup(dir)
+    expect(fallback).toMatchObject({ total: rollup.total, requiresRebuild: true })
+    expect(fallback?.hourRateRows).toBeUndefined()
+  })
+
+  it.each(['request', 'failure'])('requires a rebuild after losing an hourly cell containing a %s', async kind => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-hour-rate-coverage-'))
+    const first = new Date(2026, 0, 15, 9).getTime()
+    const second = new Date(2026, 0, 15, 10).getTime()
+    const missingCell: UsageRecord = kind === 'failure'
+      ? { ...record(second, 'deepseek-chat'), kind: 'failure', failureCode: 'CONTENT_REFUSED' }
+      : record(second, 'deepseek-chat')
+    const unattributedFailure: UsageRecord = { ...record(second, ''), kind: 'failure', failureCode: 'CONTENT_REFUSED' }
+    const rollup = { ...rollupWith('2026-01-15', [record(first, 'deepseek-chat'), missingCell, unattributedFailure]), aggregateFormat: ROLLUP_AGGREGATE_FORMAT }
+    await writeRollup(dir, rollup)
+    const loaded = await readRollup(dir)
+    expect(loaded?.requiresRebuild).toBeUndefined()
+    expect(loaded?.hourRateRows).toHaveLength(2)
+
+    rollup.hourRateRows!.pop()
+    await writeRollup(dir, rollup)
+    const partial = await readRollup(dir)
+    expect(partial).toMatchObject({ total: rollup.total, rateRows: rollup.rateRows, requiresRebuild: true })
+    expect(partial?.hourRateRows).toHaveLength(1)
+  })
+
+  it('accepts an empty hourly dimension when the only rollup activity is an unattributed failure', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-hour-rate-unattributed-'))
+    const failure: UsageRecord = { ...record(new Date(2026, 0, 15, 9).getTime(), ''), kind: 'failure' }
+    const rollup = rollupWith('2026-01-15', [failure])
+    await writeRollup(dir, { ...rollup, aggregateFormat: ROLLUP_AGGREGATE_FORMAT })
+    const loaded = await readRollup(dir)
+    expect(loaded?.hourRateRows).toEqual([])
+    expect(loaded?.requiresRebuild).toBeUndefined()
+    expect(loaded?.total.failures).toBe(1)
   })
 })

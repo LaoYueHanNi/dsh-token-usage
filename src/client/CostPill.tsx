@@ -52,9 +52,9 @@ import { costCardDisplay, ExcludedCostValue, excludedCostSubline } from './Exclu
 import { hasModelAssociation, ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
 import { KPI_ICONS } from './StatCard.tsx'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { usePricingAssociationRefresh } from './pricing-associations.ts'
+import { getPricingRevision, usePricingAssociationRefresh } from './pricing-associations.ts'
 import { buildChildIndex, buildStatsFreshnessKey, subtreeIds } from './session-stats.ts'
-import { clearUsageViewCache, getCostPillSelfCache, getUsageViewCache, setCostPillSelfCache, setUsageViewCache } from './usage-view-cache.ts'
+import { getCostPillSelfCache, getUsageViewCache, setCostPillSelfCache, setUsageViewCache } from './usage-view-cache.ts'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
 import { useCostInflate } from './use-cost-inflate.ts'
@@ -202,7 +202,6 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
   const [associationTick, setAssociationTick] = useState(0)
   const [clockMs, setClockMs] = useState<number>(() => nowMs ?? Date.now())
   usePricingAssociationRefresh(() => {
-    clearUsageViewCache()
     setAssociationTick(tick => tick + 1)
   })
 
@@ -740,9 +739,10 @@ function useLazyCachedSummary(options: {
     const controller = new AbortController()
     const requestSessionId = sessionId
     const requestKey = fetchKey
+    const pricingRevision = getPricingRevision()
     fetcher(requestSessionId, controller.signal)
       .then(value => {
-        if (controller.signal.aborted || value === null) return
+        if (controller.signal.aborted || value === null || pricingRevision !== getPricingRevision()) return
         settledRef.current = { sessionId: requestSessionId, key: requestKey }
         writeCache(requestSessionId, value)
         setEntry({ sessionId: requestSessionId, value })

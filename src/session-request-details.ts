@@ -189,8 +189,8 @@ function attemptOfLive(live: LiveAttempt): MergedAttempt & { startedAt: number }
 /**
  * Price one merged attempt through the record-shaped resolver: the attempt
  * and its durable row bill identically because the resolver reads the same
- * model/time/tokens. A failure attempt carries no usage and no cost — the
- * existing billing semantics (failures never bill) pass through untouched.
+ * model/time/tokens. A settled failure with recorded usage follows the same
+ * pricing rules, including provider cost exclusions.
  */
 function priceOf(attempt: MergedAttempt, pricing: RequestPricing): {
   cost?: number

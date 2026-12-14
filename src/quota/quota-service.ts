@@ -19,6 +19,7 @@
 import type {
   QuotaError, QuotaFailure, QuotaOverviewItem, QuotaOverviewPayload, QuotaPayload, QuotaSnapshot,
 } from '../wire.ts'
+import { normalizeProviderName } from '../provider-label.ts'
 import { resolveQuotaAdapter } from './registry.ts'
 import { magpieAdapter, MagpieDetector, magpieQuotaUrl } from './adapters/magpie.ts'
 import type { ProviderSighting } from './provider-tracking.ts'
@@ -135,11 +136,10 @@ function displayNameOf(
   credentials: ResolvedQuotaCredentials,
   adapter: QuotaAdapter,
 ): string | undefined {
-  if (provider === 'deepseek-official' && (credentials.displayName === undefined || credentials.displayName === 'DeepSeek' || credentials.displayName === 'DeepSeek ApiKey')) {
-    return 'DeepSeek API'
-  }
-  if (adapter.routes === undefined || adapter.routes.includes(provider)) return credentials.displayName
-  return `${credentials.displayName ?? provider} · ${adapter.label}`
+  const name = normalizeProviderName(provider, credentials.displayName)
+  if (provider === 'deepseek-official' && name !== credentials.displayName) return name
+  if (adapter.routes === undefined || adapter.routes.includes(provider)) return name
+  return `${name ?? provider} · ${adapter.label}`
 }
 
 /** Whether a quota failure represents an unconfigured/unauthenticated route

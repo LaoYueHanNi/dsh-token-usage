@@ -460,6 +460,28 @@ describe('UsageRows', () => {
     expect(screen.getByText('不计入')).toBeTruthy()
   })
 
+  it.each(['refuses', 'throws'] as const)('restores the last verified row when a second toggle %s', async behavior => {
+    const rows: CostedProviderRow[] = [{ provider: 'plan', totals: totals(1000, 200), cost: 14.5 }]
+    const onToggle = vi.fn<(provider: string, include: boolean) => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(() => {
+        if (behavior === 'throws') throw new Error('host failure')
+        return Promise.resolve(false)
+      })
+    render(<UsageRows kind="provider" providerRows={rows} costState="ready" view={VIEW} t={t} onToggleProviderCost={onToggle} />)
+
+    const rowSwitch = screen.getByRole<HTMLButtonElement>('switch', { name: 'plan：计入费用' })
+    fireEvent.click(rowSwitch)
+    await waitFor(() => { expect(rowSwitch.disabled).toBe(false) })
+    expect(rowSwitch.getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(rowSwitch)
+    await waitFor(() => { expect(rowSwitch.disabled).toBe(false) })
+    expect(onToggle.mock.calls).toEqual([['plan', false], ['plan', true]])
+    expect(rowSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByText(zh['providerCost.excludedBadge'])).toBeTruthy()
+  })
+
   it('gates UnpricedModelTag on unpricedModels and renders excluded reference cost for allCostExcluded models', () => {
     const rows: CostedModelRow[] = [
       { model: 'glm-4.7', totals: totals(500, 60), cost: 0, excludedCost: 6.4, allCostExcluded: true },

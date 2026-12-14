@@ -412,6 +412,11 @@
   animation: peakPopIn 0.12s ease-out;
 }
 
+@keyframes failurePopIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .failurePopover {
   --popover-accent: var(--dsw-alias-state-error-primary, #dc2626);
   display: block;
@@ -421,8 +426,11 @@
   white-space: pre-line;
   overflow-wrap: anywhere;
   line-height: 1.65;
-  pointer-events: none;
+  animation-name: failurePopIn;
 }
+
+.failurePopover[data-tone='pending'] { --popover-accent: var(--dsw-alias-state-warning-primary, #b45309); }
+.failurePopover[data-tone='neutral'] { --popover-accent: var(--dsw-alias-label-secondary); }
 
 .failurePopover::before {
   content: '';
@@ -435,10 +443,15 @@
   background: var(--popover-accent);
 }
 
-.failurePopover code {
-  font: 11px ui-monospace, monospace;
-  color: var(--dsw-alias-label-secondary);
+.failurePopover::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 8px;
 }
+
+.failurePopover[data-side='top']::after { top: 100%; }
+.failurePopover[data-side='bottom']::after { bottom: 100%; }
 
 @media (prefers-reduced-motion: reduce) {
   .failurePopover,

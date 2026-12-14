@@ -1383,7 +1383,6 @@ export class ActiveCompactionCoordinator {
         snapshot: liveContext.snapshot,
         gate,
         toolAvailable,
-        policy,
       })
 
       mem.lastAdvisoryStep = effectiveStep

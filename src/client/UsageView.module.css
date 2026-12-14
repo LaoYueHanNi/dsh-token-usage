@@ -1567,6 +1567,8 @@
 .requestNoteError { color: var(--dsw-alias-state-error-primary); }
 .requestNoteNeutral { color: var(--dsw-alias-label-tertiary); }
 
+.requestNote:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
 .requestFooter b {
   color: var(--dsw-alias-label-primary);
   font-weight: 400;
