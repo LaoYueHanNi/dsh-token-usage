@@ -14,15 +14,22 @@
  * @module token-usage/client/TokenUsageSection
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { DailySlot, ExportKind, WholeStatsView } from '../wire.ts'
+import type { AnnualReportPayload, DailySlot, ExportKind, WholeStatsView } from '../wire.ts'
 import { activePeakScheduleOf } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
-import { fetchStats, statsQueryUrl, type StatsQueryRequest } from './stats-client.ts'
+import { fetchAnnualReport, fetchStats, statsQueryUrl, type StatsQueryRequest } from './stats-client.ts'
 import { normalizeExcludedCostProviders } from '../wire.ts'
+import {
+  isAnnualReportSeen,
+  markAnnualReportSeen,
+  resolveAnnualWindow,
+} from './annual-window.ts'
+import { AnnualReportButton } from './AnnualReportButton.tsx'
+import { AnnualReportModal } from './AnnualReportModal.tsx'
 import {
   toggleExcludedCostProvider,
   toggleExcludedCostProviders,
@@ -557,6 +564,19 @@ export function TokenUsageSection({
   // only in the ready branch, so the summary is always at hand here.
   const [pricingTableOpen, setPricingTableOpen] = useState(false)
   const [usedSnapshot, setUsedSnapshot] = useState<ReadonlySet<string>>(() => new Set())
+  const annualWindow = useMemo(
+    () => (variant === 'page' ? resolveAnnualWindow() : { active: false, year: null, preview: false }),
+    [variant],
+  )
+  const annualYear = annualWindow.active ? annualWindow.year : null
+  const [annualModalOpen, setAnnualModalOpen] = useState(false)
+  const [annualPayload, setAnnualPayload] = useState<AnnualReportPayload | null>(null)
+  const [annualLoading, setAnnualLoading] = useState(false)
+  const [annualError, setAnnualError] = useState<string | null>(null)
+  const [annualRetryToken, setAnnualRetryToken] = useState(0)
+  const [annualUnseen, setAnnualUnseen] = useState<boolean>(() => (
+    annualYear !== null ? !isAnnualReportSeen(annualYear) : false
+  ))
   const [retryToken, setRetryToken] = useState(0)
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -601,6 +621,43 @@ export function TokenUsageSection({
     [activeQueryKey, retryToken, effectiveContextHealthEnabled],
     { silentAfterFirst: true, retryToken, scopeKey: activeQueryKey },
   )
+
+  useEffect(() => {
+    if (variant !== 'page' || annualYear === null) {
+      setAnnualPayload(null)
+      setAnnualLoading(false)
+      setAnnualError(null)
+      return
+    }
+    const controller = new AbortController()
+    setAnnualLoading(true)
+    setAnnualError(null)
+    void fetchAnnualReport({ year: annualYear }, { signal: controller.signal })
+      .then(payload => {
+        if (controller.signal.aborted) return
+        setAnnualPayload(payload)
+        setAnnualError(null)
+      })
+      .catch(error => {
+        if (controller.signal.aborted) return
+        setAnnualError(error instanceof Error ? error.message : String(error))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setAnnualLoading(false)
+      })
+    return () => { controller.abort() }
+  }, [variant, annualYear, annualRetryToken, retryToken])
+
+  const handleOpenAnnualReport = useCallback(() => {
+    if (annualYear === null) return
+    markAnnualReportSeen(annualYear)
+    setAnnualUnseen(false)
+    setAnnualModalOpen(true)
+  }, [annualYear])
+
+  const handleRetryAnnualReport = useCallback(() => {
+    setAnnualRetryToken(previous => previous + 1)
+  }, [])
 
   // While every model is shown, keep the option list from collapsing to
   // the filtered selection. The side effect runs when the ready-state
@@ -688,36 +745,50 @@ export function TokenUsageSection({
       {pricingOverview}
       {variant === 'page'
         ? (
-          <div className={styles['pageViewTabs']} role="tablist" aria-label={t('page.viewSwitch.label')}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={pageView === 'usage'}
-              className={pageView === 'usage' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
-              onClick={() => setPageView('usage')}
-            >
-              {t('nav.label')}
-            </button>
-            {effectiveContextHealthEnabled && (
+          <div className={styles['pageHeaderRow']}>
+            <div className={styles['pageViewTabs']} role="tablist" aria-label={t('page.viewSwitch.label')}>
               <button
                 type="button"
                 role="tab"
-                aria-selected={pageView === 'context'}
-                className={pageView === 'context' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
-                onClick={() => setPageView('context')}
+                aria-selected={pageView === 'usage'}
+                className={pageView === 'usage' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+                onClick={() => setPageView('usage')}
               >
-                {t('page.view.context')}
+                {t('nav.label')}
               </button>
+              {effectiveContextHealthEnabled && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pageView === 'context'}
+                  className={pageView === 'context' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+                  onClick={() => setPageView('context')}
+                >
+                  {t('page.view.context')}
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={pageView === 'quota'}
+                className={pageView === 'quota' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+                onClick={() => setPageView('quota')}
+              >
+                {t('page.view.quota')}
+              </button>
+            </div>
+            {annualYear !== null && annualPayload !== null && annualPayload.hasData && (
+              <div className={styles['pageHeaderActions']}>
+                <AnnualReportButton
+                  year={annualYear}
+                  label={t('annual.entry.label', { year: String(annualYear) })}
+                  tooltip={t('annual.entry.tooltip', { year: String(annualYear) })}
+                  unseen={annualUnseen}
+                  loading={annualLoading}
+                  onClick={handleOpenAnnualReport}
+                />
+              </div>
             )}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={pageView === 'quota'}
-              className={pageView === 'quota' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
-              onClick={() => setPageView('quota')}
-            >
-              {t('page.view.quota')}
-            </button>
           </div>
         )
         : <h2 className={styles['title']}>{t('nav.label')}</h2>}
@@ -956,6 +1027,19 @@ export function TokenUsageSection({
               : null}
           </>
         )}
+      {variant === 'page' && annualModalOpen && annualYear !== null && (
+        <AnnualReportModal
+          year={annualYear}
+          payload={annualPayload}
+          loading={annualLoading && annualPayload === null}
+          error={annualPayload === null ? annualError : null}
+          onRetry={handleRetryAnnualReport}
+          onClose={() => setAnnualModalOpen(false)}
+          onNotice={showToast}
+          onError={showToast}
+          t={t}
+        />
+      )}
       {toastText !== null && (
         <Toast
           key={toastSeq}

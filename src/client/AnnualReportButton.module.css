@@ -1,0 +1,178 @@
+/*
+ * Starlight-blue capsule button for the seasonal Annual Usage Report entry.
+ * Matches the compact inline rhythm of `.pageViewTabs` while wearing DSH's
+ * signature azure/emerald palette and subtle micro-motion.
+ */
+
+.button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(122, 194, 255, 0.45);
+  border-radius: 999px;
+  background: linear-gradient(135deg, #4A65E8 0%, #2563EB 100%);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow:
+    0 2px 8px rgba(37, 99, 235, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  transition:
+    transform 0.16s ease,
+    box-shadow 0.16s ease,
+    border-color 0.16s ease,
+    filter 0.16s ease;
+}
+
+.button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(122, 194, 255, 0.7);
+  filter: brightness(1.06);
+  box-shadow:
+    0 4px 12px rgba(37, 99, 235, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.button:active:not(:disabled) {
+  transform: translateY(0);
+  filter: brightness(0.98);
+  box-shadow:
+    0 1px 4px rgba(37, 99, 235, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.button:focus-visible {
+  outline: 2px solid #7AC2FF;
+  outline-offset: 2px;
+}
+
+.button:disabled {
+  cursor: progress;
+  opacity: 0.78;
+}
+
+.shimmer {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.shimmer::after {
+  content: '';
+  position: absolute;
+  top: -30%;
+  left: -45%;
+  width: 38%;
+  height: 160%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translateX(-120%) skewX(-20deg);
+  animation: annualShimmer 6s ease-in-out infinite;
+}
+
+.icon {
+  position: relative;
+  z-index: 1;
+  display: block;
+  flex: none;
+}
+
+.needle {
+  transform-origin: 8px 8.6px;
+  animation: annualNeedleSway 3.8s ease-in-out infinite;
+}
+
+.loading .needle {
+  animation: annualNeedleSpin 1.1s linear infinite;
+}
+
+.label {
+  position: relative;
+  z-index: 1;
+  letter-spacing: 0.01em;
+}
+
+.unseenDot {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #62F2B6;
+  box-shadow: 0 0 0 2px rgba(98, 242, 182, 0.28);
+  animation: annualPulse 2.4s ease-in-out infinite;
+}
+
+@keyframes annualShimmer {
+  0%,
+  72% {
+    transform: translateX(-120%) skewX(-20deg);
+    opacity: 0;
+  }
+  78% {
+    opacity: 1;
+  }
+  92%,
+  100% {
+    transform: translateX(460%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+@keyframes annualNeedleSway {
+  0%,
+  100% {
+    transform: rotate(-10deg);
+  }
+  50% {
+    transform: rotate(8deg);
+  }
+}
+
+@keyframes annualNeedleSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes annualPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 2px rgba(98, 242, 182, 0.28);
+  }
+  50% {
+    transform: scale(1.18);
+    box-shadow: 0 0 0 4px rgba(98, 242, 182, 0.12);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+
+  .shimmer::after,
+  .needle,
+  .loading .needle,
+  .unseenDot {
+    animation: none;
+  }
+}

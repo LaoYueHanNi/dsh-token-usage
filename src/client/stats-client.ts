@@ -13,11 +13,15 @@
  */
 
 import {
+  ANNUAL_REPORT_HTML_PATH,
+  ANNUAL_REPORT_PATH,
   DEFAULT_USD_EXCHANGE_RATE,
   STATS_PATH,
   encodeStatsQuery,
   type ActivePeakSchedule,
   type ActivityInsights,
+  type AnnualReportPayload,
+  type AnnualReportPrivacy,
   type AssociationStorageError,
   type AuxSummary,
   type BucketCosts,
@@ -546,4 +550,84 @@ export async function fetchStats<R extends StatsQueryRequest>(
     case 'whole':
       return decodeWholeStats(body) as StatsResponseMap[R['intent']]
   }
+}
+
+/** Query parameters for the annual report JSON endpoint. */
+export interface AnnualReportQuery {
+  year: number
+  anonProject?: boolean | undefined
+  hideCost?: boolean | undefined
+}
+
+/** Query parameters for the standalone annual report HTML download endpoint. */
+export interface AnnualReportHtmlQuery extends AnnualReportQuery {
+  lang: 'zh' | 'en'
+  theme: 'light' | 'dark'
+}
+
+/** Build the `/token-usage/annual-report` JSON URL. */
+export function annualReportUrl(query: AnnualReportQuery): string {
+  const params = new URLSearchParams({ year: String(query.year) })
+  if (query.anonProject === true) params.set('anonProject', '1')
+  if (query.hideCost === true) params.set('hideCost', '1')
+  return `${ANNUAL_REPORT_PATH}?${params.toString()}`
+}
+
+/** Build the `/token-usage/annual-report/html` download URL. */
+export function annualReportHtmlUrl(query: AnnualReportHtmlQuery): string {
+  const params = new URLSearchParams({
+    year: String(query.year),
+    lang: query.lang,
+    theme: query.theme,
+  })
+  if (query.anonProject === true) params.set('anonProject', '1')
+  if (query.hideCost === true) params.set('hideCost', '1')
+  return `${ANNUAL_REPORT_HTML_PATH}?${params.toString()}`
+}
+
+/** Validate the top-level structure of an annual report response. */
+export function decodeAnnualReport(value: unknown): AnnualReportPayload {
+  if (!isPlainObject(value)) throw new Error('unexpected annual report response: body must be an object')
+  if (!isFiniteNumber(value['year']) || typeof value['hasData'] !== 'boolean') {
+    throw new Error('unexpected annual report response: missing year or hasData')
+  }
+  if (!isPlainObject(value['overview']) || !isPlainObject(value['habits'])
+    || !isPlainObject(value['spend']) || !isPlainObject(value['workflow'])) {
+    throw new Error('unexpected annual report response: missing report sections')
+  }
+  const currency = decodeCurrency(value['currency'])
+  if (currency === null) throw new Error('unexpected annual report response: invalid currency')
+  const costState = decodeCostState(value['costState'])
+  if (costState === null) throw new Error('unexpected annual report response: invalid costState')
+  const usdExchangeRate = decodeExchangeRate(value['usdExchangeRate'])
+  if (usdExchangeRate === null) throw new Error('unexpected annual report response: invalid usdExchangeRate')
+  const privacyRaw = isPlainObject(value['privacy']) ? value['privacy'] : {}
+  const privacy: AnnualReportPrivacy = {
+    anonProject: privacyRaw['anonProject'] === true,
+    hideCost: privacyRaw['hideCost'] === true,
+  }
+  return {
+    ...(value as unknown as AnnualReportPayload),
+    currency,
+    costState,
+    usdExchangeRate,
+    privacy,
+  }
+}
+
+/** Fetch and decode one annual report payload from `/token-usage/annual-report`. */
+export async function fetchAnnualReport(
+  query: AnnualReportQuery,
+  options: FetchStatsOptions = {},
+): Promise<AnnualReportPayload> {
+  const init: RequestInit = {
+    headers: { accept: 'application/json' },
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  }
+  const response = await fetch(annualReportUrl(query), init)
+  if (response == null || !response.ok) {
+    throw new Error(`HTTP ${String(response?.status ?? 'unknown')}`)
+  }
+  const body: unknown = await response.json()
+  return decodeAnnualReport(body)
 }

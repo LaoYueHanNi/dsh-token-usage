@@ -95,6 +95,12 @@ export const STATS_PATH = '/token-usage/stats'
 /** The CSV export endpoint path, served by the host half's webServer route. */
 export const EXPORT_PATH = '/token-usage/export'
 
+/** The annual report JSON endpoint path, served by the host half's webServer route. */
+export const ANNUAL_REPORT_PATH = '/token-usage/annual-report'
+
+/** The annual report standalone HTML download endpoint path. */
+export const ANNUAL_REPORT_HTML_PATH = '/token-usage/annual-report/html'
+
 /** Export dimensions accepted by {@link EXPORT_PATH}. */
 export const EXPORT_KINDS = ['daily', 'project', 'model', 'session', 'provider', 'records'] as const
 
@@ -2793,3 +2799,269 @@ export type QuotaOverviewPayload =
   | (QuotaCadence & {
     status: 'disabled'
   })
+
+// ---------------------------------------------------------------------------
+// Annual report easter egg
+// ---------------------------------------------------------------------------
+
+/** Export PNG layout modes selectable in the annual report modal. */
+export type AnnualExportLayout = 'grid2x2' | 'vertical' | 'single'
+
+/** Left-half persona id: time-rhythm dimension (6 deterministic buckets). */
+export type AnnualRhythmTitleId =
+  | 'night-builder'
+  | 'early-builder'
+  | 'weekend-builder'
+  | 'steady-streaker'
+  | 'workday-core'
+  | 'all-day-builder'
+
+/** Right-half persona id: compute/usage dimension (9 deterministic buckets). */
+export type AnnualComputeTitleId =
+  | 'flat-rate-pro'
+  | 'high-cache'
+  | 'multi-agent'
+  | 'off-peak-pro'
+  | 'multi-model'
+  | 'deep-context'
+  | 'focused-stack'
+  | 'high-volume'
+  | 'lean-usage'
+
+/** Two-segment developer title derived deterministically from annual stats. */
+export interface AnnualTitle {
+  /** True when valid requests in the target year are below 20 (shows Getting Started). */
+  gettingStarted: boolean
+  rhythmId?: AnnualRhythmTitleId
+  computeId?: AnnualComputeTitleId
+}
+
+/** Privacy redaction toggles applied consistently to preview, PNG and HTML export. */
+export interface AnnualReportPrivacy {
+  anonProject: boolean
+  hideCost: boolean
+}
+
+/** One calendar day cell in the 365/366-day GitHub-green activity heatmap. */
+export interface AnnualHeatmapDay {
+  day: string
+  tokens: number
+  requests: number
+  /** Billed cost in CNY, or catalog reference value when subscription-only; 0 when `hideCost` is active. */
+  cost: number
+  level: 0 | 1 | 2 | 3 | 4
+}
+
+/** One model row in the annual top-models bar. */
+export interface AnnualModelShare {
+  model: string
+  tokens: number
+  requests: number
+  /** Share of annual total tokens in [0, 1]. */
+  share: number
+  /** Cost in CNY (0 when `hideCost` is active). */
+  cost: number
+}
+
+/** Peak day summary shared by Peak Usage Day and Peak Spend Day. */
+export interface AnnualPeakDay {
+  day: string
+  tokens: number
+  requests: number
+  /** Cost in CNY (billed or reference value when subscription-only; 0 when `hideCost` is active). */
+  cost: number
+  topModel: string
+  /** True when Peak Usage Day and Peak Spend Day fall on the same calendar day. */
+  sameAsOtherPeak: boolean
+}
+
+/** Peak generation-duration day summary. */
+export interface AnnualDurationPeakDay {
+  day: string
+  totalMs: number
+  maxSingleMs: number
+  requests: number
+}
+
+/** Root session with the highest distinct subagent fan-out in the target year. */
+export interface AnnualSwarmSession {
+  rootSessionId: string
+  day: string
+  subagentCount: number
+  tokens: number
+  /** Project tail name, `''` when unattributed, or anonymized label when `anonProject` is active. */
+  project: string
+}
+
+/** Calendar day with the most upstream RATE_LIMIT failures. */
+export interface AnnualRateLimitPeakDay {
+  day: string
+  count: number
+}
+
+/** Top project attribution summary for the target year. */
+export interface AnnualTopProject {
+  /** Project tail name, `''` when unattributed, or anonymized label when `anonProject` is active. */
+  name: string
+  tokens: number
+  requests: number
+  /** Share of annual total tokens in [0, 1]. */
+  share: number
+}
+
+/** Full annual report wire payload served at {@link ANNUAL_REPORT_PATH}. */
+export interface AnnualReportPayload {
+  year: number
+  from: string
+  to: string
+  isYtd: boolean
+  generatedAt: number
+  currency: DisplayCurrency
+  usdExchangeRate: number
+  costState: CostState
+  hasData: boolean
+  privacy: AnnualReportPrivacy
+  title: AnnualTitle
+  overview: {
+    totalTokens: number
+    requests: number
+    /** Actual billed spend in CNY (excluding flat-rate excluded providers). */
+    billedCost: number
+    /** Catalog reference value in CNY across all priced requests (including excluded providers). */
+    referenceCost: number
+    /** True when billed cost is 0 (or negligible/all-excluded) while catalog reference value is positive. */
+    isSubscriptionOnly: boolean
+    activeDays: number
+    longestStreak: number
+    firstRecord: { day: string; timeMs: number; model: string } | null
+    busiestMonth: { month: number; tokens: number; requests: number } | null
+    heatmap: AnnualHeatmapDay[]
+  }
+  habits: {
+    hasLatency: boolean
+    totalLatencyMs: number
+    avgOutputTokPerSec: number | null
+    avgTtftMs: number | null
+    peakDurationDay: AnnualDurationPeakDay | null
+    /** Continuous 3-hour window with highest request share (`startHour` in 0..23, `endHour` = `(startHour + 3) % 24`). */
+    peakWindow: { startHour: number; endHour: number; share: number } | null
+    /** ISO weekday (`1 = Mon .. 7 = Sun`) with most requests. */
+    busiestWeekday: { weekday: number; share: number; requests: number } | null
+    /** Share of requests falling on Mon–Fri in [0, 1]. */
+    weekdayShare: number
+    /** Latest activity inside the 00:00–05:00 late-night window. */
+    latestActive: { day: string; hour: number; minute: number; timeMs: number } | null
+    topModels: AnnualModelShare[]
+    totalModels: number
+  }
+  spend: {
+    peakSpendDay: AnnualPeakDay | null
+    /** True when `peakSpendDay` fell back to catalog reference value (subscription-only). */
+    peakSpendIsReference: boolean
+    /** `cacheReadTokens / (inputTokens + cacheReadTokens + cacheWriteTokens)` in [0, 1]. */
+    cacheHitRate: number
+    /** Estimated cache savings in CNY (`cacheReadTokens * (inputRate - cacheReadRate) / 1M`). */
+    cacheSavedCost: number
+    /** True when at least one priced request in the year matched a model with daily peak slots. */
+    hasPeakRules: boolean
+    /** Off-peak request share among peak-ruled requests in [0, 1], or null when `hasPeakRules` is false. */
+    offPeakShare: number | null
+    /** Estimated off-peak savings in CNY compared against peak slot rates. */
+    offPeakSavedCost: number
+    buckets: {
+      inputTokens: number
+      outputTokens: number
+      cacheReadTokens: number
+      cacheWriteTokens: number
+    }
+    maxContextTokens: number
+  }
+  workflow: {
+    peakUsageDay: AnnualPeakDay | null
+    peakSwarmSession: AnnualSwarmSession | null
+    subagentRequests: number
+    subagentShare: number
+    compactionCount: number
+    webSearchCount: number
+    rateLimitTotal: number
+    peakRateLimitDay: AnnualRateLimitPeakDay | null
+    topProject: AnnualTopProject | null
+    totalProjects: number
+  }
+}
+
+/**
+ * Apply privacy redaction flags (`anonProject`, `hideCost`) deterministically
+ * without mutating the source {@link AnnualReportPayload}.
+ */
+export function applyAnnualReportPrivacy(
+  payload: AnnualReportPayload,
+  privacy: AnnualReportPrivacy,
+): AnnualReportPayload {
+  const { anonProject, hideCost } = privacy
+  if (!anonProject && !hideCost && !payload.privacy.anonProject && !payload.privacy.hideCost) {
+    return payload
+  }
+
+  const projectMap = new Map<string, string>()
+  const anonymizeProject = (name: string): string => {
+    if (!anonProject || name === '') return name
+    let mapped = projectMap.get(name)
+    if (mapped === undefined) {
+      mapped = `Project #${String(projectMap.size + 1)}`
+      projectMap.set(name, mapped)
+    }
+    return mapped
+  }
+
+  // Reserve Project #1 for the annual top project so it stays stable across cards.
+  const topProjectName = payload.workflow.topProject?.name ?? ''
+  if (anonProject && topProjectName !== '') anonymizeProject(topProjectName)
+
+  const redactPeak = (peak: AnnualPeakDay | null): AnnualPeakDay | null => {
+    if (peak === null) return null
+    return hideCost ? { ...peak, cost: 0 } : peak
+  }
+
+  return {
+    ...payload,
+    privacy: { anonProject, hideCost },
+    overview: {
+      ...payload.overview,
+      billedCost: hideCost ? 0 : payload.overview.billedCost,
+      referenceCost: hideCost ? 0 : payload.overview.referenceCost,
+      heatmap: hideCost
+        ? payload.overview.heatmap.map(day => ({ ...day, cost: 0 }))
+        : payload.overview.heatmap,
+    },
+    habits: {
+      ...payload.habits,
+      topModels: hideCost
+        ? payload.habits.topModels.map(row => ({ ...row, cost: 0 }))
+        : payload.habits.topModels,
+    },
+    spend: {
+      ...payload.spend,
+      peakSpendDay: redactPeak(payload.spend.peakSpendDay),
+      cacheSavedCost: hideCost ? 0 : payload.spend.cacheSavedCost,
+      offPeakSavedCost: hideCost ? 0 : payload.spend.offPeakSavedCost,
+    },
+    workflow: {
+      ...payload.workflow,
+      peakUsageDay: redactPeak(payload.workflow.peakUsageDay),
+      peakSwarmSession: payload.workflow.peakSwarmSession === null
+        ? null
+        : {
+          ...payload.workflow.peakSwarmSession,
+          rootSessionId: anonProject ? 'session-redacted' : payload.workflow.peakSwarmSession.rootSessionId,
+          project: anonymizeProject(payload.workflow.peakSwarmSession.project),
+        },
+      topProject: payload.workflow.topProject === null
+        ? null
+        : {
+          ...payload.workflow.topProject,
+          name: anonymizeProject(payload.workflow.topProject.name),
+        },
+    },
+  }
+}
