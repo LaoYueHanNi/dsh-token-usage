@@ -1031,4 +1031,70 @@ describe('TokenUsageCard', () => {
     fireEvent.change(searchInput, { target: { value: 'no-such-provider' } })
     expect(within(roDialog).getByText('未找到匹配的供应商')).toBeTruthy()
   })
+
+  it('picks valid providers from legacy full stats payloads and aborts in-flight requests on close', async () => {
+    const statsProvidersUrl = STATS_PATH + encodeStatsQuery({ fields: 'providers' })
+    let capturedSignal: AbortSignal | undefined
+    const pending = Promise.withResolvers<Response>()
+    let call = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === statsProvidersUrl) {
+        call += 1
+        if (call === 1) {
+          capturedSignal = init?.signal ?? undefined
+          return pending.promise
+        }
+        // Older host ignores fields=providers and returns a full whole payload.
+        return Promise.resolve(Response.json({
+          scope: 'whole',
+          totalCost: 99,
+          total: { requests: 2, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          byModel: [],
+          byDay: [],
+          byHour: [],
+          byProvider: [
+            { provider: 'legacy-gw', totals: { requests: 2, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 99 },
+          ],
+          providerNames: { 'legacy-gw': 'Legacy Gateway' },
+        }))
+      }
+      return Promise.resolve(Response.json({}))
+    }))
+
+    const scope = new FakeScope(ready({ value: { excludedCostProviders: [] } }))
+    render(<TokenUsageCard {...propsOf(scope, async () => null, tWithVars)} view="page" />)
+    const section = document.querySelector('[data-excluded-providers-section="true"]') as HTMLElement
+
+    fireEvent.click(within(section).getByRole('button', { name: '管理供应商' }))
+    const dialog1 = document.querySelector('[data-excluded-providers-dialog="true"]') as HTMLDialogElement
+    expect(capturedSignal?.aborted).toBe(false)
+    fireEvent.click(within(dialog1).getByRole('button', { name: '取消' }))
+    expect(capturedSignal?.aborted).toBe(true)
+
+    fireEvent.click(within(section).getByRole('button', { name: '管理供应商' }))
+    const dialog2 = document.querySelector('[data-excluded-providers-dialog="true"]') as HTMLDialogElement
+    await waitFor(() => {
+      expect(within(dialog2).getByText('Legacy Gateway')).toBeTruthy()
+    })
+  })
+
+  it('invalidates cached session snapshots and publishes pricingTableChanged when saving pricingRegion', async () => {
+    clearUsageViewCache()
+    setUsageViewCache('s-region', 'session', { totalCost: 1 } as UsageSummary)
+    const onChanged = vi.fn()
+    window.addEventListener('token-usage:pricing-table-changed', onChanged)
+    try {
+      const scope = new FakeScope(ready({ value: { pricingRegion: 'domestic' } }))
+      render(<TokenUsageCard {...propsOf(scope, async () => null, tWithVars)} view="page" />)
+      const regionSelect = screen.getByRole('combobox', { name: '定价区域' })
+      fireEvent.change(regionSelect, { target: { value: 'overseas' } })
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+      await waitFor(() => {
+        expect(onChanged).toHaveBeenCalledTimes(1)
+      })
+      expect(getUsageViewCache('s-region', 'session')).toBeUndefined()
+    } finally {
+      window.removeEventListener('token-usage:pricing-table-changed', onChanged)
+    }
+  })
 })

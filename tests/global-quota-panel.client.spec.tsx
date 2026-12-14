@@ -10,11 +10,10 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Tooltip: ({ children }: { children: ReactElement }) => children,
   Toast: ({ text }: { text: string }) => <div>{text}</div>,
   IconWarningOutlineRegular: () => null,
-  Switch: ({ checked, label, disabled, describedBy, onChange }: {
+  Switch: ({ checked, label, disabled, onChange }: {
     checked: boolean
     label: string
     disabled?: boolean
-    describedBy?: string
     onChange: (next: boolean) => void
   }) => (
     <button
@@ -22,7 +21,6 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      aria-describedby={describedBy}
       disabled={disabled}
       onClick={() => onChange(!checked)}
     />
@@ -47,7 +45,8 @@ const EMPTY_SUMMARY: UsageSummary = {
   total: { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
   totalCost: 0,
   costState: 'ready',
-  currency: 'cny',
+  currency: 'CNY',
+  usdExchangeRate: 7,
   byModel: [],
   byDay: [],
   byHour: [],
@@ -294,9 +293,10 @@ describe('GlobalQuotaPanel', () => {
     expect(onToggle).toHaveBeenNthCalledWith(1, ['zai-coding-cn'], true)
 
     const magpieCard = within(container.querySelector<HTMLElement>('[data-quota-provider="magpie"]')!)
-    const magpieSwitch = magpieCard.getByRole<HTMLButtonElement>('switch', { name: 'Magpie Gateway：计入费用' })
-    const mixedBadge = magpieCard.getByText(zh['globalQuota.costMixed'])
-    expect(magpieSwitch.getAttribute('aria-describedby')).toBe(mixedBadge.id)
+    const magpieSwitch = magpieCard.getByRole<HTMLButtonElement>('switch', {
+      name: 'Magpie Gateway：当前部分计入，点击将全部计入费用',
+    })
+    expect(magpieCard.getByText(zh['globalQuota.costMixed'])).toBeTruthy()
     expect(magpieSwitch.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(magpieSwitch)
     expect(onToggle).toHaveBeenNthCalledWith(2, ['magpie', 'magpie-responses'], true)
@@ -306,6 +306,7 @@ describe('GlobalQuotaPanel', () => {
     rerender(<GlobalQuotaPanel excludedCostProviders={['magpie', 'magpie-responses']} onToggleProviderCosts={onToggle} t={t} />)
     await act(async () => { mixedWrite.resolve(false) })
     expect(magpieSwitch.disabled).toBe(false)
+    expect(magpieSwitch.getAttribute('aria-label')).toBe('Magpie Gateway：计入费用')
     expect(magpieCard.queryByText(zh['globalQuota.costMixed'])).toBeNull()
     expect(magpieCard.getByText(zh['providerCost.excludedBadge'])).toBeTruthy()
     expect(magpieCard.getByRole('alert').textContent).toBe(zh['globalQuota.costSaveFailed'])
@@ -450,6 +451,71 @@ describe('GlobalQuotaPanel', () => {
     render(<GlobalQuotaPanel t={t} />)
     expect(screen.getByText('Magpie Gateway')).toBeTruthy()
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('surfaces retryable errors when refreshAll or refreshOne fails with cached data present', async () => {
+    const fetchMock = vi.fn<(url: string) => Promise<Response>>()
+      .mockResolvedValueOnce(overviewResponse())
+      .mockResolvedValueOnce(new Response('boom', { status: 502 }))
+      .mockResolvedValueOnce(overviewResponse())
+      .mockResolvedValueOnce(new Response('card boom', { status: 503 }))
+      .mockResolvedValueOnce(overviewResponse({
+        ...SAMPLE_OVERVIEW,
+        items: [SAMPLE_OVERVIEW.items[0]!],
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<GlobalQuotaPanel t={t} />)
+    await screen.findByText('智谱 Coding')
+
+    // Refresh-all failure keeps existing cards visible and renders a retryable alert banner.
+    fireEvent.click(screen.getByRole('button', { name: zh['globalQuota.refreshAll'] }))
+    const banner = await screen.findByRole('alert')
+    expect(banner.textContent).toContain('HTTP 502')
+    expect(screen.getByText('智谱 Coding')).toBeTruthy()
+
+    // Retrying from the banner succeeds and clears the alert.
+    fireEvent.click(within(banner).getByRole('button', { name: zh['quota.retry'] }))
+    await waitFor(() => { expect(screen.queryByRole('alert')).toBeNull() })
+
+    // Single-card refresh failure keeps the card visible and shows a card-scoped alert.
+    const zhipuCard = within(container.querySelector<HTMLElement>('[data-quota-provider="zai-coding-cn"]')!)
+    fireEvent.click(zhipuCard.getByRole('button', { name: zh['globalQuota.refreshOne'] }))
+    const cardAlert = await zhipuCard.findByRole('alert')
+    expect(cardAlert.textContent).toContain('HTTP 503')
+
+    // Retrying that card clears its alert.
+    fireEvent.click(zhipuCard.getByRole('button', { name: zh['globalQuota.refreshOne'] }))
+    await waitFor(() => { expect(zhipuCard.queryByRole('alert')).toBeNull() })
+  })
+
+  it('deduplicates repeated route keys and tolerates unmount while a cost toggle write is still pending', async () => {
+    const duplicatedOverview: Extract<QuotaOverviewPayload, { status: 'ok' }> = {
+      ...SAMPLE_OVERVIEW,
+      items: [{
+        ...SAMPLE_OVERVIEW.items[2]!,
+        mergedProviders: ['magpie', 'magpie-responses', 'magpie-responses'],
+      }],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => overviewResponse(duplicatedOverview)))
+    const pendingWrite = Promise.withResolvers<boolean>()
+    const onToggle = vi.fn(() => pendingWrite.promise)
+
+    const view = render(
+      <GlobalQuotaPanel
+        excludedCostProviders={['magpie-responses']}
+        onToggleProviderCosts={onToggle}
+        t={t}
+      />,
+    )
+    await screen.findByText('Magpie Gateway')
+    const toggle = screen.getByRole('switch')
+    fireEvent.click(toggle)
+    expect(onToggle).toHaveBeenCalledWith(['magpie', 'magpie-responses'], true)
+
+    // Unmount before write finishes; resolving afterwards must not throw or corrupt state.
+    view.unmount()
+    await act(async () => { pendingWrite.resolve(true) })
   })
 })
 

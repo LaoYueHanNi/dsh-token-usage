@@ -314,6 +314,9 @@ function coerceTimeRule(value: unknown): CloudTimeRule | null {
   if (typeof value !== 'object' || value === null) return null
   const rule = value as Record<string, unknown>
   if (!isRate(rule.startTime) || !isRate(rule.endTime)) return null
+  // (0, 0) is reserved as the no-time-rule sentinel in persisted RateKey rows;
+  // also drop inverted windows that can never match any timestamp.
+  if (rule.endTime <= 0 || rule.startTime > rule.endTime) return null
   const rates = coerceRates(value)
   if (rates === null) return null
   const tiers = Array.isArray(rule.contextTiers)
@@ -561,7 +564,9 @@ export function resolveRate(
   tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
 ): { prices: ModelPricing; key: RateKey } {
   const seconds = Math.floor(timeMs / 1000)
-  const rule = rates.timeRules.find(r => seconds >= r.startTime && seconds <= r.endTime) ?? null
+  // Keep (0, 0) reserved as the persisted RateKey sentinel for "no time rule"
+  // so resolveRate and ratesForKey always agree even on synthetic ModelRates.
+  const rule = rates.timeRules.find(r => (r.startTime !== 0 || r.endTime !== 0) && seconds >= r.startTime && seconds <= r.endTime) ?? null
   const tiers = rule?.contextTiers ?? rates.contextTiers
   const tier = resolveTier(tiers, contextTokens)
   // Peak slots hang on each node itself (the rule's, the tier's, or the

@@ -25,7 +25,7 @@ import {
   type BudgetAmountByCurrency, type BudgetConfig, type BudgetPeriodKind,
   type DirectoryGuardView, type DisplayCurrency,
 } from '../wire.ts'
-import { excludedCostProvidersChanged } from './pricing-associations.ts'
+import { excludedCostProvidersChanged, pricingTableChanged } from './pricing-associations.ts'
 
 /**
  * Minimal snapshot contract of a configuration form (the host's
@@ -795,6 +795,9 @@ export class CardForm {
     this.saving = false
     this.failed = !landed
     if (landed && intended.some(([field]) => field === 'path')) void this.pollMigration()
+    if (landed && (budgetState.dirty || intended.some(([field]) => field === 'pricingRegion' || field === 'path'))) {
+      pricingTableChanged()
+    }
     this.publish()
   }
 

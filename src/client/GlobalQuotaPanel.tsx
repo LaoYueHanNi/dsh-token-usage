@@ -10,15 +10,14 @@
  * @module token-usage/client/GlobalQuotaPanel
  */
 
-import { useId, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { excludedCostProviderSet } from '../wire.ts'
 import { localizedProviderLabel } from './format.ts'
-import { formatQuotaClock, groupQuotaWindows } from './quota-format.ts'
+import { errorDetail, errorText, formatQuotaClock, groupQuotaWindows } from './quota-format.ts'
 import { REFRESH_INTERVAL_OPTIONS, useQuotaOverview } from './quota-overview.ts'
-import { errorDetail, errorText } from './QuotaButton.tsx'
 import { QuotaWindowColumn } from './QuotaWindowColumn.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
 import styles from './GlobalQuotaPanel.module.css'
@@ -61,11 +60,16 @@ export function GlobalQuotaPanel({
   onToggleProviderCosts,
   t,
 }: GlobalQuotaPanelProps): ReactNode {
-  const { resource, intervalSec, changeInterval, refreshingAll, refreshingProviders, refreshAll, refreshOne } = useQuotaOverview()
+  const { resource, intervalSec, changeInterval, refreshingAll, refreshingProviders, refreshError, cardErrors, refreshAll, refreshOne } = useQuotaOverview()
   const payload = resource.status === 'ready' ? resource.value : null
   const excludedSet = useMemo(() => excludedCostProviderSet(excludedCostProviders), [excludedCostProviders])
   const [costWrites, setCostWrites] = useState<ReadonlyMap<string, 'pending' | 'failed'>>(() => new Map())
-  const mixedCostId = useId()
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const handleToggleCost = async (provider: string, routeKeys: readonly string[], includeInCost: boolean): Promise<void> => {
     if (onToggleProviderCosts === undefined || costWrites.get(provider) === 'pending') return
@@ -76,6 +80,7 @@ export function GlobalQuotaPanel({
     } catch {
       saved = false
     }
+    if (!mountedRef.current) return
     setCostWrites(previous => {
       const next = new Map(previous)
       if (saved) next.delete(provider)
@@ -157,6 +162,22 @@ export function GlobalQuotaPanel({
         </div>
       )}
 
+      {refreshError !== null && payload?.status === 'ok' && (
+        <div className={`${surface['surface']} ${styles['stateBox']}`} role="alert">
+          <span className={styles['stateError']}>
+            {t('globalQuota.loadFailed', { message: refreshError })}
+          </span>
+          <button
+            type="button"
+            className={styles['retryBtn']}
+            disabled={refreshingAll}
+            onClick={() => { void refreshAll() }}
+          >
+            {t('quota.retry')}
+          </button>
+        </div>
+      )}
+
       {payload?.status === 'ok' && payload.items.length === 0 && (
         <div className={`${surface['surface']} ${styles['stateBox']}`} data-quota-state="empty">
           <span>{t('globalQuota.empty')}</span>
@@ -165,19 +186,19 @@ export function GlobalQuotaPanel({
 
       {payload?.status === 'ok' && payload.items.length > 0 && (
         <div className={styles['grid']}>
-          {payload.items.map((item, cardIndex) => {
+          {payload.items.map(item => {
             const label = localizedProviderLabel(item.provider, item.providerName, t)
             const groups = item.status === 'ok' ? groupQuotaWindows(item.windows) : []
             const isMultiCard = groups.length > 1
             const busy = refreshingAll || refreshingProviders.has(item.provider)
             const detail = item.status === 'error' ? errorDetail(item.error) : undefined
-            const routeKeys = [item.provider, ...(item.mergedProviders ?? [])]
+            const routeKeys = [...new Set([item.provider, ...(item.mergedProviders ?? [])])]
             const excludedCount = routeKeys.filter(key => excludedSet.has(key)).length
             const isCostExcluded = excludedCount === routeKeys.length
             const isCostIncluded = excludedCount === 0
             const isCostMixed = !isCostIncluded && !isCostExcluded
             const costWrite = costWrites.get(item.provider)
-            const mixedBadgeId = `${mixedCostId}-${String(cardIndex)}`
+            const cardRefreshError = cardErrors.get(item.provider)
 
             return (
               <article
@@ -195,7 +216,7 @@ export function GlobalQuotaPanel({
                       <span className={styles['excludedBadge']}>{t('providerCost.excludedBadge')}</span>
                     )}
                     {isCostMixed && (
-                      <span id={mixedBadgeId} className={styles['excludedBadge']}>{t('globalQuota.costMixed')}</span>
+                      <span className={styles['excludedBadge']}>{t('globalQuota.costMixed')}</span>
                     )}
                   </div>
                   <div className={styles['cardHeadRight']}>
@@ -207,8 +228,9 @@ export function GlobalQuotaPanel({
                         <Switch
                           className={styles['compactSwitch']}
                           checked={isCostIncluded}
-                          label={t('providerCost.toggleAria', { provider: label })}
-                          describedBy={isCostMixed ? mixedBadgeId : undefined}
+                          label={isCostMixed
+                            ? t('providerCost.toggleMixedAria', { provider: label })
+                            : t('providerCost.toggleAria', { provider: label })}
                           disabled={costWrite === 'pending'}
                           onChange={nextInclude => {
                             void handleToggleCost(item.provider, routeKeys, nextInclude)
@@ -234,6 +256,12 @@ export function GlobalQuotaPanel({
 
                 {costWrite === 'failed' && (
                   <span className={styles['errorText']} role="alert">{t('globalQuota.costSaveFailed')}</span>
+                )}
+
+                {cardRefreshError !== undefined && (
+                  <span className={styles['errorText']} role="alert">
+                    {t('globalQuota.loadFailed', { message: cardRefreshError })}
+                  </span>
                 )}
 
                 {item.status === 'error'

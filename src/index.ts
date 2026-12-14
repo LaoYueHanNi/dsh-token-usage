@@ -705,6 +705,7 @@ export function apply(ctx: Context, config: Config = {}) {
   // At most one manual scan at a time: a second POST returns 409 and the card
   // shows the button as disabled until the running scan settles.
   let fullSyncRunning = false
+  let fullSyncPromise: Promise<void> | undefined
 
   /**
    * The directory currently in force; before the first start it resolves
@@ -757,6 +758,7 @@ export function apply(ctx: Context, config: Config = {}) {
       // refuse to delete it — the source directory would keep a stale
       // marker and never be emptied.
       await startup
+      await fullSyncPromise
 
       migration = { phase: 'copying', done: 0, total: 0 }
       const report = (progress: MigrationProgress): void => {
@@ -932,7 +934,7 @@ export function apply(ctx: Context, config: Config = {}) {
     if (target === undefined) return { started: false, reason: 'already-running' }
     fullSyncRunning = true
     fullSyncStatus = { status: 'running', processed: 0, total: 0, added: 0, skipped: 0, removed: 0, failedSessions: 0 }
-    void (isContextHealthEnabled()
+    fullSyncPromise = (isContextHealthEnabled()
       ? buildHistoricalHealthEvaluator(target.dir).catch(() => undefined)
       : Promise.resolve(undefined))
       .then(async (evaluateContextHealth) => {
@@ -981,10 +983,16 @@ export function apply(ctx: Context, config: Config = {}) {
         // A manual scan usually backfills compactions this version just
         // learned to record (or rows a crash dropped): drop the derived
         // stats state so the next read aggregates over the appended rows.
-        const moved = await target.log.refileByEventDay()
+        // Skip post-processing if the data directory relocated mid-scan so a
+        // retired directory is never recreated.
+        let moved = 0
+        if (current?.dir === target.dir) {
+          moved = await target.log.refileByEventDay()
+          const reassigned = result.reassigned ?? 0
+          if (result.added > 0 || result.removed > 0 || reassigned > 0 || moved > 0) invalidateDerivedState(target.dir)
+          refreshBudgetGuardIfNeeded()
+        }
         const reassigned = result.reassigned ?? 0
-        if (result.added > 0 || result.removed > 0 || reassigned > 0 || moved > 0) invalidateDerivedState(target.dir)
-        refreshBudgetGuardIfNeeded()
         if (moved > 0) {
           logger.info(`[token-usage] refiled ${String(moved)} rows onto event-day files`)
         }
@@ -1000,6 +1008,7 @@ export function apply(ctx: Context, config: Config = {}) {
       })
       .finally(() => {
         fullSyncRunning = false
+        fullSyncPromise = undefined
       })
     return { started: true }
   }
@@ -1792,6 +1801,9 @@ export function apply(ctx: Context, config: Config = {}) {
     const nextExcludedRaw = readExcludedCostProviders()
     if (!excludedCostProvidersEqual(lastExcludedProviders, nextExcludedRaw)) {
       lastExcludedProviders = normalizeExcludedCostProviders(nextExcludedRaw)
+      budgetGuard.clear()
+    }
+    if (readVolatile(currentConfig().budget)?.hardBlock !== true) {
       budgetGuard.clear()
     }
     notifyInvalidated()

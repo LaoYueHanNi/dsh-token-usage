@@ -8,7 +8,7 @@
  */
 
 import { useCallback, useEffect, useRef, type RefObject } from 'react'
-import type { UsageSummary } from '../wire.ts'
+import type { SessionChipStatsPayload } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { totalTokens } from './day.ts'
 import { motionAllowed, runCostPop } from './cost-inflate-motion.ts'
@@ -18,21 +18,23 @@ import {
   deltaTotals,
 } from './cost-inflate.ts'
 
+type CostInflateSummary = Pick<SessionChipStatsPayload, 'total' | 'totalCost' | 'costState'>
+
 interface PrevChipSnapshot {
-  totals: UsageSummary['total']
+  totals: CostInflateSummary['total']
   totalCost: number
 }
 
 export interface UseCostInflateResult {
   /** Call when a fresh chip summary lands (after first paint baseline). */
-  onSummary: (summary: UsageSummary) => void
+  onSummary: (summary: CostInflateSummary) => void
   /** Clear baseline and the in-flight pop (session / scope change). */
   reset: () => void
 }
 
 const MIN_WIRE_DELTA_COST = 0.000_5
 
-function hasUsageChurn(prev: PrevChipSnapshot, summary: UsageSummary): boolean {
+function hasUsageChurn(prev: PrevChipSnapshot, summary: CostInflateSummary): boolean {
   const delta = deltaTotals(prev.totals, summary.total)
   if (delta.requests > 0) return true
   if (summary.totalCost - prev.totalCost > MIN_WIRE_DELTA_COST) return true
@@ -70,7 +72,7 @@ export function useCostInflate(
     popAnimRef.current = runCostPop(el, v)
   }, [costRef])
 
-  const onSummary = useCallback((summary: UsageSummary) => {
+  const onSummary = useCallback((summary: CostInflateSummary) => {
     if (!costsAvailable(summary.costState)) { reset(); return }
     const nextSnapshot: PrevChipSnapshot = {
       totals: summary.total,

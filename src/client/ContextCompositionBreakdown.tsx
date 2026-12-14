@@ -16,10 +16,11 @@
  * @module token-usage/client/ContextCompositionBreakdown
  */
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { useFloatingOverlay } from './use-floating-overlay.ts'
 import type {
   BreakdownDetailEntry,
   ContextCompositionBreakdown,
@@ -215,88 +216,23 @@ function ShiftDetailPopover(props: {
   const { anchor, shift, popoverId, onClose, t } = props
   const items = shift.items ?? []
   const popoverRef = useRef<HTMLDivElement | null>(null)
-  const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 12, top: 12 })
-
-  const updatePosition = useCallback(() => {
-    const rect = anchor.getBoundingClientRect()
-    const vw = window.innerWidth || 1024
-    const vh = window.innerHeight || 768
-    const margin = 12
-    const gap = 6
-    const popRect = popoverRef.current?.getBoundingClientRect()
-    const popW = popRect !== undefined && popRect.width > 0 ? popRect.width : Math.min(380, vw - margin * 2)
-    const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 240
-
-    const preferredLeft = rect.left
-    const left = Math.max(margin, Math.min(preferredLeft, vw - popW - margin))
-
-    const spaceBelow = vh - rect.bottom - margin - gap
-    const spaceAbove = rect.top - margin - gap
-    const preferredTop = spaceBelow >= popH || spaceBelow >= spaceAbove
-      ? rect.bottom + gap
-      : rect.top - gap - popH
-    const top = Math.max(margin, Math.min(preferredTop, vh - popH - margin))
-
-    setCoords(prev => (
-      Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
-        ? prev
-        : { left, top }
-    ))
-  }, [anchor])
-
-  useLayoutEffect(() => {
-    updatePosition()
-    let rafId: number | null = null
-    const scheduleReflow = (): void => {
-      if (typeof window.requestAnimationFrame !== 'function') {
-        updatePosition()
-        return
-      }
-      if (rafId !== null) return
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null
-        updatePosition()
-      })
-    }
-    const onScroll = (event: Event): void => {
-      const target = event.target
-      if (target instanceof Node && popoverRef.current?.contains(target)) return
-      scheduleReflow()
-    }
-    window.addEventListener('resize', scheduleReflow)
-    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    let observer: ResizeObserver | undefined
-    if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
-      observer = new ResizeObserver(scheduleReflow)
-      observer.observe(popoverRef.current)
-    }
-    return () => {
-      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(rafId)
-      }
-      window.removeEventListener('resize', scheduleReflow)
-      window.removeEventListener('scroll', onScroll, { capture: true })
-      observer?.disconnect()
-    }
-  }, [updatePosition, shift.seq, items.length])
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (target === null) return
-      if (anchor.contains(target) || popoverRef.current?.contains(target)) return
-      onClose()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('pointerdown', onPointerDown)
-    }
-  }, [anchor, onClose])
+  const overlay = useFloatingOverlay({
+    open: true,
+    anchor,
+    panelRef: popoverRef,
+    preferredSide: 'bottom',
+    align: 'start',
+    gap: 6,
+    margin: 12,
+    estimatedWidth: 380,
+    estimatedHeight: 240,
+    constrainHeight: true,
+    onOutsideScroll: 'reposition',
+    dismissOnOutsidePointer: true,
+    restoreFocusOnDismiss: true,
+    onDismiss: onClose,
+    layoutDeps: [shift.seq, items.length],
+  })
 
   const title = shiftDetailTitleOf(shift.reason, t)
   const totalCount = Math.max(items.length, shift.totalItemCount ?? items.length)
@@ -316,7 +252,11 @@ function ShiftDetailPopover(props: {
       role="dialog"
       aria-label={title}
       className={styles['detailPopover']}
-      style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+      style={{
+        left: `${overlay.left}px`,
+        top: `${overlay.top}px`,
+        ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
+      }}
     >
       <div className={styles['detailPopHead']}>
         <div className={styles['detailPopTitleGroup']}>
@@ -331,7 +271,7 @@ function ShiftDetailPopover(props: {
             type="button"
             className={styles['detailPopClose']}
             aria-label={t('contextHealth.breakdown.popoverClose')}
-            onClick={onClose}
+            onClick={overlay.dismissWithFocus}
           >
             ×
           </button>
@@ -374,7 +314,7 @@ function ShiftDetailPopover(props: {
     </div>
   )
 
-  return typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog
+  return overlay.portalTarget !== null ? createPortal(dialog, overlay.portalTarget) : dialog
 }
 
 /**
@@ -532,88 +472,23 @@ function DetailPopover(props: {
 }): ReactNode {
   const { anchor, payload, popoverId, onClose, t } = props
   const popoverRef = useRef<HTMLDivElement | null>(null)
-  const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 12, top: 12 })
-
-  const updatePosition = useCallback(() => {
-    const rect = anchor.getBoundingClientRect()
-    const vw = window.innerWidth || 1024
-    const vh = window.innerHeight || 768
-    const margin = 12
-    const gap = 6
-    const popRect = popoverRef.current?.getBoundingClientRect()
-    const popW = popRect !== undefined && popRect.width > 0 ? popRect.width : Math.min(360, vw - margin * 2)
-    const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 240
-
-    const preferredLeft = rect.left
-    const left = Math.max(margin, Math.min(preferredLeft, vw - popW - margin))
-
-    const spaceBelow = vh - rect.bottom - margin - gap
-    const spaceAbove = rect.top - margin - gap
-    const preferredTop = spaceBelow >= popH || spaceBelow >= spaceAbove
-      ? rect.bottom + gap
-      : rect.top - gap - popH
-    const top = Math.max(margin, Math.min(preferredTop, vh - popH - margin))
-
-    setCoords(prev => (
-      Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
-        ? prev
-        : { left, top }
-    ))
-  }, [anchor])
-
-  useLayoutEffect(() => {
-    updatePosition()
-    let rafId: number | null = null
-    const scheduleReflow = (): void => {
-      if (typeof window.requestAnimationFrame !== 'function') {
-        updatePosition()
-        return
-      }
-      if (rafId !== null) return
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null
-        updatePosition()
-      })
-    }
-    const onScroll = (event: Event): void => {
-      const target = event.target
-      if (target instanceof Node && popoverRef.current?.contains(target)) return
-      scheduleReflow()
-    }
-    window.addEventListener('resize', scheduleReflow)
-    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    let observer: ResizeObserver | undefined
-    if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
-      observer = new ResizeObserver(scheduleReflow)
-      observer.observe(popoverRef.current)
-    }
-    return () => {
-      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(rafId)
-      }
-      window.removeEventListener('resize', scheduleReflow)
-      window.removeEventListener('scroll', onScroll, { capture: true })
-      observer?.disconnect()
-    }
-  }, [updatePosition, payload.id, payload.entries.length])
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (target === null) return
-      if (anchor.contains(target) || popoverRef.current?.contains(target)) return
-      onClose()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('pointerdown', onPointerDown)
-    }
-  }, [anchor, onClose])
+  const overlay = useFloatingOverlay({
+    open: true,
+    anchor,
+    panelRef: popoverRef,
+    preferredSide: 'bottom',
+    align: 'start',
+    gap: 6,
+    margin: 12,
+    estimatedWidth: 360,
+    estimatedHeight: 240,
+    constrainHeight: true,
+    onOutsideScroll: 'reposition',
+    dismissOnOutsidePointer: true,
+    restoreFocusOnDismiss: true,
+    onDismiss: onClose,
+    layoutDeps: [payload.id, payload.entries.length],
+  })
 
   const hasTokens = payload.entries.some(entry => entry.tokens !== undefined)
   const omittedCount = payload.totalCount !== undefined && payload.totalCount > payload.entries.length
@@ -627,7 +502,11 @@ function DetailPopover(props: {
       role="dialog"
       aria-label={payload.title}
       className={styles['detailPopover']}
-      style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+      style={{
+        left: `${overlay.left}px`,
+        top: `${overlay.top}px`,
+        ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
+      }}
     >
       <div className={styles['detailPopHead']}>
         <div className={styles['detailPopTitleGroup']}>
@@ -642,7 +521,7 @@ function DetailPopover(props: {
             type="button"
             className={styles['detailPopClose']}
             aria-label={t('contextHealth.breakdown.popoverClose')}
-            onClick={onClose}
+            onClick={overlay.dismissWithFocus}
           >
             ×
           </button>
@@ -684,7 +563,7 @@ function DetailPopover(props: {
     </div>
   )
 
-  return typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog
+  return overlay.portalTarget !== null ? createPortal(dialog, overlay.portalTarget) : dialog
 }
 
 /** One primary row aligned to the shared right numeric grid (`[56px bar] [48px tokens] [44px pct]`). */

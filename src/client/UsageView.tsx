@@ -39,9 +39,9 @@ import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 // Type-only: merges the sessionStats key into SessionProjectionMap so
 // useProjection('sessionStats') reads its real type.
 import type {} from '@deepseek-ai/dsh-session-stats/client'
-import type { BucketCosts, RequestPoint, UsageSummary, UsageTotals } from '../wire.ts'
-import { encodeStatsQuery, STATS_PATH } from '../wire.ts'
+import type { BucketCosts, RequestPoint, SessionDetailStatsPayload, UsageTotals } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
+import { fetchStats } from './stats-client.ts'
 import type { ContextHealthFeatureSource } from './card-form.ts'
 import { totalTokens } from './day.ts'
 import { currencyViewOf, formatCost, formatSpeed, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
@@ -189,25 +189,14 @@ function fetchSessionSummary(
   root: string,
   scope: UsageScope,
   signal: AbortSignal,
-): Promise<UsageSummary> {
+): Promise<SessionDetailStatsPayload> {
   if (typeof root !== 'string' || root.trim() === '') {
     return Promise.reject(new Error('missing sessionId for session usage summary'))
   }
-  return fetch(STATS_PATH + encodeStatsQuery({
-    root,
-    scope: scope === 'tree' ? 'subtree' : 'self',
-    fields: 'session',
-  }), { signal })
-    .then(response => {
-      if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
-      return response.json() as Promise<unknown>
-    })
-    .then(value => {
-      if (typeof value !== 'object' || value === null || typeof (value as { total?: unknown }).total !== 'object') {
-        throw new Error('unexpected stats response')
-      }
-      return value as UsageSummary
-    })
+  return fetchStats(
+    { intent: 'session', root, scope: scope === 'tree' ? 'subtree' : 'self' },
+    { signal },
+  )
 }
 
 /**
@@ -666,7 +655,7 @@ const TokenMixCard = memo(function TokenMixCard({
 })
 
 interface SessionTrendPanelProps {
-  summary: UsageSummary
+  summary: SessionDetailStatsPayload
   view: CurrencyView
   chartMode: TrendChartMode
   chartMetric: TrendChartMetric
@@ -984,7 +973,6 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
         {...(effectiveAxis === 'sequence' && activeRequestSequence !== undefined
           ? { sequence: activeRequestSequence }
           : activeRequestSeries !== undefined ? { requests: activeRequestSeries } : {})}
-        {...summary.byDay.length === 1 ? { hours: summary.byHour } : {}}
       />
       {narrowMode
         ? (
@@ -1505,10 +1493,10 @@ export function UsageView({
     pollTick: number
     contextHealthEnabled: boolean
     at: number
-    value: UsageSummary
+    value: SessionDetailStatsPayload
     coalesced: boolean
   } | undefined>(undefined)
-  const [summaryState] = useAsyncResource<{ scopeKey: string; summary: UsageSummary }>(
+  const [summaryState] = useAsyncResource<{ scopeKey: string; summary: SessionDetailStatsPayload }>(
     signal => {
       clearTimeout(pollTimerRef.current)
       fetchingRef.current = true
@@ -1531,7 +1519,7 @@ export function UsageView({
         && recent.pollTick === pollTick
         && recent.contextHealthEnabled === effectiveContextHealthEnabled
         && Date.now() - recent.at < REFRESH_DEBOUNCE_MS * 2
-      const settle = (value: UsageSummary): { scopeKey: string; summary: UsageSummary } => {
+      const settle = (value: SessionDetailStatsPayload): { scopeKey: string; summary: SessionDetailStatsPayload } => {
         if (!signal.aborted && pricingRevision === getPricingRevision()) {
           const now = Date.now()
           recentRef.current = {
@@ -1559,7 +1547,7 @@ export function UsageView({
         && !canReuse
         && getUsageViewCache(requestFocusId, requestScope) !== undefined
       pendingDockRefreshDeferRef.current = false
-      const request: Promise<UsageSummary> = canReuse && recent !== undefined
+      const request: Promise<SessionDetailStatsPayload> = canReuse && recent !== undefined
         ? Promise.resolve(recent.value)
         : deferDockRefresh
           ? waitAbortable(DOCK_REFRESH_DEFER_MS, signal).then(ready => {
@@ -1603,7 +1591,7 @@ export function UsageView({
 
   const liveReadySummary = summaryState.status === 'ready' ? summaryState.value.summary : undefined
   const hasLiveForScope = summaryState.status === 'ready' && summaryState.value.scopeKey === scopeKey
-  const displaySummary: UsageSummary | undefined = hasLiveForScope
+  const displaySummary: SessionDetailStatsPayload | undefined = hasLiveForScope
     ? summaryState.value.summary
     : initialCache !== undefined
       ? initialCache.summary

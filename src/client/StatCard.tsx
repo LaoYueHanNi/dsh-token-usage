@@ -15,7 +15,7 @@
  * @module token-usage/client/StatCard
  */
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -23,7 +23,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PeakCostBreakdown, UsageAuxKindRow } from '../wire.ts'
 import type { CurrencyView } from './format.ts'
 import { failuresTooltip, formatCost, formatTokens, overheadTooltip } from './format.ts'
-import { useColorSchemeMirror } from './use-color-scheme.ts'
+import { useFloatingOverlay } from './use-floating-overlay.ts'
 import styles from './StatCard.module.css'
 import surface from './surface.module.css'
 
@@ -130,40 +130,25 @@ export function FailureHint({ label, children, className, accessibleName, side =
   const id = useId()
   const [open, setOpen] = useState(false)
   const visible = open && label !== ''
-  useColorSchemeMirror(bubble, visible)
-  useLayoutEffect(() => {
-    if (!visible || !anchor.current || !bubble.current) return
-    const rect = anchor.current.getBoundingClientRect()
-    const panel = bubble.current
-    const left = rect.left + (rect.width - panel.offsetWidth) / 2
-    const above = rect.top - panel.offsetHeight - 8
-    const below = rect.bottom + 8
-    const fitsAbove = above >= 12
-    const fitsBelow = below + panel.offsetHeight <= window.innerHeight - 12
-    const showAbove = side === 'top' ? fitsAbove || !fitsBelow : !fitsBelow
-    const top = showAbove ? above : below
-    panel.dataset.side = showAbove ? 'top' : 'bottom'
-    panel.style.left = `${Math.max(12, Math.min(left, window.innerWidth - panel.offsetWidth - 12))}px`
-    panel.style.top = `${Math.max(12, Math.min(top, window.innerHeight - panel.offsetHeight - 12))}px`
-    const close = (): void => {
-      hovered.current = false
-      setOpen(false)
-    }
-    const dismiss = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        close()
-      }
-    }
-    window.addEventListener('scroll', close, true)
-    window.addEventListener('resize', close)
-    window.addEventListener('keydown', dismiss)
-    return () => {
-      window.removeEventListener('scroll', close, true)
-      window.removeEventListener('resize', close)
-      window.removeEventListener('keydown', dismiss)
-    }
-  }, [visible, label, side])
+  const dismiss = useCallback(() => {
+    hovered.current = false
+    setOpen(false)
+  }, [])
+  const overlay = useFloatingOverlay({
+    open: visible,
+    anchor,
+    panelRef: bubble,
+    preferredSide: side,
+    align: 'center',
+    gap: 8,
+    margin: 12,
+    estimatedWidth: 260,
+    estimatedHeight: 40,
+    onOutsideScroll: 'close',
+    onResize: 'close',
+    onDismiss: dismiss,
+    layoutDeps: [label],
+  })
   return (
     <span
       ref={anchor}
@@ -189,11 +174,19 @@ export function FailureHint({ label, children, className, accessibleName, side =
       }}
     >
       {children}
-      {visible && createPortal(
-        <div ref={bubble} id={id} role="tooltip" className={styles['failurePopover']} data-tone={tone}>
+      {visible && overlay.portalTarget !== null && createPortal(
+        <div
+          ref={bubble}
+          id={id}
+          role="tooltip"
+          data-side={overlay.side}
+          className={styles['failurePopover']}
+          data-tone={tone}
+          style={{ left: `${overlay.left}px`, top: `${overlay.top}px` }}
+        >
           {label}
         </div>,
-        anchor.current?.closest('dialog') ?? document.body,
+        overlay.portalTarget,
       )}
     </span>
   )
@@ -397,14 +390,8 @@ function PeakCostPillInner({
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [pinned, setPinned] = useState(false)
-  const [coords, setCoords] = useState<{ left: number; top: number; placement: 'bottom' | 'top' }>({
-    left: PEAK_POPOVER_MARGIN,
-    top: PEAK_POPOVER_MARGIN,
-    placement: 'bottom',
-  })
 
   const open = hovered || focused || pinned
-  useColorSchemeMirror(popoverRef, open)
 
   const cancelClose = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -423,106 +410,29 @@ function PeakCostPillInner({
 
   useEffect(() => cancelClose, [cancelClose])
 
-  const updatePosition = useCallback(() => {
-    const anchor = anchorRef.current
-    if (anchor === null) return
-    const rect = anchor.getBoundingClientRect()
-    const vw = window.innerWidth || 1024
-    const vh = window.innerHeight || 768
-    const popRect = popoverRef.current?.getBoundingClientRect()
-    const popW = popRect !== undefined && popRect.width > 0
-      ? popRect.width
-      : Math.min(PEAK_POPOVER_WIDTH, vw - PEAK_POPOVER_MARGIN * 2)
-    const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 196
+  const dismiss = useCallback(() => {
+    cancelClose()
+    setHovered(false)
+    setFocused(false)
+    setPinned(false)
+  }, [cancelClose])
 
-    const centeredLeft = rect.left + rect.width / 2 - popW / 2
-    const left = Math.max(PEAK_POPOVER_MARGIN, Math.min(centeredLeft, vw - popW - PEAK_POPOVER_MARGIN))
-
-    const spaceBelow = vh - rect.bottom - PEAK_POPOVER_MARGIN - PEAK_POPOVER_GAP
-    const spaceAbove = rect.top - PEAK_POPOVER_MARGIN - PEAK_POPOVER_GAP
-    const preferBelow = spaceBelow >= popH || spaceBelow >= spaceAbove
-    const preferredTop = preferBelow
-      ? rect.bottom + PEAK_POPOVER_GAP
-      : rect.top - PEAK_POPOVER_GAP - popH
-    const top = Math.max(PEAK_POPOVER_MARGIN, Math.min(preferredTop, vh - popH - PEAK_POPOVER_MARGIN))
-
-    const placement = preferBelow ? 'bottom' : 'top'
-    setCoords(prev => (
-      Math.abs(prev.left - left) < 0.5
-      && Math.abs(prev.top - top) < 0.5
-      && prev.placement === placement
-        ? prev
-        : { left, top, placement }
-    ))
-  }, [])
-
-  useLayoutEffect(() => {
-    if (!open) return
-    updatePosition()
-    let rafId: number | null = null
-    const scheduleReflow = (): void => {
-      if (typeof window.requestAnimationFrame !== 'function') {
-        updatePosition()
-        return
-      }
-      if (rafId !== null) return
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null
-        updatePosition()
-      })
-    }
-    const onScroll = (event: Event): void => {
-      const target = event.target
-      if (target instanceof Node && popoverRef.current?.contains(target)) return
-      if (!pinned && !focused) {
-        cancelClose()
-        setHovered(false)
-        return
-      }
-      scheduleReflow()
-    }
-    window.addEventListener('resize', scheduleReflow)
-    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    let observer: ResizeObserver | undefined
-    if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
-      observer = new ResizeObserver(scheduleReflow)
-      observer.observe(popoverRef.current)
-    }
-    return () => {
-      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(rafId)
-      }
-      window.removeEventListener('resize', scheduleReflow)
-      window.removeEventListener('scroll', onScroll, { capture: true })
-      observer?.disconnect()
-    }
-  }, [open, pinned, focused, cancelClose, updatePosition, breakdown, totalCost])
-
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      cancelClose()
-      setHovered(false)
-      setFocused(false)
-      setPinned(false)
-    }
-    const onPointerDown = (event: PointerEvent): void => {
-      if (!pinned) return
-      const target = event.target as Node | null
-      if (target === null) return
-      if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) return
-      setPinned(false)
-      setHovered(false)
-      setFocused(false)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('pointerdown', onPointerDown)
-    }
-  }, [open, pinned, cancelClose])
+  const overlay = useFloatingOverlay({
+    open,
+    anchor: anchorRef,
+    panelRef: popoverRef,
+    preferredSide: 'bottom',
+    align: 'center',
+    gap: PEAK_POPOVER_GAP,
+    margin: PEAK_POPOVER_MARGIN,
+    estimatedWidth: PEAK_POPOVER_WIDTH,
+    estimatedHeight: 196,
+    constrainHeight: true,
+    onOutsideScroll: pinned || focused ? 'reposition' : 'close',
+    dismissOnOutsidePointer: pinned,
+    onDismiss: dismiss,
+    layoutDeps: [breakdown, totalCost],
+  })
 
   const ratio = Math.min(1, Math.max(0, breakdown.peakCost / totalCost))
   const pct = Math.round(ratio * 100)
@@ -538,9 +448,13 @@ function PeakCostPillInner({
           ref={popoverRef}
           id={popoverId}
           role="tooltip"
-          data-placement={coords.placement}
+          data-placement={overlay.side}
           className={styles['peakPopover']}
-          style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+          style={{
+            left: `${overlay.left}px`,
+            top: `${overlay.top}px`,
+            ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
+          }}
           onMouseEnter={() => {
             cancelClose()
             setHovered(true)
@@ -641,7 +555,7 @@ function PeakCostPillInner({
       >
         {pillLabel}
       </button>
-      {popover !== null && (typeof document !== 'undefined' ? createPortal(popover, document.body) : popover)}
+      {popover !== null && (overlay.portalTarget !== null ? createPortal(popover, overlay.portalTarget) : popover)}
     </span>
   )
 }

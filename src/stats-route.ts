@@ -31,7 +31,7 @@ import {
 } from './context-health/advisory-log.ts'
 import type { SessionMeta } from './session-meta.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, PricingOverviewPayload, PricingTable, RequestPoint, SessionAuxSummary, SessionContextHealthSnapshot, SessionRequestDetails, SessionUsageRow, StatsFields, StatsPayload, StatsScope, SubagentRoster, TokenSummary } from './wire.ts'
+import type { ActivePeakSchedule, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -532,7 +532,7 @@ function slimSessionPayload(input: {
   contextHealth: SessionContextHealthSnapshot | undefined
   peakSchedule: ActivePeakSchedule | undefined
   budget: BudgetSnapshot | undefined
-}): unknown {
+}): SessionChipStatsPayload | SessionDetailStatsPayload | SessionFullStatsPayload {
   const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth, peakSchedule, budget } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
@@ -558,7 +558,7 @@ function slimSessionPayload(input: {
     ...children !== undefined ? { children } : {},
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
     ...(budget !== undefined ? { budget } : {}),
-  }
+  } satisfies SessionChipStatsPayload
   if (fields === 'chip') return chip
   const allSeries = series ?? []
   const mainOnlySeries = mainSeries ?? []
@@ -581,7 +581,7 @@ function slimSessionPayload(input: {
     ...timing !== undefined ? { timing } : {},
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
     ...(budget !== undefined ? { budget } : {}),
-  }
+  } satisfies SessionFullStatsPayload
   if (fields === 'full') return full
   return {
     ...chip,
@@ -606,7 +606,7 @@ function slimSessionPayload(input: {
     ...(subagents !== undefined ? { subagents } : {}),
     // Context health snapshot rides `session` only: chip and whole stay slim.
     ...(contextHealth !== undefined ? { contextHealth } : {}),
-  }
+  } satisfies SessionDetailStatsPayload
 }
 
 /**
@@ -647,6 +647,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const logger = options.logger ?? consoleLogger
         const excludedCostProviders = options.excludedCostProviders?.()
         const isProvidersOnly = filter.fields === 'providers'
+        const asOf = Date.now()
         const loaded = await loadCostedStats({
           dataDir,
           isCurrentDir: () => dir() === dataDir,
@@ -662,6 +663,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           childGroups: isProvidersOnly ? [] : filter.childGroups,
           needAllRecords: !isProvidersOnly && filter.root === undefined && filter.sessionIds.length === 0,
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+          nowMs: asOf,
           logger,
         })
         const { meta, context, resolve, whole, summary, allRecords, scoped } = loaded
@@ -677,7 +679,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             scope: 'whole' as const,
             byProvider: summary.byProvider,
             ...(providerNames !== undefined ? { providerNames } : {}),
-          }))
+          } satisfies ProvidersStatsPayload))
           return
         }
         const { table: pricing, canonical, usdExchangeRate } = context
@@ -757,7 +759,6 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // host without the observer seam still gets the pool, honestly
         // capped at `settled-only` (persisted records alone).
         const liveObserver = scoped !== undefined && filter.fields === 'session' ? options.live?.() : undefined
-        const asOf = Date.now()
         const budget = evaluateGlobalBudget(whole, context, options.budgetConfig?.(), currency, asOf, excludedCostProviders)
         const sessionAdvisories = healthEnabled
           && scoped !== undefined
@@ -905,7 +906,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
             ...(budget !== undefined ? { budget } : {}),
             ...(activity !== undefined ? { activity } : {}),
-          } satisfies StatsPayload
+          } satisfies WholeStatsPayload
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
           // Stats change with every request; the browser must not cache them.

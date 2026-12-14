@@ -10,10 +10,11 @@
  * @module token-usage/client/GlobalContextHealthPanel
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { useFloatingOverlay } from './use-floating-overlay.ts'
 import type {
   ContextAdvisoryOutcome,
   ContextHealthTriggerReason,
@@ -135,88 +136,24 @@ function AdvisoryDetailPopover({
   t: TranslateNS<'token-usage'>
 }): ReactNode {
   const popoverRef = useRef<HTMLDivElement | null>(null)
-  const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 12, top: 12 })
-
-  const updatePosition = useCallback(() => {
-    const rect = anchorEl.getBoundingClientRect()
-    const vw = window.innerWidth || 1024
-    const vh = window.innerHeight || 768
-    const margin = 12
-    const gap = 8
-    const popRect = popoverRef.current?.getBoundingClientRect()
-    const popW = popRect !== undefined && popRect.width > 0 ? popRect.width : Math.min(380, vw - margin * 2)
-    const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 260
-
-    const centeredLeft = rect.left + rect.width / 2 - popW / 2
-    const left = Math.max(margin, Math.min(centeredLeft, vw - popW - margin))
-
-    const spaceBelow = vh - rect.bottom - margin - gap
-    const spaceAbove = rect.top - margin - gap
-    const preferredTop = spaceBelow >= popH || spaceBelow >= spaceAbove
-      ? rect.bottom + gap
-      : rect.top - gap - popH
-    const top = Math.max(margin, Math.min(preferredTop, vh - popH - margin))
-
-    setCoords(prev => (
-      Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
-        ? prev
-        : { left, top }
-    ))
-  }, [anchorEl])
-
-  useLayoutEffect(() => {
-    updatePosition()
-    let rafId: number | null = null
-    const scheduleReflow = (): void => {
-      if (typeof window.requestAnimationFrame !== 'function') {
-        updatePosition()
-        return
-      }
-      if (rafId !== null) return
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null
-        updatePosition()
-      })
-    }
-    const onScroll = (event: Event): void => {
-      const target = event.target
-      if (target instanceof Node && popoverRef.current?.contains(target)) return
-      scheduleReflow()
-    }
-    window.addEventListener('resize', scheduleReflow)
-    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    let observer: ResizeObserver | undefined
-    if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
-      observer = new ResizeObserver(scheduleReflow)
-      observer.observe(popoverRef.current)
-    }
-    return () => {
-      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(rafId)
-      }
-      window.removeEventListener('resize', scheduleReflow)
-      window.removeEventListener('scroll', onScroll, { capture: true })
-      observer?.disconnect()
-    }
-  }, [updatePosition, row])
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose()
-    }
-    const onPointerDown = (event: PointerEvent): void => {
-      const target = event.target as Node | null
-      if (target === null) return
-      if (popoverRef.current?.contains(target) || anchorEl.contains(target)) return
-      onClose()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('pointerdown', onPointerDown)
-    }
-  }, [anchorEl, onClose])
+  const overlay = useFloatingOverlay({
+    open: true,
+    anchor: anchorEl,
+    panelRef: popoverRef,
+    preferredSide: 'bottom',
+    align: 'center',
+    gap: 8,
+    margin: 12,
+    estimatedWidth: 380,
+    estimatedHeight: 260,
+    constrainHeight: true,
+    maxHeightCap: 420,
+    onOutsideScroll: 'reposition',
+    dismissOnOutsidePointer: true,
+    restoreFocusOnDismiss: true,
+    onDismiss: onClose,
+    layoutDeps: [row],
+  })
 
   const label = row.sessionTitle !== undefined && row.sessionTitle !== ''
     ? row.sessionTitle
@@ -240,7 +177,11 @@ function AdvisoryDetailPopover({
       aria-modal="false"
       aria-label={t('globalContext.advisories.detail.title')}
       className={styles['advDetailPopover']}
-      style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+      style={{
+        left: `${overlay.left}px`,
+        top: `${overlay.top}px`,
+        ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
+      }}
       data-advisory-detail-dialog
     >
       <div className={styles['advDetailHead']}>
@@ -249,7 +190,7 @@ function AdvisoryDetailPopover({
           type="button"
           className={shared['dialogClose']}
           aria-label={t('globalContext.advisories.detail.close')}
-          onClick={onClose}
+          onClick={overlay.dismissWithFocus}
         >
           ✕
         </button>
@@ -328,7 +269,7 @@ function AdvisoryDetailPopover({
     </div>
   )
 
-  return typeof document !== 'undefined' ? createPortal(popover, document.body) : popover
+  return overlay.portalTarget !== null ? createPortal(popover, overlay.portalTarget) : popover
 }
 
 function GlobalAdvisorySection({

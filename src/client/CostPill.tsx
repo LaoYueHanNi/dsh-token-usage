@@ -42,9 +42,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-session-stats/client'
 // Type-only: pulls the `conversation.composer.dock` SlotMap key.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { BudgetLevel, CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, UsageSummary } from '../wire.ts'
-import { STATS_PATH, encodeStatsQuery, localDayKey, localWeekday, peakScheduleStatus } from '../wire.ts'
+import type { BudgetLevel, CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, SessionChipStatsPayload, SessionDetailStatsPayload } from '../wire.ts'
+import { localDayKey, localWeekday, peakScheduleStatus } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
+import { fetchStats } from './stats-client.ts'
 import { totalTokens } from './day.ts'
 import { currencyViewOf, formatBudgetPair, formatCost, formatTokens, hitRateDisplay } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
@@ -176,7 +177,10 @@ export interface UsageSplit {
  * exact, and the hit rate is NEVER split (a ratio is not subtractable — the
  * panel recomputes the folded rate from the tree totals instead).
  */
-export function splitUsage(tree: UsageSummary, self: UsageSummary): UsageSplit {
+export function splitUsage(
+  tree: Pick<SessionChipStatsPayload, 'total' | 'totalCost'>,
+  self: Pick<SessionChipStatsPayload, 'total' | 'totalCost'>,
+): UsageSplit {
   const sub = (whole: number, part: number): number => (whole - part > 0 ? whole - part : 0)
   return {
     selfCost: self.totalCost,
@@ -239,10 +243,10 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     scopeIdsKey: string
     associationTick: number
     at: number
-    value: UsageSummary
+    value: SessionChipStatsPayload
     coalesced: boolean
   } | undefined>(undefined)
-  const [treeRes, retryTree] = useAsyncResource<UsageSummary | null>(
+  const [treeRes, retryTree] = useAsyncResource<SessionChipStatsPayload | null>(
     signal => {
       const recent = recentRef.current
       // Two debounce windows cover a mirror that arrives a little after
@@ -259,8 +263,11 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
         recentRef.current = { ...recent, scopeIdsKey, at: Date.now(), coalesced: true }
         return Promise.resolve(recent.value)
       }
-      return fetchSummary(sessionId, 'subtree', 'chip', signal).then(value => {
-        if (value !== null) recentRef.current = { sessionId, scopeIdsKey, associationTick, at: Date.now(), value, coalesced: false }
+      const pricingRevision = getPricingRevision()
+      return fetchChipSummary(sessionId, 'subtree', signal).then(value => {
+        if (value !== null && !signal.aborted && pricingRevision === getPricingRevision()) {
+          recentRef.current = { sessionId, scopeIdsKey, associationTick, at: Date.now(), value, coalesced: false }
+        }
         return value
       })
     },
@@ -671,36 +678,38 @@ function ModelRow({
   )
 }
 
-/** Defensive shape check: an older host build or a misrouted response
- * would otherwise paint the pill with garbage. */
-function looksLikeUsageSummary(value: unknown): value is UsageSummary {
-  return typeof value === 'object' && value !== null
-    && typeof (value as { total?: unknown }).total === 'object'
-    && (value as { total?: unknown }).total !== null
-}
-
-function readDetailCache(sessionId: string): UsageSummary | undefined {
+function readDetailCache(sessionId: string): SessionDetailStatsPayload | undefined {
   return getUsageViewCache(sessionId, 'tree')?.summary
 }
 
-function writeDetailCache(sessionId: string, summary: UsageSummary): void {
+function writeDetailCache(sessionId: string, summary: SessionDetailStatsPayload): void {
   setUsageViewCache(sessionId, 'tree', summary)
 }
 
-function readSelfCache(sessionId: string): UsageSummary | undefined {
+function readSelfCache(sessionId: string): SessionChipStatsPayload | undefined {
   return (getCostPillSelfCache(sessionId) ?? getUsageViewCache(sessionId, 'session'))?.summary
 }
 
-function writeSelfCache(sessionId: string, summary: UsageSummary): void {
+function writeSelfCache(sessionId: string, summary: SessionChipStatsPayload): void {
   setCostPillSelfCache(sessionId, summary)
 }
 
-function fetchDetailSummary(sessionId: string, signal: AbortSignal): Promise<UsageSummary | null> {
-  return fetchSummary(sessionId, 'subtree', 'session', signal)
+function fetchDetailSummary(sessionId: string, signal: AbortSignal): Promise<SessionDetailStatsPayload | null> {
+  if (sessionId === '') return Promise.resolve(null)
+  return fetchStats({ intent: 'session', root: sessionId, scope: 'subtree' }, { signal })
 }
 
-function fetchSelfSummary(sessionId: string, signal: AbortSignal): Promise<UsageSummary | null> {
-  return fetchSummary(sessionId, 'self', 'chip', signal)
+function fetchSelfSummary(sessionId: string, signal: AbortSignal): Promise<SessionChipStatsPayload | null> {
+  return fetchChipSummary(sessionId, 'self', signal)
+}
+
+function fetchChipSummary(
+  root: string,
+  scope: 'self' | 'subtree',
+  signal: AbortSignal,
+): Promise<SessionChipStatsPayload | null> {
+  if (root === '') return Promise.resolve(null)
+  return fetchStats({ intent: 'chip', root, scope }, { signal })
 }
 
 /**
@@ -708,16 +717,16 @@ function fetchSelfSummary(sessionId: string, signal: AbortSignal): Promise<Usage
  * Closing the panel preserves the last resolved snapshot instead of resetting to
  * `null`, and reopening with an unchanged `fetchKey` skips redundant fetches.
  */
-function useLazyCachedSummary(options: {
+function useLazyCachedSummary<T>(options: {
   open: boolean
   sessionId: string
   fetchKey: string
-  readCache: (sessionId: string) => UsageSummary | undefined
-  writeCache: (sessionId: string, summary: UsageSummary) => void
-  fetcher: (sessionId: string, signal: AbortSignal) => Promise<UsageSummary | null>
-}): UsageSummary | null {
+  readCache: (sessionId: string) => T | undefined
+  writeCache: (sessionId: string, summary: T) => void
+  fetcher: (sessionId: string, signal: AbortSignal) => Promise<T | null>
+}): T | null {
   const { open, sessionId, fetchKey, readCache, writeCache, fetcher } = options
-  const [entry, setEntry] = useState<{ sessionId: string; value: UsageSummary | null }>(() => ({
+  const [entry, setEntry] = useState<{ sessionId: string; value: T | null }>(() => ({
     sessionId,
     value: sessionId === '' ? null : (readCache(sessionId) ?? null),
   }))
@@ -760,33 +769,4 @@ function useLazyCachedSummary(options: {
   )
   if (sessionId === '') return null
   return entry.sessionId === sessionId ? (entry.value ?? cachedForSession) : cachedForSession
-}
-
-/**
- * Fetch one stats summary. The request carries a RANGE RULE (root + scope),
- * never an enumerated subtree — the host expands it from its lineage index,
- * so the pill's chip/detail reads stay short even for hundreds of subagents.
- * Throws on transport failure (network, abort, non-2xx response, or a payload
- * that doesn't look like a stats summary) so the hook can keep the previous
- * render in place.
- * @param root - the scope's root session id; empty skips the fetch.
- * @param scope - `subtree` for the folded total, `self` for the split.
- * @param fields - `chip` for totals-only reads, `session` for byModel.
- * @param signal - the cancellation signal from the hook.
- */
-async function fetchSummary(
-  root: string,
-  scope: 'self' | 'subtree',
-  fields: 'chip' | 'session',
-  signal: AbortSignal,
-): Promise<UsageSummary | null> {
-  if (root === '') return null
-  const response = await fetch(STATS_PATH + encodeStatsQuery({ root, scope, fields }), {
-    headers: { accept: 'application/json' },
-    signal,
-  })
-  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
-  const value: unknown = await response.json()
-  if (!looksLikeUsageSummary(value)) throw new Error('unexpected stats response')
-  return value
 }

@@ -8,7 +8,8 @@ Status: implemented
 
 ## Decision
 
-- 复用日计价在每条记录上解析出的 `RateKey`。小时单元按本地小时、有效模型、供应商路由键和费率身份聚合。冷、热单元按这四项合并，日期和模型筛选同时应用于小时用量和计价单元。读取时用当前目录价换算四桶费用，`peakCost` 只累计命中峰槽的费用。排除供应商保留用量，计费为零。
+- 复用日计价在每条记录上解析出的 `RateKey`。小时单元按本地小时、有效模型、供应商路由键和费率身份聚合。冷、热单元按这四项合并，日期和模型筛选同时应用于小时用量和计价单元。读取时用当前目录价换算四桶费用，`peakCost` 只累计命中峰槽的费用。排除供应商保留用量，计费为零。`RateKey` 中的 `(ruleStart: 0, ruleEnd: 0)` 持续保留为“无时间规则”的持久化哨兵，`coerceTimeRule` 与 `resolveRate` 忽略退化为 Unix epoch 第 0 秒的 `(0, 0)` 或反向时间规则，保证 `resolveRate` 与 `ratesForKey` 往返一致且不破坏历史聚合缓存。
+- 看板（`stats-route.ts`）、Agent 工具（`agent-tool.ts`）与预算守卫（`budget-guard.ts`）在同一查询/刷新周期内将同一个 `nowMs` 同时传给 `buildSummary` 与 `evaluateGlobalBudget`，避免跨本地零点时冷热日边界与预算自然日错位；当配置关闭 `hardBlock` 时立即清空预算守卫缓存，避免关闭期间新增消费导致重新开启时短暂命中陈旧快照。
 - `rollup.json` 格式 6 只存 `hourRateRows`，按需折叠为 `byHour`。统计响应继续提供每小时、模型、供应商一行的 `byHour`，使用既有费用、四桶及 `peakCost` 字段。`hourRateRows` 留在服务端。
 - 读取格式 6 时，线性汇总小时单元与日费率单元中有模型的请求数和失败数，用两边合计检测小时缺行。无模型失败只进入日维度，因此排除在对账范围之外。校验复用已存计数，无需增加磁盘字段或重新选价。
 - 旧格式、缺失或校验失败的小时费率单元通过 [历史计价重建](./2026-10-10-model-pricing-resolution.md) 从原始日文件补齐。历史不可恢复时保留可用缓存及较新的用量，返回 `history-incomplete`，省略小时费用字段并保留旧缓存。JSONL 继续记录原始用量。

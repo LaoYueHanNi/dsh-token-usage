@@ -1,0 +1,549 @@
+/**
+ * Unified browser client and runtime decoders for `/token-usage/stats`.
+ *
+ * Callers pass a locally discriminated {@link StatsQueryRequest} so TypeScript
+ * derives the exact response contract (`WholeStatsView`, `ProvidersStatsPayload`,
+ * `SessionChipStatsPayload`, or `SessionDetailStatsPayload`) without adding
+ * any new fields to the wire JSON. Every response is decoded from `unknown`:
+ * required fields are checked for type, array shape, and finite numbers,
+ * explicit wrong `scope` values fail loud so callers never cache garbage, and
+ * optional newer fields fall back cleanly on older hosts.
+ *
+ * @module token-usage/client/stats-client
+ */
+
+import {
+  DEFAULT_USD_EXCHANGE_RATE,
+  STATS_PATH,
+  encodeStatsQuery,
+  type ActivePeakSchedule,
+  type ActivityInsights,
+  type AssociationStorageError,
+  type AuxSummary,
+  type BucketCosts,
+  type BudgetSnapshot,
+  type ChildTiming,
+  type ChildUsageSummary,
+  type CostState,
+  type CostedModelRow,
+  type CostedProviderRow,
+  type DisplayCurrency,
+  type GlobalContextHealthOverview,
+  type ModelResolution,
+  type PeakCostBreakdown,
+  type PricingTable,
+  type PricingUnavailableReason,
+  type ProjectUsageRow,
+  type ProvidersStatsPayload,
+  type RequestPoint,
+  type SessionAuxSummary,
+  type SessionChipStatsPayload,
+  type SessionContextHealthSnapshot,
+  type SessionDetailStatsPayload,
+  type SessionRequestDetails,
+  type SessionUsageRow,
+  type StatsScope,
+  type SubagentRoster,
+  type UsageAuxRow,
+  type UsageDayRow,
+  type UsageHourRow,
+  type UsageRateRow,
+  type UsageTotals,
+  type UsageWebRow,
+  type WebSearchSummary,
+  type WholeStatsView,
+} from '../wire.ts'
+import type { UsageRecord } from '../usage-record.ts'
+
+/** Locally discriminated stats query intent. The `intent` tag never goes on the wire. */
+export type StatsQueryRequest =
+  | {
+    intent: 'whole'
+    from?: string | undefined
+    to?: string | undefined
+    model?: string | undefined
+    project?: string | undefined
+  }
+  | { intent: 'providers' }
+  | { intent: 'chip'; root: string; scope: StatsScope }
+  | { intent: 'session'; root: string; scope: StatsScope }
+
+/** Exact decoded response type for each local query intent. */
+export interface StatsResponseMap {
+  whole: WholeStatsView
+  providers: ProvidersStatsPayload
+  chip: SessionChipStatsPayload
+  session: SessionDetailStatsPayload
+}
+
+/** Optional transport controls for {@link fetchStats}. */
+export interface FetchStatsOptions {
+  signal?: AbortSignal | undefined
+}
+
+const EMPTY_TOTALS: UsageTotals = {
+  requests: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+}
+
+const EMPTY_AUX: AuxSummary = {
+  total: EMPTY_TOTALS,
+  cost: 0,
+  byKind: [],
+}
+
+const EMPTY_WEB: WebSearchSummary = {
+  calls: 0,
+  failures: 0,
+  byTool: [],
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isUsageTotals(value: unknown): value is UsageTotals {
+  if (!isPlainObject(value)) return false
+  return isFiniteNumber(value['requests'])
+    && isFiniteNumber(value['inputTokens'])
+    && isFiniteNumber(value['outputTokens'])
+    && isFiniteNumber(value['cacheReadTokens'])
+    && isFiniteNumber(value['cacheWriteTokens'])
+}
+
+function decodeCostState(value: unknown): CostState | null {
+  if (value === undefined) return 'ready'
+  if (value === 'ready' || value === 'pricing-unavailable' || value === 'history-incomplete') return value
+  return null
+}
+
+function decodeCurrency(value: unknown): DisplayCurrency | null {
+  if (value === undefined) return 'CNY'
+  if (value === 'CNY' || value === 'USD') return value
+  return null
+}
+
+function decodeExchangeRate(value: unknown): number | null {
+  if (value === undefined) return DEFAULT_USD_EXCHANGE_RATE
+  return isFiniteNumber(value) && value > 0 ? value : null
+}
+
+function decodeStringArray(value: unknown): string[] | null {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return null
+  for (const item of value) {
+    if (typeof item !== 'string') return null
+  }
+  return value as string[]
+}
+
+function decodeProviderNamesMap(value: unknown): Readonly<Record<string, string>> | undefined {
+  if (!isPlainObject(value)) return undefined
+  const names: Record<string, string> = {}
+  for (const [key, label] of Object.entries(value)) {
+    if (typeof label === 'string' && label !== '') names[key] = label
+  }
+  return names
+}
+
+function isCostedModelRow(value: unknown): value is CostedModelRow {
+  return isPlainObject(value)
+    && typeof value['model'] === 'string'
+    && isUsageTotals(value['totals'])
+    && isFiniteNumber(value['cost'])
+}
+
+function isCostedProviderRow(value: unknown): value is CostedProviderRow {
+  return isPlainObject(value)
+    && typeof value['provider'] === 'string'
+    && isUsageTotals(value['totals'])
+    && isFiniteNumber(value['cost'])
+}
+
+function isUsageDayRow(value: unknown): value is UsageDayRow {
+  return isPlainObject(value)
+    && typeof value['day'] === 'string'
+    && isUsageTotals(value['totals'])
+}
+
+function isUsageHourRow(value: unknown): value is UsageHourRow {
+  return isPlainObject(value)
+    && typeof value['hour'] === 'string'
+    && typeof value['model'] === 'string'
+    && isUsageTotals(value['totals'])
+}
+
+function decodeCheckedArray<T>(
+  value: unknown,
+  guard: (item: unknown) => item is T,
+  required: boolean,
+): T[] | null {
+  if (value === undefined) return required ? null : []
+  if (!Array.isArray(value)) return null
+  for (const item of value) {
+    if (!guard(item)) return null
+  }
+  return value as T[]
+}
+
+function decodeOptionalArray<T>(value: unknown): T[] | null | undefined {
+  if (value === undefined) return undefined
+  return Array.isArray(value) ? (value as T[]) : null
+}
+
+function decodeOptionalObject<T>(value: unknown): T | null | undefined {
+  if (value === undefined) return undefined
+  return isPlainObject(value) ? (value as T) : null
+}
+
+function decodeOptionalFiniteNumber(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined
+  return isFiniteNumber(value) ? value : null
+}
+
+function invalidResponse(intent: StatsQueryRequest['intent'], detail: string): Error {
+  return new Error(`unexpected stats ${intent} response: ${detail}`)
+}
+
+/** Encode one local query intent into the existing `/token-usage/stats` URL. */
+export function statsQueryUrl(request: StatsQueryRequest): string {
+  switch (request.intent) {
+    case 'providers':
+      return STATS_PATH + encodeStatsQuery({ fields: 'providers' })
+    case 'chip':
+      return STATS_PATH + encodeStatsQuery({ root: request.root, scope: request.scope, fields: 'chip' })
+    case 'session':
+      return STATS_PATH + encodeStatsQuery({ root: request.root, scope: request.scope, fields: 'session' })
+    case 'whole': {
+      const params = new URLSearchParams()
+      if (request.from !== undefined && request.from !== '') params.set('from', request.from)
+      if (request.to !== undefined && request.to !== '') params.set('to', request.to)
+      if (request.project !== undefined && request.project !== '') params.set('project', request.project)
+      if (request.model !== undefined && request.model !== '') params.set('model', request.model)
+      const qs = params.toString()
+      return qs === '' ? STATS_PATH : `${STATS_PATH}?${qs}`
+    }
+  }
+}
+
+/**
+ * Decode a `fields=providers` response (or a legacy full whole-log response
+ * from an older host) into {@link ProvidersStatsPayload}, picking only valid
+ * provider rows and display-name entries.
+ */
+export function decodeProvidersStats(value: unknown): ProvidersStatsPayload {
+  if (!isPlainObject(value)) throw invalidResponse('providers', 'body must be an object')
+  if (value['scope'] !== undefined && value['scope'] !== 'whole') {
+    throw invalidResponse('providers', 'scope mismatch')
+  }
+  if (!Array.isArray(value['byProvider'])) {
+    throw invalidResponse('providers', 'missing byProvider array')
+  }
+  const byProvider: CostedProviderRow[] = []
+  for (const row of value['byProvider']) {
+    if (isCostedProviderRow(row)) {
+      byProvider.push(row)
+    } else if (isPlainObject(row) && typeof row['provider'] === 'string') {
+      // Tolerate minimal legacy provider rows carrying only the route key.
+      byProvider.push({
+        provider: row['provider'],
+        totals: isUsageTotals(row['totals']) ? row['totals'] : EMPTY_TOTALS,
+        cost: isFiniteNumber(row['cost']) ? row['cost'] : 0,
+      })
+    }
+  }
+  const providerNames = decodeProviderNamesMap(value['providerNames'])
+  return {
+    scope: 'whole',
+    byProvider,
+    ...(providerNames !== undefined ? { providerNames } : {}),
+  }
+}
+
+/**
+ * Decode a `fields=chip` session summary from `unknown`. Preserves its lean
+ * shape and never fabricates `byModel` or `pricing`.
+ */
+export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload {
+  if (!isPlainObject(value)) throw invalidResponse('chip', 'body must be an object')
+  if (value['scope'] !== undefined && value['scope'] !== 'session') {
+    throw invalidResponse('chip', 'scope mismatch')
+  }
+  if (!isUsageTotals(value['total'])) throw invalidResponse('chip', 'invalid total')
+  if (!isFiniteNumber(value['totalCost'])) throw invalidResponse('chip', 'invalid totalCost')
+  const costState = decodeCostState(value['costState'])
+  if (costState === null) throw invalidResponse('chip', 'invalid costState')
+  const currency = decodeCurrency(value['currency'])
+  if (currency === null) throw invalidResponse('chip', 'invalid currency')
+  const usdExchangeRate = decodeExchangeRate(value['usdExchangeRate'])
+  if (usdExchangeRate === null) throw invalidResponse('chip', 'invalid usdExchangeRate')
+  const unpricedModels = decodeStringArray(value['unpricedModels'])
+  if (unpricedModels === null) throw invalidResponse('chip', 'invalid unpricedModels')
+  const sessionIds = decodeStringArray(value['sessionIds'])
+  if (sessionIds === null) throw invalidResponse('chip', 'invalid sessionIds')
+  const excludedCost = decodeOptionalFiniteNumber(value['excludedCost'])
+  if (excludedCost === null) throw invalidResponse('chip', 'invalid excludedCost')
+  const excludedProviderCount = decodeOptionalFiniteNumber(value['excludedProviderCount'])
+  if (excludedProviderCount === null) throw invalidResponse('chip', 'invalid excludedProviderCount')
+  const feedVersion = decodeOptionalFiniteNumber(value['feedVersion'])
+  if (feedVersion === null) throw invalidResponse('chip', 'invalid feedVersion')
+  const children = decodeOptionalObject<Readonly<Record<string, ChildUsageSummary>>>(value['children'])
+  if (children === null) throw invalidResponse('chip', 'invalid children')
+  const peakSchedule = decodeOptionalObject<ActivePeakSchedule>(value['peakSchedule'])
+  if (peakSchedule === null) throw invalidResponse('chip', 'invalid peakSchedule')
+  const budget = decodeOptionalObject<BudgetSnapshot>(value['budget'])
+  if (budget === null) throw invalidResponse('chip', 'invalid budget')
+  if (value['associationStorageError'] !== undefined && typeof value['associationStorageError'] !== 'string') {
+    throw invalidResponse('chip', 'invalid associationStorageError')
+  }
+  if (value['pricingUnavailableReason'] !== undefined && typeof value['pricingUnavailableReason'] !== 'string') {
+    throw invalidResponse('chip', 'invalid pricingUnavailableReason')
+  }
+
+  return {
+    scope: 'session',
+    sessionIds,
+    total: value['total'],
+    totalCost: value['totalCost'],
+    costState,
+    unpricedModels,
+    currency,
+    usdExchangeRate,
+    ...(excludedCost !== undefined ? { excludedCost } : {}),
+    ...(excludedProviderCount !== undefined ? { excludedProviderCount } : {}),
+    ...(feedVersion !== undefined ? { feedVersion } : {}),
+    ...(value['associationStorageError'] !== undefined
+      ? { associationStorageError: value['associationStorageError'] as AssociationStorageError }
+      : {}),
+    ...(value['pricingUnavailableReason'] !== undefined
+      ? { pricingUnavailableReason: value['pricingUnavailableReason'] as PricingUnavailableReason }
+      : {}),
+    ...(children !== undefined ? { children } : {}),
+    ...(peakSchedule !== undefined ? { peakSchedule } : {}),
+    ...(budget !== undefined ? { budget } : {}),
+  }
+}
+
+/**
+ * Decode a `fields=session` session detail payload from `unknown`.
+ */
+export function decodeSessionDetailStats(value: unknown): SessionDetailStatsPayload {
+  let chip: SessionChipStatsPayload
+  try {
+    chip = decodeSessionChipStats(value)
+  } catch (error) {
+    throw invalidResponse('session', error instanceof Error ? error.message : String(error))
+  }
+  const raw = value as Record<string, unknown>
+  const byModel = decodeCheckedArray(raw['byModel'], isCostedModelRow, true)
+  if (byModel === null) throw invalidResponse('session', 'invalid byModel')
+  const byDay = decodeCheckedArray(raw['byDay'], isUsageDayRow, false)
+  if (byDay === null) throw invalidResponse('session', 'invalid byDay')
+  const byProvider = decodeCheckedArray(raw['byProvider'], isCostedProviderRow, false)
+  if (byProvider === null) throw invalidResponse('session', 'invalid byProvider')
+  const modelResolutions = decodeOptionalArray<ModelResolution>(raw['modelResolutions'])
+  if (modelResolutions === null) throw invalidResponse('session', 'invalid modelResolutions')
+  const requestSeries = decodeOptionalArray<RequestPoint>(raw['requestSeries'])
+  if (requestSeries === null) throw invalidResponse('session', 'invalid requestSeries')
+  const requestSequence = decodeOptionalArray<RequestPoint>(raw['requestSequence'])
+  if (requestSequence === null) throw invalidResponse('session', 'invalid requestSequence')
+  const mainRequestSeries = decodeOptionalArray<RequestPoint>(raw['mainRequestSeries'])
+  if (mainRequestSeries === null) throw invalidResponse('session', 'invalid mainRequestSeries')
+  const mainRequestSequence = decodeOptionalArray<RequestPoint>(raw['mainRequestSequence'])
+  if (mainRequestSequence === null) throw invalidResponse('session', 'invalid mainRequestSequence')
+  const bucketCosts = decodeOptionalObject<BucketCosts>(raw['bucketCosts'])
+  if (bucketCosts === null) throw invalidResponse('session', 'invalid bucketCosts')
+  const peakBreakdown = decodeOptionalObject<PeakCostBreakdown>(raw['peakBreakdown'])
+  if (peakBreakdown === null) throw invalidResponse('session', 'invalid peakBreakdown')
+  if (raw['providerNames'] !== undefined && !isPlainObject(raw['providerNames'])) {
+    throw invalidResponse('session', 'invalid providerNames')
+  }
+  const providerNames = decodeProviderNamesMap(raw['providerNames'])
+  const auxSummary = decodeOptionalObject<SessionAuxSummary>(raw['auxSummary'])
+  if (auxSummary === null) throw invalidResponse('session', 'invalid auxSummary')
+  const timing = decodeOptionalObject<ChildTiming>(raw['timing'])
+  if (timing === null) throw invalidResponse('session', 'invalid timing')
+  const requestDetails = decodeOptionalObject<SessionRequestDetails>(raw['requestDetails'])
+  if (requestDetails === null) throw invalidResponse('session', 'invalid requestDetails')
+  const subagents = decodeOptionalObject<SubagentRoster>(raw['subagents'])
+  if (subagents === null) throw invalidResponse('session', 'invalid subagents')
+  const contextHealth = decodeOptionalObject<SessionContextHealthSnapshot>(raw['contextHealth'])
+  if (contextHealth === null) throw invalidResponse('session', 'invalid contextHealth')
+
+  return {
+    ...chip,
+    byModel,
+    modelResolutions: modelResolutions ?? [],
+    byDay,
+    byProvider,
+    requestSeries: requestSeries ?? [],
+    ...(bucketCosts !== undefined ? { bucketCosts } : {}),
+    ...(peakBreakdown !== undefined ? { peakBreakdown } : {}),
+    ...(providerNames !== undefined ? { providerNames } : {}),
+    ...(requestSequence !== undefined ? { requestSequence } : {}),
+    ...(mainRequestSeries !== undefined ? { mainRequestSeries } : {}),
+    ...(mainRequestSequence !== undefined ? { mainRequestSequence } : {}),
+    ...(auxSummary !== undefined ? { auxSummary } : {}),
+    ...(timing !== undefined ? { timing } : {}),
+    ...(requestDetails !== undefined ? { requestDetails } : {}),
+    ...(subagents !== undefined ? { subagents } : {}),
+    ...(contextHealth !== undefined ? { contextHealth } : {}),
+  }
+}
+
+/**
+ * Decode a whole-log analytics response (`fields=full`) from `unknown`.
+ * Preserves `projectRows === undefined` when an older host omits it so the
+ * dashboard keeps folding projects from `sessionRows`.
+ */
+export function decodeWholeStats(value: unknown): WholeStatsView {
+  if (!isPlainObject(value)) throw invalidResponse('whole', 'body must be an object')
+  if (value['scope'] !== undefined && value['scope'] !== 'whole') {
+    throw invalidResponse('whole', 'scope mismatch')
+  }
+  if (!isUsageTotals(value['total'])) throw invalidResponse('whole', 'invalid total')
+  if (!isFiniteNumber(value['totalCost'])) throw invalidResponse('whole', 'invalid totalCost')
+  const costState = decodeCostState(value['costState'])
+  if (costState === null) throw invalidResponse('whole', 'invalid costState')
+  const currency = decodeCurrency(value['currency'])
+  if (currency === null) throw invalidResponse('whole', 'invalid currency')
+  const usdExchangeRate = decodeExchangeRate(value['usdExchangeRate'])
+  if (usdExchangeRate === null) throw invalidResponse('whole', 'invalid usdExchangeRate')
+  const unpricedModels = decodeStringArray(value['unpricedModels'])
+  if (unpricedModels === null) throw invalidResponse('whole', 'invalid unpricedModels')
+  const byModel = decodeCheckedArray(value['byModel'], isCostedModelRow, true)
+  if (byModel === null) throw invalidResponse('whole', 'invalid byModel')
+  const byDay = decodeCheckedArray(value['byDay'], isUsageDayRow, true)
+  if (byDay === null) throw invalidResponse('whole', 'invalid byDay')
+  const byHour = decodeCheckedArray(value['byHour'], isUsageHourRow, true)
+  if (byHour === null) throw invalidResponse('whole', 'invalid byHour')
+  const byProvider = decodeCheckedArray(value['byProvider'], isCostedProviderRow, false)
+  if (byProvider === null) throw invalidResponse('whole', 'invalid byProvider')
+  if (value['dataDir'] !== undefined && typeof value['dataDir'] !== 'string') {
+    throw invalidResponse('whole', 'invalid dataDir')
+  }
+  const sessionRows = decodeOptionalArray<SessionUsageRow>(value['sessionRows'])
+  if (sessionRows === null) throw invalidResponse('whole', 'invalid sessionRows')
+  const projectRows = decodeOptionalArray<ProjectUsageRow>(value['projectRows'])
+  if (projectRows === null) throw invalidResponse('whole', 'invalid projectRows')
+  const modelResolutions = decodeOptionalArray<ModelResolution>(value['modelResolutions'])
+  if (modelResolutions === null) throw invalidResponse('whole', 'invalid modelResolutions')
+  const rateRows = decodeOptionalArray<UsageRateRow>(value['rateRows'])
+  if (rateRows === null) throw invalidResponse('whole', 'invalid rateRows')
+  const auxRows = decodeOptionalArray<UsageAuxRow>(value['auxRows'])
+  if (auxRows === null) throw invalidResponse('whole', 'invalid auxRows')
+  const webRows = decodeOptionalArray<UsageWebRow>(value['webRows'])
+  if (webRows === null) throw invalidResponse('whole', 'invalid webRows')
+  const recent = decodeOptionalArray<UsageRecord>(value['recent'])
+  if (recent === null) throw invalidResponse('whole', 'invalid recent')
+  const pricing = decodeOptionalObject<PricingTable>(value['pricing'])
+  if (pricing === null) throw invalidResponse('whole', 'invalid pricing')
+  const aux = decodeOptionalObject<AuxSummary>(value['aux'])
+  if (aux === null) throw invalidResponse('whole', 'invalid aux')
+  const web = decodeOptionalObject<WebSearchSummary>(value['web'])
+  if (web === null) throw invalidResponse('whole', 'invalid web')
+  const bucketCosts = decodeOptionalObject<BucketCosts>(value['bucketCosts'])
+  if (bucketCosts === null) throw invalidResponse('whole', 'invalid bucketCosts')
+  const peakBreakdown = decodeOptionalObject<PeakCostBreakdown>(value['peakBreakdown'])
+  if (peakBreakdown === null) throw invalidResponse('whole', 'invalid peakBreakdown')
+  const excludedCost = decodeOptionalFiniteNumber(value['excludedCost'])
+  if (excludedCost === null) throw invalidResponse('whole', 'invalid excludedCost')
+  const excludedProviderCount = decodeOptionalFiniteNumber(value['excludedProviderCount'])
+  if (excludedProviderCount === null) throw invalidResponse('whole', 'invalid excludedProviderCount')
+  const feedVersion = decodeOptionalFiniteNumber(value['feedVersion'])
+  if (feedVersion === null) throw invalidResponse('whole', 'invalid feedVersion')
+  if (value['associationStorageError'] !== undefined && typeof value['associationStorageError'] !== 'string') {
+    throw invalidResponse('whole', 'invalid associationStorageError')
+  }
+  if (value['pricingUnavailableReason'] !== undefined && typeof value['pricingUnavailableReason'] !== 'string') {
+    throw invalidResponse('whole', 'invalid pricingUnavailableReason')
+  }
+  if (value['providerNames'] !== undefined && !isPlainObject(value['providerNames'])) {
+    throw invalidResponse('whole', 'invalid providerNames')
+  }
+  const providerNames = decodeProviderNamesMap(value['providerNames'])
+  const contextHealthOverview = decodeOptionalObject<GlobalContextHealthOverview>(value['contextHealthOverview'])
+  if (contextHealthOverview === null) throw invalidResponse('whole', 'invalid contextHealthOverview')
+  const budget = decodeOptionalObject<BudgetSnapshot>(value['budget'])
+  if (budget === null) throw invalidResponse('whole', 'invalid budget')
+  const activity = decodeOptionalObject<ActivityInsights>(value['activity'])
+  if (activity === null) throw invalidResponse('whole', 'invalid activity')
+
+  return {
+    scope: 'whole',
+    dataDir: typeof value['dataDir'] === 'string' ? value['dataDir'] : '',
+    total: value['total'],
+    totalCost: value['totalCost'],
+    costState,
+    unpricedModels,
+    currency,
+    usdExchangeRate,
+    byModel,
+    byDay,
+    byHour,
+    byProvider,
+    modelResolutions: modelResolutions ?? [],
+    rateRows: rateRows ?? [],
+    auxRows: auxRows ?? [],
+    recent: recent ?? [],
+    pricing: pricing ?? {},
+    aux: aux ?? EMPTY_AUX,
+    web: web ?? EMPTY_WEB,
+    sessionRows: sessionRows ?? [],
+    ...(projectRows !== undefined ? { projectRows } : {}),
+    ...(webRows !== undefined ? { webRows } : {}),
+    ...(bucketCosts !== undefined ? { bucketCosts } : {}),
+    ...(peakBreakdown !== undefined ? { peakBreakdown } : {}),
+    ...(excludedCost !== undefined ? { excludedCost } : {}),
+    ...(excludedProviderCount !== undefined ? { excludedProviderCount } : {}),
+    ...(feedVersion !== undefined ? { feedVersion } : {}),
+    ...(value['associationStorageError'] !== undefined
+      ? { associationStorageError: value['associationStorageError'] as AssociationStorageError }
+      : {}),
+    ...(value['pricingUnavailableReason'] !== undefined
+      ? { pricingUnavailableReason: value['pricingUnavailableReason'] as PricingUnavailableReason }
+      : {}),
+    ...(providerNames !== undefined ? { providerNames } : {}),
+    ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
+    ...(budget !== undefined ? { budget } : {}),
+    ...(activity !== undefined ? { activity } : {}),
+  }
+}
+
+/**
+ * Fetch and decode one stats response according to the caller's local query intent.
+ * @param request - locally discriminated stats query intent.
+ * @param options - optional `AbortSignal` forwarded to `fetch`.
+ * @returns the decoded response narrowed to the matching intent contract.
+ */
+export async function fetchStats<R extends StatsQueryRequest>(
+  request: R,
+  options: FetchStatsOptions = {},
+): Promise<StatsResponseMap[R['intent']]> {
+  const init: RequestInit = {
+    headers: { accept: 'application/json' },
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  }
+  const response = await fetch(statsQueryUrl(request), init)
+  if (response == null || !response.ok) {
+    throw new Error(`HTTP ${String(response?.status ?? 'unknown')}`)
+  }
+  const body: unknown = await response.json()
+  switch (request.intent) {
+    case 'providers':
+      return decodeProvidersStats(body) as StatsResponseMap[R['intent']]
+    case 'chip':
+      return decodeSessionChipStats(body) as StatsResponseMap[R['intent']]
+    case 'session':
+      return decodeSessionDetailStats(body) as StatsResponseMap[R['intent']]
+    case 'whole':
+      return decodeWholeStats(body) as StatsResponseMap[R['intent']]
+  }
+}

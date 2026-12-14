@@ -11,7 +11,7 @@
 
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { normalizeProviderName } from '../provider-label.ts'
-import type { DisplayCurrency, UsageAuxKindRow, UsageSummary, UsageTotals } from '../wire.ts'
+import type { DisplayCurrency, StatsCostTotalsFields, UsageAuxKindRow, UsageTotals } from '../wire.ts'
 import type { TokenUsageKey } from './locales.ts'
 
 /** Known `LlmFailure.code`s that have a `fail.*` locale label. An unknown
@@ -192,7 +192,7 @@ const CNY_VIEW: CurrencyView = { symbol: '￥', rate: 1 }
  * @param summary - the stats payload (its `currency`/`usdExchangeRate` fields).
  * @returns the view the format functions render through.
  */
-export function currencyViewOf(summary: Pick<UsageSummary, 'currency' | 'usdExchangeRate'>): CurrencyView {
+export function currencyViewOf(summary: Pick<StatsCostTotalsFields, 'currency' | 'usdExchangeRate'>): CurrencyView {
   return summary.currency === 'USD' ? { symbol: '$', rate: summary.usdExchangeRate } : CNY_VIEW
 }
 

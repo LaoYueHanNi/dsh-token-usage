@@ -15,7 +15,8 @@
  * @module token-usage/client/quota-format
  */
 
-import type { QuotaWindow } from '../wire.ts'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { QuotaError, QuotaErrorReason, QuotaWindow } from '../wire.ts'
 
 export function groupQuotaWindows(windows: readonly QuotaWindow[]): Array<{ card?: string; windows: QuotaWindow[] }> {
   const groups: Array<{ card?: string; windows: QuotaWindow[] }> = []
@@ -268,4 +269,92 @@ export function formatQuotaClock(ms: number): string {
 /** Clamp into 0–100. */
 function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value))
+}
+
+const DETAIL_REASONS = new Set<QuotaErrorReason>([
+  'provider-error',
+  'unreachable',
+  'unexpected-shape',
+  'invalid-json',
+  'internal',
+])
+
+/**
+ * Concise secondary diagnostic line for errors whose underlying message adds
+ * troubleshooting context; pure HTTP status strings and placeholder tokens are
+ * suppressed so the primary copy stays calm.
+ */
+export function errorDetail(error: QuotaError): string | undefined {
+  if (error.reason !== undefined) {
+    if (!DETAIL_REASONS.has(error.reason)) return undefined
+  } else if (error.kind === 'no-credential' || error.kind === 'signed-out') {
+    return undefined
+  }
+  const detail = error.message.replace(/\s+/g, ' ').trim()
+  if (detail === '') return undefined
+  if (/^HTTP \d{3}$/i.test(detail)) return undefined
+  if (detail.toLowerCase() === 'deepseek-account' || detail.toLowerCase() === 'account balance failed') {
+    return undefined
+  }
+  return detail
+}
+
+/** Friendly locale copy for one normalized quota query error. */
+export function errorText(error: QuotaError, t: TranslateNS<'token-usage'>): string {
+  switch (error.reason) {
+    case 'missing-credential': {
+      const ref = error.credentialEnv !== undefined && error.credentialEnv !== ''
+        ? error.credentialEnv
+        : undefined
+      return ref !== undefined
+        ? t('quota.error.reason.missingCredential', { ref })
+        : t('quota.error.reason.missingCredentialPlain')
+    }
+    case 'signed-out':
+      return t('quota.error.reason.signedOut')
+    case 'unauthorized':
+      return t('quota.error.reason.unauthorized')
+    case 'forbidden':
+      return t('quota.error.reason.forbidden')
+    case 'rate-limited':
+      return t('quota.error.reason.rateLimited')
+    case 'endpoint-not-found':
+      return t('quota.error.reason.endpointNotFound')
+    case 'server-error':
+      return error.httpStatus !== undefined
+        ? t('quota.error.reason.serverError', { status: error.httpStatus })
+        : t('quota.error.reason.serverErrorPlain')
+    case 'provider-error':
+      return t('quota.error.reason.providerError')
+    case 'timeout':
+      return t('quota.error.reason.timeout')
+    case 'unreachable':
+      return t('quota.error.reason.unreachable')
+    case 'account-service-failed':
+      return t('quota.error.reason.accountServiceFailed')
+    case 'invalid-json':
+      return t('quota.error.reason.invalidJson')
+    case 'unexpected-shape':
+      return t('quota.error.reason.unexpectedShape')
+    case 'internal':
+      return t('quota.error.reason.internal')
+    case undefined:
+      break
+  }
+  switch (error.kind) {
+    case 'auth':
+      return t('quota.error.auth')
+    case 'no-credential':
+      return error.message.trim() !== ''
+        ? t('quota.error.noCredential', { ref: error.message.trim() })
+        : t('quota.error.reason.missingCredentialPlain')
+    case 'signed-out':
+      return t('quota.error.signedOut')
+    case 'http':
+      return t('quota.error.http')
+    case 'network':
+      return t('quota.error.network')
+    case 'parse':
+      return t('quota.error.parse')
+  }
 }

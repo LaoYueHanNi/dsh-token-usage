@@ -12,11 +12,12 @@
  * @module token-usage/client/ContextHealthCard
  */
 
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { useFloatingOverlay } from './use-floating-overlay.ts'
 import { explainCompactionTriggerTokens } from '../context-health.ts'
 import type {
   CompactionRoiRecord,
@@ -113,7 +114,6 @@ function CompactionTriggerLabel(props: {
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [pinned, setPinned] = useState(false)
-  const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 12, top: 12 })
 
   const open = hovered || focused || pinned
 
@@ -134,102 +134,29 @@ function CompactionTriggerLabel(props: {
 
   useEffect(() => cancelClose, [cancelClose])
 
-  const updatePosition = useCallback(() => {
-    const anchor = anchorRef.current
-    if (anchor === null) return
-    const rect = anchor.getBoundingClientRect()
-    const vw = window.innerWidth || 1024
-    const vh = window.innerHeight || 768
-    const margin = 12
-    const gap = 8
-    const popRect = popoverRef.current?.getBoundingClientRect()
-    const popW = popRect !== undefined && popRect.width > 0 ? popRect.width : Math.min(460, vw - margin * 2)
-    const popH = popRect !== undefined && popRect.height > 0 ? popRect.height : 260
+  const dismiss = useCallback(() => {
+    cancelClose()
+    setHovered(false)
+    setFocused(false)
+    setPinned(false)
+  }, [cancelClose])
 
-    const centeredLeft = rect.left + rect.width / 2 - popW / 2
-    const left = Math.max(margin, Math.min(centeredLeft, vw - popW - margin))
-
-    const spaceAbove = rect.top - margin - gap
-    const spaceBelow = vh - rect.bottom - margin - gap
-    const preferredTop = spaceAbove >= popH || spaceAbove >= spaceBelow
-      ? rect.top - gap - popH
-      : rect.bottom + gap
-    const top = Math.max(margin, Math.min(preferredTop, vh - popH - margin))
-
-    setCoords(prev => (
-      Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
-        ? prev
-        : { left, top }
-    ))
-  }, [])
-
-  useLayoutEffect(() => {
-    if (!open) return
-    updatePosition()
-    let rafId: number | null = null
-    const scheduleReflow = (): void => {
-      if (typeof window.requestAnimationFrame !== 'function') {
-        updatePosition()
-        return
-      }
-      if (rafId !== null) return
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null
-        updatePosition()
-      })
-    }
-    const onScroll = (event: Event): void => {
-      const target = event.target
-      if (target instanceof Node && popoverRef.current?.contains(target)) return
-      if (!pinned && !focused) {
-        cancelClose()
-        setHovered(false)
-        return
-      }
-      scheduleReflow()
-    }
-    window.addEventListener('resize', scheduleReflow)
-    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    let observer: ResizeObserver | undefined
-    if (typeof ResizeObserver !== 'undefined' && popoverRef.current !== null) {
-      observer = new ResizeObserver(scheduleReflow)
-      observer.observe(popoverRef.current)
-    }
-    return () => {
-      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(rafId)
-      }
-      window.removeEventListener('resize', scheduleReflow)
-      window.removeEventListener('scroll', onScroll, { capture: true })
-      observer?.disconnect()
-    }
-  }, [open, pinned, focused, cancelClose, updatePosition, composition])
-
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      cancelClose()
-      setHovered(false)
-      setFocused(false)
-      setPinned(false)
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      if (!pinned) return
-      const target = event.target as Node | null
-      if (target === null) return
-      if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) return
-      setPinned(false)
-      setHovered(false)
-      setFocused(false)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('pointerdown', onPointerDown)
-    }
-  }, [open, pinned, cancelClose])
+  const overlay = useFloatingOverlay({
+    open,
+    anchor: anchorRef,
+    panelRef: popoverRef,
+    preferredSide: 'top',
+    align: 'center',
+    gap: 8,
+    margin: 12,
+    estimatedWidth: 460,
+    estimatedHeight: 260,
+    constrainHeight: true,
+    onOutsideScroll: pinned || focused ? 'reposition' : 'close',
+    dismissOnOutsidePointer: pinned,
+    onDismiss: dismiss,
+    layoutDeps: [composition],
+  })
 
   const breakdown = explainCompactionTriggerTokens({
     contextWindow: composition.contextWindow,
@@ -263,7 +190,11 @@ function CompactionTriggerLabel(props: {
           id={tooltipId}
           role="tooltip"
           className={styles['triggerPopover']}
-          style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+          style={{
+            left: `${overlay.left}px`,
+            top: `${overlay.top}px`,
+            ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
+          }}
           onMouseEnter={() => {
             cancelClose()
             setHovered(true)
@@ -411,7 +342,7 @@ function CompactionTriggerLabel(props: {
           pct: triggerPctText,
         })}
       </button>
-      {popover !== null && typeof document !== 'undefined' ? createPortal(popover, document.body) : popover}
+      {popover !== null && (overlay.portalTarget !== null ? createPortal(popover, overlay.portalTarget) : popover)}
     </>
   )
 }

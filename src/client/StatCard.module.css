@@ -412,6 +412,10 @@
   animation: peakPopIn 0.12s ease-out;
 }
 
+.peakPopover {
+  overflow-y: auto;
+}
+
 @keyframes failurePopIn {
   from { opacity: 0; }
   to { opacity: 1; }

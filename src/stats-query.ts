@@ -174,6 +174,8 @@ export interface LoadCostedStatsOptions {
   childGroups?: readonly ChildGroup[]
   needAllRecords?: boolean
   excludedCostProviders?: ReadonlySet<string>
+  /** Anchor wall-clock timestamp so rollup day boundary matches caller's budget/date evaluation. */
+  nowMs?: number
   logger?: LoggerLike
   signal?: AbortSignal
 }
@@ -238,7 +240,8 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
     ? filterRecordsBySessions(allRecords, sessionIds)
     : undefined
 
-  const whole = await buildSummary(dataDir, undefined, resolve, logger, {
+  const now = options.nowMs !== undefined ? () => new Date(options.nowMs!) : undefined
+  const whole = await buildSummary(dataDir, now, resolve, logger, {
     fingerprint: context.fingerprint,
     isCurrent: async () => options.isCurrentDir()
       && (await readPricingContext(dataDir, logger)).fingerprint === context.fingerprint,

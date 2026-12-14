@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-1. **抽取共用 hook `useComposerPortalPanel`（`src/client/use-composer-portal-panel.ts`）**：统一托管 `QuotaButton` 与 `CostPill` 点击面板的视口固定定位（以触发器水平居中并按 16px 视口边距夹紧，按最紧纵向裁剪祖先动态决定向上/向下展开与 `maxHeight`，在 `useLayoutEffect` 首帧同步测量并监听 `resize` 与捕获阶段 `scroll`）、外部点击（同时豁免 `anchorRef` 与 `panelRef`）与 Escape 关闭，并通过扩展后的 `useColorSchemeMirror(panelRef, open)` 将宿主 `color-scheme` 同步镜像至脱离原 DOM 子树的 portal 面板。
+1. **抽取共用 hook `useComposerPortalPanel`（`src/client/use-composer-portal-panel.ts`）**：统一托管 `QuotaButton` 与 `CostPill` 点击面板的视口固定定位（以触发器水平居中并按 16px 视口边距夹紧，按最紧纵向裁剪祖先动态决定向上/向下展开与 `maxHeight`，在 `useLayoutEffect` 首帧同步测量并监听 `resize` 与忽略面板内部滚动、rAF 合并的捕获阶段 `scroll`）、外部点击（同时豁免 `anchorRef` 与 `panelRef`）与顶层 Escape 栈关闭（接入 [统一公共浮层定位、Portal 与交互生命周期机制](./2026-12-14-shared-floating-overlay-lifecycle.md)），并通过 `useColorSchemeMirror(panelRef, open)` 将宿主 `color-scheme` 同步镜像至脱离原 DOM 子树的 portal 面板。
 2. **两个 composer 点击面板统一迁至 `document.body` portal**：`QuotaButton` 与 `CostPill` 的 `.panel` 通过 `createPortal(..., document.body)` 渲染，CSS 改为 `position: fixed; z-index: 1100`（与宿主 `ContextMeter` 面板对齐），`CostPill.module.css` 同步补齐 `box-sizing: border-box`、`max-width`、`max-height` 与 `overflow-y: auto`。
 3. **补齐 `Tooltip` body portal**：
    - `PricingAssociations.tsx` 的 `ModelAssociationBadge` 启用 `portal` 与 `maxWidth={360}`，移除 `PricingAssociations.module.css` 中依赖非 portal 兄弟节点的 `:global([role="tooltip"])` 规则。

@@ -82,6 +82,8 @@ export function useQuotaOverview() {
   const cardRequests = useRef(new Map<string, AbortController>())
   const [refreshingAll, setRefreshingAll] = useState(false)
   const [refreshingProviders, setRefreshingProviders] = useState<ReadonlySet<string>>(() => new Set())
+  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [cardErrors, setCardErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [intervalSec, setIntervalSec] = useState(selectedIntervalSec)
 
   const cancelCards = useCallback(() => {
@@ -100,16 +102,26 @@ export function useQuotaOverview() {
     allRequest.current?.abort()
     cancelCards()
     setRefreshingProviders(new Set())
+    setRefreshError(null)
+    setCardErrors(new Map())
     const controller = new AbortController()
     allRequest.current = controller
     setRefreshingAll(true)
     setResource(previous => previous.status === 'error' ? { status: 'loading' } : previous)
     try {
       const payload = await fetchQuotaOverview(forceRefresh, controller.signal)
-      if (!controller.signal.aborted) publish(payload, Date.now())
+      if (!controller.signal.aborted) {
+        setRefreshError(null)
+        publish(payload, Date.now())
+      }
     } catch (error) {
-      if (!controller.signal.aborted && overview.current === null) {
-        setResource({ status: 'error', message: error instanceof Error ? error.message : String(error) })
+      if (!controller.signal.aborted) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (overview.current === null) {
+          setResource({ status: 'error', message })
+        } else {
+          setRefreshError(message)
+        }
       }
     } finally {
       if (!controller.signal.aborted) {
@@ -126,19 +138,29 @@ export function useQuotaOverview() {
     const controller = new AbortController()
     requests.set(provider, controller)
     setRefreshingProviders(new Set(requests.keys()))
+    setCardErrors(previous => {
+      if (!previous.has(provider)) return previous
+      const next = new Map(previous)
+      next.delete(provider)
+      return next
+    })
     try {
       const result = await fetchQuotaOverview(true, controller.signal, provider)
       if (controller.signal.aborted) return
       if (result.status === 'disabled') {
         cancelCards()
         setRefreshingProviders(new Set())
+        setCardErrors(new Map())
         publish(result, 0)
       } else if (overview.current !== null) {
         const { payload, allFetchedAt } = overview.current
         publish(mergeProvider(payload, result, provider), allFetchedAt)
       }
-    } catch {
-      // Keep the current card on transport errors.
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const message = error instanceof Error ? error.message : String(error)
+        setCardErrors(previous => new Map(previous).set(provider, message))
+      }
     } finally {
       if (!controller.signal.aborted) {
         requests.delete(provider)
@@ -172,5 +194,5 @@ export function useQuotaOverview() {
     setIntervalSec(selectedIntervalSec)
   }
 
-  return { resource, intervalSec, changeInterval, refreshingAll, refreshingProviders, refreshAll, refreshOne }
+  return { resource, intervalSec, changeInterval, refreshingAll, refreshingProviders, refreshError, cardErrors, refreshAll, refreshOne }
 }

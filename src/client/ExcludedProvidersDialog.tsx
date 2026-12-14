@@ -15,12 +15,11 @@ import type { ReactNode } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  STATS_PATH,
-  encodeStatsQuery,
   excludedCostProvidersEqual,
   normalizeExcludedCostProviders,
 } from '../wire.ts'
 import { localizedProviderLabel } from './format.ts'
+import { fetchStats } from './stats-client.ts'
 import shared from './PricingDialog.module.css'
 import css from './ExcludedProvidersDialog.module.css'
 
@@ -101,45 +100,17 @@ export function ExcludedProvidersDialog({
     const controller = new AbortController()
     void (async () => {
       try {
-        const response = await fetch(STATS_PATH + encodeStatsQuery({ fields: 'providers' }), {
-          headers: { accept: 'application/json' },
-          signal: controller.signal,
-        })
+        const payload = await fetchStats({ intent: 'providers' }, { signal: controller.signal })
         if (controller.signal.aborted) return
-        if (response == null || !response.ok) {
-          setLedger({ status: 'failed', keys: [], names: {} })
-          return
-        }
-        const body = (await response.json()) as unknown
-        if (controller.signal.aborted) return
-        if (body === null || typeof body !== 'object') {
-          setLedger({ status: 'failed', keys: [], names: {} })
-          return
-        }
-        const record = body as { byProvider?: unknown; providerNames?: unknown }
-        if (!Array.isArray(record.byProvider)) {
-          setLedger({ status: 'failed', keys: [], names: {} })
-          return
-        }
         const keys: string[] = []
-        for (const row of record.byProvider) {
-          if (row !== null && typeof row === 'object') {
-            const provider = (row as { provider?: unknown }).provider
-            if (typeof provider === 'string' && provider !== '' && !keys.includes(provider)) {
-              keys.push(provider)
-            }
+        for (const row of payload.byProvider) {
+          if (row.provider !== '' && !keys.includes(row.provider)) {
+            keys.push(row.provider)
           }
         }
-        const names: Record<string, string> = {}
-        if (
-          record.providerNames !== null
-          && typeof record.providerNames === 'object'
-          && !Array.isArray(record.providerNames)
-        ) {
-          for (const [k, v] of Object.entries(record.providerNames as Record<string, unknown>)) {
-            if (typeof v === 'string' && v !== '') names[k] = v
-          }
-        }
+        const names: Record<string, string> = payload.providerNames !== undefined
+          ? { ...payload.providerNames }
+          : {}
         setLedger({ status: 'loaded', keys, names })
       } catch {
         if (!controller.signal.aborted) {

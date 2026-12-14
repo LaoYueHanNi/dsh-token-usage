@@ -81,8 +81,8 @@ const SELF_SUMMARY: UsageSummary = {
 const TREE_DETAIL: UsageSummary = {
   ...TREE_SUMMARY,
   byModel: [
-    { model: 'glm-5.3-flash', totals: { requests: 8, inputTokens: 90_000, outputTokens: 40_000, cacheReadTokens: 300_000, cacheWriteTokens: 700_000 } },
-    { model: 'deepseek-v4-pro', totals: { requests: 2, inputTokens: 10_000, outputTokens: 10_000, cacheReadTokens: 100_000, cacheWriteTokens: 250_000 } },
+    { model: 'glm-5.3-flash', totals: { requests: 8, inputTokens: 90_000, outputTokens: 40_000, cacheReadTokens: 300_000, cacheWriteTokens: 700_000 }, cost: 9.8 },
+    { model: 'deepseek-v4-pro', totals: { requests: 2, inputTokens: 10_000, outputTokens: 10_000, cacheReadTokens: 100_000, cacheWriteTokens: 250_000 }, cost: 2.54 },
   ],
   unpricedModels: ['mini-x'],
 }
@@ -783,7 +783,7 @@ describe('CostPill', () => {
       totalCost: 20,
       byModel: [
         ...TREE_DETAIL.byModel,
-        { model: 'kimi-k2', totals: { requests: 1, inputTokens: 10_000, outputTokens: 2_000, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+        { model: 'kimi-k2', totals: { requests: 1, inputTokens: 10_000, outputTokens: 2_000, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 7.66 },
       ],
     }
     let detailCallCount = 0
@@ -837,7 +837,7 @@ describe('CostPill', () => {
       ...TREE_DETAIL,
       byModel: [
         ...TREE_DETAIL.byModel,
-        { model: 'new-model-after-remount', totals: { requests: 1, inputTokens: 1_000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+        { model: 'new-model-after-remount', totals: { requests: 1, inputTokens: 1_000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1.2 },
       ],
     }
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -992,5 +992,51 @@ describe('CostPill', () => {
       expect(reopened.querySelector('[data-excluded-subline="true"]')).toBeNull()
       expect(reopened.textContent).toContain(zh['pricing.unpriced'])
     })
+  })
+
+  it('decodes lean chip responses without byModel/pricing, aborts detail on close, and refuses invalid-scope payloads into cache', async () => {
+    const leanChip = {
+      scope: 'session' as const,
+      sessionIds: ['session-a'],
+      total: { requests: 2, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      totalCost: 3.5,
+      costState: 'ready' as const,
+      unpricedModels: [],
+      currency: 'CNY' as const,
+      usdExchangeRate: 7,
+    }
+    let detailSignal: AbortSignal | undefined
+    const pendingDetail = Promise.withResolvers<Response>()
+    let detailCalls = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.searchParams.get('fields') === 'session') {
+        detailCalls += 1
+        if (detailCalls === 1) {
+          detailSignal = init?.signal ?? undefined
+          return pendingDetail.promise
+        }
+        // Explicit wrong scope must be rejected and never cached.
+        return Promise.resolve(Response.json({ ...TREE_DETAIL, scope: 'whole' }))
+      }
+      return Promise.resolve(Response.json(leanChip))
+    }))
+
+    render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} />)
+    const pill = await screen.findByRole('button')
+    expect(pill.textContent).toContain('3.50￥')
+
+    // Opening starts detail fetch; closing aborts it immediately.
+    fireEvent.click(pill)
+    expect(detailSignal?.aborted).toBe(false)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    expect(detailSignal?.aborted).toBe(true)
+
+    // Reopening gets an explicit wrong-scope payload: stays uncached.
+    fireEvent.click(pill)
+    await waitFor(() => { expect(detailCalls).toBe(2) })
+    await act(async () => { await Promise.resolve() })
+    expect(getUsageViewCache('session-a', 'tree')).toBeUndefined()
   })
 })

@@ -488,6 +488,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         ...(to !== undefined ? { to } : {}),
         ...(targetSessionId !== undefined ? { root: targetSessionId, scope: 'subtree' as const } : {}),
         ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+        nowMs,
         logger,
         signal: exec.signal,
       })

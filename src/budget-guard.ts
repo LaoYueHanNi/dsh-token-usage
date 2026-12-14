@@ -187,7 +187,7 @@ export class BudgetGuard {
     const excludedCostProviders = this.deps.excludedCostProviders?.()
     const context = await readPricingContext(dataDir, this.logger)
     this.evaluatingPricing = { fingerprint: context.fingerprint, usdExchangeRate: context.usdExchangeRate, currency }
-    const whole = await buildSummary(dataDir, undefined, createPricingRateResolver(context), this.logger, {
+    const whole = await buildSummary(dataDir, () => new Date(nowMs), createPricingRateResolver(context), this.logger, {
       fingerprint: context.fingerprint,
       isCurrent: async () =>
         this.deps.dir() === dataDir

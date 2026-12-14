@@ -23,6 +23,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, RefObject } from 'react'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
+import { registerOverlayEscape } from './use-floating-overlay.ts'
 
 /** Default vertical separation (px) between trigger and panel. */
 const DEFAULT_GAP = 8
@@ -109,24 +110,48 @@ export function useComposerPortalPanel({
   }, [anchorRef, gap, margin, width])
 
   // Measure synchronously before paint on open/width change, and keep tracking
-  // viewport resizes or any ancestor scroll while open.
+  // viewport resizes or external ancestor scrolls while open (ignoring scrolls
+  // inside the panel itself and coalescing events via animation frame).
   useLayoutEffect(() => {
     if (!open) {
       setPlacement(undefined)
       return
     }
     measure()
-    window.addEventListener('resize', measure)
-    window.addEventListener('scroll', measure, true)
-    return () => {
-      window.removeEventListener('resize', measure)
-      window.removeEventListener('scroll', measure, true)
+    let rafId: number | null = null
+    const scheduleMeasure = (): void => {
+      if (typeof window.requestAnimationFrame !== 'function') {
+        measure()
+        return
+      }
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        measure()
+      })
     }
-  }, [open, measure])
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return
+      scheduleMeasure()
+    }
+    window.addEventListener('resize', measure)
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    return () => {
+      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId)
+      }
+      window.removeEventListener('resize', measure)
+      window.removeEventListener('scroll', onScroll, { capture: true })
+    }
+  }, [open, measure, panelRef])
 
-  // Dismiss on Escape or pointerdown outside both anchor and portaled panel.
+  // Dismiss on top-most Escape or pointerdown outside both anchor and portaled panel.
   useEffect(() => {
     if (!open) return
+    const unregisterEscape = registerOverlayEscape({
+      panelRef,
+      onEscape: () => { onCloseRef.current() },
+    })
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Node) {
         if (anchorRef.current?.contains(event.target) === true) return
@@ -134,14 +159,10 @@ export function useComposerPortalPanel({
       }
       onCloseRef.current()
     }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onCloseRef.current()
-    }
     document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
     return () => {
+      unregisterEscape()
       document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
     }
   }, [open, anchorRef, panelRef])
 

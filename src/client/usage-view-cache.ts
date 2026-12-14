@@ -10,7 +10,7 @@
  * @module token-usage/client/usage-view-cache
  */
 
-import type { UsageSummary } from '../wire.ts'
+import type { SessionChipStatsPayload, SessionDetailStatsPayload } from '../wire.ts'
 
 /** Maximum number of entries retained in each in-memory LRU cache. */
 export const USAGE_VIEW_CACHE_MAX_ENTRIES = 32
@@ -19,20 +19,20 @@ export const USAGE_VIEW_CACHE_MAX_ENTRIES = 32
 export type UsageViewCacheScope = 'session' | 'tree'
 
 /** Cached summary payload paired with its client-side settle timestamp. */
-export interface UsageViewCacheEntry {
-  summary: UsageSummary
+export interface UsageViewCacheEntry<T = SessionDetailStatsPayload> {
+  summary: T
   fetchedAt: number
 }
 
-interface SummaryLruCache {
-  get(key: string): UsageViewCacheEntry | undefined
-  set(key: string, summary: UsageSummary, fetchedAt: number): void
+interface SummaryLruCache<T> {
+  get(key: string): UsageViewCacheEntry<T> | undefined
+  set(key: string, summary: T, fetchedAt: number): void
   delete(key: string): void
   clear(): void
 }
 
-function createSummaryLruCache(maxEntries: number): SummaryLruCache {
-  const entries = new Map<string, UsageViewCacheEntry>()
+function createSummaryLruCache<T>(maxEntries: number): SummaryLruCache<T> {
+  const entries = new Map<string, UsageViewCacheEntry<T>>()
   return {
     get(key) {
       const entry = entries.get(key)
@@ -59,27 +59,27 @@ function createSummaryLruCache(maxEntries: number): SummaryLruCache {
   }
 }
 
-const viewCache = createSummaryLruCache(USAGE_VIEW_CACHE_MAX_ENTRIES)
-const costPillSelfCache = createSummaryLruCache(USAGE_VIEW_CACHE_MAX_ENTRIES)
+const viewCache = createSummaryLruCache<SessionDetailStatsPayload>(USAGE_VIEW_CACHE_MAX_ENTRIES)
+const costPillSelfCache = createSummaryLruCache<SessionChipStatsPayload>(USAGE_VIEW_CACHE_MAX_ENTRIES)
 
 /** Build the stable LRU key `${focusId}|${scope}`. */
 export function usageViewCacheKey(focusId: string, scope: UsageViewCacheScope): string {
   return `${focusId}|${scope}`
 }
 
-/** Read a cached snapshot and promote it to most-recently-used. */
+/** Read a cached session-detail snapshot and promote it to most-recently-used. */
 export function getUsageViewCache(
   focusId: string,
   scope: UsageViewCacheScope,
-): UsageViewCacheEntry | undefined {
+): UsageViewCacheEntry<SessionDetailStatsPayload> | undefined {
   return viewCache.get(usageViewCacheKey(focusId, scope))
 }
 
-/** Store or refresh a snapshot, evicting the least-recently-used entry if full. */
+/** Store or refresh a session-detail snapshot, evicting the least-recently-used entry if full. */
 export function setUsageViewCache(
   focusId: string,
   scope: UsageViewCacheScope,
-  summary: UsageSummary,
+  summary: SessionDetailStatsPayload,
   fetchedAt: number = Date.now(),
 ): void {
   viewCache.set(usageViewCacheKey(focusId, scope), summary, fetchedAt)
@@ -91,14 +91,14 @@ export function deleteUsageViewCache(focusId: string, scope: UsageViewCacheScope
 }
 
 /** Read a cached solo-session (`fields=chip`) snapshot for `CostPill`, promoting it in LRU order. */
-export function getCostPillSelfCache(sessionId: string): UsageViewCacheEntry | undefined {
+export function getCostPillSelfCache(sessionId: string): UsageViewCacheEntry<SessionChipStatsPayload> | undefined {
   return costPillSelfCache.get(sessionId)
 }
 
 /** Store or refresh a solo-session (`fields=chip`) snapshot for `CostPill`. */
 export function setCostPillSelfCache(
   sessionId: string,
-  summary: UsageSummary,
+  summary: SessionChipStatsPayload,
   fetchedAt: number = Date.now(),
 ): void {
   costPillSelfCache.set(sessionId, summary, fetchedAt)

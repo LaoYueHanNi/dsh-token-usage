@@ -1553,8 +1553,28 @@ export interface CostedSummary extends Omit<TokenSummary, 'hourRateRows'> {
  * display-currency metadata, so a consumer can read `total` /
  * `totalCost` / `pricing` without narrowing first.
  */
+/** Shared pricing and cost availability metadata across costed stats payloads. */
+export interface StatsPricingStatusFields {
+  feedVersion?: number
+  associationStorageError?: AssociationStorageError
+  pricingUnavailableReason?: PricingUnavailableReason
+  costState: CostState
+}
+
+/** Shared cost totals and display-currency metadata across stats payloads. */
+export interface StatsCostTotalsFields extends StatsPricingStatusFields {
+  total: UsageTotals
+  totalCost: number
+  excludedCost?: number
+  excludedProviderCount?: number
+  unpricedModels: string[]
+  currency: DisplayCurrency
+  usdExchangeRate: number
+}
+
+/** Whole-log analytics payload (`fields=full`, no session selector). */
 type CostedSummaryWire = Omit<CostedSummary, 'bySession'>
-export type StatsPayload = (CostedSummaryWire & {
+export type WholeStatsPayload = CostedSummaryWire & {
   scope: 'whole'
   /** The session table's final rows: folded over subagent subtrees,
    * cost-sorted, top-N truncated, metadata attached. */
@@ -1580,52 +1600,101 @@ export type StatsPayload = (CostedSummaryWire & {
    * affinity, weekday/weekend and subagent delegation); absent on session/chip
    * reads and older host payloads. */
   activity?: ActivityInsights
-}) | (CostedSummaryWire & {
+}
+
+/** Client-decoded whole-log payload preserving the legacy fallback when an
+ * older host omits `projectRows`. */
+export type WholeStatsView = Omit<WholeStatsPayload, 'projectRows'> & {
+  projectRows?: readonly ProjectUsageRow[]
+}
+
+/** Provider-picker payload (`fields=providers`): whole-log provider rows and
+ * optional display-name registry only. */
+export interface ProvidersStatsPayload {
+  scope: 'whole'
+  byProvider: CostedProviderRow[]
+  providerNames?: Readonly<Record<string, string>>
+}
+
+/** Lightweight composer-pill payload (`fields=chip` with a session selector):
+ * totals, billed/reference cost, pricing state, and optional schedule/budget. */
+export interface SessionChipStatsPayload extends StatsCostTotalsFields {
   scope: 'session'
   /** The session ids aggregated to produce this payload, in URL order. */
   sessionIds: readonly string[]
-  /** Per-request token totals in time order; session-scoped reads always
-   * include this, so the trend chart can plot request granularity. */
-  requestSeries: readonly RequestPoint[]
-  /** Request-sequence series (bounded to ≤ 160 bars) for session-scoped
-   * `fields=session` reads: plots calls in invocation order without idle gaps. */
-  requestSequence?: readonly RequestPoint[]
-  /** Main-conversation-only time-bucketed series with nearby auxiliary bypass
-   * calls folded onto baseline markers (`auxDetails`). Omitted when the scope
-   * has no auxiliary calls or no main-conversation requests. */
-  mainRequestSeries?: readonly RequestPoint[]
-  /** Main-conversation-only request-sequence series with nearby auxiliary calls
-   * folded onto baseline markers (`auxDetails`). */
-  mainRequestSequence?: readonly RequestPoint[]
-  /** Auxiliary call count and token/cost totals in this session scope, driving
-   * the trend card's opt-in "include aux" toggle. */
-  auxSummary?: SessionAuxSummary
-  /** The display currency the page converts cost figures into. */
-  currency: DisplayCurrency
-  /** Effective RMB-per-USD rate (the divisor when `currency` is USD). */
-  usdExchangeRate: number
-  /** Route key → latest display name for the provider dimension; absent
-   * when the host has no registry seam (the client falls back to keys). */
-  providerNames?: Readonly<Record<string, string>>
-  /** Direct-child breakdown keyed by child id, derived server-side from the
-   * scope root's lineage on `fields=session` reads (absent on chip / whole). */
+  /** Direct-child breakdown when requested via legacy `childId` groups. */
   children?: Readonly<Record<string, ChildUsageSummary>>
-  /** Scope-wide timing buckets aggregated over `scoped` records on
-   * `fields=session` reads, matching DSH's `SessionStatsProjection` formula. */
-  timing?: ChildTiming
-  /** The subagent table's identity block on `fields=session` reads only:
-   * each direct child's name / label / mode (external children included)
-   * and the lineage root's team-mode selection. Absent on chip / whole. */
-  subagents?: SubagentRoster
-  /** Single-session runtime context health snapshot on `fields=session` reads only. */
-  contextHealth?: SessionContextHealthSnapshot
-  /** Active model's daily peak/off-peak schedule on session-scoped reads (`chip` / `session` / `full`);
-   * omitted when the active model is flat-rate or pricing is unavailable. */
+  /** Active model's daily peak/off-peak schedule; omitted for flat-rate models
+   * or when pricing is unavailable. */
   peakSchedule?: ActivePeakSchedule
   /** Global spending budget evaluation snapshot; omitted when no positive
    * limit is configured for the active display currency. */
   budget?: BudgetSnapshot
-})
+}
+
+/** Session-detail payload (`fields=session` with a session selector): extends
+ * the chip totals with model/day/provider breakdowns, pre-bucketed request
+ * series, live request pool, subagent roster, and context health. */
+export interface SessionDetailStatsPayload extends SessionChipStatsPayload {
+  bucketCosts?: BucketCosts
+  peakBreakdown?: PeakCostBreakdown
+  byModel: CostedModelRow[]
+  modelResolutions: ModelResolution[]
+  byDay: UsageDayRow[]
+  byProvider: CostedProviderRow[]
+  providerNames?: Readonly<Record<string, string>>
+  /** Pre-bucketed (≤ 60 points) per-request series for the usage tab chart. */
+  requestSeries: readonly RequestPoint[]
+  /** Request-sequence series (bounded to ≤ 160 bars) in invocation order. */
+  requestSequence?: readonly RequestPoint[]
+  /** Main-conversation-only time-bucketed series with aux calls folded. */
+  mainRequestSeries?: readonly RequestPoint[]
+  /** Main-conversation-only request-sequence series with aux calls folded. */
+  mainRequestSequence?: readonly RequestPoint[]
+  /** Auxiliary call count and token/cost totals in this session scope. */
+  auxSummary?: SessionAuxSummary
+  /** Scope-wide timing buckets aggregated over scoped records. */
+  timing?: ChildTiming
+  /** Live + settled request pool (`最新请求` / `实时请求`). */
+  requestDetails?: SessionRequestDetails
+  /** Direct-child identity block and lineage team-mode selection. */
+  subagents?: SubagentRoster
+  /** Single-session runtime context health snapshot. */
+  contextHealth?: SessionContextHealthSnapshot
+}
+
+/** Legacy full session-scoped payload (`fields=full` with a session selector):
+ * retains the unbucketed `requestSeries` and full `CostedSummaryWire` fields
+ * for older clients while omitting `fields=session`-only runtime blocks. */
+export type SessionFullStatsPayload = CostedSummaryWire & {
+  scope: 'session'
+  /** The session ids aggregated to produce this payload, in URL order. */
+  sessionIds: readonly string[]
+  /** Unbucketed per-request token totals in time order. */
+  requestSeries: readonly RequestPoint[]
+  /** The display currency the page converts cost figures into. */
+  currency: DisplayCurrency
+  /** Effective RMB-per-USD rate (the divisor when `currency` is USD). */
+  usdExchangeRate: number
+  /** Route key → latest display name for the provider dimension. */
+  providerNames?: Readonly<Record<string, string>>
+  /** Direct-child breakdown keyed by child id. */
+  children?: Readonly<Record<string, ChildUsageSummary>>
+  /** Scope-wide timing buckets aggregated over scoped records. */
+  timing?: ChildTiming
+  /** Active model's daily peak/off-peak schedule. */
+  peakSchedule?: ActivePeakSchedule
+  /** Global spending budget evaluation snapshot. */
+  budget?: BudgetSnapshot
+}
+
+/** Exact union of every response shape served at {@link STATS_PATH}. */
+export type StatsPayload =
+  | WholeStatsPayload
+  | ProvidersStatsPayload
+  | SessionChipStatsPayload
+  | SessionDetailStatsPayload
+  | SessionFullStatsPayload
 
 /** Runtime context health severity level. */
 export type HealthLevel = 'ok' | 'warn' | 'critical'

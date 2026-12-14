@@ -18,9 +18,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { DailySlot, ExportKind, UsageSummary } from '../wire.ts'
-import { activePeakScheduleOf, STATS_PATH } from '../wire.ts'
+import type { DailySlot, ExportKind, WholeStatsView } from '../wire.ts'
+import { activePeakScheduleOf } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
+import { fetchStats, statsQueryUrl, type StatsQueryRequest } from './stats-client.ts'
 import { normalizeExcludedCostProviders } from '../wire.ts'
 import {
   toggleExcludedCostProvider,
@@ -101,38 +102,23 @@ interface Filters {
   model: string
 }
 
-/** Fetch the summary for one query string; the caller owns the failure
- * presentation. The AbortSignal wires into the request so a filter change
- * cancels the in-flight fetch instead of letting its response overwrite
- * the next filter's data. */
-function fetchSummary(query: string, signal: AbortSignal): Promise<UsageSummary> {
-  return fetch(STATS_PATH + query, { signal })
-    .then(response => {
-      if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
-      return response.json() as Promise<UsageSummary>
-    })
-    .then(value => {
-      if (typeof value !== 'object' || value === null || typeof value.total !== 'object') {
-        throw new Error('unexpected stats response')
-      }
-      return value
-    })
-}
+type WholeStatsRequest = Extract<StatsQueryRequest, { intent: 'whole' }>
 
 /**
- * The query string of one filter selection ('' when unconstrained), or null
- * while the range is mid-edit (`from > to`): editing the two date inputs
- * one at a time passes through inverted ranges, and fetching those would
- * only flash an HTTP 400 — the request waits until the range settles.
+ * The whole-log query intent of one filter selection, or null while the range
+ * is mid-edit (`from > to`): editing the two date inputs one at a time passes
+ * through inverted ranges, and fetching those would only flash an HTTP 400 —
+ * the request waits until the range settles.
  */
-function filterQuery(filters: Filters, includeModel: boolean): string | null {
+function buildWholeRequest(filters: Filters, includeModel: boolean): WholeStatsRequest | null {
   if (filters.from !== '' && filters.to !== '' && filters.from > filters.to) return null
-  const params = new URLSearchParams()
-  if (filters.from !== '') params.set('from', filters.from)
-  if (filters.to !== '') params.set('to', filters.to)
-  if (filters.project !== '') params.set('project', filters.project)
-  if (includeModel && filters.model !== '') params.set('model', filters.model)
-  return Array.from(params).length > 0 ? `?${params.toString()}` : ''
+  return {
+    intent: 'whole',
+    ...(filters.from !== '' ? { from: filters.from } : {}),
+    ...(filters.to !== '' ? { to: filters.to } : {}),
+    ...(filters.project !== '' ? { project: filters.project } : {}),
+    ...(includeModel && filters.model !== '' ? { model: filters.model } : {}),
+  }
 }
 
 /** The day keys of one quick range: today minus (days - 1) through today. */
@@ -469,7 +455,7 @@ export function TokenUsageSection({
   const [pricingTableOpen, setPricingTableOpen] = useState(false)
   const [usedSnapshot, setUsedSnapshot] = useState<ReadonlySet<string>>(() => new Set())
   const [retryToken, setRetryToken] = useState(0)
-  const lastSummary = useRef<UsageSummary | null>(null)
+  const lastSummary = useRef<WholeStatsView | null>(null)
   const retry = useCallback(() => { setRetryToken(previous => previous + 1) }, [])
   usePricingAssociationRefresh(retry)
 
@@ -485,19 +471,15 @@ export function TokenUsageSection({
   const showQuotaPage = variant === 'page' && pageView === 'quota'
   // Context Analysis evaluates whole sessions (including mid-session model
   // switches), so it intentionally omits any model filter from the stats query.
-  const query = filterQuery(filters, !showContextPage)
-  // A mid-edit inverted range (`query === null`) is fed to the hook as the
-  // last valid query — the ref remembers the most recent non-null string
-  // and stays stable while the user types a bad range, so the hook does
-  // neither fire a fetch nor flash its loading state. The test pins this
-  // contract: bad ranges must not produce a network round-trip.
-  const lastValidQueryRef = useRef<string>(query ?? '')
-  if (query !== null) lastValidQueryRef.current = query
-  const fetchQuery = query ?? lastValidQueryRef.current
-  const [state] = useAsyncResource<UsageSummary>(
-    signal => fetchSummary(fetchQuery, signal),
-    [fetchQuery, retryToken, effectiveContextHealthEnabled],
-    { silentAfterFirst: true, retryToken, scopeKey: fetchQuery },
+  const request = buildWholeRequest(filters, !showContextPage)
+  const lastValidRequestRef = useRef<WholeStatsRequest>(request ?? { intent: 'whole' })
+  if (request !== null) lastValidRequestRef.current = request
+  const activeRequest = request ?? lastValidRequestRef.current
+  const activeQueryKey = statsQueryUrl(activeRequest)
+  const [state] = useAsyncResource<WholeStatsView>(
+    signal => fetchStats(activeRequest, { signal }),
+    [activeQueryKey, retryToken, effectiveContextHealthEnabled],
+    { silentAfterFirst: true, retryToken, scopeKey: activeQueryKey },
   )
 
   // While every model is shown, keep the option list from collapsing to

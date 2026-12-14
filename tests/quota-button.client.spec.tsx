@@ -779,4 +779,44 @@ describe('QuotaButton', () => {
     // No provider hint — the fetch carries the session alone.
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/token-usage/quota?session=s1')
   })
+
+  it('does not retain the previous provider snapshot when switching to a provider whose fetch fails', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('provider=broken')) {
+        return new Response('server error', { status: 500 })
+      }
+      return new Response(JSON.stringify(OK_PAYLOAD), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const chip = modelDirectoryOf('zai-coding-cn')
+    render(<QuotaButton {...propsOf('s1', chip.handle)} />)
+    await screen.findByLabelText('供应商配额')
+
+    act(() => { chip.select('broken') })
+    await waitFor(() => {
+      expect(screen.queryByLabelText('供应商配额')).toBeNull()
+    })
+  })
+
+  it('stops background polling when the active provider is unsupported or no-provider', async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
+    stubFetch({ status: 'unsupported', intervalSec: 30 })
+    const { unmount } = render(<QuotaButton {...propsOf('s1')} />)
+    await waitFor(() => {
+      expect(screen.queryByLabelText('供应商配额')).toBeNull()
+    })
+    const callsAfterUnsupported = setIntervalSpy.mock.calls.filter(([, ms]) => (ms as number) >= 1_000).length
+    expect(callsAfterUnsupported).toBe(0)
+    unmount()
+
+    stubFetch({ status: 'no-provider', intervalSec: 30 })
+    render(<QuotaButton {...propsOf('s2')} />)
+    await waitFor(() => {
+      expect(screen.queryByLabelText('供应商配额')).toBeNull()
+    })
+    const callsAfterNoProvider = setIntervalSpy.mock.calls.filter(([, ms]) => (ms as number) >= 1_000).length
+    expect(callsAfterNoProvider).toBe(0)
+  })
 })

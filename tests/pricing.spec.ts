@@ -273,6 +273,37 @@ describe('resolveRate (the analyzer rule chain)', () => {
     const trimmed: ModelRates = { ...rules, timeRules: [], contextTiers: [], dailySlots: [] }
     expect(ratesForKey(trimmed, { ruleStart: 0, ruleEnd: RULE_END, tier: 0, slot: -1 }).inputPerMillion).toBe(1.5)
   })
+
+  it('keeps (0, 0) reserved as the no-rule RateKey sentinel in coercion and resolution', () => {
+    const feed = coerceCloudPricing({
+      version: 1,
+      updatedAt: 0,
+      currency: 'RMB',
+      models: [{
+        modelId: 'm',
+        inputCostPerMillion: 2,
+        outputCostPerMillion: 6,
+        timeRules: [
+          { startTime: 0, endTime: 0, inputCostPerMillion: 99, outputCostPerMillion: 99 },
+          { startTime: 200, endTime: 100, inputCostPerMillion: 88, outputCostPerMillion: 88 },
+          { startTime: 0, endTime: 1, inputCostPerMillion: 5, outputCostPerMillion: 15 },
+        ],
+      }],
+    })!
+    expect(feed.models[0]!.timeRules).toHaveLength(1)
+    expect(feed.models[0]!.timeRules![0]!.endTime).toBe(1)
+
+    const synthetic: ModelRates = {
+      base: { inputPerMillion: 2, outputPerMillion: 6 },
+      contextTiers: [],
+      dailySlots: [],
+      timeRules: [{ startTime: 0, endTime: 0, rates: { inputPerMillion: 99, outputPerMillion: 99 } }],
+    }
+    const atEpochZero = resolveRate(synthetic, 0, 100, TZ)
+    expect(atEpochZero.key).toEqual({ ruleStart: 0, ruleEnd: 0, tier: 0, slot: -1 })
+    expect(atEpochZero.prices).toEqual(synthetic.base)
+    expect(ratesForKey(synthetic, atEpochZero.key)).toEqual(atEpochZero.prices)
+  })
 })
 
 describe('dailySlots.daysOfWeek (weekday-only peak)', () => {
