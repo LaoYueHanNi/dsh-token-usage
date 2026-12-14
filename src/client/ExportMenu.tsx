@@ -12,6 +12,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { EXPORT_PATH, type ExportKind, type ExportLang } from '../wire.ts'
 import { useDropdownClamp } from './use-dropdown-clamp.ts'
+import { registerOverlayEscape } from './use-floating-overlay.ts'
 import styles from './ExportMenu.module.css'
 
 /** Summary dimensions shown in the first menu group, in display order. */
@@ -132,14 +133,14 @@ export function ExportMenu({
       if (event.target instanceof Node && rootRef.current?.contains(event.target) === true) return
       setOpen(false)
     }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') closeAndRefocus()
-    }
+    const unregisterEscape = registerOverlayEscape({
+      panelRef,
+      onEscape: closeAndRefocus,
+    })
     document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
     return () => {
+      unregisterEscape()
       document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
 

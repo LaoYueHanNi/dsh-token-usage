@@ -385,6 +385,7 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
       onClick={event => {
         if (event.target === dialogRef.current && backdropPress.current) dialogRef.current?.close()
       }}
+      onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
     >
       <div className={shared['dialogHead']}>
         <div className={styles.titleActions}>

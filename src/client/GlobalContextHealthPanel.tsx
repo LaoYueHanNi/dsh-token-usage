@@ -783,6 +783,7 @@ function ModelSwitchTrailDialog({ row, onClose, t }: {
       onClick={event => {
         if (event.target === dialogRef.current && backdropPress.current) closeDialog()
       }}
+      onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
     >
       <div className={shared['dialogHead']}>
         <span className={shared['dialogTitle']}>{t('globalContext.list.switchModalTitle')}</span>

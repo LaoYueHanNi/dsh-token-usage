@@ -26,6 +26,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { useDropdownClamp } from './use-dropdown-clamp.ts'
+import { registerOverlayEscape } from './use-floating-overlay.ts'
 import styles from './MenuSelect.module.css'
 
 /** One selectable entry of the menu. */
@@ -77,24 +78,24 @@ export function MenuSelect({ value, options, ariaLabel, onChange, grow = false }
     setOpen(true)
   }
 
-  // Outside pointerdown / Escape close — QuotaButton's pattern, one
-  // document listener pair while open. The outside path does NOT steal
-  // focus (the user is already interacting elsewhere); Escape refocuses
-  // the trigger.
+  // Outside pointerdown / Escape close — register on the shared LIFO Escape
+  // stack so Escape never leaks to an enclosing dialog. The outside path
+  // does NOT steal focus (the user is already interacting elsewhere); Escape
+  // refocuses the trigger.
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Node && rootRef.current?.contains(event.target) === true) return
       setOpen(false)
     }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') close()
-    }
+    const unregisterEscape = registerOverlayEscape({
+      panelRef,
+      onEscape: close,
+    })
     document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
     return () => {
+      unregisterEscape()
       document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
 

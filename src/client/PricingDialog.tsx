@@ -311,6 +311,7 @@ export function PricingDialog({ model, rules, view, onClose, t }: {
       onClick={event => {
         if (event.target === dialogRef.current && backdropPress.current) dialogRef.current?.close()
       }}
+      onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
     >
       <div className={styles['dialogHead']}>
         <span className={styles['dialogTitle']}>{model}</span>

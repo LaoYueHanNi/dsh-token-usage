@@ -5,6 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { DateRangePicker } from '../src/client/DateRangePicker.tsx'
+import { ExportMenu } from '../src/client/ExportMenu.tsx'
+import { MenuSelect } from '../src/client/MenuSelect.tsx'
+import { PricingDialog } from '../src/client/PricingDialog.tsx'
+import { PricingOverviewDialog } from '../src/client/PricingOverviewDialog.tsx'
+import { zh } from '../src/client/locales.ts'
 import {
   computeFloatingPosition,
   getFixedContainingBlockOffset,
@@ -12,10 +19,18 @@ import {
 } from '../src/client/overlay-position.ts'
 import { useFloatingOverlay } from '../src/client/use-floating-overlay.ts'
 
+// 避免在旧版 dsh-client-ui-primitives 兼容矩阵下加载真实包体触发缺失依赖报错
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Tooltip: ({ children }: { children: React.ReactElement }) => children,
+}))
+
+const t = ((key: string): string => (zh as Record<string, string>)[key] ?? key) as TranslateNS<'token-usage'>
+
 afterEach(() => {
   cleanup()
   document.documentElement.style.colorScheme = ''
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('computeFloatingPosition', () => {
@@ -229,5 +244,163 @@ describe('useFloatingOverlay lifecycle', () => {
     // External window scroll closes a scroll-to-close overlay.
     fireEvent.scroll(window)
     expect(screen.queryByRole('dialog', { name: 'panel-tip' })).toBeNull()
+  })
+})
+
+describe('host settings dialog Escape isolation', () => {
+  function stubDialogMethods(): void {
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.open = true }
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      this.open = false
+      this.dispatchEvent(new Event('close'))
+    }
+  }
+
+  it('closes only DateRangePicker on a single Escape without closing the enclosing host dialog', () => {
+    const hostEscape = vi.fn()
+    render(
+      <dialog
+        open
+        aria-label="host-settings"
+        onKeyDown={event => {
+          if (event.key === 'Escape') {
+            hostEscape()
+            event.currentTarget.open = false
+          }
+        }}
+      >
+        <DateRangePicker from="" to="" onChange={vi.fn()} t={t} />
+      </dialog>,
+    )
+
+    const hostDialog = screen.getByRole('dialog', { name: 'host-settings' }) as HTMLDialogElement
+    const trigger = screen.getByRole('button', { name: '日期范围' })
+    fireEvent.click(trigger)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    const calendarDialog = screen.getByRole('dialog', { name: '日期范围' })
+
+    fireEvent.keyDown(calendarDialog, { key: 'Escape' })
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(hostDialog.open).toBe(true)
+    expect(hostEscape).not.toHaveBeenCalled()
+  })
+
+  it('closes only ExportMenu on a single Escape, restores trigger focus, and keeps host dialog open', () => {
+    const hostEscape = vi.fn()
+    render(
+      <dialog
+        open
+        aria-label="host-settings"
+        onKeyDown={event => {
+          if (event.key === 'Escape') {
+            hostEscape()
+            event.currentTarget.open = false
+          }
+        }}
+      >
+        <ExportMenu from="" to="" project="" model="" onError={vi.fn()} t={t} />
+      </dialog>,
+    )
+
+    const hostDialog = screen.getByRole('dialog', { name: 'host-settings' }) as HTMLDialogElement
+    const trigger = screen.getByRole('button', { name: '导出' })
+    fireEvent.click(trigger)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    const menu = screen.getByRole('menu')
+
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
+    expect(hostDialog.open).toBe(true)
+    expect(hostEscape).not.toHaveBeenCalled()
+  })
+
+  it('closes only MenuSelect on a single Escape, restores trigger focus, and keeps host dialog open', () => {
+    const hostEscape = vi.fn()
+    render(
+      <dialog
+        open
+        aria-label="host-settings"
+        onKeyDown={event => {
+          if (event.key === 'Escape') {
+            hostEscape()
+            event.currentTarget.open = false
+          }
+        }}
+      >
+        <MenuSelect
+          ariaLabel="快捷区间"
+          value="7d"
+          options={[
+            { value: '7d', label: '近 7 天' },
+            { value: '30d', label: '近 30 天' },
+          ]}
+          onChange={vi.fn()}
+        />
+      </dialog>,
+    )
+
+    const hostDialog = screen.getByRole('dialog', { name: 'host-settings' }) as HTMLDialogElement
+    const trigger = screen.getByRole('button', { name: '快捷区间' })
+    fireEvent.click(trigger)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    const listbox = screen.getByRole('listbox', { name: '快捷区间' })
+
+    fireEvent.keyDown(listbox, { key: 'Escape' })
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
+    expect(hostDialog.open).toBe(true)
+    expect(hostEscape).not.toHaveBeenCalled()
+  })
+
+  it('blocks Escape keydown from bubbling out of PricingOverviewDialog and PricingDialog to the enclosing host dialog', async () => {
+    stubDialogMethods()
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        currency: 'CNY',
+        updatedAt: '2026-10-01',
+        sourceUrl: 'https://example.com',
+        models: [],
+      }),
+    })))
+
+    const hostEscape = vi.fn()
+    render(
+      <dialog
+        open
+        aria-label="host-settings"
+        onKeyDown={event => {
+          if (event.key === 'Escape') {
+            hostEscape()
+            event.currentTarget.open = false
+          }
+        }}
+      >
+        <PricingOverviewDialog usedModels={[]} view={{ symbol: '￥', rate: 1 }} onClose={vi.fn()} t={t} />
+        <PricingDialog
+          model="deepseek-chat"
+          rules={{
+            base: { input: 1, cacheRead: 0.1, cacheWrite: 1, output: 2 },
+            contextTiers: [],
+            dailySlots: [],
+            timeRules: [],
+          }}
+          view={{ symbol: '￥', rate: 1 }}
+          onClose={vi.fn()}
+          t={t}
+        />
+      </dialog>,
+    )
+
+    const hostDialog = screen.getByRole('dialog', { name: 'host-settings' }) as HTMLDialogElement
+    const overviewDialog = await screen.findByRole('dialog', { name: '定价表' })
+    const detailDialog = screen.getByRole('dialog', { name: '模型定价' })
+
+    fireEvent.keyDown(overviewDialog, { key: 'Escape' })
+    fireEvent.keyDown(detailDialog, { key: 'Escape' })
+
+    expect(hostEscape).not.toHaveBeenCalled()
+    expect(hostDialog.open).toBe(true)
   })
 })

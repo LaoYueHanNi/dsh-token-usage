@@ -25,6 +25,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { dayKeyOf, monthGrid, monthViewOf, shiftMonth } from './day.ts'
 import type { MonthView } from './day.ts'
 import { useDropdownClamp } from './use-dropdown-clamp.ts'
+import { registerOverlayEscape } from './use-floating-overlay.ts'
 import styles from './DateRangePicker.module.css'
 
 /** Monday-first weekday header keys (index 0 = Monday). */
@@ -79,22 +80,22 @@ export function DateRangePicker({ from, to, onChange, t }: DateRangePickerProps)
     setOpen(true)
   }
 
-  // Outside click / Escape close — QuotaButton's pattern, one document
-  // listener pair while open.
+  // Outside click / Escape close — register on the shared LIFO Escape stack
+  // so dismissing the popover never leaks Escape to an enclosing dialog.
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Node && rootRef.current?.contains(event.target) === true) return
       closePanel()
     }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') closePanel()
-    }
+    const unregisterEscape = registerOverlayEscape({
+      panelRef,
+      onEscape: closePanel,
+    })
     document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
     return () => {
+      unregisterEscape()
       document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
 
