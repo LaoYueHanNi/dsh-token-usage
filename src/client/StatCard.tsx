@@ -115,6 +115,65 @@ export function StatCard({ label, value, size, labelExtra, icon, accent, subline
   )
 }
 
+export function FailureHint({ label, children, className, accessibleName, code }: {
+  label: string
+  children: ReactNode
+  className?: string | undefined
+  accessibleName?: string
+  code?: string
+}): ReactNode {
+  const anchor = useRef<HTMLSpanElement>(null)
+  const bubble = useRef<HTMLDivElement>(null)
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  const visible = open && label !== ''
+  useColorSchemeMirror(bubble, visible)
+  useLayoutEffect(() => {
+    if (!visible || !anchor.current || !bubble.current) return
+    const rect = anchor.current.getBoundingClientRect()
+    const panel = bubble.current
+    const left = rect.left + (rect.width - panel.offsetWidth) / 2
+    const above = rect.top - panel.offsetHeight - 8
+    const below = rect.bottom + 8
+    const top = below + panel.offsetHeight <= window.innerHeight - 12 ? below : above
+    panel.style.left = `${Math.max(12, Math.min(left, window.innerWidth - panel.offsetWidth - 12))}px`
+    panel.style.top = `${Math.max(12, Math.min(top, window.innerHeight - panel.offsetHeight - 12))}px`
+    const close = (): void => setOpen(false)
+    const dismiss = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') close()
+    }
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    window.addEventListener('keydown', dismiss)
+    return () => {
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('keydown', dismiss)
+    }
+  }, [visible, label, code])
+  return (
+    <span
+      ref={anchor}
+      className={[className, label && styles['failureAnchor']].filter(Boolean).join(' ')}
+      tabIndex={label ? 0 : undefined}
+      aria-label={accessibleName}
+      aria-describedby={visible ? id : undefined}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={() => setOpen(false)}
+    >
+      {children}
+      {visible && createPortal(
+        <div ref={bubble} id={id} role="tooltip" className={styles['failurePopover']}>
+          {label}{code && code !== label && <code> ({code})</code>}
+        </div>,
+        anchor.current?.closest('dialog') ?? document.body,
+      )}
+    </span>
+  )
+}
+
 /** Props for the shared failure-count pill. */
 export interface FailurePillProps {
   /** Failed provider attempts; 0 renders nothing. */
@@ -144,27 +203,13 @@ export function FailurePill({
   if (failures === 0) return null
   return (
     <span className={styles['pillWrap']}>
-      <Tooltip
+      <FailureHint
         label={failuresTooltip(failuresByCode, t)}
-        side="bottom"
-        delayMs={200}
+        className={bare ? styles['failBare'] : styles['pill']}
+        accessibleName={t('stat.failuresPill', { count: failures.toLocaleString() })}
       >
-        {bare
-          ? (
-              <span
-                className={styles['failBare']}
-                tabIndex={0}
-                aria-label={t('stat.failuresPill', { count: failures.toLocaleString() })}
-              >
-                {t('stat.failuresPill', { count: failures.toLocaleString() })}
-              </span>
-            )
-          : (
-              <span className={styles['pill']} tabIndex={0}>
-                {t('stat.failuresPill', { count: failures.toLocaleString() })}
-              </span>
-            )}
-      </Tooltip>
+        {t('stat.failuresPill', { count: failures.toLocaleString() })}
+      </FailureHint>
     </span>
   )
 }
@@ -610,19 +655,13 @@ export function RequestsCell({
       <span>{ok}</span>
       <span className={styles['splitSep']} aria-hidden>/</span>
       <span className={styles['failWrap']}>
-        <Tooltip
+        <FailureHint
           label={failuresTooltip(failuresByCode, t)}
-          side="bottom"
-          delayMs={200}
+          className={styles['splitFail']}
+          accessibleName={t('stat.failuresPill', { count: fail })}
         >
-          <span
-            className={styles['splitFail']}
-            tabIndex={0}
-            aria-label={t('stat.failuresPill', { count: fail })}
-          >
-            {fail}
-          </span>
-        </Tooltip>
+          {fail}
+        </FailureHint>
       </span>
     </span>
   )

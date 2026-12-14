@@ -482,9 +482,16 @@ describe('UsageView', () => {
     stubFetch()
     renderView({ liveStats: LIVE_STATS })
     const cardPill = await screen.findByText('失败 2')
+    const bounds = vi.spyOn(cardPill, 'getBoundingClientRect').mockReturnValue(new DOMRect(85, 129, 56, 20))
     fireEvent.mouseEnter(cardPill)
+    expect(screen.getByRole('tooltip').style.top).toBe('157px')
     await waitFor(() => expect(screen.getByRole('tooltip').textContent).toBe('限流 ×1\n网络异常 ×1'))
     fireEvent.mouseLeave(cardPill)
+    bounds.mockReturnValue(new DOMRect(85, window.innerHeight - 22, 56, 20))
+    fireEvent.mouseEnter(cardPill)
+    expect(parseFloat(screen.getByRole('tooltip').style.top)).toBeLessThan(window.innerHeight - 22)
+    fireEvent.mouseLeave(cardPill)
+    bounds.mockRestore()
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
     // The per-model cell is `A/B`; hover the red B (row's own totals).
     const modelBand = screen.getByRole('region', { name: '按模型' })
@@ -1009,6 +1016,26 @@ describe('UsageView request pool', () => {
     await waitFor(() => expectText('最新请求'))
     const footer = screen.getByRole('region', { name: '最新请求' }).querySelector('[class*="requestFooter"]')!
     expect(footer.textContent).toContain('等待tool结果')
+  })
+
+  it('shows the failure reason on latest and history status hover', async () => {
+    const failed = { ...LOSS_ROW, state: 'failed' as const, failureCode: 'RATE_LIMIT' }
+    stubFetch({ root: summaryWithRequestDetails([failed, { ...failed, id: 'older', failureCode: 'AUTH' }], 0) })
+    renderView()
+    await waitFor(() => expectText('最新请求'))
+    const statuses = screen.getAllByText('失败')
+    fireEvent.mouseEnter(statuses[0]!)
+    expect(screen.getByRole('tooltip').textContent).toBe('限流 (RATE_LIMIT)')
+    fireEvent.mouseLeave(statuses[0]!)
+    fireEvent.mouseEnter(statuses[1]!)
+    expect(screen.getByRole('tooltip').textContent).toBe('鉴权失败 (AUTH)')
+    fireEvent.mouseLeave(statuses[1]!)
+    fireEvent.focus(statuses[0]!)
+    const hint = screen.getByRole('tooltip')
+    expect(hint.id).toBe(statuses[0]!.getAttribute('aria-describedby'))
+    expect(hint.querySelector('code')?.textContent).toContain('RATE_LIMIT')
+    fireEvent.keyDown(statuses[0]!, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('says the conversation is retrying after a failure, with the attempt count', async () => {

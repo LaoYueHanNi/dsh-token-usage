@@ -328,7 +328,7 @@ export function failuresTooltip(
 }
 
 /** Locale label for one failure code; unknown codes stay verbatim. */
-function failureCodeLabel(code: string, t: TranslateNS<'token-usage'>): string {
+export function failureCodeLabel(code: string, t: TranslateNS<'token-usage'>): string {
   if (Object.hasOwn(FAILURE_CODE_LABEL_KEYS, code)) {
     return t(FAILURE_CODE_LABEL_KEYS[code as keyof typeof FAILURE_CODE_LABEL_KEYS])
   }

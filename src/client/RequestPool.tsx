@@ -27,7 +27,8 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { CompactionRoiInline } from './ContextHealthCard.tsx'
 import { ExcludedCostValue } from './ExcludedCostText.tsx'
 import type { CurrencyView } from './format.ts'
-import { bandOf, formatCost, formatRequestRate, formatRequestRateExact, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
+import { FailureHint } from './StatCard.tsx'
+import { bandOf, failureCodeLabel, formatCost, formatRequestRate, formatRequestRateExact, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
 import { bandClassOf } from './HitRateText.tsx'
 import type { CompactionAttributionItem, CompactionRoiRecord, RequestAdvisoryView, RequestDetailCache, RequestDetailView, SessionRequestDetails } from '../wire.ts'
 import type { ConversationStatus } from '../wire.ts'
@@ -170,8 +171,11 @@ function ModelCell({ detail, cache, t }: { detail: RequestDetailView; cache: Req
 /** The status cell carries the lifecycle state only: kind is the model
  * cell's badge, origin stays in the origin column — no dimension doubles
  * as another. */
-function stateTextOf(detail: RequestDetailView, t: TranslateNS<'token-usage'>): string {
-  return t(`pool.state.${detail.state}`)
+function stateTextOf(detail: RequestDetailView, t: TranslateNS<'token-usage'>): ReactNode {
+  const text = t(`pool.state.${detail.state}`)
+  const code = detail.failureCode
+  if (detail.state !== 'failed' || !code) return text
+  return <FailureHint label={failureCodeLabel(code, t)} code={code}>{text}</FailureHint>
 }
 
 /** Latency column: settled rows show their measured latency; in-flight rows

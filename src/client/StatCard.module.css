@@ -364,6 +364,22 @@
   }
 }
 
+.failureAnchor {
+  cursor: help;
+}
+
+.failureAnchor:is(:hover, :focus-visible) {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.failureAnchor.pill:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 20%, transparent);
+  border-color: color-mix(in srgb, currentColor 50%, transparent);
+  text-decoration: none;
+}
+
+.failurePopover,
 .peakPopover {
   position: fixed;
   z-index: 1100;
@@ -383,7 +399,7 @@
   );
   background-image: radial-gradient(
     180px 72px at 14% 0%,
-    color-mix(in srgb, light-dark(#b45309, #f59e0b) 7%, transparent),
+    color-mix(in srgb, var(--popover-accent, light-dark(#b45309, #f59e0b)) 7%, transparent),
     transparent 76%
   );
   box-shadow: var(--dsw-shadow-lv3, 0 10px 28px rgba(0, 0, 0, 0.36));
@@ -396,7 +412,36 @@
   animation: peakPopIn 0.12s ease-out;
 }
 
+.failurePopover {
+  --popover-accent: var(--dsw-alias-state-error-primary, #dc2626);
+  display: block;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 8px 12px 8px 25px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  pointer-events: none;
+}
+
+.failurePopover::before {
+  content: '';
+  position: absolute;
+  top: 15px;
+  left: 12px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--popover-accent);
+}
+
+.failurePopover code {
+  font: 11px ui-monospace, monospace;
+  color: var(--dsw-alias-label-secondary);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .failurePopover,
   .peakPopover {
     animation: none;
   }
