@@ -59,7 +59,8 @@ import { clearRecordCache, readCachedRecords, warmRecordCache } from './record-c
 import { invalidateSummary } from './stats.ts'
 import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, createPricingRoute, createPricingSyncRoute, createStatsRoute, type FullSyncTrigger } from './stats-route.ts'
 import { createExportRoute } from './export-route.ts'
-import { createAnnualReportHtmlRoute, createAnnualReportRoute } from './annual-report-route.ts'
+import { createAnnualReportRoute } from './annual-report-route.ts'
+import { createBillShareRoute } from './bill-share-route.ts'
 import { createTokenUsageStatsTool } from './agent-tool.ts'
 import { connectionAdmissionOf } from './route-admission.ts'
 import { patchRollupContextHealth } from './rollup.ts'
@@ -1749,13 +1750,12 @@ export function apply(ctx: Context, config: Config = {}) {
         }),
       ), 'token-usage: annual report route')
       webCtx.effect(() => webCtx.webServer.register(
-        createAnnualReportHtmlRoute(currentDir, {
+        createBillShareRoute(currentDir, {
           admission,
-          currency: () => currencyOfRegion(effectiveInput().pricingRegion),
           excludedCostProviders: effectiveExcludedCostProviders,
           logger,
         }),
-      ), 'token-usage: annual report html route')
+      ), 'token-usage: bill share route')
     })
 
     logger.info(`[token-usage] plugin loaded (data dir: ${dir})`)

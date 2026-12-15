@@ -45,7 +45,7 @@ const PUBLIC_PROJECTS = [
   'ai-test',
 ]
 
-const ALL_SHOTS = ['annual-report', 'token-usage', 'settings-usage', 'usage-tab', 'pricing-table', 'peak-pricing', 'composer-pill']
+const ALL_SHOTS = ['annual-report', 'bill-share', 'token-usage', 'settings-usage', 'usage-tab', 'pricing-table', 'peak-pricing', 'composer-pill']
 
 function parseArgs(argv) {
   const opts = {
@@ -74,7 +74,7 @@ function parseArgs(argv) {
       opts.dpr = Number.isFinite(n) && n >= 0 ? n : 1.5
     }
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: node scripts/capture-readme-shots.mjs [--demo|--real] [--url <dsh-web-url>] [--only annual-report,token-usage,settings-usage,usage-tab,pricing-table,peak-pricing,composer-pill] [--lang zh|en|both] [--session-id <id>] [--width 1660] [--dpr 1.5]')
+      console.log('Usage: node scripts/capture-readme-shots.mjs [--demo|--real] [--url <dsh-web-url>] [--only annual-report,bill-share,token-usage,settings-usage,usage-tab,pricing-table,peak-pricing,composer-pill] [--lang zh|en|both] [--session-id <id>] [--width 1660] [--dpr 1.5]')
       process.exit(0)
     }
   }
@@ -227,6 +227,9 @@ function buildFetchSanitizerSource(options = { demo: true }) {
         }
       }
       if (data.contextHealth) sanitizeContextHealth(data.contextHealth);
+      if (data.topProject && typeof data.topProject === 'object' && typeof data.topProject.name === 'string') {
+        data.topProject.name = maskProjectName(data.topProject.name);
+      }
       return data;
     }
 
@@ -260,8 +263,18 @@ function buildFetchSanitizerSource(options = { demo: true }) {
             });
           } catch {}
         }
+        if (window.__dshReadmeShotSanitizeEnabled && window.__dshDemoResponder && /\\/token-usage\\/bill-share(?:\\?|$)/.test(url)) {
+          try {
+            const payload = window.__dshDemoResponder.handleBillShare(url);
+            return new Response(JSON.stringify(payload), {
+              status: 200,
+              statusText: 'OK',
+              headers: { 'Content-Type': 'application/json' },
+            });
+          } catch {}
+        }
         const res = await orig(input, init);
-        if (!window.__dshReadmeShotSanitizeEnabled || !url.includes('/token-usage/stats')) {
+        if (!window.__dshReadmeShotSanitizeEnabled || !/\\/token-usage\\/(?:stats|bill-share)(?:\\?|$)/.test(url)) {
           return res;
         }
         try {
@@ -776,7 +789,14 @@ async function captureTokenUsage(lang, opts, tabId) {
   await setViewport(opts.width, 980, opts.dpr, tabId)
   await setSidebarCollapsed(false, tabId)
 
-  await clickByText(['用量分析', 'Usage Analytics'], null, tabId)
+  let usageOpened = await clickByText(['用量分析', 'Usage Analytics'], null, tabId)
+  if (!usageOpened?.ok) {
+    // When "Usage Analytics" is not pinned to the sidebar, open the "More" menu first.
+    await clickByText(['更多', 'More'], null, tabId)
+    await sleep(200)
+    usageOpened = await clickByText(['用量分析', 'Usage Analytics'], null, tabId)
+  }
+  if (!usageOpened?.ok) throw new Error('Could not open Usage Analytics')
   await waitForCondition(
     `(document.body.innerText || '').includes('~/.dsh/token-usage') && document.querySelectorAll('svg').length > 3`,
     8000,
@@ -943,6 +963,106 @@ async function captureAnnualReport(lang, opts, tabId) {
     if (close) close.click();
     else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   })()`)
+  await waitForCondition(`!document.querySelector('[role="dialog"][aria-modal="true"]')`, 3000, tabId)
+  await setSidebarCollapsed(false, tabId)
+}
+
+/**
+ * Range bill-share dialog: 30-day filter carried from the dashboard through
+ * Export → Create bill share image, with the deterministic demo snapshot and
+ * the backdrop isolated from the page behind it.
+ */
+async function captureBillShare(lang, opts, tabId) {
+  await closeSettingsDialog(tabId)
+  await setViewport(opts.width, 1260, opts.dpr, tabId)
+  await setSidebarCollapsed(false, tabId)
+  await setDemoClock(Date.parse(DEMO_FROZEN_NOW_ISO), tabId)
+
+  let shareUsageOpened = await clickByText(['用量分析', 'Usage Analytics'], null, tabId)
+  if (!shareUsageOpened?.ok) {
+    // When "Usage Analytics" is not pinned to the sidebar, open the "More" menu first.
+    await clickByText(['更多', 'More'], null, tabId)
+    await sleep(200)
+    shareUsageOpened = await clickByText(['用量分析', 'Usage Analytics'], null, tabId)
+  }
+  if (!shareUsageOpened?.ok) throw new Error('Could not open Usage Analytics')
+  const shareUsageReady = await waitForCondition(
+    `(document.body.innerText || '').includes('~/.dsh/token-usage') && document.querySelectorAll('svg').length > 3`,
+    8000,
+    tabId,
+  )
+  if (!shareUsageReady) throw new Error('Usage Analytics did not load for bill-share capture')
+
+  // Match the dashboard shot's 30d filter so the dialog opens on Near 30 days.
+  await evalJs(`(async () => {
+    const triggers = [...document.querySelectorAll('button')];
+    const rangeBtn = triggers.find(b => /^(1d|7d|30d|自定义|Custom)$/.test((b.textContent || '').trim()));
+    if (rangeBtn && (rangeBtn.textContent || '').trim() !== '30d') {
+      rangeBtn.click();
+      await new Promise(r => setTimeout(r, 180));
+      const opt = [...document.querySelectorAll('[role="option"], [role="menuitem"], button')].find(e => (e.textContent || '').trim() === '30d');
+      if (opt) opt.click();
+    }
+  })()`, tabId)
+  await sleep(700)
+
+  const menuClicked = await clickByText(['导出', 'Export'], null, tabId)
+  if (!menuClicked?.ok) throw new Error('Could not open the export menu for bill-share capture')
+  await waitForCondition(`Boolean(document.querySelector('[role="menu"]'))`, 3000, tabId)
+  const shareClicked = await clickByText(['生成账单分享图', 'Create bill share image'], null, tabId)
+  if (!shareClicked?.ok) throw new Error('Could not click Create bill share image')
+  const ready = await waitForCondition(
+    `Boolean(document.querySelector('[role="dialog"][aria-modal="true"] [data-template] svg'))`,
+    10000,
+    tabId,
+  )
+  if (!ready) throw new Error('Bill share preview did not render')
+  await sleep(600)
+
+  // Isolate the dialog from the dashboard text showing through the translucent backdrop.
+  await evalJs(`(() => {
+    const dlg = document.querySelector('[role="dialog"][aria-modal="true"]');
+    if (!dlg) return;
+    let top = dlg;
+    while (top.parentElement && top.parentElement !== document.body) top = top.parentElement;
+    window.__dshBillShareHiddenSiblings = [];
+    if (top.parentElement === document.body) {
+      for (const el of document.body.children) {
+        if (el === top || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
+        window.__dshBillShareHiddenSiblings.push([el, el.style.visibility]);
+        el.style.visibility = 'hidden';
+      }
+    }
+    const scrollBox = dlg.parentElement;
+    if (scrollBox) scrollBox.scrollTop = 0;
+  })()`, tabId)
+  await sleep(200)
+
+  const clip = await evalJs(`(() => {
+    const dlg = document.querySelector('[role="dialog"][aria-modal="true"]');
+    if (!dlg) return null;
+    const r = dlg.getBoundingClientRect();
+    const pad = 24;
+    return {
+      x: Math.max(0, r.left - pad),
+      y: Math.max(0, r.top - pad),
+      width: r.width + pad * 2,
+      height: r.height + pad * 2,
+    };
+  })()`, tabId)
+  if (!clip) throw new Error('Could not measure the bill-share dialog')
+
+  const file = lang === 'zh' ? 'bill-share_zh.png' : 'bill-share.png'
+  await captureClipPng(clip, path.join(OUT_DIR, file), tabId)
+
+  await evalJs(`(() => {
+    for (const [el, visibility] of window.__dshBillShareHiddenSiblings || []) el.style.visibility = visibility;
+    window.__dshBillShareHiddenSiblings = [];
+    const dlg = document.querySelector('[role="dialog"][aria-modal="true"]');
+    const close = dlg && [...dlg.querySelectorAll('button')].find(b =>
+      /^(关闭|Close)$/.test((b.getAttribute('aria-label') || '').trim()));
+    if (close) close.click();
+  })()`, tabId)
   await waitForCondition(`!document.querySelector('[role="dialog"][aria-modal="true"]')`, 3000, tabId)
   await setSidebarCollapsed(false, tabId)
 }
@@ -1492,6 +1612,10 @@ async function main() {
       if (opts.only.includes('annual-report')) {
         console.log('  -> annual-report')
         await captureAnnualReport(lang, opts, tabId)
+      }
+      if (opts.only.includes('bill-share')) {
+        console.log('  -> bill-share')
+        await captureBillShare(lang, opts, tabId)
       }
       if (opts.only.includes('settings-usage')) {
         console.log('  -> settings-usage')

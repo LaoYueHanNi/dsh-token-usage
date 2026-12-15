@@ -291,7 +291,8 @@ function fmtMoney(
     return view.symbol === '$' ? '$***' : '￥***'
   }
   const safe = Number.isFinite(amount) && amount > 0 ? amount : 0
-  return formatCost(safe, view)
+  const raw = formatCost(safe, view)
+  return raw.replace(/(\d+)(?=\.\d+|\s*[￥$¥]|$)/u, (digits) => Number(digits).toLocaleString('en-US'))
 }
 
 function fmtTitleBadge(title: AnnualTitle, lang: 'zh' | 'en'): string {
@@ -352,7 +353,7 @@ function fmtProjectName(name: string, lang: 'zh' | 'en'): string {
   return name
 }
 
-function renderDshIconGroup(x: number, y: number, size: number, theme: AnnualShareTheme): string {
+export function renderDshIconGroup(x: number, y: number, size: number, theme: AnnualShareTheme): string {
   const s = size / 36
   return [
     `<g transform="translate(${x}, ${y}) scale(${s.toFixed(4)})">`,
@@ -391,7 +392,7 @@ function renderSmallIcon(
   return `<g transform="translate(${x}, ${y}) scale(${s})" fill="none" stroke="${color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths}</g>`
 }
 
-function renderPill(
+export function renderPill(
   x: number,
   y: number,
   label: string,
@@ -427,16 +428,50 @@ function renderPill(
   return { svg, width }
 }
 
+type CardTone = 'emerald' | 'blue' | 'amber' | 'purple' | 'rose'
+
+function toneStyle(theme: AnnualShareTheme, tone: CardTone): {
+  bg: string
+  border: string
+  fg: string
+} {
+  if (tone === 'blue') {
+    return theme.dark
+      ? { bg: '#161b2a', border: '#27314e', fg: '#7c93ff' }
+      : { bg: '#f3f6ff', border: '#d8e1fb', fg: '#3b55d9' }
+  }
+  if (tone === 'amber') {
+    return theme.dark
+      ? { bg: '#211b13', border: '#3e301c', fg: '#f5b452' }
+      : { bg: '#fff9ef', border: '#f5dfb8', fg: '#b45309' }
+  }
+  if (tone === 'emerald') {
+    return theme.dark
+      ? { bg: '#13211c', border: '#1f3b31', fg: '#34d399' }
+      : { bg: '#f1fcf6', border: '#c7edd8', fg: '#15803d' }
+  }
+  if (tone === 'purple') {
+    return theme.dark
+      ? { bg: '#1c1728', border: '#34294d', fg: '#b794f4' }
+      : { bg: '#f7f4ff', border: '#e1d6fb', fg: '#6d28d9' }
+  }
+  return theme.dark
+    ? { bg: '#26151b', border: '#47232f', fg: '#fb7185' }
+    : { bg: '#fff3f6', border: '#f8cfd9', fg: '#be123c' }
+}
+
 function renderCardShell(
   x: number,
   y: number,
   theme: AnnualShareTheme,
   header: string,
   body: string,
+  accentGradId: string,
 ): string {
   return [
     `<g transform="translate(${x}, ${y})">`,
-    `<rect x="0" y="0" width="${CARD_W}" height="${CARD_H}" rx="18" fill="${theme.surface}" stroke="${theme.border}" stroke-width="1" />`,
+    `<rect x="0" y="0" width="${CARD_W}" height="${CARD_H}" rx="20" fill="${theme.surface}" stroke="${theme.border}" stroke-width="1" />`,
+    `<rect x="1" y="1" width="${CARD_W - 2}" height="120" rx="19" fill="url(#${accentGradId})" />`,
     header,
     `<line x1="22" y1="70" x2="${CARD_W - 22}" y2="70" stroke="${theme.border}" stroke-width="1" stroke-dasharray="4 3" />`,
     body,
@@ -522,10 +557,11 @@ function renderCard1Overview(
     header = renderStepCardHeader('01', cardTitle, period, theme, true)
   } else {
     const titleBadge = truncateText(fmtTitleBadge(payload.title, lang), 26)
+    const emerald = toneStyle(theme, 'emerald')
     const badgePill = renderPill(CARD_W - 22, 22, titleBadge, {
-      bg: theme.surfaceAlt,
-      border: theme.border,
-      color: theme.textSecondary,
+      bg: emerald.bg,
+      border: emerald.border,
+      color: emerald.fg,
       font: FONT_SANS,
       fontSize: 11,
       height: 24,
@@ -608,8 +644,7 @@ function renderCard1Overview(
     const fill = theme.heatmap[c.level]
     const isUsagePeak = peakUsageDay !== undefined && c.day === peakUsageDay
     const isSpendPeak = peakSpendDay !== undefined && c.day === peakSpendDay
-    const baseStroke = c.level === 0 ? ` stroke="${theme.border}" stroke-opacity="0.45" stroke-width="0.6"` : ''
-    normalRects.push(`<rect x="${rx}" y="${ry}" width="${cellSize}" height="${cellSize}" rx="1.5" fill="${fill}"${baseStroke} />`)
+    normalRects.push(`<rect x="${rx}" y="${ry}" width="${cellSize}" height="${cellSize}" rx="1.6" fill="${fill}" />`)
     if (isUsagePeak && isSpendPeak) {
       highlightRects.push(
         `<rect x="${rx}" y="${ry}" width="${cellSize}" height="${cellSize}" rx="1.5" fill="none" stroke="${theme.gold}" stroke-width="1.8" />`,
@@ -693,7 +728,7 @@ function renderCard1Overview(
     `<text x="300" y="456" font-family="${FONT_MONO}" font-size="12" fill="${theme.textSecondary}">${escapeXml(truncateText(busiestSub, 28))}</text>`,
   ].join('')
 
-  return renderCardShell(0, 0, theme, header, kpiSvg + heatmapBox + bottomBoxes)
+  return renderCardShell(0, 0, theme, header, kpiSvg + heatmapBox + bottomBoxes, 'dsh-grad-c1')
 }
 
 function renderCard2Habits(
@@ -712,6 +747,7 @@ function renderCard2Habits(
     compactHeader,
   )
 
+  const blueTone = toneStyle(theme, 'blue')
   // Highlight block: peak duration day or graceful habit fallback (y = 84, h = 122)
   let heroBox = ''
   if (habits.hasLatency && habits.peakDurationDay !== null) {
@@ -727,26 +763,26 @@ function renderCard2Habits(
       metrics.push(`${lang === 'zh' ? '首字' : 'TTFT'} ${formatTtft(habits.avgTtftMs)}`)
     }
     heroBox = [
-      `<rect x="22" y="84" width="516" height="122" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
-      renderSmallIcon('clock', 36, 100, theme.textSecondary),
-      `<text x="54" y="111" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${theme.textSecondary}">${lang === 'zh' ? '耗时最长日' : 'Peak Duration Day'}</text>`,
+      `<rect x="22" y="84" width="516" height="122" rx="14" fill="${blueTone.bg}" stroke="${blueTone.border}" stroke-width="1" />`,
+      renderSmallIcon('clock', 36, 100, blueTone.fg),
+      `<text x="54" y="111" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${blueTone.fg}">${lang === 'zh' ? '耗时最长日' : 'Peak Duration Day'}</text>`,
       `<text x="524" y="111" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textMuted}">${escapeXml(habits.peakDurationDay.day)}</text>`,
-      `<text x="36" y="156" font-family="${FONT_MONO}" font-size="30" font-weight="700" fill="${theme.text}">${escapeXml(dur.num)} <tspan font-family="${FONT_SANS}" font-size="14" font-weight="400" fill="${theme.textMuted}">${escapeXml(dur.unit)}</tspan></text>`,
-      `<text x="524" y="154" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textSecondary}">${lang === 'zh' ? '最长单次' : 'Max single'} ${escapeXml(maxSingle)} · ${habits.peakDurationDay.requests} reqs</text>`,
-      `<text x="36" y="186" font-family="${FONT_MONO}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(truncateText(metrics.join(' · '), 56))}</text>`,
+      `<text x="36" y="158" font-family="${FONT_MONO}" font-size="32" font-weight="700" fill="${theme.text}">${escapeXml(dur.num)} <tspan font-family="${FONT_SANS}" font-size="14" font-weight="400" fill="${theme.textMuted}">${escapeXml(dur.unit)}</tspan></text>`,
+      `<text x="524" y="156" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textSecondary}">${lang === 'zh' ? '最长单次' : 'Max single'} ${escapeXml(maxSingle)} · ${habits.peakDurationDay.requests} reqs</text>`,
+      `<text x="36" y="187" font-family="${FONT_MONO}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(truncateText(metrics.join(' · '), 56))}</text>`,
     ].join('')
   } else {
     const windowStr = habits.peakWindow !== null
       ? `${pad2(habits.peakWindow.startHour)}:00–${pad2(habits.peakWindow.endHour)}:00`
       : (lang === 'zh' ? '全天均衡' : 'Balanced')
     heroBox = [
-      `<rect x="22" y="84" width="516" height="122" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
-      renderSmallIcon('clock', 36, 100, theme.textSecondary),
-      `<text x="54" y="111" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${theme.textSecondary}">${lang === 'zh' ? '活跃节奏主卡' : 'Activity Rhythm'}</text>`,
+      `<rect x="22" y="84" width="516" height="122" rx="14" fill="${blueTone.bg}" stroke="${blueTone.border}" stroke-width="1" />`,
+      renderSmallIcon('clock', 36, 100, blueTone.fg),
+      `<text x="54" y="111" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${blueTone.fg}">${lang === 'zh' ? '活跃节奏主卡' : 'Activity Rhythm'}</text>`,
       `<text x="524" y="111" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textMuted}">${overview.activeDays} ${lang === 'zh' ? '天活跃' : 'active days'}</text>`,
-      `<text x="36" y="156" font-family="${FONT_MONO}" font-size="26" font-weight="700" fill="${theme.text}">${escapeXml(windowStr)}</text>`,
-      `<text x="524" y="154" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textSecondary}">${lang === 'zh' ? '工作日占比' : 'Weekday'} ${fmtPercent(habits.weekdayShare)}</text>`,
-      `<text x="36" y="186" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${lang === 'zh' ? '当前数据不含生成耗时指标，已自动展示活跃时段与习惯' : 'Latency timing unavailable; showing active rhythm stats.'}</text>`,
+      `<text x="36" y="158" font-family="${FONT_MONO}" font-size="28" font-weight="700" fill="${theme.text}">${escapeXml(windowStr)}</text>`,
+      `<text x="524" y="156" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textSecondary}">${lang === 'zh' ? '工作日占比' : 'Weekday'} ${fmtPercent(habits.weekdayShare)}</text>`,
+      `<text x="36" y="187" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${lang === 'zh' ? '当前数据不含生成耗时指标，已自动展示活跃时段与习惯' : 'Latency timing unavailable; showing active rhythm stats.'}</text>`,
     ].join('')
   }
 
@@ -809,40 +845,24 @@ function renderCard2Habits(
   }
 
   const topModelName = habits.topModels[0]?.model ?? '—'
-  const barX = 36
-  const barY = 364
-  const barW = 488
-  const barH = 12
-  let barSegs = `<rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" rx="6" fill="${theme.bg}" />`
-
-  if (segments.length > 0) {
-    const totalShare = segments.reduce((s, seg) => s + seg.share, 0)
-    if (totalShare > 0) {
-      let curX = barX
-      const parts = segments.map((seg, idx) => {
-        const isLast = idx === segments.length - 1
-        const w = isLast ? Math.max(0, barX + barW - curX) : (seg.share / totalShare) * barW
-        const rect = `<rect x="${curX.toFixed(1)}" y="${barY}" width="${Math.max(0, w).toFixed(1)}" height="${barH}" fill="${seg.color}" />`
-        curX += w
-        return rect
-      })
-      barSegs += `<g clip-path="url(#dsh-clip-models)">${parts.join('')}</g>`
-    }
-  }
-
-  // Legend rows: single column, up to 5 items so full model names stay untruncated
-  const legendItems = segments.slice(0, 5)
+  const totalShare = segments.reduce((s, seg) => s + seg.share, 0)
+  const legendItems = segments.slice(0, 4)
+  const rankBarX = 36
+  const rankBarW = 488
   const legendSvg = legendItems
     .map((seg, idx) => {
-      const lx = 36
-      const ly = 396 + idx * 19
+      const top = 360 + idx * 30
       const shareStr = fmtPercent(seg.share)
       const tokenStr = seg.tokens !== undefined ? ` · ${formatTokens(Math.round(seg.tokens))}` : ''
       const rightText = `${shareStr}${tokenStr}`
+      const fillW = totalShare > 0 ? Math.max(4, Math.round((seg.share / totalShare) * rankBarW)) : 0
       return [
-        `<circle cx="${lx + 4.5}" cy="${ly - 3.8}" r="3.8" fill="${seg.color}" />`,
-        `<text x="${lx + 15}" y="${ly}" font-family="${FONT_MONO}" font-size="11" fill="${theme.textSecondary}">${escapeXml(truncateText(seg.label, 38))}</text>`,
-        `<text x="524" y="${ly}" text-anchor="end" font-family="${FONT_MONO}" font-size="11" font-weight="600" fill="${theme.text}">${escapeXml(rightText)}</text>`,
+        `<rect x="${rankBarX}" y="${top}" width="16" height="16" rx="5" fill="${theme.bg}" />`,
+        `<text x="${rankBarX + 8}" y="${top + 11.5}" text-anchor="middle" font-family="${FONT_MONO}" font-size="9.5" font-weight="600" fill="${theme.textMuted}">${idx + 1}</text>`,
+        `<text x="${rankBarX + 23}" y="${top + 12}" font-family="${FONT_MONO}" font-size="11.5" fill="${theme.text}">${escapeXml(truncateText(seg.label, 34))}</text>`,
+        `<text x="524" y="${top + 12}" text-anchor="end" font-family="${FONT_MONO}" font-size="11" font-weight="600" fill="${theme.textSecondary}">${escapeXml(rightText)}</text>`,
+        `<rect x="${rankBarX}" y="${top + 20}" width="${rankBarW}" height="4" rx="2" fill="${theme.bg}" />`,
+        fillW > 0 ? `<rect x="${rankBarX}" y="${top + 20}" width="${fillW}" height="4" rx="2" fill="${seg.color}" />` : '',
       ].join('')
     })
     .join('')
@@ -852,15 +872,14 @@ function renderCard2Habits(
     : ''
 
   const modelsBox = [
-    `<rect x="22" y="322" width="516" height="166" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
+    `<rect x="22" y="322" width="516" height="166" rx="14" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
     `<text x="36" y="346" font-family="${FONT_SANS}" font-size="12" font-weight="600" fill="${theme.textSecondary}">${lang === 'zh' ? `最常用模型（共 ${habits.totalModels} 款）` : `Top Models (${habits.totalModels} total)`}</text>`,
     `<text x="524" y="346" text-anchor="end" font-family="${FONT_MONO}" font-size="12" font-weight="700" fill="${theme.text}">${escapeXml(truncateText(topModelName, 24))}</text>`,
-    barSegs,
     legendSvg,
     emptyModelsHint,
   ].join('')
 
-  return renderCardShell(0, 0, theme, header, heroBox + habitTiles + modelsBox)
+  return renderCardShell(0, 0, theme, header, heroBox + habitTiles + modelsBox, 'dsh-grad-c2')
 }
 
 function renderCard3Spend(
@@ -921,15 +940,19 @@ function renderCard3Spend(
       : `Annual billed spend ${fmtMoney(overview.billedCost, view, privacy.hideCost)}`
   }
 
+  const amberTone = toneStyle(theme, 'amber')
+  const emeraldTone = toneStyle(theme, 'emerald')
+  const blueTone = toneStyle(theme, 'blue')
+
   const spendHero = [
-    `<rect x="22" y="84" width="516" height="132" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
-    renderSmallIcon('spend', 36, 100, theme.textSecondary),
-    `<text x="54" y="111" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${theme.textSecondary}">${escapeXml(peakTitle)}</text>`,
+    `<rect x="22" y="84" width="516" height="132" rx="14" fill="${amberTone.bg}" stroke="${amberTone.border}" stroke-width="1" />`,
+    renderSmallIcon('spend', 36, 100, amberTone.fg),
+    `<text x="54" y="111" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${amberTone.fg}">${escapeXml(peakTitle)}</text>`,
     dualPeakBadge,
     `<text x="524" y="111" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textMuted}">${escapeXml(peak?.day ?? '—')}</text>`,
-    `<text x="36" y="160" font-family="${FONT_MONO}" font-size="30" font-weight="700" fill="${theme.gold}">${escapeXml(peakVal)}</text>`,
+    `<text x="36" y="162" font-family="${FONT_MONO}" font-size="32" font-weight="700" fill="${amberTone.fg}">${escapeXml(peakVal)}</text>`,
     `<text x="524" y="158" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textSecondary}">${escapeXml(peakRight)}</text>`,
-    `<text x="36" y="194" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(truncateText(subSpendLine, 56))}</text>`,
+    `<text x="36" y="195" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(truncateText(subSpendLine, 56))}</text>`,
   ].join('')
 
   // 2 savings cards (y = 230, h = 104)
@@ -951,15 +974,15 @@ function renderCard3Spend(
     : (lang === 'zh' ? '所用模型无峰谷规则' : 'No peak/off-peak rules')
 
   const savingsCards = [
-    `<rect x="22" y="230" width="252" height="104" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
+    `<rect x="22" y="230" width="252" height="104" rx="14" fill="${emeraldTone.bg}" stroke="${emeraldTone.border}" stroke-width="1" />`,
     `<text x="36" y="254" font-family="${FONT_SANS}" font-size="12" fill="${theme.textMuted}">${lang === 'zh' ? '缓存命中率' : 'Cache Hit Rate'}</text>`,
-    `<text x="36" y="292" font-family="${FONT_MONO}" font-size="26" font-weight="700" fill="${theme.green}">${escapeXml(cacheHitStr)}</text>`,
+    `<text x="36" y="292" font-family="${FONT_MONO}" font-size="26" font-weight="700" fill="${emeraldTone.fg}">${escapeXml(cacheHitStr)}</text>`,
     `<text x="36" y="318" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textSecondary}">${escapeXml(truncateText(cacheSub, 26))}</text>`,
 
-    `<rect x="286" y="230" width="252" height="104" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
-    renderSmallIcon('moon', 300, 243, theme.textMuted),
+    `<rect x="286" y="230" width="252" height="104" rx="14" fill="${blueTone.bg}" stroke="${blueTone.border}" stroke-width="1" />`,
+    renderSmallIcon('moon', 300, 243, blueTone.fg),
     `<text x="317" y="254" font-family="${FONT_SANS}" font-size="12" fill="${theme.textMuted}">${lang === 'zh' ? '闲时占比' : 'Off-Peak Share'}</text>`,
-    `<text x="300" y="292" font-family="${FONT_MONO}" font-size="26" font-weight="700" fill="${hasOffPeak ? theme.text : theme.textMuted}">${escapeXml(offPeakVal)}</text>`,
+    `<text x="300" y="292" font-family="${FONT_MONO}" font-size="26" font-weight="700" fill="${hasOffPeak ? blueTone.fg : theme.textMuted}">${escapeXml(offPeakVal)}</text>`,
     `<text x="300" y="318" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textSecondary}">${escapeXml(truncateText(offPeakSub, 26))}</text>`,
   ].join('')
 
@@ -1017,7 +1040,7 @@ function renderCard3Spend(
     bucketLegend,
   ].join('')
 
-  return renderCardShell(0, 0, theme, header, spendHero + savingsCards + bucketBox)
+  return renderCardShell(0, 0, theme, header, spendHero + savingsCards + bucketBox, 'dsh-grad-c3')
 }
 
 function renderCard4Workflow(
@@ -1054,13 +1077,18 @@ function renderCard4Workflow(
     ? `${peakUsage.requests.toLocaleString('en-US')} reqs · ${truncateText(peakUsage.topModel, 22)}`
     : (lang === 'zh' ? '暂无用量数据' : 'No usage records')
 
+  const blueTone = toneStyle(theme, 'blue')
+  const purpleTone = toneStyle(theme, 'purple')
+  const emeraldTone = toneStyle(theme, 'emerald')
+  const roseTone = toneStyle(theme, 'rose')
+
   const usageBox = [
-    `<rect x="22" y="84" width="516" height="104" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
-    renderSmallIcon('pulse', 36, 100, theme.textSecondary),
-    `<text x="54" y="111" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${theme.textSecondary}">${lang === 'zh' ? '用量最高日' : 'Peak Usage Day'}</text>`,
+    `<rect x="22" y="84" width="516" height="104" rx="14" fill="${blueTone.bg}" stroke="${blueTone.border}" stroke-width="1" />`,
+    renderSmallIcon('pulse', 36, 100, blueTone.fg),
+    `<text x="54" y="111" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${blueTone.fg}">${lang === 'zh' ? '用量最高日' : 'Peak Usage Day'}</text>`,
     dualBadge,
     `<text x="524" y="111" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textMuted}">${escapeXml(peakUsage?.day ?? '—')}</text>`,
-    `<text x="36" y="158" font-family="${FONT_MONO}" font-size="28" font-weight="700" fill="${theme.text}">${escapeXml(usageVal)}</text>`,
+    `<text x="36" y="160" font-family="${FONT_MONO}" font-size="30" font-weight="700" fill="${theme.text}">${escapeXml(usageVal)}</text>`,
     `<text x="524" y="156" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textSecondary}">${escapeXml(usageRight)}</text>`,
   ].join('')
 
@@ -1083,13 +1111,13 @@ function renderCard4Workflow(
     : `Web calls ${workflow.webSearchCount.toLocaleString('en-US')}`
 
   const swarmBox = [
-    `<rect x="22" y="202" width="516" height="132" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
-    renderSmallIcon('swarm', 36, 218, theme.textSecondary),
-    `<text x="54" y="229" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${theme.textSecondary}">${lang === 'zh' ? '最大蜂群会话' : 'Peak Swarm Session'}</text>`,
+    `<rect x="22" y="202" width="516" height="132" rx="14" fill="${purpleTone.bg}" stroke="${purpleTone.border}" stroke-width="1" />`,
+    renderSmallIcon('swarm', 36, 218, purpleTone.fg),
+    `<text x="54" y="229" font-family="${FONT_SANS}" font-size="12.5" font-weight="600" fill="${purpleTone.fg}">${lang === 'zh' ? '最大蜂群会话' : 'Peak Swarm Session'}</text>`,
     `<text x="524" y="229" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textMuted}">${escapeXml(swarm?.day ?? '—')}</text>`,
-    `<text x="36" y="274" font-family="${FONT_MONO}" font-size="26" font-weight="700" fill="${theme.text}">${escapeXml(swarmNum)} <tspan font-family="${FONT_SANS}" font-size="13" font-weight="400" fill="${theme.textMuted}">${escapeXml(swarmUnit)}</tspan></text>`,
+    `<text x="36" y="274" font-family="${FONT_MONO}" font-size="26" font-weight="700" fill="${purpleTone.fg}">${escapeXml(swarmNum)} <tspan font-family="${FONT_SANS}" font-size="13" font-weight="400" fill="${theme.textMuted}">${escapeXml(swarmUnit)}</tspan></text>`,
     `<text x="524" y="272" text-anchor="end" font-family="${FONT_MONO}" font-size="12" fill="${theme.textSecondary}">${escapeXml(truncateText(swarmRight, 28))}</text>`,
-    `<line x1="36" y1="294" x2="524" y2="294" stroke="${theme.border}" stroke-width="1" />`,
+    `<line x1="36" y1="294" x2="524" y2="294" stroke="${purpleTone.border}" stroke-width="1" />`,
     `<text x="36" y="316" font-family="${FONT_MONO}" font-size="11" fill="${theme.textMuted}">${escapeXml(microSub)}</text>`,
     `<text x="278" y="316" text-anchor="middle" font-family="${FONT_MONO}" font-size="11" fill="${theme.textMuted}">${escapeXml(microCompact)}</text>`,
     `<text x="524" y="316" text-anchor="end" font-family="${FONT_MONO}" font-size="11" fill="${theme.textMuted}">${escapeXml(microWeb)}</text>`,
@@ -1114,28 +1142,33 @@ function renderCard4Workflow(
     ? `共活跃 ${workflow.totalProjects} 个项目`
     : `${workflow.totalProjects} active projects`
 
+  const limitTone = hasLimits ? roseTone : emeraldTone
   const bottomGrid = [
-    `<rect x="22" y="348" width="252" height="140" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
-    renderSmallIcon('shield', 36, 366, theme.textSecondary),
-    `<text x="54" y="377" font-family="${FONT_SANS}" font-size="12" font-weight="600" fill="${theme.textSecondary}">${lang === 'zh' ? '限流最多日' : 'Peak Rate-Limit Day'}</text>`,
-    `<text x="36" y="424" font-family="${FONT_MONO}" font-size="26" font-weight="700" fill="${hasLimits ? theme.text : theme.green}">${escapeXml(limitMain)} <tspan font-family="${FONT_SANS}" font-size="13" font-weight="400" fill="${theme.textMuted}">${escapeXml(limitUnit)}</tspan></text>`,
+    `<rect x="22" y="348" width="252" height="140" rx="14" fill="${limitTone.bg}" stroke="${limitTone.border}" stroke-width="1" />`,
+    renderSmallIcon('shield', 36, 366, limitTone.fg),
+    `<text x="54" y="377" font-family="${FONT_SANS}" font-size="12" font-weight="600" fill="${limitTone.fg}">${lang === 'zh' ? '限流最多日' : 'Peak Rate-Limit Day'}</text>`,
+    `<text x="36" y="424" font-family="${FONT_MONO}" font-size="26" font-weight="700" fill="${limitTone.fg}">${escapeXml(limitMain)} <tspan font-family="${FONT_SANS}" font-size="13" font-weight="400" fill="${theme.textMuted}">${escapeXml(limitUnit)}</tspan></text>`,
     `<text x="36" y="460" font-family="${FONT_MONO}" font-size="11.5" fill="${theme.textSecondary}">${escapeXml(truncateText(limitSub, 28))}</text>`,
 
-    `<rect x="286" y="348" width="252" height="140" rx="12" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
+    `<rect x="286" y="348" width="252" height="140" rx="14" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
     `<text x="300" y="377" font-family="${FONT_SANS}" font-size="12" fill="${theme.textMuted}">${lang === 'zh' ? '年度主力项目' : 'Top Project'}</text>`,
     `<text x="300" y="418" font-family="${FONT_MONO}" font-size="18" font-weight="700" fill="${theme.text}">${escapeXml(truncateText(projName, 19))}</text>`,
     `<text x="300" y="446" font-family="${FONT_MONO}" font-size="12" fill="${theme.textSecondary}">${escapeXml(truncateText(projSub, 28))}</text>`,
     `<text x="300" y="468" font-family="${FONT_SANS}" font-size="11" fill="${theme.textMuted}">${escapeXml(projCountNote)}</text>`,
   ].join('')
 
-  return renderCardShell(0, 0, theme, header, usageBox + swarmBox + bottomGrid)
+  return renderCardShell(0, 0, theme, header, usageBox + swarmBox + bottomGrid, 'dsh-grad-c4')
 }
 
-function buildSharedDefs(): string {
+function buildSharedDefs(theme: AnnualShareTheme): string {
+  const op = theme.dark ? '0.08' : '0.07'
   return [
     '<defs>',
-    '<clipPath id="dsh-clip-models"><rect x="36" y="364" width="488" height="12" rx="6" /></clipPath>',
     '<clipPath id="dsh-clip-buckets"><rect x="36" y="388" width="488" height="12" rx="6" /></clipPath>',
+    `<linearGradient id="dsh-grad-c1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34d399" stop-opacity="${op}" /><stop offset="100%" stop-color="#34d399" stop-opacity="0" /></linearGradient>`,
+    `<linearGradient id="dsh-grad-c2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6082ff" stop-opacity="${op}" /><stop offset="100%" stop-color="#6082ff" stop-opacity="0" /></linearGradient>`,
+    `<linearGradient id="dsh-grad-c3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e5a03b" stop-opacity="${op}" /><stop offset="100%" stop-color="#e5a03b" stop-opacity="0" /></linearGradient>`,
+    `<linearGradient id="dsh-grad-c4" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#a78bfa" stop-opacity="${op}" /><stop offset="100%" stop-color="#a78bfa" stop-opacity="0" /></linearGradient>`,
     '</defs>',
   ].join('')
 }
@@ -1276,7 +1309,7 @@ export function renderAnnualShareSvg(
 
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
-    buildSharedDefs(),
+    buildSharedDefs(theme),
     `<rect x="0" y="0" width="${width}" height="${height}" fill="${theme.bg}" />`,
     body,
     '</svg>',

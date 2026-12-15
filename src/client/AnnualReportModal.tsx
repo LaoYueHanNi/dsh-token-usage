@@ -1,7 +1,7 @@
 /**
- * Fullscreen immersive Annual Report modal featuring a 4-card fanned deck stage
- * with pointer-drag, side-card click, and keyboard navigation, real-time privacy
- * redaction, and 2x Retina PNG / offline HTML export controls.
+ * Fullscreen immersive Annual Report modal featuring a 4-card circular fanned
+ * deck stage with pointer-drag, side-card click, and keyboard navigation,
+ * real-time privacy redaction, and 2x Retina PNG share controls.
  *
  * @module token-usage/client/AnnualReportModal
  */
@@ -29,7 +29,6 @@ import {
 import { copyAnnualPng, downloadAnnualPng, resolveAnnualShareTheme } from './annual-share-svg.ts'
 import { currencyViewOf, formatCost, formatSpeed, formatTokens, formatTtft, type CurrencyView } from './format.ts'
 import type { TokenUsageKey } from './locales.ts'
-import { annualReportHtmlUrl } from './stats-client.ts'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import { registerOverlayEscape } from './use-floating-overlay.ts'
 import surfaceCss from './surface.module.css'
@@ -103,7 +102,9 @@ function fmtMoney(amount: number, view: CurrencyView, hideCost: boolean): string
     return view.symbol === '$' ? '$***' : '￥***'
   }
   const safe = Number.isFinite(amount) && amount > 0 ? amount : 0
-  return formatCost(safe, view)
+  const raw = formatCost(safe, view)
+  // Add thousands grouping to the integer part so spend matches comma-grouped request counts.
+  return raw.replace(/(\d+)(?=\.\d+|\s*[￥$¥]|$)/u, (digits) => Number(digits).toLocaleString('en-US'))
 }
 
 function fmtTotalDuration(ms: number): string {
@@ -208,42 +209,24 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   return target.closest('button, a, input, select, textarea, label, [role="button"], [data-interactive="true"]') !== null
 }
 
-function parseContentDispositionFilename(header: string | null): string | null {
-  if (header === null || header === '') return null
-  const utfMatch = /filename\*=UTF-8''([^;]+)/i.exec(header)
-  if (utfMatch?.[1] !== undefined) {
-    try {
-      return decodeURIComponent(utfMatch[1].trim())
-    } catch {
-      return utfMatch[1].trim()
-    }
-  }
-  const plainMatch = /filename="?([^";]+)"?/i.exec(header)
-  return plainMatch?.[1]?.trim() ?? null
+/**
+ * Map a 4-card deck index to a symmetric circular offset around `activeIndex`:
+ * `0` (center), `+1` (right neighbor), `-1` (left neighbor), `+2` (back card).
+ */
+function circularOffset(index: CardIndex, activeIndex: CardIndex): -1 | 0 | 1 | 2 {
+  const diff = (index - activeIndex + 4) % 4
+  if (diff === 3) return -1
+  return diff as 0 | 1 | 2
 }
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.style.display = 'none'
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  setTimeout(() => {
-    URL.revokeObjectURL(url)
-  }, 1000)
-}
-
-function fanCardStyle(offset: number, dragDx: number): {
+function fanCardStyle(offset: -1 | 0 | 1 | 2, dragDx: number): {
   style: CSSProperties
   side: 'center' | 'side' | 'hidden'
 } {
   if (offset === 0) {
     const shiftX = dragDx * 0.72
-    const shiftY = Math.abs(dragDx) * 0.05
-    const rot = dragDx * 0.028
+    const shiftY = Math.abs(dragDx) * 0.04
+    const rot = dragDx * 0.025
     return {
       style: {
         transform: `translate3d(${shiftX.toFixed(1)}px, ${shiftY.toFixed(1)}px, 0) rotate(${rot.toFixed(2)}deg) scale(1)`,
@@ -255,31 +238,15 @@ function fanCardStyle(offset: number, dragDx: number): {
     }
   }
 
-  const dir = offset > 0 ? 1 : -1
-  const abs = Math.abs(offset)
-
-  if (abs === 1) {
-    const shiftX = dragDx * 0.42
-    const rot = dir * 7.5 + dragDx * 0.014
+  if (offset === 1 || offset === -1) {
+    const dir = offset
+    const shiftX = dragDx * 0.36
+    const rot = dir * 6.5 + dragDx * 0.012
     return {
       style: {
-        transform: `translate3d(calc(${dir * 58}% + ${shiftX.toFixed(1)}px), 22px, 0) rotate(${rot.toFixed(2)}deg) scale(0.9)`,
-        opacity: 1,
+        transform: `translate3d(calc(${dir * 62}% + ${shiftX.toFixed(1)}px), 24px, 0) rotate(${rot.toFixed(2)}deg) scale(0.87)`,
+        opacity: 0.76,
         zIndex: 10,
-        pointerEvents: 'auto',
-      },
-      side: 'side',
-    }
-  }
-
-  if (abs === 2) {
-    const shiftX = dragDx * 0.2
-    const rot = dir * 14 + dragDx * 0.008
-    return {
-      style: {
-        transform: `translate3d(calc(${dir * 98}% + ${shiftX.toFixed(1)}px), 58px, 0) rotate(${rot.toFixed(2)}deg) scale(0.82)`,
-        opacity: 1,
-        zIndex: 5,
         pointerEvents: 'auto',
       },
       side: 'side',
@@ -288,7 +255,7 @@ function fanCardStyle(offset: number, dragDx: number): {
 
   return {
     style: {
-      transform: `translate3d(${dir * 124}%, 88px, 0) rotate(${dir * 19}deg) scale(0.74)`,
+      transform: `translate3d(0px, 46px, 0) scale(0.76)`,
       opacity: 0,
       zIndex: 1,
       pointerEvents: 'none',
@@ -404,15 +371,6 @@ function DownloadIcon(): ReactNode {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M8 2.5v7.5M5 7.5L8 10.5l3-3M2.5 12.8h11" />
-    </svg>
-  )
-}
-
-function GlobeIcon(): ReactNode {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="8" cy="8" r="5.8" />
-      <path d="M2.5 8h11M8 2.2a8.5 8.5 0 0 1 0 11.6M8 2.2a8.5 8.5 0 0 0 0 11.6" />
     </svg>
   )
 }
@@ -749,33 +707,33 @@ function Card02Habits({
           </span>
         </div>
 
-        <div className={css.barTrack}>
-          {totalShare > 0 ? segments.map((seg, idx) => (
-            <span
-              key={`${seg.label}-${idx}`}
-              className={css.barSegment}
-              style={{
-                width: `${((seg.share / totalShare) * 100).toFixed(2)}%`,
-                backgroundColor: seg.color,
-              }}
-              title={`${seg.label} ${fmtPercent(seg.share)}`}
-            />
-          )) : null}
-        </div>
-
-        <div className={css.modelLegend}>
-          {segments.map((seg, idx) => (
-            <div key={`${seg.label}-${idx}`} className={css.legendRow} title={seg.label}>
-              <span className={css.legendNameWrap}>
-                <span className={css.legendDot} style={{ backgroundColor: seg.color }} />
-                <span className={css.legendName}>{seg.label}</span>
-              </span>
-              <span className={css.legendPct}>
-                {fmtPercent(seg.share)}
-                {seg.tokens !== undefined ? ` · ${formatTokens(Math.round(seg.tokens))}` : ''}
-              </span>
-            </div>
-          ))}
+        <div className={css.modelRankList}>
+          {segments.map((seg, idx) => {
+            const pctWidth = totalShare > 0 ? Math.max(2, (seg.share / totalShare) * 100) : 0
+            return (
+              <div key={`${seg.label}-${idx}`} className={css.modelRankRow} title={seg.label}>
+                <div className={css.modelRankTop}>
+                  <span className={css.legendNameWrap}>
+                    <span className={css.modelRankIndex}>{idx + 1}</span>
+                    <span className={css.legendName}>{seg.label}</span>
+                  </span>
+                  <span className={css.legendPct}>
+                    {fmtPercent(seg.share)}
+                    {seg.tokens !== undefined ? ` · ${formatTokens(Math.round(seg.tokens))}` : ''}
+                  </span>
+                </div>
+                <div className={css.modelRankBarTrack}>
+                  <span
+                    className={css.modelRankBarFill}
+                    style={{
+                      width: `${pctWidth.toFixed(2)}%`,
+                      backgroundColor: seg.color,
+                    }}
+                  />
+                </div>
+              </div>
+            )
+          })}
         </div>
       </div>
     </>
@@ -863,7 +821,7 @@ function Card03Spend({
       <div className={css.grid2}>
         <div className={css.boxGreen}>
           <div className={css.metricLabel}>{t('annual.metric.cacheHitRate')}</div>
-          <div className={`${css.metricValue} ${css.metricValueGreen}`} style={{ fontSize: '21px', lineHeight: '26px', marginTop: '4px' }}>
+          <div className={`${css.metricValue} ${css.metricValueLg} ${css.metricValueGreen}`}>
             {fmtPercent(spend.cacheHitRate)}
           </div>
           <div className={css.subLine}>
@@ -871,20 +829,12 @@ function Card03Spend({
           </div>
         </div>
 
-        <div className={css.boxGreen}>
-          <div className={css.metricLabel} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+        <div className={css.boxBlue}>
+          <div className={`${css.metricLabel} ${css.metricLabelWithIcon}`}>
             <MoonIcon />
             <span>{t('annual.metric.offPeakShare')}</span>
           </div>
-          <div
-            className={css.metricValue}
-            style={{
-              fontSize: '21px',
-              lineHeight: '26px',
-              marginTop: '4px',
-              color: hasOffPeak ? undefined : 'var(--dsw-alias-label-secondary)',
-            }}
-          >
+          <div className={`${css.metricValue} ${css.metricValueLg} ${hasOffPeak ? css.metricValueBlue : css.metricValueMuted}`}>
             {offPeakVal}
           </div>
           <div className={css.subLine} title={offPeakSub}>
@@ -1003,7 +953,7 @@ function Card04Workflow({
 
         {swarm !== null ? (
           <div className={css.heroBody}>
-            <div className={css.heroNumber} style={{ fontSize: '21px', lineHeight: '26px' }}>
+            <div className={`${css.heroNumber} ${css.heroNumberCompact} ${css.metricValuePurple}`}>
               {t('annual.metric.swarmSubagents', { count: String(swarm.subagentCount) })}
             </div>
             <div className={css.heroMetaRight} title={`${formatTokens(Math.round(swarm.tokens))} · ${swarmProject}`}>
@@ -1011,7 +961,7 @@ function Card04Workflow({
             </div>
           </div>
         ) : (
-          <div className={css.heroFooter} style={{ color: 'var(--dsw-alias-label-secondary)' }}>
+          <div className={css.heroFooter}>
             {t('annual.metric.swarmNone')}
           </div>
         )}
@@ -1036,16 +986,13 @@ function Card04Workflow({
 
       <div className={css.grid2}>
         <div className={hasLimits ? css.boxRose : css.boxGreen}>
-          <div
-            className={css.heroTag}
-            style={{ fontSize: '11.5px' }}
-          >
+          <div className={`${css.heroTag} ${css.heroTagSmall} ${hasLimits ? css.metricValueRose : css.metricValueGreen}`}>
             <ShieldIcon />
             <span>{t('annual.metric.peakRateLimit')}</span>
           </div>
           {hasLimits ? (
             <>
-              <div className={css.metricValue} style={{ marginTop: '5px' }}>
+              <div className={`${css.metricValue} ${css.metricValueRose} ${css.metricValueSpaced}`}>
                 {workflow.peakRateLimitDay!.count.toLocaleString('en-US')}
               </div>
               <div className={css.subLine}>
@@ -1057,7 +1004,7 @@ function Card04Workflow({
             </>
           ) : (
             <>
-              <div className={`${css.metricValue} ${css.metricValueGreen}`} style={{ marginTop: '5px' }}>
+              <div className={`${css.metricValue} ${css.metricValueGreen} ${css.metricValueSpaced}`}>
                 0
               </div>
               <div className={`${css.subLine} ${css.metricValueGreen}`}>
@@ -1122,7 +1069,7 @@ export function AnnualReportModal({
     anonProject: payload?.privacy.anonProject ?? false,
     hideCost: payload?.privacy.hideCost ?? false,
   }))
-  const [exporting, setExporting] = useState<'copy' | 'png' | 'html' | null>(null)
+  const [exporting, setExporting] = useState<'copy' | 'png' | null>(null)
   const [statusBanner, setStatusBanner] = useState<{ kind: 'notice' | 'error'; text: string } | null>(null)
 
   const [dragDx, setDragDx] = useState(0)
@@ -1213,9 +1160,9 @@ export function AnnualReportModal({
       if (effectivePayload === null || !effectivePayload.hasData) return
       event.preventDefault()
       if (event.key === 'ArrowLeft') {
-        setActiveIndex(prev => (prev > 0 ? ((prev - 1) as CardIndex) : prev))
+        setActiveIndex(prev => ((prev + 3) % 4) as CardIndex)
       } else {
-        setActiveIndex(prev => (prev < 3 ? ((prev + 1) as CardIndex) : prev))
+        setActiveIndex(prev => ((prev + 1) % 4) as CardIndex)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -1262,9 +1209,9 @@ export function AnnualReportModal({
     setDragDx(0)
 
     if (dx < -DRAG_THRESHOLD_PX) {
-      setActiveIndex(prev => (prev < 3 ? ((prev + 1) as CardIndex) : prev))
+      setActiveIndex(prev => ((prev + 1) % 4) as CardIndex)
     } else if (dx > DRAG_THRESHOLD_PX) {
-      setActiveIndex(prev => (prev > 0 ? ((prev - 1) as CardIndex) : prev))
+      setActiveIndex(prev => ((prev + 3) % 4) as CardIndex)
     }
     try {
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -1328,36 +1275,6 @@ export function AnnualReportModal({
     }
   }
 
-  const handleDownloadHtml = async (): Promise<void> => {
-    if (effectivePayload === null || exporting !== null) return
-    setExporting('html')
-    try {
-      const theme = resolveAnnualShareTheme(backdropRef.current)
-      const url = annualReportHtmlUrl({
-        year: effectivePayload.year,
-        lang,
-        theme: theme.dark ? 'dark' : 'light',
-        anonProject: privacy.anonProject,
-        hideCost: privacy.hideCost,
-        includeExcluded,
-      })
-      const response = await fetch(url)
-      if (!response.ok) {
-        throw new Error(`HTTP ${String(response.status)}`)
-      }
-      const blob = await response.blob()
-      const filename =
-        parseContentDispositionFilename(response.headers.get('content-disposition'))
-        ?? `dsh-token-usage-${effectivePayload.year}.html`
-      triggerBlobDownload(blob, filename)
-      showBanner('notice', t('annual.export.downloadedHtml'))
-    } catch {
-      showBanner('error', t('annual.export.failed'))
-    } finally {
-      setExporting(null)
-    }
-  }
-
   const togglePrivacy = (key: keyof AnnualReportPrivacy, checked: boolean): void => {
     privacyTouchedRef.current = true
     setPrivacy(prev => ({ ...prev, [key]: checked }))
@@ -1374,10 +1291,13 @@ export function AnnualReportModal({
       ]
     : []
 
+  const activeCardNum = CARD_META[activeIndex]?.num ?? '01'
+
   const modalContent = (
     <div
       ref={backdropRef}
       className={css.backdrop}
+      data-card={activeCardNum}
       onMouseDown={event => {
         backdropPressRef.current = event.target === backdropRef.current || event.target === modalRef.current
       }}
@@ -1467,11 +1387,12 @@ export function AnnualReportModal({
             >
               {cards.map((cardContent, idx) => {
                 const index = idx as CardIndex
-                const offset = index - activeIndex
+                const offset = circularOffset(index, activeIndex)
                 const { style, side } = fanCardStyle(offset, dragging ? dragDx : 0)
+                const cardNum = CARD_META[index]?.num ?? '01'
                 return (
                   <article
-                    key={CARD_META[index]?.num ?? idx}
+                    key={cardNum}
                     className={dragging ? `${css.fanCard} ${css.fanCardDragging}` : css.fanCard}
                     style={style}
                     data-side={side}
@@ -1479,7 +1400,7 @@ export function AnnualReportModal({
                     aria-hidden={side === 'hidden' || undefined}
                     onClick={() => handleCardClick(index)}
                   >
-                    <div className={`${surfaceCss.surface} ${css.fanCardInner}`}>
+                    <div className={`${surfaceCss.surface} ${css.fanCardInner}`} data-accent={cardNum}>
                       {cardContent}
                     </div>
                   </article>
@@ -1497,8 +1418,7 @@ export function AnnualReportModal({
                 className={css.navArrowBtn}
                 aria-label={t('annual.modal.prev')}
                 title={t('annual.modal.prev')}
-                disabled={activeIndex === 0}
-                onClick={() => setActiveIndex(prev => (prev > 0 ? ((prev - 1) as CardIndex) : prev))}
+                onClick={() => setActiveIndex(prev => ((prev + 3) % 4) as CardIndex)}
               >
                 <ChevronIcon dir="left" />
               </button>
@@ -1528,47 +1448,44 @@ export function AnnualReportModal({
                 className={css.navArrowBtn}
                 aria-label={t('annual.modal.next')}
                 title={t('annual.modal.next')}
-                disabled={activeIndex === 3}
-                onClick={() => setActiveIndex(prev => (prev < 3 ? ((prev + 1) as CardIndex) : prev))}
+                onClick={() => setActiveIndex(prev => ((prev + 1) % 4) as CardIndex)}
               >
                 <ChevronIcon dir="right" />
               </button>
             </div>
 
-            <div className={css.cardHint}>{t('annual.modal.cardHint')}</div>
-
             <div className={css.toolsRow}>
               <div className={css.privacyGroup}>
-                <label className={css.privacyPill}>
+                <label className={css.checkChip}>
                   <input
                     type="checkbox"
-                    className={css.privacyCheckbox}
                     checked={privacy.anonProject}
                     onChange={event => togglePrivacy('anonProject', event.target.checked)}
                   />
+                  <span className={css.checkBox} aria-hidden="true" />
                   <span>{t('annual.privacy.anonProject')}</span>
                 </label>
-                <label className={css.privacyPill}>
+                <label className={css.checkChip}>
                   <input
                     type="checkbox"
-                    className={css.privacyCheckbox}
                     checked={privacy.hideCost}
                     onChange={event => togglePrivacy('hideCost', event.target.checked)}
                   />
+                  <span className={css.checkBox} aria-hidden="true" />
                   <span>{t('annual.privacy.hideCost')}</span>
                 </label>
                 {onToggleIncludeExcluded !== undefined ? (
                   <label
-                    className={css.privacyPill}
+                    className={css.checkChip}
                     title={t('annual.privacy.includeExcludedTooltip')}
                   >
                     <input
                       type="checkbox"
-                      className={css.privacyCheckbox}
                       checked={includeExcluded}
                       disabled={refreshing}
                       onChange={event => onToggleIncludeExcluded(event.target.checked)}
                     />
+                    <span className={css.checkBox} aria-hidden="true" />
                     <span>{t('annual.privacy.includeExcluded')}</span>
                   </label>
                 ) : null}
@@ -1596,7 +1513,7 @@ export function AnnualReportModal({
                 <div className={css.actionBtns}>
                   <button
                     type="button"
-                    className={css.actionBtn}
+                    className={css.actionBtnPrimary}
                     disabled={exporting !== null}
                     onClick={() => { void handleCopyPng() }}
                   >
@@ -1612,16 +1529,6 @@ export function AnnualReportModal({
                   >
                     <DownloadIcon />
                     <span>{exporting === 'png' ? t('annual.export.working') : t('annual.export.downloadPng')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={css.actionBtnPrimary}
-                    disabled={exporting !== null}
-                    onClick={() => { void handleDownloadHtml() }}
-                  >
-                    <GlobeIcon />
-                    <span>{exporting === 'html' ? t('annual.export.working') : t('annual.export.downloadHtml')}</span>
                   </button>
                 </div>
               </div>

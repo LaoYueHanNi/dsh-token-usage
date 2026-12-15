@@ -1,9 +1,8 @@
 /**
- * Read-only HTTP routes for the annual report easter egg:
- * - `GET /token-usage/annual-report` serves the aggregated JSON payload.
- * - `GET /token-usage/annual-report/html` serves a self-contained offline HTML archive.
+ * Read-only HTTP route for the annual report easter egg:
+ * `GET /token-usage/annual-report` serves the aggregated JSON payload.
  *
- * Both routes share the host admission guard, same-origin fence, pricing table,
+ * Shares the host admission guard, same-origin fence, pricing table,
  * and excluded-cost-provider settings with `/token-usage/stats`.
  *
  * @module token-usage/annual-report-route
@@ -12,22 +11,20 @@
 import type { IncomingMessage } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { computeAnnualReport } from './annual-report.ts'
-import { renderAnnualReportHtml } from './annual-report-html.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import type { RouteAdmission } from './route-admission.ts'
 import { createMetaStoreReader, loadCostedStats } from './stats-query.ts'
 import { REFUSAL_HEADERS, refusalText, routeRejection } from './stats-route.ts'
 import {
-  ANNUAL_REPORT_HTML_PATH,
   ANNUAL_REPORT_PATH,
   type AnnualReportPayload,
   type AnnualReportPrivacy,
   type DisplayCurrency,
 } from './wire.ts'
 
-export { ANNUAL_REPORT_HTML_PATH, ANNUAL_REPORT_PATH } from './wire.ts'
+export { ANNUAL_REPORT_PATH } from './wire.ts'
 
-/** Options shared by {@link createAnnualReportRoute} and {@link createAnnualReportHtmlRoute}. */
+/** Options for {@link createAnnualReportRoute}. */
 export interface AnnualReportRouteOptions {
   /** Reads the live display currency per request; defaults to `'CNY'`. */
   currency?: () => DisplayCurrency
@@ -49,8 +46,6 @@ interface ParsedAnnualQuery {
   year: number
   privacy: AnnualReportPrivacy
   includeExcluded: boolean
-  lang: 'zh' | 'en'
-  theme: 'light' | 'dark'
 }
 
 function defaultTargetYear(now: Date): number {
@@ -91,8 +86,6 @@ function parseAnnualQuery(
         hideCost: parseBooleanFlag(params.get('hideCost')),
       },
       includeExcluded: parseBooleanFlag(params.get('includeExcluded')),
-      lang: params.get('lang') === 'en' ? 'en' : 'zh',
-      theme: params.get('theme') === 'dark' ? 'dark' : 'light',
     },
   }
 }
@@ -178,63 +171,6 @@ export function createAnnualReportRoute(
           'cache-control': 'no-store',
         })
         res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
-      }
-    },
-  }
-}
-
-/**
- * Build the standalone offline HTML download route at {@link ANNUAL_REPORT_HTML_PATH}.
- */
-export function createAnnualReportHtmlRoute(
-  dir: () => string,
-  options: AnnualReportRouteOptions = {},
-): WebRoute {
-  const logger = options.logger ?? consoleLogger
-  const metaStoreOf = createMetaStoreReader(logger)
-  return {
-    kind: 'exact',
-    path: ANNUAL_REPORT_HTML_PATH,
-    handler: async (req, res, peer?: unknown) => {
-      const rejection = routeRejection(req, options.admission, peer)
-      if (rejection !== undefined) {
-        res.writeHead(rejection, REFUSAL_HEADERS)
-        res.end(refusalText(rejection))
-        return
-      }
-      if (req.method !== 'GET') {
-        res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow: 'GET' })
-        res.end('method not allowed')
-        return
-      }
-      const now = options.now?.() ?? new Date()
-      const parsed = parseAnnualQuery(req, now)
-      if (!parsed.ok) {
-        res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(parsed.message)
-        return
-      }
-      try {
-        const payload = await loadAnnualReport(dir, metaStoreOf, options, parsed.query, now)
-        const html = renderAnnualReportHtml(payload, {
-          lang: parsed.query.lang,
-          theme: parsed.query.theme,
-        })
-        const filename = `dsh-annual-report-${String(parsed.query.year)}.html`
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-disposition': `attachment; filename="${filename}"`,
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-        })
-        res.end(html)
-      } catch (error) {
-        logger.error('[token-usage] failed to render annual report HTML:', error)
-        res.writeHead(500, {
-          'content-type': 'text/plain; charset=utf-8',
-          'cache-control': 'no-store',
-        })
-        res.end(error instanceof Error ? error.message : String(error))
       }
     },
   }

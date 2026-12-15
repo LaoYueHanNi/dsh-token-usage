@@ -31,6 +31,7 @@ describe('ExportMenu', () => {
         project=""
         model=""
         activeTab="model"
+        onOpenShare={vi.fn()}
         onError={vi.fn()}
         t={tZh}
       />,
@@ -43,13 +44,15 @@ describe('ExportMenu', () => {
 
     fireEvent.click(trigger)
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
-    const menu = screen.getByRole('menu', { name: '导出 CSV 报表' })
+    const menu = screen.getByRole('menu', { name: '导出与分享' })
+    expect(within(menu).getByText('分享图')).toBeTruthy()
     expect(within(menu).getByText('汇总报表（当前筛选）')).toBeTruthy()
     expect(within(menu).getByText('原始明细')).toBeTruthy()
-    expect(within(menu).getByRole('separator')).toBeTruthy()
+    expect(within(menu).getAllByRole('separator')).toHaveLength(2)
 
     const items = within(menu).getAllByRole('menuitem')
     expect(items.map(item => item.textContent)).toEqual([
+      '生成账单分享图',
       '按日汇总',
       '按项目',
       '按模型当前',
@@ -59,11 +62,37 @@ describe('ExportMenu', () => {
     ])
   })
 
+  it('opens the bill-share dialog from the top group and closes the menu without exporting CSV', () => {
+    const onOpenShare = vi.fn()
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    render(
+      <ExportMenu
+        from="2026-12-01"
+        to="2026-12-06"
+        project="repo"
+        model=""
+        onOpenShare={onOpenShare}
+        onError={vi.fn()}
+        t={tZh}
+      />,
+    )
+
+    const trigger = screen.getByRole('button', { name: '导出' })
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: '生成账单分享图' }))
+
+    expect(onOpenShare).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it('closes on outside pointerdown without stealing focus and on Escape returning focus to trigger', () => {
     render(
       <div>
         <button type="button">外部按钮</button>
-        <ExportMenu from="" to="" project="" model="" onError={vi.fn()} t={tZh} />
+        <ExportMenu from="" to="" project="" model="" onOpenShare={vi.fn()} onError={vi.fn()} t={tZh} />
       </div>,
     )
 
@@ -97,12 +126,15 @@ describe('ExportMenu', () => {
     HTMLAnchorElement.prototype.click = function () {}
 
     try {
-      render(<ExportMenu from="" to="" project="" model="" onError={vi.fn()} t={tZh} />)
+      render(<ExportMenu from="" to="" project="" model="" onOpenShare={vi.fn()} onError={vi.fn()} t={tZh} />)
 
       const trigger = screen.getByRole('button', { name: '导出' })
       trigger.focus()
       fireEvent.keyDown(trigger, { key: 'ArrowDown' })
       expect(screen.getByRole('menu')).toBeTruthy()
+      expect(document.activeElement?.textContent).toBe('生成账单分享图')
+
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
       expect(document.activeElement?.textContent).toBe('按日汇总')
 
       fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
@@ -115,6 +147,9 @@ describe('ExportMenu', () => {
       expect(document.activeElement?.textContent).toBe('按供应商')
 
       fireEvent.keyDown(document.activeElement!, { key: 'Home' })
+      expect(document.activeElement?.textContent).toBe('生成账单分享图')
+
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
       expect(document.activeElement?.textContent).toBe('按日汇总')
 
       fireEvent.keyDown(document.activeElement!, { key: ' ' })
@@ -167,6 +202,7 @@ describe('ExportMenu', () => {
           project="my-repo"
           model=""
           activeTab="session"
+          onOpenShare={vi.fn()}
           onError={onError}
           onNotice={onNotice}
           t={tEn}
@@ -233,7 +269,7 @@ describe('ExportMenu', () => {
     }
 
     try {
-      render(<ExportMenu from="" to="" project="" model="deepseek-chat" onError={vi.fn()} t={tZh} />)
+      render(<ExportMenu from="" to="" project="" model="deepseek-chat" onOpenShare={vi.fn()} onError={vi.fn()} t={tZh} />)
       fireEvent.click(screen.getByRole('button', { name: '导出' }))
       fireEvent.click(screen.getByRole('menuitem', { name: '按模型' }))
 
@@ -254,7 +290,7 @@ describe('ExportMenu', () => {
     const onError = vi.fn()
     const onNotice = vi.fn()
 
-    render(<ExportMenu from="" to="" project="" model="" onError={onError} onNotice={onNotice} t={tZh} />)
+    render(<ExportMenu from="" to="" project="" model="" onOpenShare={vi.fn()} onError={onError} onNotice={onNotice} t={tZh} />)
     fireEvent.click(screen.getByRole('button', { name: '导出' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '按日汇总' }))
 

@@ -251,7 +251,7 @@ describe('narrow viewport (<= 390px) clamping & layout', () => {
           ariaLabel="时间范围"
           onChange={vi.fn()}
         />
-        <ExportMenu from="" to="" project="" model="" onError={vi.fn()} t={t} />
+        <ExportMenu from="" to="" project="" model="" onOpenShare={vi.fn()} onError={vi.fn()} t={t} />
       </>,
     )
 

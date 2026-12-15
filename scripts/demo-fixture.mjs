@@ -1572,6 +1572,136 @@ export function buildDemoResponderSource() {
       };
     }
 
+    function buildBillSharePayload(params) {
+      const from = params.get('from') || ANCHOR_DAY;
+      const to = params.get('to') || ANCHOR_DAY;
+      const dayKeys = [];
+      let cursor = from;
+      while (cursor <= to && dayKeys.length < 400) {
+        dayKeys.push(cursor);
+        cursor = bjDayShift(cursor, 1);
+      }
+      const filteredDays = dayLedger.filter(d => d.day >= from && d.day <= to);
+      if (filteredDays.length === 0) {
+        return {
+          from: from, to: to, days: dayKeys.length, generatedAt: FROZEN_NOW_MS, hasData: false,
+          privacy: { anonProject: false, hideCost: false },
+          totalCost: 0, totalTokens: 0, requests: 0, inputTokens: 0, outputTokens: 0,
+          cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: 0, cacheSavedCost: 0,
+          offPeakSavedCost: 0, offPeakShare: 0, previousCost: null, previousCostDelta: null,
+          models: [], topModels: [], otherModels: { count: 0, tokens: 0, cost: 0, tokenShare: 0, costShare: 0 },
+          topProject: null,
+          daily: dayKeys.map(day => ({ day: day, requests: 0, tokens: 0, cost: 0, costShare: 0 })),
+          peakDay: null, activeDays: 0,
+        };
+      }
+      const base = buildWholePayload(new URLSearchParams({ from: from, to: to }));
+      const total = base.total;
+      const totalTokens = total.inputTokens + total.outputTokens + total.cacheReadTokens + total.cacheWriteTokens;
+      const byDayMap = new Map(base.byDay.map(d => [d.day, d]));
+      const daily = dayKeys.map(day => {
+        const d = byDayMap.get(day);
+        const tokens = d ? d.totals.inputTokens + d.totals.outputTokens + d.totals.cacheReadTokens + d.totals.cacheWriteTokens : 0;
+        const cost = d ? d.cost : 0;
+        return {
+          day: day,
+          requests: d ? d.totals.requests : 0,
+          tokens: tokens,
+          cost: cost,
+          costShare: base.totalCost > 0 ? cost / base.totalCost : 0,
+        };
+      });
+      const models = base.byModel.map(m => {
+        const tokens = m.totals.inputTokens + m.totals.outputTokens + m.totals.cacheReadTokens + m.totals.cacheWriteTokens;
+        return {
+          model: m.model, requests: m.totals.requests, tokens: tokens, cost: m.cost,
+          tokenShare: totalTokens > 0 ? tokens / totalTokens : 0,
+          costShare: base.totalCost > 0 ? m.cost / base.totalCost : 0,
+        };
+      }).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens || a.model.localeCompare(b.model));
+      const rest = models.slice(3);
+      const otherModels = {
+        count: rest.length,
+        tokens: rest.reduce((sum, m) => sum + m.tokens, 0),
+        cost: rest.reduce((sum, m) => sum + m.cost, 0),
+        tokenShare: rest.reduce((sum, m) => sum + m.tokenShare, 0),
+        costShare: rest.reduce((sum, m) => sum + m.costShare, 0),
+      };
+      let topProject = null;
+      for (const p of base.projectRows) {
+        const tokens = p.totals.inputTokens + p.totals.outputTokens + p.totals.cacheReadTokens + p.totals.cacheWriteTokens;
+        if (!topProject || tokens > topProject.tokens) topProject = { name: p.name, tokens: tokens };
+      }
+      const peakDay = daily.reduce((best, d) => (d.cost > (best ? best.cost : 0) ? d : best), null);
+      let cacheSavedCost = 0;
+      let offPeakSavedCost = 0;
+      let peakRuledRequests = 0;
+      let offPeakRequests = 0;
+      for (const d of filteredDays) {
+        for (const e of d.entries) {
+          const rule = MODEL_RATES[e.model];
+          if (!rule) continue;
+          const peakRates = e.isPeak && rule.dailySlots && rule.dailySlots[0] ? rule.dailySlots[0].rates : null;
+          const rates = peakRates || rule.base;
+          const cacheReadRate = rates.cacheReadPerMillion != null ? rates.cacheReadPerMillion : rates.inputPerMillion;
+          const cacheReadTokens = e.totals.cacheReadTokens || 0;
+          if (cacheReadRate < rates.inputPerMillion) {
+            cacheSavedCost += cacheReadTokens * (rates.inputPerMillion - cacheReadRate) / 1e6;
+          }
+          if (rule.dailySlots && rule.dailySlots.length > 0) {
+            peakRuledRequests += e.totals.requests;
+            if (!e.isPeak) {
+              offPeakRequests += e.totals.requests;
+              const peakSlot = rule.dailySlots[0].rates;
+              const peakCost = (
+                (e.totals.inputTokens || 0) * peakSlot.inputPerMillion +
+                (e.totals.outputTokens || 0) * peakSlot.outputPerMillion +
+                (e.totals.cacheReadTokens || 0) * (peakSlot.cacheReadPerMillion != null ? peakSlot.cacheReadPerMillion : peakSlot.inputPerMillion) +
+                (e.totals.cacheWriteTokens || 0) * (peakSlot.cacheWritePerMillion != null ? peakSlot.cacheWritePerMillion : peakSlot.inputPerMillion)
+              ) / 1e6;
+              offPeakSavedCost += Math.max(0, peakCost - e.cost);
+            }
+          }
+        }
+      }
+      const prevTo = bjDayShift(from, -1);
+      const prevFrom = bjDayShift(prevTo, -(dayKeys.length - 1));
+      const prevDays = dayLedger.filter(d => d.day >= prevFrom && d.day <= prevTo);
+      const previousCost = prevDays.length > 0
+        ? prevDays.reduce((sum, d) => sum + d.entries.reduce((inner, e) => inner + e.cost, 0), 0)
+        : null;
+      const served = total.inputTokens + total.cacheReadTokens + total.cacheWriteTokens;
+      return {
+        from: from,
+        to: to,
+        days: dayKeys.length,
+        generatedAt: FROZEN_NOW_MS,
+        hasData: total.requests > 0 || totalTokens > 0 || (total.failures || 0) > 0,
+        privacy: { anonProject: false, hideCost: false },
+        totalCost: base.totalCost,
+        totalTokens: totalTokens,
+        totalLatencyMs: total.requests * 7_800,
+        requests: total.requests,
+        inputTokens: total.inputTokens,
+        outputTokens: total.outputTokens,
+        cacheReadTokens: total.cacheReadTokens,
+        cacheWriteTokens: total.cacheWriteTokens,
+        cacheHitRate: served > 0 ? total.cacheReadTokens / served : 0,
+        cacheSavedCost: cacheSavedCost,
+        offPeakSavedCost: offPeakSavedCost,
+        offPeakShare: peakRuledRequests > 0 ? offPeakRequests / peakRuledRequests : 0,
+        previousCost: previousCost,
+        previousCostDelta: previousCost !== null && previousCost > 0 ? (base.totalCost - previousCost) / previousCost : null,
+        models: models,
+        topModels: models.slice(0, 3),
+        otherModels: otherModels,
+        topProject: topProject ? { name: topProject.name, share: totalTokens > 0 ? topProject.tokens / totalTokens : 0 } : null,
+        daily: daily,
+        peakDay: peakDay,
+        activeDays: daily.filter(d => d.requests > 0).length,
+      };
+    }
+
     return {
       anchorDay: ANCHOR_DAY,
       frozenNowMs: FROZEN_NOW_MS,
@@ -1646,6 +1776,10 @@ export function buildDemoResponderSource() {
           return buildSessionPayload(scope, fields);
         }
         return buildWholePayload(u.searchParams);
+      },
+      handleBillShare(rawUrl) {
+        const u = new URL(rawUrl, location.origin);
+        return buildBillSharePayload(u.searchParams);
       },
       handleAnnualReport(rawUrl) {
         const u = new URL(rawUrl, location.origin);

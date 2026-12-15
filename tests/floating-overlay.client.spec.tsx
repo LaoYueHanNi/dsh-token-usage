@@ -298,7 +298,7 @@ describe('host settings dialog Escape isolation', () => {
           }
         }}
       >
-        <ExportMenu from="" to="" project="" model="" onError={vi.fn()} t={t} />
+        <ExportMenu from="" to="" project="" model="" onOpenShare={vi.fn()} onError={vi.fn()} t={t} />
       </dialog>,
     )
 

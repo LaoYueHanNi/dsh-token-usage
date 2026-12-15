@@ -13,8 +13,8 @@
  */
 
 import {
-  ANNUAL_REPORT_HTML_PATH,
   ANNUAL_REPORT_PATH,
+  BILL_SHARE_PATH,
   DEFAULT_USD_EXCHANGE_RATE,
   STATS_PATH,
   encodeStatsQuery,
@@ -24,6 +24,7 @@ import {
   type AnnualReportPrivacy,
   type AssociationStorageError,
   type AuxSummary,
+  type BillShareSummary,
   type BucketCosts,
   type BudgetSnapshot,
   type ChildTiming,
@@ -560,12 +561,6 @@ export interface AnnualReportQuery {
   includeExcluded?: boolean | undefined
 }
 
-/** Query parameters for the standalone annual report HTML download endpoint. */
-export interface AnnualReportHtmlQuery extends AnnualReportQuery {
-  lang: 'zh' | 'en'
-  theme: 'light' | 'dark'
-}
-
 /** Build the `/token-usage/annual-report` JSON URL. */
 export function annualReportUrl(query: AnnualReportQuery): string {
   const params = new URLSearchParams({ year: String(query.year) })
@@ -573,19 +568,6 @@ export function annualReportUrl(query: AnnualReportQuery): string {
   if (query.hideCost === true) params.set('hideCost', '1')
   if (query.includeExcluded === true) params.set('includeExcluded', '1')
   return `${ANNUAL_REPORT_PATH}?${params.toString()}`
-}
-
-/** Build the `/token-usage/annual-report/html` download URL. */
-export function annualReportHtmlUrl(query: AnnualReportHtmlQuery): string {
-  const params = new URLSearchParams({
-    year: String(query.year),
-    lang: query.lang,
-    theme: query.theme,
-  })
-  if (query.anonProject === true) params.set('anonProject', '1')
-  if (query.hideCost === true) params.set('hideCost', '1')
-  if (query.includeExcluded === true) params.set('includeExcluded', '1')
-  return `${ANNUAL_REPORT_HTML_PATH}?${params.toString()}`
 }
 
 /** Validate the top-level structure of an annual report response. */
@@ -633,4 +615,98 @@ export async function fetchAnnualReport(
   }
   const body: unknown = await response.json()
   return decodeAnnualReport(body)
+}
+
+/** Query parameters for the range bill-share JSON endpoint. */
+export interface BillShareQuery {
+  from: string
+  to: string
+  project?: string | undefined
+  model?: string | undefined
+  includeExcluded?: boolean | undefined
+}
+
+/** Build the `/token-usage/bill-share` JSON URL. */
+export function billShareUrl(query: BillShareQuery): string {
+  const params = new URLSearchParams({ from: query.from, to: query.to })
+  if (query.project !== undefined && query.project !== '') params.set('project', query.project)
+  if (query.model !== undefined && query.model !== '') params.set('model', query.model)
+  if (query.includeExcluded === true) params.set('includeExcluded', '1')
+  return `${BILL_SHARE_PATH}?${params.toString()}`
+}
+
+/** Validate the top-level numeric, boolean, and array fields of a bill-share response. */
+export function decodeBillShareSummary(value: unknown): BillShareSummary {
+  if (!isPlainObject(value)) {
+    throw new Error('unexpected bill share response: body must be an object')
+  }
+  const numericFields = [
+    'days',
+    'generatedAt',
+    'totalCost',
+    'totalTokens',
+    'requests',
+    'inputTokens',
+    'outputTokens',
+    'cacheReadTokens',
+    'cacheWriteTokens',
+    'cacheHitRate',
+    'cacheSavedCost',
+    'offPeakSavedCost',
+    'offPeakShare',
+    'activeDays',
+  ] as const
+  for (const field of numericFields) {
+    if (!isFiniteNumber(value[field])) {
+      throw new Error(`unexpected bill share response: invalid ${field}`)
+    }
+  }
+  if (
+    typeof value['from'] !== 'string'
+    || typeof value['to'] !== 'string'
+    || typeof value['hasData'] !== 'boolean'
+    || !Array.isArray(value['models'])
+    || !Array.isArray(value['topModels'])
+    || !Array.isArray(value['daily'])
+    || !isPlainObject(value['otherModels'])
+  ) {
+    throw new Error('unexpected bill share response: missing range fields')
+  }
+  if (
+    (value['previousCost'] !== null && !isFiniteNumber(value['previousCost']))
+    || (value['previousCostDelta'] !== null && !isFiniteNumber(value['previousCostDelta']))
+    || (value['topProject'] !== null && !isPlainObject(value['topProject']))
+    || (value['peakDay'] !== null && !isPlainObject(value['peakDay']))
+  ) {
+    throw new Error('unexpected bill share response: invalid optional fields')
+  }
+  const privacy = isPlainObject(value['privacy']) ? value['privacy'] : {}
+  const totalLatencyMs = isFiniteNumber(value['totalLatencyMs']) && value['totalLatencyMs'] >= 0
+    ? value['totalLatencyMs']
+    : 0
+  return {
+    ...(value as unknown as BillShareSummary),
+    totalLatencyMs,
+    privacy: {
+      anonProject: privacy['anonProject'] === true,
+      hideCost: privacy['hideCost'] === true,
+    },
+  }
+}
+
+/** Fetch and decode one range bill-share snapshot from `/token-usage/bill-share`. */
+export async function fetchBillShare(
+  query: BillShareQuery,
+  options: FetchStatsOptions = {},
+): Promise<BillShareSummary> {
+  const init: RequestInit = {
+    headers: { accept: 'application/json' },
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  }
+  const response = await fetch(billShareUrl(query), init)
+  if (response == null || !response.ok) {
+    throw new Error(`HTTP ${String(response?.status ?? 'unknown')}`)
+  }
+  const body: unknown = await response.json()
+  return decodeBillShareSummary(body)
 }

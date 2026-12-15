@@ -19,8 +19,13 @@ import styles from './ExportMenu.module.css'
 const SUMMARY_KINDS: readonly ExportKind[] = ['daily', 'project', 'model', 'session', 'provider']
 /** Raw detail dimension shown in the second menu group. */
 const RAW_KINDS: readonly ExportKind[] = ['records']
+type MenuAction = { type: 'share' } | { type: 'export'; kind: ExportKind }
+
+const SHARE_ACTION: MenuAction = { type: 'share' }
+const SUMMARY_ACTIONS: readonly MenuAction[] = SUMMARY_KINDS.map(kind => ({ type: 'export', kind }))
+const RAW_ACTIONS: readonly MenuAction[] = RAW_KINDS.map(kind => ({ type: 'export', kind }))
 /** Flat ordered list matching the rendered menuitem indices for keyboard roaming. */
-const MENU_KINDS: readonly ExportKind[] = [...SUMMARY_KINDS, ...RAW_KINDS]
+const MENU_ACTIONS: readonly MenuAction[] = [SHARE_ACTION, ...SUMMARY_ACTIONS, ...RAW_ACTIONS]
 
 /** Props accepted by {@link ExportMenu}. */
 export interface ExportMenuProps {
@@ -30,6 +35,8 @@ export interface ExportMenuProps {
   model: string
   /** Active narrow-panel detail tab when applicable, tagged beside its matching entry. */
   activeTab?: ExportKind
+  /** Opens the range bill-share dialog with the same filters as the CSV exports. */
+  onOpenShare: () => void
   onError: (message: string) => void
   onNotice?: (message: string) => void
   t: TranslateNS<'token-usage'>
@@ -93,6 +100,7 @@ export function ExportMenu({
   project,
   model,
   activeTab,
+  onOpenShare,
   onError,
   onNotice,
   t,
@@ -106,6 +114,7 @@ export function ExportMenu({
   const exportingRef = useRef(false)
   const summaryLabelId = useId()
   const rawLabelId = useId()
+  const shareLabelId = useId()
 
   const [open, setOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -123,7 +132,7 @@ export function ExportMenu({
 
   const openMenu = (initialIndex = 0): void => {
     if (exportingRef.current) return
-    focusIndexRef.current = Math.max(0, Math.min(MENU_KINDS.length - 1, initialIndex))
+    focusIndexRef.current = Math.max(0, Math.min(MENU_ACTIONS.length - 1, initialIndex))
     setOpen(true)
   }
 
@@ -150,9 +159,20 @@ export function ExportMenu({
   }, [open])
 
   const moveFocus = (index: number): void => {
-    const next = Math.max(0, Math.min(MENU_KINDS.length - 1, index))
+    const next = Math.max(0, Math.min(MENU_ACTIONS.length - 1, index))
     focusIndexRef.current = next
     itemRefs.current[next]?.focus()
+  }
+
+  const activateAction = (action: MenuAction): void => {
+    if (action.type === 'share') {
+      setOpen(false)
+      // Keep the trigger as the focus opener so closing the dialog can return to it.
+      triggerRef.current?.focus()
+      onOpenShare()
+      return
+    }
+    void triggerDownload(action.kind)
   }
 
   const triggerDownload = async (kind: ExportKind): Promise<void> => {
@@ -198,7 +218,7 @@ export function ExportMenu({
       if (!open) openMenu(0)
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
-      if (!open) openMenu(MENU_KINDS.length - 1)
+      if (!open) openMenu(MENU_ACTIONS.length - 1)
     }
   }
 
@@ -214,27 +234,30 @@ export function ExportMenu({
       moveFocus(0)
     } else if (event.key === 'End') {
       event.preventDefault()
-      moveFocus(MENU_KINDS.length - 1)
+      moveFocus(MENU_ACTIONS.length - 1)
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      const kind = MENU_KINDS[focusIndexRef.current]
-      if (kind !== undefined) void triggerDownload(kind)
+      const action = MENU_ACTIONS[focusIndexRef.current]
+      if (action !== undefined) activateAction(action)
     }
   }
 
-  const renderItem = (kind: ExportKind, index: number): ReactNode => {
-    const isCurrent = activeTab !== undefined && activeTab === kind
+  const renderAction = (action: MenuAction, index: number): ReactNode => {
+    const isShare = action.type === 'share'
+    const isCurrent = !isShare && activeTab !== undefined && activeTab === action.kind
     return (
       <button
-        key={kind}
+        key={isShare ? 'share' : action.kind}
         type="button"
         role="menuitem"
         tabIndex={-1}
         ref={element => { itemRefs.current[index] = element }}
         className={styles['item']}
-        onClick={() => { void triggerDownload(kind) }}
+        onClick={() => { activateAction(action) }}
       >
-        <span className={styles['itemLabel']}>{t(labelKeyOf(kind))}</span>
+        <span className={styles['itemLabel']}>
+          {isShare ? t('billShare.entry.label') : t(labelKeyOf(action.kind))}
+        </span>
         {isCurrent ? <span className={styles['currentTag']}>{t('export.currentTab')}</span> : null}
       </button>
     )
@@ -297,18 +320,25 @@ export function ExportMenu({
             aria-label={t('export.menuLabel')}
             onKeyDown={onPanelKeyDown}
           >
+            <div role="group" aria-labelledby={shareLabelId}>
+              <div id={shareLabelId} className={styles['groupLabel']}>
+                {t('billShare.entry.group')}
+              </div>
+              {renderAction(SHARE_ACTION, 0)}
+            </div>
+            <div className={styles['separator']} role="separator" />
             <div role="group" aria-labelledby={summaryLabelId}>
               <div id={summaryLabelId} className={styles['groupLabel']}>
                 {t('export.group.summary')}
               </div>
-              {SUMMARY_KINDS.map((kind, idx) => renderItem(kind, idx))}
+              {SUMMARY_ACTIONS.map((action, idx) => renderAction(action, 1 + idx))}
             </div>
             <div className={styles['separator']} role="separator" />
             <div role="group" aria-labelledby={rawLabelId}>
               <div id={rawLabelId} className={styles['groupLabel']}>
                 {t('export.group.raw')}
               </div>
-              {RAW_KINDS.map((kind, idx) => renderItem(kind, SUMMARY_KINDS.length + idx))}
+              {RAW_ACTIONS.map((action, idx) => renderAction(action, 1 + SUMMARY_ACTIONS.length + idx))}
             </div>
           </div>
         )

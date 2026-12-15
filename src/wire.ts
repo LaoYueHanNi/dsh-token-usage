@@ -98,8 +98,11 @@ export const EXPORT_PATH = '/token-usage/export'
 /** The annual report JSON endpoint path, served by the host half's webServer route. */
 export const ANNUAL_REPORT_PATH = '/token-usage/annual-report'
 
-/** The annual report standalone HTML download endpoint path. */
-export const ANNUAL_REPORT_HTML_PATH = '/token-usage/annual-report/html'
+/** The range bill-share snapshot endpoint path, served by the host half's webServer route. */
+export const BILL_SHARE_PATH = '/token-usage/bill-share'
+
+/** Maximum inclusive day span accepted by {@link BILL_SHARE_PATH}. */
+export const BILL_SHARE_MAX_DAYS = 366
 
 /** Export dimensions accepted by {@link EXPORT_PATH}. */
 export const EXPORT_KINDS = ['daily', 'project', 'model', 'session', 'provider', 'records'] as const
@@ -3063,5 +3066,111 @@ export function applyAnnualReportPrivacy(
           name: anonymizeProject(payload.workflow.topProject.name),
         },
     },
+  }
+}
+
+/** One model row of a range bill-share snapshot. */
+export interface BillShareModelRow {
+  model: string
+  requests: number
+  tokens: number
+  cost: number
+  tokenShare: number
+  costShare: number
+}
+
+/** One day of a range bill-share snapshot; days without records stay as zero rows. */
+export interface BillShareDailyPoint {
+  day: string
+  requests: number
+  tokens: number
+  cost: number
+  /** Share of the range's total cost, kept when the amount is hidden. */
+  costShare: number
+}
+
+/** Two independent redaction switches shared by the preview and the PNG. */
+export interface BillSharePrivacy {
+  anonProject: boolean
+  hideCost: boolean
+}
+
+/** Full range bill-share payload served at {@link BILL_SHARE_PATH}. */
+export interface BillShareSummary {
+  from: string
+  to: string
+  days: number
+  generatedAt: number
+  hasData: boolean
+  privacy: BillSharePrivacy
+  totalCost: number
+  totalTokens: number
+  /** Sum of positive end-to-end request latencies in ms across completed requests. */
+  totalLatencyMs: number
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  /** `cacheRead / (input + cacheRead + cacheWrite)` in [0, 1]. */
+  cacheHitRate: number
+  /** Estimated cache savings in CNY. */
+  cacheSavedCost: number
+  /** Estimated off-peak savings in CNY. */
+  offPeakSavedCost: number
+  /** Off-peak request share among peak-ruled requests in [0, 1]. */
+  offPeakShare: number
+  /** Cost of an equal-length range immediately before `from`, or null when it has no usage. */
+  previousCost: number | null
+  /** `(totalCost - previousCost) / previousCost` when the previous range has a positive cost. */
+  previousCostDelta: number | null
+  /** Every model, token-descending; `topModels` is its first three rows. */
+  models: BillShareModelRow[]
+  topModels: BillShareModelRow[]
+  otherModels: { count: number; tokens: number; cost: number; tokenShare: number; costShare: number }
+  topProject: { name: string; share: number } | null
+  daily: BillShareDailyPoint[]
+  peakDay: BillShareDailyPoint | null
+  activeDays: number
+}
+
+/**
+ * Apply the bill-share privacy switches without mutating the source snapshot:
+ * `anonProject` maps the top project to `Project #1`; `hideCost` zeroes every
+ * money field while keeping ratios and token counts intact.
+ */
+export function applyBillSharePrivacy(
+  summary: BillShareSummary,
+  privacy: BillSharePrivacy,
+): BillShareSummary {
+  const { anonProject, hideCost } = privacy
+  if (
+    !anonProject
+    && !hideCost
+    && !summary.privacy.anonProject
+    && !summary.privacy.hideCost
+  ) {
+    return summary
+  }
+  const zero = (value: number): number => (hideCost ? 0 : value)
+  const topProject = summary.topProject === null
+    ? null
+    : {
+        ...summary.topProject,
+        name: anonProject && summary.topProject.name !== '' ? 'Project #1' : summary.topProject.name,
+      }
+  return {
+    ...summary,
+    privacy: { anonProject, hideCost },
+    totalCost: zero(summary.totalCost),
+    previousCost: summary.previousCost === null ? null : zero(summary.previousCost),
+    cacheSavedCost: zero(summary.cacheSavedCost),
+    offPeakSavedCost: zero(summary.offPeakSavedCost),
+    models: summary.models.map(row => ({ ...row, cost: zero(row.cost) })),
+    topModels: summary.topModels.map(row => ({ ...row, cost: zero(row.cost) })),
+    otherModels: { ...summary.otherModels, cost: zero(summary.otherModels.cost) },
+    topProject,
+    daily: summary.daily.map(row => ({ ...row, cost: zero(row.cost) })),
+    peakDay: summary.peakDay === null ? null : { ...summary.peakDay, cost: zero(summary.peakDay.cost) },
   }
 }

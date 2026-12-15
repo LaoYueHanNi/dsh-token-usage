@@ -30,6 +30,7 @@ import {
 } from './annual-window.ts'
 import { AnnualReportButton } from './AnnualReportButton.tsx'
 import { AnnualReportModal } from './AnnualReportModal.tsx'
+import { BillShareModal } from './BillShareModal.tsx'
 import {
   toggleExcludedCostProvider,
   toggleExcludedCostProviders,
@@ -225,6 +226,7 @@ function FilterBar({
   onChange,
   onExportError,
   onExportNotice,
+  onOpenShare,
   onPricingTable,
   t,
 }: {
@@ -240,6 +242,7 @@ function FilterBar({
   onChange: (next: Filters, presetHint?: DatePreset) => void
   onExportError: (message: string) => void
   onExportNotice: (message: string) => void
+  onOpenShare: () => void
   onPricingTable: () => void
   t: TranslateNS<'token-usage'>
 }): ReactNode {
@@ -317,6 +320,7 @@ function FilterBar({
               {...(activeTab !== undefined ? { activeTab } : {})}
               onError={onExportError}
               onNotice={onExportNotice}
+              onOpenShare={onOpenShare}
               t={t}
             />
           )
@@ -569,6 +573,7 @@ export function TokenUsageSection({
     [variant],
   )
   const annualYear = annualWindow.active ? annualWindow.year : null
+  const [shareModalOpen, setShareModalOpen] = useState(false)
   const [annualModalOpen, setAnnualModalOpen] = useState(false)
   const [annualIncludeExcluded, setAnnualIncludeExcluded] = useState(false)
   const [annualPayload, setAnnualPayload] = useState<AnnualReportPayload | null>(null)
@@ -836,6 +841,7 @@ export function TokenUsageSection({
             onChange={handleFilterChange}
             onExportError={showToast}
             onExportNotice={showToast}
+            onOpenShare={() => setShareModalOpen(true)}
             onPricingTable={() => {
               setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
               setPricingTableOpen(true)
@@ -1036,6 +1042,18 @@ export function TokenUsageSection({
               : null}
           </>
         )}
+      {shareModalOpen && (
+        <BillShareModal
+          initialFrom={filters.from}
+          initialTo={filters.to}
+          project={filters.project}
+          model={filters.model}
+          projectLabel={projects.find(item => item.value === filters.project)?.label}
+          view={view}
+          onClose={() => setShareModalOpen(false)}
+          t={t}
+        />
+      )}
       {variant === 'page' && annualModalOpen && annualYear !== null && (
         <AnnualReportModal
           year={annualYear}

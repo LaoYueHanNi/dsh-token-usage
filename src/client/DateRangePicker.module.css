@@ -57,6 +57,11 @@
   cursor: default;
 }
 
+.panelTop {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
 /* Month navigation head: ‹ title › on one row. */
 .head {
   display: flex;

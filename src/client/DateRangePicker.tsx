@@ -40,11 +40,17 @@ export interface DateRangePickerProps {
   to: string
   onChange: (next: { from: string; to: string }) => void
   t: TranslateNS<'token-usage'>
+  /** Vertical direction the calendar popover opens towards; defaults to `'bottom'`. */
+  placement?: 'bottom' | 'top' | undefined
+  /** Whether to show the footer clear button; defaults to `true`. */
+  clearable?: boolean | undefined
+  /** Optional local "today" day key (`YYYY-MM-DD`) override for highlighting and fallback month. */
+  todayKey?: string | undefined
 }
 
 /** The month view the popover opens on: the range end, else its start, else today. */
-function initialView(from: string, to: string): MonthView {
-  const focus = to !== '' ? to : from !== '' ? from : dayKeyOf(new Date())
+function initialView(from: string, to: string, todayKey?: string): MonthView {
+  const focus = to !== '' ? to : from !== '' ? from : (todayKey ?? dayKeyOf(new Date()))
   return monthViewOf(focus)
 }
 
@@ -53,12 +59,20 @@ function initialView(from: string, to: string): MonthView {
  * @param props - the committed range, the change lift, and the locale seat.
  * @returns the inline wrapper holding the trigger and, while open, the panel.
  */
-export function DateRangePicker({ from, to, onChange, t }: DateRangePickerProps): ReactNode {
+export function DateRangePicker({
+  from,
+  to,
+  onChange,
+  t,
+  placement = 'bottom',
+  clearable = true,
+  todayKey,
+}: DateRangePickerProps): ReactNode {
   const rootRef = useRef<HTMLSpanElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const shiftX = useDropdownClamp(open, panelRef)
-  const [view, setView] = useState<MonthView>(() => initialView(from, to))
+  const [view, setView] = useState<MonthView>(() => initialView(from, to, todayKey))
   // The first click's day key; null until it lands, cleared on close.
   const [anchor, setAnchor] = useState<string | null>(null)
   // The hovered day key while an anchor is live (range preview); else null.
@@ -74,7 +88,7 @@ export function DateRangePicker({ from, to, onChange, t }: DateRangePickerProps)
 
   // Opening resets the selection progress and lands on the focused month.
   const openPanel = (): void => {
-    setView(initialView(from, to))
+    setView(initialView(from, to, todayKey))
     setAnchor(null)
     setHovered(null)
     setOpen(true)
@@ -126,7 +140,7 @@ export function DateRangePicker({ from, to, onChange, t }: DateRangePickerProps)
       to: hovered !== null && hovered > anchor ? hovered : anchor,
     }
     : { from, to }
-  const today = dayKeyOf(new Date())
+  const today = todayKey ?? dayKeyOf(new Date())
   const summary = from !== '' && to !== ''
     ? `${from} ${t('filter.separator')} ${to}`
     : from !== ''
@@ -150,7 +164,7 @@ export function DateRangePicker({ from, to, onChange, t }: DateRangePickerProps)
         ? (
           <div
             ref={panelRef}
-            className={styles['panel']}
+            className={placement === 'top' ? `${styles['panel']} ${styles['panelTop']}` : styles['panel']}
             style={shiftX !== 0 ? { transform: `translateX(${String(shiftX)}px)` } : undefined}
             role="dialog"
             aria-label={t('filter.dateRange')}
@@ -207,11 +221,13 @@ export function DateRangePicker({ from, to, onChange, t }: DateRangePickerProps)
                 )
               })}
             </div>
-            <div className={styles['foot']}>
-              <button type="button" className={styles['clear']} onClick={clear}>
-                {t('filter.clear')}
-              </button>
-            </div>
+            {clearable ? (
+              <div className={styles['foot']}>
+                <button type="button" className={styles['clear']} onClick={clear}>
+                  {t('filter.clear')}
+                </button>
+              </div>
+            ) : null}
           </div>
         )
         : null}

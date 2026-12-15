@@ -153,7 +153,8 @@ function isCompletedConversationOrCompaction(record: UsageRecord): boolean {
     && record.failureCode === undefined
 }
 
-function resolveNodeSlots(
+/** Resolve the daily peak slots for the same rule/tier node `resolveRate` picks. */
+export function resolveNodeSlots(
   rates: ModelRates,
   timeMs: number,
   contextTokens: number,
@@ -174,7 +175,8 @@ function resolveNodeSlots(
   return rates.dailySlots
 }
 
-function maxPeakSlotCost(totals: UsageTotals, slots: readonly DailySlot[]): number {
+/** Highest catalog cost among a node's daily peak slots for one totals row. */
+export function maxPeakSlotCost(totals: UsageTotals, slots: readonly DailySlot[]): number {
   let maxCost = 0
   for (const slot of slots) {
     const cost = costOf(totals, slot.rates)

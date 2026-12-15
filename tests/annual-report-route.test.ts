@@ -4,9 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  ANNUAL_REPORT_HTML_PATH,
   ANNUAL_REPORT_PATH,
-  createAnnualReportHtmlRoute,
   createAnnualReportRoute,
 } from '../src/annual-report-route.ts'
 import {
@@ -301,54 +299,48 @@ async function fetchJsonReport(
   }
 }
 
-describe('annual-report routes', () => {
-  it('enforces same-origin, custom admission, and GET method on both JSON and HTML routes', async () => {
+describe('annual-report route', () => {
+  it('enforces same-origin, custom admission, and GET method on the JSON route', async () => {
     const dir = await seedStandardDataDir()
     const admission = (req: IncomingMessage) => (req.headers.authorization === 'bad' ? 401 : undefined)
 
-    const routes = [
-      { path: ANNUAL_REPORT_PATH, route: createAnnualReportRoute(() => dir, { admission }) },
-      { path: ANNUAL_REPORT_HTML_PATH, route: createAnnualReportHtmlRoute(() => dir, { admission }) },
-    ]
+    const route = createAnnualReportRoute(() => dir, { admission })
+    const path = ANNUAL_REPORT_PATH
 
-    for (const { path, route } of routes) {
-      // Cross-site Sec-Fetch-Site -> 403
-      {
-        const { res, captured } = fakeResponse()
-        await route.handler(fakeRequest({ url: path, headers: { 'sec-fetch-site': 'cross-site' } }), res)
-        expect(captured.status).toBe(403)
-        expect(captured.headers['cache-control']).toBe('no-store')
-      }
+    // Cross-site Sec-Fetch-Site -> 403
+    {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url: path, headers: { 'sec-fetch-site': 'cross-site' } }), res)
+      expect(captured.status).toBe(403)
+      expect(captured.headers['cache-control']).toBe('no-store')
+    }
 
-      // Custom admission returning 401 -> 401
-      {
-        const { res, captured } = fakeResponse()
-        await route.handler(fakeRequest({ url: path, headers: { authorization: 'bad' } }), res)
-        expect(captured.status).toBe(401)
-        expect(captured.body).toBe('unauthorized')
-      }
+    // Custom admission returning 401 -> 401
+    {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url: path, headers: { authorization: 'bad' } }), res)
+      expect(captured.status).toBe(401)
+      expect(captured.body).toBe('unauthorized')
+    }
 
-      // Non-GET method -> 405
-      {
-        const { res, captured } = fakeResponse()
-        await route.handler(fakeRequest({ method: 'POST', url: path }), res)
-        expect(captured.status).toBe(405)
-        expect(captured.headers.allow).toBe('GET')
-      }
+    // Non-GET method -> 405
+    {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ method: 'POST', url: path }), res)
+      expect(captured.status).toBe(405)
+      expect(captured.headers.allow).toBe('GET')
     }
   })
 
   it('validates year query parameter and defaults based on Jan 5 vs Dec 15', async () => {
     const dir = await seedStandardDataDir()
 
-    for (const factory of [createAnnualReportRoute, createAnnualReportHtmlRoute]) {
-      const route = factory(() => dir)
-      for (const badYear of ['abc', '1999', '2200']) {
-        const { res, captured } = fakeResponse()
-        await route.handler(fakeRequest({ url: `${route.path}?year=${badYear}` }), res)
-        expect(captured.status).toBe(400)
-        expect(captured.body).toBe('invalid year')
-      }
+    const route = createAnnualReportRoute(() => dir)
+    for (const badYear of ['abc', '1999', '2200']) {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${route.path}?year=${badYear}` }), res)
+      expect(captured.status).toBe(400)
+      expect(captured.body).toBe('invalid year')
     }
 
     // Jan 5, 2026 -> defaults to 2025
@@ -368,26 +360,6 @@ describe('annual-report routes', () => {
     expect(dec15Report.payload.year).toBe(2026)
     expect(dec15Report.payload.hasData).toBe(true)
     expect(dec15Report.payload.overview.requests).toBe(3)
-
-    // HTML route default year matches Jan 5 (2025) vs Dec 15 (2026)
-    {
-      const htmlJan5 = createAnnualReportHtmlRoute(() => dir, {
-        now: () => new Date(2026, 0, 5, 10, 0, 0),
-      })
-      const { res, captured } = fakeResponse()
-      await htmlJan5.handler(fakeRequest({ url: ANNUAL_REPORT_HTML_PATH }), res)
-      expect(captured.status).toBe(200)
-      expect(captured.headers['content-disposition']).toBe('attachment; filename="dsh-annual-report-2025.html"')
-    }
-    {
-      const htmlDec15 = createAnnualReportHtmlRoute(() => dir, {
-        now: () => new Date(2026, 11, 15, 10, 0, 0),
-      })
-      const { res, captured } = fakeResponse()
-      await htmlDec15.handler(fakeRequest({ url: ANNUAL_REPORT_HTML_PATH }), res)
-      expect(captured.status).toBe(200)
-      expect(captured.headers['content-disposition']).toBe('attachment; filename="dsh-annual-report-2026.html"')
-    }
   })
 
   it('serves JSON payload with aggregation, currency, excludedCostProviders, and privacy redaction', async () => {
@@ -455,53 +427,6 @@ describe('annual-report routes', () => {
     expect(redacted.payload.spend.cacheSavedCost).toBe(0)
     expect(redacted.payload.spend.offPeakSavedCost).toBe(0)
     expect(redacted.payload.workflow.peakUsageDay?.cost).toBe(0)
-  })
-
-  it('serves self-contained offline HTML attachment with zero external URLs and XSS escaping', async () => {
-    const dir = await seedMaliciousDataDir()
-    const route = createAnnualReportHtmlRoute(() => dir, {
-      now: () => new Date(2026, 11, 15, 10, 0, 0),
-    })
-
-    const { res, captured } = fakeResponse()
-    await route.handler(
-      fakeRequest({ url: `${ANNUAL_REPORT_HTML_PATH}?year=2026&lang=en&theme=dark` }),
-      res,
-    )
-
-    expect(captured.status).toBe(200)
-    expect(captured.headers['content-type']).toBe('text/html; charset=utf-8')
-    expect(captured.headers['content-disposition']).toBe('attachment; filename="dsh-annual-report-2026.html"')
-    expect(captured.headers['x-content-type-options']).toBe('nosniff')
-    expect(captured.headers['cache-control']).toBe('no-store')
-
-    const html = captured.body
-    expect(html).toContain('<html lang="en" data-theme="dark">')
-    expect(html).toContain('<title>dsh-token-usage 2026 Year in Review</title>')
-
-    // Zero external resources / links
-    expect(html).not.toMatch(/https?:\/\//i)
-    expect(html).not.toMatch(/<script\b[^>]*\bsrc=/i)
-    expect(html).not.toMatch(/<link\b[^>]*\bhref=/i)
-    expect(html).not.toMatch(/<img\b/i)
-
-    // XSS protection in HTML markup and embedded JSON
-    expect(html).not.toContain('</script><img')
-    expect(html).not.toContain('<img src=x')
-    expect(html).toContain('&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt;')
-    expect(html).toContain('\\u003c/script\\u003e\\u003cimg src=x onerror=alert(1)\\u003e')
-
-    // Default lang=zh & theme=light with privacy redaction
-    const zhResp = fakeResponse()
-    await route.handler(
-      fakeRequest({ url: `${ANNUAL_REPORT_HTML_PATH}?year=2026&anonProject=1&hideCost=1` }),
-      zhResp.res,
-    )
-    expect(zhResp.captured.status).toBe(200)
-    expect(zhResp.captured.body).toContain('<html lang="zh-CN" data-theme="light">')
-    expect(zhResp.captured.body).toContain('<title>dsh-token-usage 2026 年度报告</title>')
-    expect(zhResp.captured.body).toContain('Project #1')
-    expect(zhResp.captured.body).toContain('***')
   })
 })
 

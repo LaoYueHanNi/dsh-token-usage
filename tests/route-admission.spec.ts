@@ -24,7 +24,7 @@ import { consoleLogger } from '../src/log.ts'
 import * as plugin from '../src/index.ts'
 import * as quotaPlugin from '../src/quota/plugin.ts'
 import {
-  ANNUAL_REPORT_HTML_PATH, ANNUAL_REPORT_PATH, ASSOCIATIONS_PATH, DIR_GUARD_PATH, EXPORT_PATH, FULL_SYNC_PATH, MIGRATION_PATH,
+  ANNUAL_REPORT_PATH, ASSOCIATIONS_PATH, BILL_SHARE_PATH, DIR_GUARD_PATH, EXPORT_PATH, FULL_SYNC_PATH, MIGRATION_PATH,
   PRICING_PATH, PRICING_SYNC_PATH, STATS_PATH,
 } from '../src/wire.ts'
 import { QUOTA_PATH, QUOTAS_PATH } from '../src/quota/quota-route.ts'
@@ -65,7 +65,7 @@ const admitting: RouteAdmission = () => undefined
 
 /** Every route path the two plugin entries register. */
 const ALL_PATHS = [
-  STATS_PATH, EXPORT_PATH, ANNUAL_REPORT_PATH, ANNUAL_REPORT_HTML_PATH, MIGRATION_PATH, DIR_GUARD_PATH, FULL_SYNC_PATH,
+  STATS_PATH, EXPORT_PATH, ANNUAL_REPORT_PATH, BILL_SHARE_PATH, MIGRATION_PATH, DIR_GUARD_PATH, FULL_SYNC_PATH,
   PRICING_PATH, PRICING_SYNC_PATH, ASSOCIATIONS_PATH, QUOTA_PATH, QUOTAS_PATH,
 ]
 
