@@ -424,6 +424,18 @@ describe('annual-report routes', () => {
     expect(excluded.payload.overview.referenceCost).toBeGreaterThan(excluded.payload.overview.billedCost)
     expect(excluded.payload.overview.isSubscriptionOnly).toBe(false)
 
+    // Temporary per-report override: includeExcluded=1 lifts excludedCostProviders without mutating global config
+    const excludedSet = new Set(['sub-flat'])
+    const included = await fetchJsonReport(dir, `${ANNUAL_REPORT_PATH}?year=2026&includeExcluded=1`, {
+      now,
+      currency: () => 'USD',
+      excludedCostProviders: () => excludedSet,
+    })
+    expect(included.status).toBe(200)
+    expect(included.payload.overview.billedCost).toBeCloseTo(full.payload.overview.billedCost, 6)
+    expect(included.payload.overview.referenceCost).toBeCloseTo(full.payload.overview.referenceCost, 6)
+    expect(excludedSet.has('sub-flat')).toBe(true)
+
     // Privacy redaction: anonProject=1&hideCost=1
     const redacted = await fetchJsonReport(
       dir,

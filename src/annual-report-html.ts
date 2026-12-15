@@ -33,23 +33,23 @@ interface BilingualLabel {
 
 const RHYTHM_TITLE_LABELS = {
   'night-builder': { zh: '夜间构建者', en: 'Night Builder' },
-  'early-builder': { zh: '清晨先驱者', en: 'Early Builder' },
-  'weekend-builder': { zh: '周末创作者', en: 'Weekend Builder' },
-  'steady-streaker': { zh: '稳健连击者', en: 'Steady Streaker' },
+  'early-builder': { zh: '晨间开发者', en: 'Early Builder' },
+  'weekend-builder': { zh: '周末构建者', en: 'Weekend Builder' },
+  'steady-streaker': { zh: '持续日更者', en: 'Steady Streaker' },
   'workday-core': { zh: '工作日主力', en: 'Workday Core' },
-  'all-day-builder': { zh: '全天候建造者', en: 'All-Day Builder' },
+  'all-day-builder': { zh: '全天候构建者', en: 'All-Day Builder' },
 } as const satisfies Record<AnnualRhythmTitleId, BilingualLabel>
 
 const COMPUTE_TITLE_LABELS = {
   'flat-rate-pro': { zh: '订阅主力', en: 'Flat-Rate Pro' },
   'high-cache': { zh: '高缓存复用', en: 'High Cache' },
-  'multi-agent': { zh: '蜂群指挥官', en: 'Multi-Agent' },
-  'off-peak-pro': { zh: '闲时行家', en: 'Off-Peak Pro' },
-  'multi-model': { zh: '多模型协奏', en: 'Multi-Model' },
+  'multi-agent': { zh: '多代理编排', en: 'Multi-Agent' },
+  'off-peak-pro': { zh: '错峰效率派', en: 'Off-Peak Pro' },
+  'multi-model': { zh: '多模型探索', en: 'Multi-Model' },
   'deep-context': { zh: '深上下文', en: 'Deep Context' },
-  'focused-stack': { zh: '专注单栈', en: 'Focused Stack' },
-  'high-volume': { zh: '高吞吐量', en: 'High Volume' },
-  'lean-usage': { zh: '轻量精简', en: 'Lean Usage' },
+  'focused-stack': { zh: '专一模型派', en: 'Focused Stack' },
+  'high-volume': { zh: '高吞吐主力', en: 'High Volume' },
+  'lean-usage': { zh: '精简务实派', en: 'Lean Usage' },
 } as const satisfies Record<AnnualComputeTitleId, BilingualLabel>
 
 const GETTING_STARTED_LABEL: BilingualLabel = {
@@ -191,21 +191,13 @@ function formatSpeed(tokPerSec: number): string {
   return clamped >= 10 ? clamped.toFixed(1) : clamped.toFixed(2)
 }
 
-function renderDshIcon(idSuffix: string, size: number): string {
+function renderDshIcon(_idSuffix: string, size: number): string {
   return `<svg width="${size}" height="${size}" viewBox="0 0 36 36" fill="none" aria-hidden="true" class="dsh-icon">
-    <circle cx="18" cy="18" r="14" fill="url(#dsh_bg_${idSuffix})" />
-    <path d="M10.3 23.2A9.2 9.2 0 1 1 25.7 23.2" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="2.2" stroke-linecap="round" />
-    <path d="M10.3 23.2A9.2 9.2 0 0 1 24.8 13.2" stroke="url(#dsh_arc_${idSuffix})" stroke-width="2.2" stroke-linecap="round" />
-    <path d="M18 19.2L22.2 15.0" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" />
-    <circle cx="18" cy="19.2" r="1.8" fill="#FFFFFF" />
-    <defs>
-      <linearGradient id="dsh_bg_${idSuffix}" x1="18" y1="4" x2="18" y2="32" gradientUnits="userSpaceOnUse">
-        <stop stop-color="#7AC2FF" /><stop offset="1" stop-color="#4A65E8" />
-      </linearGradient>
-      <linearGradient id="dsh_arc_${idSuffix}" x1="10.3" y1="23.2" x2="24.8" y2="13.2" gradientUnits="userSpaceOnUse">
-        <stop stop-color="#62F2B6" /><stop offset="1" stop-color="#FFFFFF" />
-      </linearGradient>
-    </defs>
+    <circle cx="18" cy="18" r="14.5" fill="var(--accent)" stroke="var(--border)" stroke-width="1.4" />
+    <path d="M10.3 23.2A9.2 9.2 0 1 1 25.7 23.2" stroke="var(--foreground)" stroke-opacity="0.24" stroke-width="2.2" stroke-linecap="round" />
+    <path d="M10.3 23.2A9.2 9.2 0 0 1 24.8 13.2" stroke="var(--c-green)" stroke-width="2.2" stroke-linecap="round" />
+    <path d="M18 19.2L22.2 15.0" stroke="var(--foreground)" stroke-width="2.2" stroke-linecap="round" />
+    <circle cx="18" cy="19.2" r="1.8" fill="var(--foreground)" />
   </svg>`
 }
 
@@ -327,7 +319,7 @@ function renderCardOverview(payload: AnnualReportPayload, lang: Lang, period: st
       <div class="card-header-left">
         ${renderDshIcon('c1', 30)}
         <div class="card-header-meta">
-          <div class="brand-heading">dsh-token-usage / <span class="tone-brand">${escapeHtml(String(year))}</span></div>
+          <div class="brand-heading">${escapeHtml(pick(lang, '年度总览', 'Year Overview'))} / <span class="tone-brand">${escapeHtml(String(year))}</span></div>
           <div class="card-period">${escapeHtml(period)}</div>
         </div>
       </div>
@@ -713,45 +705,45 @@ function renderCardWorkflow(payload: AnnualReportPayload, lang: Lang, period: st
 const ANNUAL_REPORT_CSS = `
 :root,
 html[data-theme="dark"] {
-  --background: #0d1117;
-  --card: #161b22;
-  --border: #30363d;
-  --card-border: #21262d;
-  --foreground: #e6edf3;
-  --muted-foreground: #8b949e;
-  --primary: #4A65E8;
-  --primary-foreground: #ffffff;
-  --accent: #21262d;
-  --c-brand: #60a5fa;
-  --c-cost: #f59e0b;
+  --background: #0c0c0e;
+  --card: #141417;
+  --border: #27272c;
+  --card-border: #232329;
+  --foreground: #f4f4f5;
+  --muted-foreground: #a1a1aa;
+  --primary: #f4f4f5;
+  --primary-foreground: #18181b;
+  --accent: #1d1d22;
+  --c-brand: #a1a1aa;
+  --c-cost: #e5a03b;
   --c-green: #34d399;
-  --c-purple: #a78bfa;
-  --c-rose: #fb7185;
-  --hm-0: #161b22;
+  --c-purple: #f4f4f5;
+  --c-rose: #a1a1aa;
+  --hm-0: #202025;
   --hm-1: #0e4429;
   --hm-2: #006d32;
   --hm-3: #26a641;
   --hm-4: #39d353;
   --hm-peak-token: #60a5fa;
   --hm-peak-spend: #fbbf24;
-  --card-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.52);
+  --card-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.56);
 }
 
 html[data-theme="light"] {
-  --background: #f6f8fa;
+  --background: #f6f6f7;
   --card: #ffffff;
-  --border: #d0d7de;
-  --card-border: #e5e7eb;
-  --foreground: #1f2328;
-  --muted-foreground: #57606a;
-  --primary: #2563eb;
+  --border: #e4e4e7;
+  --card-border: #e4e4e7;
+  --foreground: #18181b;
+  --muted-foreground: #52525b;
+  --primary: #18181b;
   --primary-foreground: #ffffff;
-  --accent: #eef2f6;
-  --c-brand: #2563eb;
+  --accent: #f4f4f6;
+  --c-brand: #52525b;
   --c-cost: #b45309;
   --c-green: #16a34a;
-  --c-purple: #7c3aed;
-  --c-rose: #e11d48;
+  --c-purple: #18181b;
+  --c-rose: #52525b;
   --hm-0: #ebedf0;
   --hm-1: #9be9a8;
   --hm-2: #40c463;
@@ -935,9 +927,9 @@ body {
   border-radius: 9999px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
-  border: 1px solid rgba(74, 101, 232, 0.30);
-  color: var(--c-brand);
-  background: rgba(74, 101, 232, 0.08);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  background: var(--accent);
 }
 
 .title-pill {
@@ -946,9 +938,9 @@ body {
   border-radius: 9999px;
   font-size: 12px;
   font-weight: 500;
-  border: 1px solid rgba(74, 101, 232, 0.28);
-  background: rgba(74, 101, 232, 0.09);
-  color: var(--c-brand);
+  border: 1px solid var(--border);
+  background: var(--accent);
+  color: var(--muted-foreground);
   max-width: 190px;
   white-space: nowrap;
   overflow: hidden;
@@ -1009,25 +1001,13 @@ body {
   gap: 5px;
 }
 
-.dsh-box-blue {
-  background: radial-gradient(160px 70px at 12% 0%, rgba(74, 101, 232, 0.12), transparent 76%), color-mix(in srgb, var(--foreground) 2%, transparent);
-  border: 1px solid rgba(74, 101, 232, 0.32);
-}
-.dsh-box-amber {
-  background: radial-gradient(160px 70px at 12% 0%, rgba(217, 119, 6, 0.12), transparent 76%), color-mix(in srgb, var(--foreground) 2%, transparent);
-  border: 1px solid rgba(217, 119, 6, 0.34);
-}
-.dsh-box-green {
-  background: radial-gradient(160px 70px at 12% 0%, rgba(22, 163, 74, 0.11), transparent 76%), color-mix(in srgb, var(--foreground) 2%, transparent);
-  border: 1px solid rgba(22, 163, 74, 0.32);
-}
-.dsh-box-rose {
-  background: radial-gradient(160px 70px at 12% 0%, rgba(225, 29, 72, 0.10), transparent 76%), color-mix(in srgb, var(--foreground) 2%, transparent);
-  border: 1px solid rgba(225, 29, 72, 0.30);
-}
+.dsh-box-blue,
+.dsh-box-amber,
+.dsh-box-green,
+.dsh-box-rose,
 .dsh-box-purple {
-  background: radial-gradient(160px 70px at 12% 0%, rgba(124, 58, 237, 0.11), transparent 76%), color-mix(in srgb, var(--foreground) 2%, transparent);
-  border: 1px solid rgba(124, 58, 237, 0.32);
+  background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
+  border: 1px solid var(--card-border);
 }
 
 .box-head {
@@ -1048,8 +1028,12 @@ body {
   font-weight: 500;
   line-height: 1.5;
 }
-.badge-amber { border: 1px solid rgba(217, 119, 6, 0.35); color: var(--c-cost); }
-.badge-blue { border: 1px solid rgba(74, 101, 232, 0.35); color: var(--c-brand); }
+.badge-amber,
+.badge-blue {
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  background: var(--accent);
+}
 
 .tone-brand { color: var(--c-brand); }
 .tone-cost { color: var(--c-cost); }

@@ -48,6 +48,7 @@ const MAX_YEAR = 2100
 interface ParsedAnnualQuery {
   year: number
   privacy: AnnualReportPrivacy
+  includeExcluded: boolean
   lang: 'zh' | 'en'
   theme: 'light' | 'dark'
 }
@@ -89,6 +90,7 @@ function parseAnnualQuery(
         anonProject: parseBooleanFlag(params.get('anonProject')),
         hideCost: parseBooleanFlag(params.get('hideCost')),
       },
+      includeExcluded: parseBooleanFlag(params.get('includeExcluded')),
       lang: params.get('lang') === 'en' ? 'en' : 'zh',
       theme: params.get('theme') === 'dark' ? 'dark' : 'light',
     },
@@ -104,7 +106,9 @@ async function loadAnnualReport(
 ): Promise<AnnualReportPayload> {
   const logger = options.logger ?? consoleLogger
   const dataDir = dir()
-  const excludedCostProviders = options.excludedCostProviders?.()
+  const excludedCostProviders = query.includeExcluded
+    ? undefined
+    : options.excludedCostProviders?.()
   const loaded = await loadCostedStats({
     dataDir,
     isCurrentDir: () => dir() === dataDir,

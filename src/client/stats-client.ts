@@ -557,6 +557,7 @@ export interface AnnualReportQuery {
   year: number
   anonProject?: boolean | undefined
   hideCost?: boolean | undefined
+  includeExcluded?: boolean | undefined
 }
 
 /** Query parameters for the standalone annual report HTML download endpoint. */
@@ -570,6 +571,7 @@ export function annualReportUrl(query: AnnualReportQuery): string {
   const params = new URLSearchParams({ year: String(query.year) })
   if (query.anonProject === true) params.set('anonProject', '1')
   if (query.hideCost === true) params.set('hideCost', '1')
+  if (query.includeExcluded === true) params.set('includeExcluded', '1')
   return `${ANNUAL_REPORT_PATH}?${params.toString()}`
 }
 
@@ -582,6 +584,7 @@ export function annualReportHtmlUrl(query: AnnualReportHtmlQuery): string {
   })
   if (query.anonProject === true) params.set('anonProject', '1')
   if (query.hideCost === true) params.set('hideCost', '1')
+  if (query.includeExcluded === true) params.set('includeExcluded', '1')
   return `${ANNUAL_REPORT_HTML_PATH}?${params.toString()}`
 }
 

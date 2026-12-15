@@ -570,6 +570,7 @@ export function TokenUsageSection({
   )
   const annualYear = annualWindow.active ? annualWindow.year : null
   const [annualModalOpen, setAnnualModalOpen] = useState(false)
+  const [annualIncludeExcluded, setAnnualIncludeExcluded] = useState(false)
   const [annualPayload, setAnnualPayload] = useState<AnnualReportPayload | null>(null)
   const [annualLoading, setAnnualLoading] = useState(false)
   const [annualError, setAnnualError] = useState<string | null>(null)
@@ -632,7 +633,10 @@ export function TokenUsageSection({
     const controller = new AbortController()
     setAnnualLoading(true)
     setAnnualError(null)
-    void fetchAnnualReport({ year: annualYear }, { signal: controller.signal })
+    void fetchAnnualReport(
+      { year: annualYear, includeExcluded: annualIncludeExcluded },
+      { signal: controller.signal },
+    )
       .then(payload => {
         if (controller.signal.aborted) return
         setAnnualPayload(payload)
@@ -646,7 +650,7 @@ export function TokenUsageSection({
         if (!controller.signal.aborted) setAnnualLoading(false)
       })
     return () => { controller.abort() }
-  }, [variant, annualYear, annualRetryToken, retryToken])
+  }, [variant, annualYear, annualIncludeExcluded, annualRetryToken, retryToken])
 
   const handleOpenAnnualReport = useCallback(() => {
     if (annualYear === null) return
@@ -654,6 +658,11 @@ export function TokenUsageSection({
     setAnnualUnseen(false)
     setAnnualModalOpen(true)
   }, [annualYear])
+
+  const handleCloseAnnualReport = useCallback(() => {
+    setAnnualModalOpen(false)
+    setAnnualIncludeExcluded(false)
+  }, [])
 
   const handleRetryAnnualReport = useCallback(() => {
     setAnnualRetryToken(previous => previous + 1)
@@ -1032,11 +1041,12 @@ export function TokenUsageSection({
           year={annualYear}
           payload={annualPayload}
           loading={annualLoading && annualPayload === null}
+          refreshing={annualLoading && annualPayload !== null}
+          includeExcluded={annualIncludeExcluded}
+          onToggleIncludeExcluded={setAnnualIncludeExcluded}
           error={annualPayload === null ? annualError : null}
           onRetry={handleRetryAnnualReport}
-          onClose={() => setAnnualModalOpen(false)}
-          onNotice={showToast}
-          onError={showToast}
+          onClose={handleCloseAnnualReport}
           t={t}
         />
       )}

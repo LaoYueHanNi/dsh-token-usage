@@ -1,9 +1,8 @@
 /**
  * Capsule trigger button for the seasonal Annual Usage Report modal/drawer.
  *
- * Uses the DSH starlight-blue gradient pill vocabulary with a miniature gauge
- * emblem inspired by `icon.svg`, a subtle periodic shimmer, and an optional
- * emerald unseen indicator dot.
+ * Uses the DSH neutral container vocabulary with a miniature gauge emblem,
+ * subtle hover lift, and an optional emerald unseen indicator dot.
  *
  * @module token-usage/client/AnnualReportButton
  */
@@ -21,7 +20,7 @@ export interface AnnualReportButtonProps {
 }
 
 /**
- * Render the starlight-blue annual report launcher button.
+ * Render the annual report launcher button matching DSH's neutral toolbar style.
  */
 export function AnnualReportButton({
   year,
@@ -33,7 +32,6 @@ export function AnnualReportButton({
 }: AnnualReportButtonProps) {
   const gradientId = useId()
   const arcGradientId = `${gradientId}-arc`
-  const bgGradientId = `${gradientId}-bg`
 
   return (
     <button
@@ -48,25 +46,14 @@ export function AnnualReportButton({
       <span className={styles.shimmer} aria-hidden="true" />
       <svg
         className={styles.icon}
-        width="16"
-        height="16"
+        width="15"
+        height="15"
         viewBox="0 0 16 16"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         aria-hidden="true"
       >
         <defs>
-          <linearGradient
-            id={bgGradientId}
-            x1="8"
-            y1="1.5"
-            x2="8"
-            y2="14.5"
-            gradientUnits="userSpaceOnUse"
-          >
-            <stop stopColor="#7AC2FF" stopOpacity="0.34" />
-            <stop offset="1" stopColor="#FFFFFF" stopOpacity="0.1" />
-          </linearGradient>
           <linearGradient
             id={arcGradientId}
             x1="4.11"
@@ -75,15 +62,15 @@ export function AnnualReportButton({
             y2="5.44"
             gradientUnits="userSpaceOnUse"
           >
-            <stop stopColor="#62F2B6" />
-            <stop offset="1" stopColor="#FFFFFF" />
+            <stop stopColor="#34D399" />
+            <stop offset="1" stopColor="currentColor" stopOpacity="0.85" />
           </linearGradient>
         </defs>
-        <circle cx="8" cy="8" r="6.5" fill={`url(#${bgGradientId})`} />
+        <circle cx="8" cy="8" r="6.5" fill="currentColor" fillOpacity="0.08" />
         <path
           d="M4.11 12.49A5.5 5.5 0 1 1 11.89 12.49"
-          stroke="#FFFFFF"
-          strokeOpacity="0.34"
+          stroke="currentColor"
+          strokeOpacity="0.26"
           strokeWidth="1.5"
           strokeLinecap="round"
         />
@@ -96,12 +83,12 @@ export function AnnualReportButton({
         <g className={styles.needle}>
           <path
             d="M8 8.6L11.1 5.5"
-            stroke="#FFFFFF"
+            stroke="currentColor"
             strokeWidth="1.5"
             strokeLinecap="round"
           />
         </g>
-        <circle cx="8" cy="8.6" r="1.25" fill="#FFFFFF" />
+        <circle cx="8" cy="8.6" r="1.25" fill="currentColor" />
       </svg>
       <span className={styles.label}>{label}</span>
       {unseen ? <span className={styles.unseenDot} aria-hidden="true" /> : null}

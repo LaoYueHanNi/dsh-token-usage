@@ -14,11 +14,26 @@
   box-sizing: border-box;
   overflow: hidden;
   overscroll-behavior: contain;
-  background: light-dark(rgba(241, 245, 249, 0.78), rgba(6, 10, 18, 0.82));
-  backdrop-filter: blur(14px) saturate(1.15);
-  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  background: light-dark(rgba(244, 244, 246, 0.95), rgba(10, 10, 12, 0.92));
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  -webkit-app-region: no-drag;
   color: var(--dsw-alias-label-primary);
   font-family: var(--ds-font-family-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+}
+
+/* Desktop Electron windows own the top caption strip (window controls / traffic
+ * lights); push the modal content below it to avoid overlapping the close button. */
+:global(html[data-windows-titlebar]) .backdrop {
+  padding-top: calc(var(--dsh-windows-titlebar-height, 40px) + 12px);
+}
+
+:global(html[data-windows-titlebar][data-fullscreen]) .backdrop {
+  padding-top: 14px;
+}
+
+:global(html[data-platform='darwin']:not([data-fullscreen])) .backdrop {
+  padding-top: 44px;
 }
 
 .modalShell {
@@ -30,6 +45,7 @@
   margin: 0 auto;
   min-height: 0;
   gap: 8px;
+  outline: none;
 }
 
 /* ---------------------------------------------------------------------------
@@ -43,6 +59,7 @@
   justify-content: space-between;
   gap: 12px;
   min-height: 36px;
+  -webkit-app-region: no-drag;
 }
 
 .brandGroup {
@@ -69,12 +86,12 @@
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
-  color: light-dark(#2563eb, #60a5fa);
-  background: color-mix(in srgb, light-dark(#2563eb, #60a5fa) 11%, transparent);
-  border: 1px solid color-mix(in srgb, light-dark(#2563eb, #60a5fa) 28%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  border: 1px solid var(--dsw-alias-border-l1);
   white-space: nowrap;
 }
 
@@ -116,6 +133,7 @@
   background: color-mix(in srgb, var(--dsw-alias-bg-layer-2, transparent) 85%, transparent);
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+  -webkit-app-region: no-drag;
   transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
 }
 
@@ -175,8 +193,8 @@
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  border: 2.5px solid color-mix(in srgb, light-dark(#2563eb, #60a5fa) 22%, transparent);
-  border-top-color: light-dark(#2563eb, #60a5fa);
+  border: 2.5px solid color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent);
+  border-top-color: var(--dsw-alias-label-primary);
   animation: spin 0.8s linear infinite;
 }
 
@@ -191,18 +209,18 @@
   margin-top: 4px;
   padding: 6px 16px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, light-dark(#2563eb, #60a5fa) 45%, transparent);
-  background: color-mix(in srgb, light-dark(#2563eb, #60a5fa) 14%, transparent);
-  color: light-dark(#1d4ed8, #93c5fd);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2, transparent);
+  color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .retryBtn:hover {
-  background: color-mix(in srgb, light-dark(#2563eb, #60a5fa) 22%, transparent);
+  background: var(--dsw-interactive-bg-hover, color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent));
 }
 
 /* ---------------------------------------------------------------------------
@@ -228,7 +246,7 @@
 
 .fanCard {
   position: absolute;
-  width: min(490px, calc(100vw - 36px));
+  width: min(520px, calc(100vw - 36px));
   transform-origin: 50% 115%;
   transition:
     transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
@@ -254,19 +272,28 @@
   display: flex;
   flex-direction: column;
   gap: 11px;
-  --dtu-surface-fill: var(--dsw-alias-bg-layer-2, light-dark(#ffffff, #161b22));
+  --dtu-surface-fill: light-dark(#ffffff, #18181b);
   --dtu-surface-border: var(--dsw-alias-border-l2);
   --dtu-surface-tint: 3.4%;
   --dtu-surface-edge: 5%;
+  background-color: light-dark(#ffffff, #18181b);
   box-shadow:
-    0 22px 48px -16px light-dark(rgba(15, 23, 42, 0.18), rgba(0, 0, 0, 0.6)),
+    0 22px 48px -16px light-dark(rgba(15, 23, 42, 0.16), rgba(0, 0, 0, 0.62)),
     inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
   transition: transform 0.22s ease, filter 0.22s ease;
 }
 
+.fanCard[data-distance='1'] .fanCardInner {
+  filter: light-dark(brightness(0.97) saturate(0.85), brightness(0.84) saturate(0.88));
+}
+
+.fanCard[data-distance='2'] .fanCardInner {
+  filter: light-dark(brightness(0.94) saturate(0.75), brightness(0.72) saturate(0.8));
+}
+
 .fanCard[data-side='side']:hover .fanCardInner {
   transform: translateY(-8px);
-  filter: brightness(1.04);
+  filter: light-dark(brightness(0.99), brightness(0.94));
 }
 
 /* ---------------------------------------------------------------------------
@@ -304,7 +331,7 @@
 }
 
 .cardTitleYear {
-  color: light-dark(#2563eb, #60a5fa);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .cardPeriod {
@@ -320,11 +347,11 @@
   padding: 2px 10px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 17px;
-  color: light-dark(#2563eb, #60a5fa);
-  background: color-mix(in srgb, light-dark(#4a65e8, #60a5fa) 11%, transparent);
-  border: 1px solid color-mix(in srgb, light-dark(#4a65e8, #60a5fa) 32%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+  border: 1px solid var(--dsw-alias-border-l1);
   white-space: nowrap;
 }
 
@@ -340,60 +367,36 @@
   min-width: 0;
 }
 
-.boxBlue {
-  border-radius: 12px;
-  padding: 12px 14px;
-  background:
-    radial-gradient(170px 76px at 12% 0%, light-dark(rgba(74, 101, 232, 0.11), rgba(96, 165, 250, 0.14)), transparent 76%),
-    color-mix(in srgb, var(--dsw-alias-label-primary) 2.2%, transparent);
-  border: 1px solid light-dark(rgba(74, 101, 232, 0.30), rgba(96, 165, 250, 0.34));
-  min-width: 0;
-}
-
-.boxAmber {
-  border-radius: 12px;
-  padding: 12px 14px;
-  background:
-    radial-gradient(170px 76px at 12% 0%, light-dark(rgba(217, 119, 6, 0.11), rgba(245, 158, 11, 0.14)), transparent 76%),
-    color-mix(in srgb, var(--dsw-alias-label-primary) 2.2%, transparent);
-  border: 1px solid light-dark(rgba(217, 119, 6, 0.32), rgba(245, 158, 11, 0.34));
-  min-width: 0;
-}
-
-.boxGreen {
-  border-radius: 12px;
-  padding: 11px 13px;
-  background:
-    radial-gradient(170px 76px at 12% 0%, light-dark(rgba(22, 163, 74, 0.10), rgba(52, 211, 153, 0.13)), transparent 76%),
-    color-mix(in srgb, var(--dsw-alias-label-primary) 2.2%, transparent);
-  border: 1px solid light-dark(rgba(22, 163, 74, 0.30), rgba(52, 211, 153, 0.32));
-  min-width: 0;
-}
-
-.boxPurple {
-  border-radius: 12px;
-  padding: 12px 14px;
-  background:
-    radial-gradient(170px 76px at 12% 0%, light-dark(rgba(124, 58, 237, 0.10), rgba(167, 139, 250, 0.14)), transparent 76%),
-    color-mix(in srgb, var(--dsw-alias-label-primary) 2.2%, transparent);
-  border: 1px solid light-dark(rgba(124, 58, 237, 0.30), rgba(167, 139, 250, 0.32));
-  min-width: 0;
-}
-
+.boxBlue,
+.boxAmber,
+.boxGreen,
+.boxPurple,
 .boxRose {
   border-radius: 12px;
-  padding: 11px 13px;
-  background:
-    radial-gradient(170px 76px at 12% 0%, light-dark(rgba(225, 29, 72, 0.09), rgba(251, 113, 133, 0.13)), transparent 76%),
-    color-mix(in srgb, var(--dsw-alias-label-primary) 2.2%, transparent);
-  border: 1px solid light-dark(rgba(225, 29, 72, 0.28), rgba(251, 113, 133, 0.32));
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
+  border: 1px solid var(--dsw-alias-border-l1);
   min-width: 0;
+}
+
+.boxGreen,
+.boxRose {
+  padding: 11px 13px;
 }
 
 .kpiGrid4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+}
+
+.kpiGrid4 .tile {
+  padding: 10px;
+}
+
+.kpiGrid4 .metricValue {
+  font-size: 14.5px;
+  letter-spacing: -0.02em;
 }
 
 .grid3 {
@@ -431,23 +434,17 @@
 }
 
 .metricValueGold {
-  color: light-dark(#b45309, #f59e0b);
+  color: light-dark(#b45309, #e5a03b);
 }
 
 .metricValueGreen {
   color: light-dark(#16a34a, #34d399);
 }
 
-.metricValueBlue {
-  color: light-dark(#2563eb, #60a5fa);
-}
-
-.metricValuePurple {
-  color: light-dark(#7c3aed, #a78bfa);
-}
-
+.metricValueBlue,
+.metricValuePurple,
 .metricValueRose {
-  color: light-dark(#e11d48, #fb7185);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .heroTop {
@@ -463,6 +460,7 @@
   align-items: center;
   gap: 5px;
   font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
   min-width: 0;
 }
 
@@ -528,16 +526,11 @@
   white-space: nowrap;
 }
 
-.dualPeakAmber {
-  color: light-dark(#b45309, #f59e0b);
-  border-color: color-mix(in srgb, light-dark(#b45309, #f59e0b) 42%, transparent);
-  background: color-mix(in srgb, light-dark(#b45309, #f59e0b) 10%, transparent);
-}
-
+.dualPeakAmber,
 .dualPeakBlue {
-  color: light-dark(#2563eb, #60a5fa);
-  border-color: color-mix(in srgb, light-dark(#2563eb, #60a5fa) 42%, transparent);
-  background: color-mix(in srgb, light-dark(#2563eb, #60a5fa) 10%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  border-color: var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
 }
 
 .latencyStatsRow {
@@ -546,7 +539,7 @@
   gap: 8px;
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid color-mix(in srgb, light-dark(#2563eb, #60a5fa) 18%, transparent);
+  border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
 .microLabel {
@@ -597,6 +590,23 @@
 .heatmapStreak {
   font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
   font-variant-numeric: tabular-nums;
+}
+
+.heatmapMonths {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 0 1px;
+  box-sizing: border-box;
+  font-size: 9.5px;
+  line-height: 12px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.heatmapMonthLabel {
+  grid-row: 1;
+  white-space: nowrap;
+  overflow: visible;
 }
 
 .heatmapGrid {
@@ -720,6 +730,13 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 5px 12px;
+  margin-top: 8px;
+}
+
+.modelLegend {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   margin-top: 8px;
 }
 
@@ -853,11 +870,16 @@
 }
 
 .deckPillActive {
-  color: #ffffff;
-  border-color: light-dark(#2563eb, #4a65e8);
-  background: linear-gradient(135deg, #4a65e8 0%, #2563eb 100%);
+  color: var(--dsw-alias-bg-base, light-dark(#ffffff, #111318));
+  border-color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-label-primary);
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(74, 101, 232, 0.28);
+}
+
+.deckPillActive:hover {
+  color: var(--dsw-alias-bg-base, light-dark(#ffffff, #111318));
+  border-color: var(--dsw-alias-label-primary);
+  opacity: 0.92;
 }
 
 .deckPillNum {
@@ -918,7 +940,7 @@
   width: 13px;
   height: 13px;
   margin: 0;
-  accent-color: light-dark(#2563eb, #60a5fa);
+  accent-color: var(--dsw-alias-label-primary);
   cursor: pointer;
 }
 
@@ -1000,13 +1022,13 @@
 }
 
 .actionBtnPrimary {
-  border: 1px solid color-mix(in srgb, #7ac2ff 40%, transparent);
-  background: linear-gradient(135deg, #4a65e8 0%, #2563eb 100%);
-  color: #ffffff;
+  border: 1px solid var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base, light-dark(#ffffff, #111318));
 }
 
 .actionBtnPrimary:hover:not(:disabled) {
-  opacity: 0.92;
+  opacity: 0.88;
 }
 
 .actionBtn:disabled,
@@ -1025,8 +1047,23 @@
     max-height: calc(100vh - 210px);
   }
 
+  .cardHeader {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .personaPill {
+    padding: 2px 8px;
+    font-size: 10.5px;
+  }
+
   .kpiGrid4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpiGrid4 .metricValue {
+    font-size: 16px;
+    letter-spacing: 0;
   }
 
   .deckPillText {

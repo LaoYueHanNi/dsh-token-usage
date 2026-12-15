@@ -9,7 +9,6 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -40,6 +39,9 @@ export interface AnnualReportModalProps {
   year: number
   payload: AnnualReportPayload | null
   loading: boolean
+  refreshing?: boolean | undefined
+  includeExcluded?: boolean | undefined
+  onToggleIncludeExcluded?: (checked: boolean) => void
   error: string | null
   onRetry: () => void
   onClose: () => void
@@ -155,7 +157,12 @@ function fmtTitleBadge(title: AnnualTitle, t: TranslateNS<'token-usage'>): strin
 function buildHeatmapYearCells(
   year: number,
   heatmap: readonly AnnualHeatmapDay[],
-): { leadingEmpty: number; days: AnnualHeatmapDay[] } {
+): {
+  leadingEmpty: number
+  totalCols: number
+  monthColumns: Array<{ month: number; col: number }>
+  days: AnnualHeatmapDay[]
+} {
   const byDay = new Map<string, AnnualHeatmapDay>()
   for (const item of heatmap) {
     byDay.set(item.day, item)
@@ -167,9 +174,15 @@ function buildHeatmapYearCells(
   const totalDays = isLeap ? 366 : 365
 
   const days: AnnualHeatmapDay[] = []
+  const monthFirstCol = new Map<number, number>()
   for (let i = 0; i < totalDays; i += 1) {
     const dt = new Date(Date.UTC(year, 0, 1 + i))
-    const key = `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`
+    const month = dt.getUTCMonth() + 1
+    const col = Math.floor((leadingEmpty + i) / 7)
+    if (!monthFirstCol.has(month)) {
+      monthFirstCol.set(month, col)
+    }
+    const key = `${dt.getUTCFullYear()}-${pad2(month)}-${pad2(dt.getUTCDate())}`
     const existing = byDay.get(key)
     days.push(existing ?? {
       day: key,
@@ -179,7 +192,15 @@ function buildHeatmapYearCells(
       level: 0,
     })
   }
-  return { leadingEmpty, days }
+  const totalCols = Math.ceil((leadingEmpty + totalDays) / 7)
+  const monthColumns: Array<{ month: number; col: number }> = []
+  for (let m = 1; m <= 12; m += 1) {
+    const col = monthFirstCol.get(m)
+    if (col === undefined) continue
+    if (m === 12 && col >= 51) continue
+    monthColumns.push({ month: m, col })
+  }
+  return { leadingEmpty, totalCols, monthColumns, days }
 }
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
@@ -243,7 +264,7 @@ function fanCardStyle(offset: number, dragDx: number): {
     return {
       style: {
         transform: `translate3d(calc(${dir * 58}% + ${shiftX.toFixed(1)}px), 22px, 0) rotate(${rot.toFixed(2)}deg) scale(0.9)`,
-        opacity: 0.78,
+        opacity: 1,
         zIndex: 10,
         pointerEvents: 'auto',
       },
@@ -257,7 +278,7 @@ function fanCardStyle(offset: number, dragDx: number): {
     return {
       style: {
         transform: `translate3d(calc(${dir * 98}% + ${shiftX.toFixed(1)}px), 58px, 0) rotate(${rot.toFixed(2)}deg) scale(0.82)`,
-        opacity: 0.42,
+        opacity: 1,
         zIndex: 5,
         pointerEvents: 'auto',
       },
@@ -281,26 +302,20 @@ function fanCardStyle(offset: number, dragDx: number): {
 // ---------------------------------------------------------------------------
 
 function DshGaugeIcon({ size = 28 }: { size?: number }): ReactNode {
-  const uid = useId()
-  const bgId = `${uid}-bg`
-  const arcId = `${uid}-arc`
   return (
     <svg width={size} height={size} viewBox="0 0 36 36" fill="none" aria-hidden="true" style={{ flex: 'none' }}>
-      <defs>
-        <linearGradient id={bgId} x1="18" y1="3" x2="18" y2="33" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#7AC2FF" />
-          <stop offset="1" stopColor="#4A65E8" />
-        </linearGradient>
-        <linearGradient id={arcId} x1="10" y1="23.2" x2="25" y2="13" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#62F2B6" />
-          <stop offset="1" stopColor="#FFFFFF" />
-        </linearGradient>
-      </defs>
-      <circle cx="18" cy="18" r="15" fill={`url(#${bgId})`} />
-      <path d="M10 23.2A9.5 9.5 0 1 1 26 23.2" stroke="#FFFFFF" strokeOpacity="0.34" strokeWidth="2.3" strokeLinecap="round" />
-      <path d="M10 23.2A9.5 9.5 0 0 1 25 13" stroke={`url(#${arcId})`} strokeWidth="2.3" strokeLinecap="round" />
-      <path d="M18 19.3L22.4 14.9" stroke="#FFFFFF" strokeWidth="2.3" strokeLinecap="round" />
-      <circle cx="18" cy="19.3" r="1.9" fill="#FFFFFF" />
+      <circle
+        cx="18"
+        cy="18"
+        r="15"
+        fill="color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent)"
+        stroke="var(--dsw-alias-border-l2)"
+        strokeWidth="1.4"
+      />
+      <path d="M10 23.2A9.5 9.5 0 1 1 26 23.2" stroke="currentColor" strokeOpacity="0.24" strokeWidth="2.2" strokeLinecap="round" />
+      <path d="M10 23.2A9.5 9.5 0 0 1 25 13" stroke="light-dark(#10b981, #34d399)" strokeWidth="2.2" strokeLinecap="round" />
+      <path d="M18 19.3L22.4 14.9" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+      <circle cx="18" cy="19.3" r="1.9" fill="currentColor" />
     </svg>
   )
 }
@@ -452,7 +467,7 @@ function Card01Overview({
     privacy.hideCost,
   )
 
-  const { leadingEmpty, days } = useMemo(
+  const { leadingEmpty, totalCols, monthColumns, days } = useMemo(
     () => buildHeatmapYearCells(payload.year, overview.heatmap),
     [payload.year, overview.heatmap],
   )
@@ -481,8 +496,8 @@ function Card01Overview({
         <div className={css.cardHeaderLeft}>
           <DshGaugeIcon size={30} />
           <div style={{ minWidth: 0 }}>
-            <div className={`${css.cardTitleText} ${css.cardTitleMono}`}>
-              dsh-token-usage / <span className={css.cardTitleYear}>{payload.year}</span>
+            <div className={css.cardTitleText}>
+              {t('annual.card.01.title')} / <span className={`${css.cardTitleMono} ${css.cardTitleYear}`}>{payload.year}</span>
             </div>
             <div className={css.cardPeriod}>{period}</div>
           </div>
@@ -518,13 +533,29 @@ function Card01Overview({
 
       <div className={`${css.tile} ${css.heatmapCard}`}>
         <div className={css.heatmapHead}>
-          <span>{t('annual.card.01.title')}</span>
+          <span>{t('annual.metric.heatmapTitle')}</span>
           <span className={css.heatmapStreak}>
             {t('annual.metric.longestStreak', { count: String(overview.longestStreak) })}
           </span>
         </div>
 
-        <div className={css.heatmapGrid} role="img" aria-label={t('annual.card.01.title')}>
+        <div
+          className={css.heatmapMonths}
+          style={{ gridTemplateColumns: `repeat(${totalCols}, minmax(0, 1fr))` }}
+          aria-hidden="true"
+        >
+          {monthColumns.map(({ month, col }) => (
+            <span
+              key={month}
+              className={css.heatmapMonthLabel}
+              style={{ gridColumnStart: col + 1 }}
+            >
+              {lang === 'zh' ? `${month}月` : (MONTH_EN[month - 1] ?? '')}
+            </span>
+          ))}
+        </div>
+
+        <div className={css.heatmapGrid} role="img" aria-label={t('annual.metric.heatmapTitle')}>
           {Array.from({ length: leadingEmpty }, (_, i) => (
             <span key={`pad-${i}`} className={css.heatPad} aria-hidden="true" />
           ))}
@@ -732,7 +763,7 @@ function Card02Habits({
           )) : null}
         </div>
 
-        <div className={css.barLegend}>
+        <div className={css.modelLegend}>
           {segments.map((seg, idx) => (
             <div key={`${seg.label}-${idx}`} className={css.legendRow} title={seg.label}>
               <span className={css.legendNameWrap}>
@@ -804,7 +835,7 @@ function Card03Spend({
 
       <div className={css.boxAmber}>
         <div className={css.heroTop}>
-          <span className={`${css.heroTag} ${css.metricValueGold}`}>
+          <span className={css.heroTag}>
             <SpendIcon />
             <span>{peakTitle}</span>
             {peak?.sameAsOtherPeak ? (
@@ -846,7 +877,7 @@ function Card03Spend({
             <span>{t('annual.metric.offPeakShare')}</span>
           </div>
           <div
-            className={`${css.metricValue} ${hasOffPeak ? css.metricValueGreen : ''}`}
+            className={css.metricValue}
             style={{
               fontSize: '21px',
               lineHeight: '26px',
@@ -972,7 +1003,7 @@ function Card04Workflow({
 
         {swarm !== null ? (
           <div className={css.heroBody}>
-            <div className={`${css.heroNumber} ${css.metricValuePurple}`} style={{ fontSize: '21px', lineHeight: '26px' }}>
+            <div className={css.heroNumber} style={{ fontSize: '21px', lineHeight: '26px' }}>
               {t('annual.metric.swarmSubagents', { count: String(swarm.subagentCount) })}
             </div>
             <div className={css.heroMetaRight} title={`${formatTokens(Math.round(swarm.tokens))} · ${swarmProject}`}>
@@ -1006,7 +1037,7 @@ function Card04Workflow({
       <div className={css.grid2}>
         <div className={hasLimits ? css.boxRose : css.boxGreen}>
           <div
-            className={`${css.heroTag} ${hasLimits ? css.metricValueRose : css.metricValueGreen}`}
+            className={css.heroTag}
             style={{ fontSize: '11.5px' }}
           >
             <ShieldIcon />
@@ -1019,8 +1050,7 @@ function Card04Workflow({
               </div>
               <div className={css.subLine}>
                 {workflow.peakRateLimitDay!.day} ·{' '}
-                {t('annual.metric.rateLimitCount', {
-                  count: String(workflow.peakRateLimitDay!.count),
+                {t('annual.metric.rateLimitTotal', {
                   total: String(workflow.rateLimitTotal),
                 })}
               </div>
@@ -1070,6 +1100,9 @@ export function AnnualReportModal({
   year,
   payload,
   loading,
+  refreshing = false,
+  includeExcluded = false,
+  onToggleIncludeExcluded,
   error,
   onRetry,
   onClose,
@@ -1198,23 +1231,25 @@ export function AnnualReportModal({
       startX: event.clientX,
       moved: false,
     }
-    setDragging(true)
     setDragDx(0)
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId)
-    } catch {
-      // Ignore if pointer capture is unsupported on synthetic events.
-    }
   }
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
     const state = dragStateRef.current
     if (!state.active || state.pointerId !== event.pointerId) return
     const dx = event.clientX - state.startX
-    if (Math.abs(dx) > CLICK_JITTER_PX) {
+    if (!state.moved && Math.abs(dx) > CLICK_JITTER_PX) {
       state.moved = true
+      setDragging(true)
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId)
+      } catch {
+        // Ignore if pointer capture is unsupported on synthetic events.
+      }
     }
-    setDragDx(dx)
+    if (state.moved) {
+      setDragDx(dx)
+    }
   }
 
   const finishDrag = (event: PointerEvent<HTMLDivElement>): void => {
@@ -1304,6 +1339,7 @@ export function AnnualReportModal({
         theme: theme.dark ? 'dark' : 'light',
         anonProject: privacy.anonProject,
         hideCost: privacy.hideCost,
+        includeExcluded,
       })
       const response = await fetch(url)
       if (!response.ok) {
@@ -1439,6 +1475,7 @@ export function AnnualReportModal({
                     className={dragging ? `${css.fanCard} ${css.fanCardDragging}` : css.fanCard}
                     style={style}
                     data-side={side}
+                    data-distance={Math.abs(offset)}
                     aria-hidden={side === 'hidden' || undefined}
                     onClick={() => handleCardClick(index)}
                   >
@@ -1520,6 +1557,21 @@ export function AnnualReportModal({
                   />
                   <span>{t('annual.privacy.hideCost')}</span>
                 </label>
+                {onToggleIncludeExcluded !== undefined ? (
+                  <label
+                    className={css.privacyPill}
+                    title={t('annual.privacy.includeExcludedTooltip')}
+                  >
+                    <input
+                      type="checkbox"
+                      className={css.privacyCheckbox}
+                      checked={includeExcluded}
+                      disabled={refreshing}
+                      onChange={event => onToggleIncludeExcluded(event.target.checked)}
+                    />
+                    <span>{t('annual.privacy.includeExcluded')}</span>
+                  </label>
+                ) : null}
               </div>
 
               <div className={css.exportGroup}>

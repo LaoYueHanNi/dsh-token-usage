@@ -20,7 +20,7 @@ Status: implemented
 
 2. **独立只读契约与聚合引擎（[src/wire.ts](../../../src/wire.ts)、[src/annual-report-route.ts](../../../src/annual-report-route.ts)、[src/annual-report.ts](../../../src/annual-report.ts)）**：
    - 在 [src/wire.ts](../../../src/wire.ts) 定义 `ANNUAL_REPORT_PATH`（`GET /token-usage/annual-report`）与 `ANNUAL_REPORT_HTML_PATH`（`GET /token-usage/annual-report/html`）及完整的 `AnnualReportPayload` 契约，不把整年聚合塞入 `/token-usage/stats` 热路径。
-   - [src/annual-report-route.ts](../../../src/annual-report-route.ts) 通过 `createAnnualReportRoute` 与 `createAnnualReportHtmlRoute` 提供独立只读路由，复用 [src/stats-route.ts](../../../src/stats-route.ts) 的 `routeRejection` 鉴权及 [src/stats-query.ts](../../../src/stats-query.ts) 的 `loadCostedStats`。
+   - [src/annual-report-route.ts](../../../src/annual-report-route.ts) 通过 `createAnnualReportRoute` 与 `createAnnualReportHtmlRoute` 提供独立只读路由，复用 [src/stats-route.ts](../../../src/stats-route.ts) 的 `routeRejection` 鉴权及 [src/stats-query.ts](../../../src/stats-query.ts) 的 `loadCostedStats`；支持通过查询参数 `includeExcluded=1` 在当前年度报告浏览与离线 HTML 导出中临时解除全局「不计费供应商」限制，不修改任何全局配置。
    - `computeAnnualReport` 复用既有的 `isCompletedConversationOrCompaction`（过滤 `aux`、失败记录等非主动对话流量）、[src/pricing.ts](../../../src/pricing.ts) 的 `resolveRate`/`costOf`、[src/stats.ts](../../../src/stats.ts) 的 `buildLineageIndex` 与 `sessionProjectName`，一次性产出互不重复的 4 维指标（`overview`、`habits`、`spend`、`workflow`）：涵盖 365/366 天热力图、缓存命中与估算节省、错峰闲时比例与节省、最大蜂群会话（`peakSwarmSession`）、`RATE_LIMIT` 最多日（`peakRateLimitDay`）、主力项目以及确定性 6×9 双段开发者称号（有效请求低于 20 次时归入 `gettingStarted`）。
    - 前后端统一调用共享纯函数 `applyAnnualReportPrivacy` 执行匿名项目（稳定映射为 `Project #1`、`Project #2`… 并将 `rootSessionId` 脱敏为 `session-redacted`）与隐藏金额（金额置 `0`），确保浏览、PNG 导出与 HTML 存档脱敏语义一致。
 

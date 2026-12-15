@@ -1,7 +1,7 @@
 /*
- * Starlight-blue capsule button for the seasonal Annual Usage Report entry.
- * Matches the compact inline rhythm of `.pageViewTabs` while wearing DSH's
- * signature azure/emerald palette and subtle micro-motion.
+ * Neutral capsule button for the seasonal Annual Usage Report entry.
+ * Aligns with the rest of the Token Usage toolbar and DSH's restrained surface
+ * vocabulary while keeping a miniature gauge emblem and subtle shimmer.
  */
 
 .button {
@@ -13,52 +13,47 @@
   flex: none;
   box-sizing: border-box;
   height: 30px;
-  padding: 0 12px;
-  border: 1px solid rgba(122, 194, 255, 0.45);
+  padding: 0 11px;
+  border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
   border-radius: 999px;
-  background: linear-gradient(135deg, #4A65E8 0%, #2563EB 100%);
-  color: #ffffff;
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--dsw-alias-label-primary) 3.5%, transparent) 0%,
+      transparent 60%
+    ),
+    var(--dsw-alias-fill-container, var(--dsw-alias-bg-layer-2, transparent));
+  color: var(--dsw-alias-label-primary);
   font-family: inherit;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow:
-    0 2px 8px rgba(37, 99, 235, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
   transition:
-    transform 0.16s ease,
-    box-shadow 0.16s ease,
+    background-color 0.16s ease,
     border-color 0.16s ease,
-    filter 0.16s ease;
+    color 0.16s ease;
 }
 
 .button:hover:not(:disabled) {
-  transform: translateY(-1px);
-  border-color: rgba(122, 194, 255, 0.7);
-  filter: brightness(1.06);
-  box-shadow:
-    0 4px 12px rgba(37, 99, 235, 0.38),
-    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  border-color: color-mix(in srgb, var(--dsw-alias-label-primary) 26%, var(--dsw-alias-border-l2));
+  background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent));
 }
 
 .button:active:not(:disabled) {
-  transform: translateY(0);
-  filter: brightness(0.98);
-  box-shadow:
-    0 1px 4px rgba(37, 99, 235, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
 }
 
 .button:focus-visible {
-  outline: 2px solid #7AC2FF;
+  outline: 2px solid var(--dsw-alias-border-l2);
   outline-offset: 2px;
 }
 
 .button:disabled {
   cursor: progress;
-  opacity: 0.78;
+  opacity: 0.65;
 }
 
 .shimmer {
@@ -78,12 +73,12 @@
   height: 160%;
   background: linear-gradient(
     90deg,
-    rgba(255, 255, 255, 0) 0%,
-    rgba(255, 255, 255, 0.28) 50%,
-    rgba(255, 255, 255, 0) 100%
+    transparent 0%,
+    color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent) 50%,
+    transparent 100%
   );
   transform: translateX(-120%) skewX(-20deg);
-  animation: annualShimmer 6s ease-in-out infinite;
+  animation: annualShimmer 6.5s ease-in-out infinite;
 }
 
 .icon {
