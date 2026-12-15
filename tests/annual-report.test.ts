@@ -630,7 +630,10 @@ describe('computeAnnualReport', () => {
     })
 
     // 5. weekend-builder + off-peak-pro
-    const offPeakSatMs = Date.UTC(2026, 4, 9, 6, 0, 0) // Saturday -> off-peak in UTC+8 & local
+    // Local Saturday 14:00 stays Saturday 08:00..Sunday 10:00 in UTC+8 across all
+    // real-world timezones (UTC-12..UTC+14), so it is always both weekend locally
+    // and off-peak under UTC+8 dailySlots without tripping early/night-builder.
+    const offPeakSatMs = localTime(2026, 5, 9, 14, 0)
     const weekendOffPeak = computeAnnualReport({
       year: 2026,
       records: Array.from({ length: 20 }, (_, i) =>
