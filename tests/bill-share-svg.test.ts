@@ -50,13 +50,13 @@ function weekSummary(): BillShareSummary {
     previousCost: 170.13,
     previousCostDelta: 0.238,
     models,
-    topModels: models.slice(0, 3),
+    topModels: models.slice(0, 5),
     otherModels: {
-      count: 3,
-      tokens: 6_000_000,
-      cost: 35.65,
-      tokenShare: 6_000_000 / totalTokens,
-      costShare: 35.65 / totalCost,
+      count: 1,
+      tokens: 1_000_000,
+      cost: 5.65,
+      tokenShare: 1_000_000 / totalTokens,
+      costShare: 5.65 / totalCost,
     },
     topProject: { name: 'dsh-token-usage', share: 0.8 },
     daily,
@@ -82,7 +82,7 @@ describe('bill-share SVG cards', () => {
     expect(rendered.svg.replace('xmlns="http://www.w3.org/2000/svg"', '')).not.toContain('http://')
   })
 
-  it('puts tokens as the hero metric, renders AI duration, daily tokens, and top 3 models by tokens', () => {
+  it('puts tokens as the hero metric, renders AI duration, daily tokens, top 5 models by tokens, and minimal footer', () => {
     const svg = renderBillShareSvg(week, { theme, label: '近 7 天' }).svg
     expect(svg).toContain('近 7 天 AI 账单')
     expect(svg).toContain('本期总 Token')
@@ -95,15 +95,18 @@ describe('bill-share SVG cards', () => {
     expect(svg).toContain('95.7%')
     expect(svg).toContain('每日 Token')
     expect(svg).toContain('峰值 12.15 · 9M')
-    expect(svg).toContain('Top 3 模型')
+    expect(svg).toContain('Top 5 模型')
     expect(svg).toContain('按 Token 排序')
     expect(svg.indexOf('deepseek-v4.1-flash')).toBeLessThan(svg.indexOf('deepseek-v4-pro'))
     expect(svg).toContain('glm-5.4')
-    expect(svg).not.toContain('MiniMax-M4')
-    expect(svg).not.toContain('qwen-3-max')
+    expect(svg).toContain('MiniMax-M4')
+    expect(svg).toContain('qwen-3-max')
     expect(svg).not.toContain('claude-sonnet')
-    expect(svg).toContain('其余 3 个模型')
+    expect(svg).toContain('其余 1 个模型')
     expect(svg).toContain('较上期花费 ↑23.8%')
+    expect(svg).toContain('生成于 ')
+    expect(svg).not.toContain('主力项目')
+    expect(svg).not.toContain('仅本机生成')
   })
 
   it('formats AI duration across hours, minutes, seconds, and empty fallback', () => {
@@ -112,13 +115,11 @@ describe('bill-share SVG cards', () => {
     expect(renderBillShareSvg({ ...week, totalLatencyMs: 0 }, { theme, label: '近 7 天' }).svg).toContain('>—<')
   })
 
-  it('escapes XML special characters in model and project names', () => {
+  it('escapes XML special characters in model names', () => {
     const evil = structuredClone(week)
     evil.models[1]!.model = '<script>"&'
-    evil.topProject = { name: '<img onerror=1> &', share: 0.5 }
     const svg = renderBillShareSvg(evil, { theme, label: '近 7 天' }).svg
     expect(svg).not.toContain('<script>')
-    expect(svg).not.toContain('<img ')
     expect(svg).toContain('&lt;script&gt;&quot;&amp;')
   })
 
@@ -158,7 +159,9 @@ describe('bill-share SVG cards', () => {
     expect(svg).toContain('AI duration')
     expect(svg).toContain('3.6h')
     expect(svg).toContain('30.09$')
-    expect(svg).toContain('Top 3 models')
+    expect(svg).toContain('Top 5 models')
     expect(svg).toContain('By tokens')
+    expect(svg).not.toContain('Top project')
+    expect(svg).not.toContain('Generated on this device')
   })
 })

@@ -11,7 +11,7 @@
  * canvas can rasterize it safely. The card uses one 560 × 940 sheet (2× PNG
  * export = 1120 × 1880), putting total tokens front and center above a 2×2
  * summary grid (cost, AI duration, calls, cache hit), daily token bars, and
- * the top 3 models by tokens.
+ * the top 5 models by tokens.
  *
  * @module token-usage/client/bill-share-svg
  */
@@ -76,17 +76,14 @@ function textOf(lang: BillShareLang) {
     cacheHit: zh ? '缓存命中率' : 'Cache hit',
     dailyTokens: zh ? '每日 Token' : 'Daily tokens',
     peak: zh ? '峰值' : 'Peak',
-    topModels: zh ? 'Top 3 模型' : 'Top 3 models',
+    topModels: zh ? 'Top 5 模型' : 'Top 5 models',
     byTokens: zh ? '按 Token 排序' : 'By tokens',
     noModels: zh ? '本期还没有模型调用记录' : 'No model calls in this period',
     otherModels: (count: number): string => (
       zh ? `其余 ${count} 个模型` : (count === 1 ? '1 other model' : `${count} other models`)
     ),
     modelsUsed: (count: number): string => (zh ? `本期共使用 ${count} 个模型` : `${count} models used`),
-    topProject: zh ? '主力项目' : 'Top project',
-    untitledProject: zh ? '未命名目录' : 'Untitled',
     generated: zh ? '生成于' : 'Generated',
-    onlyLocal: zh ? '仅本机生成' : 'Generated on this device',
     noUsage: zh ? '这段时间还没有用量记录' : 'No usage recorded in this period',
     tryRange: zh ? '换一个筛选区间试试。' : 'Try another date range.',
     sublineDays: (days: number, average: string): string => (
@@ -301,9 +298,9 @@ function modelSectionOf(summary: BillShareSummary): {
   const sorted = [...summary.models].sort(
     (a, b) => b.tokens - a.tokens || b.costShare - a.costShare || a.model.localeCompare(b.model),
   )
-  const rest = sorted.slice(3)
+  const rest = sorted.slice(5)
   return {
-    rows: sorted.slice(0, 3),
+    rows: sorted.slice(0, 5),
     other: {
       count: rest.length,
       tokens: rest.reduce((sum, row) => sum + row.tokens, 0),
@@ -326,16 +323,16 @@ function renderTopModels(
   const section = modelSectionOf(summary)
   const parts: string[] = []
   parts.push(
-    `<text x="${PAD}" y="596" font-family="${FONT_SANS}" font-size="14" font-weight="700" fill="${theme.text}">${escapeXml(text.topModels)}</text>`,
-    `<text x="${RIGHT}" y="596" text-anchor="end" font-family="${FONT_SANS}" font-size="11" fill="${theme.textMuted}">${escapeXml(text.byTokens)}</text>`,
+    `<text x="${PAD}" y="590" font-family="${FONT_SANS}" font-size="14" font-weight="700" fill="${theme.text}">${escapeXml(text.topModels)}</text>`,
+    `<text x="${RIGHT}" y="590" text-anchor="end" font-family="${FONT_SANS}" font-size="11" fill="${theme.textMuted}">${escapeXml(text.byTokens)}</text>`,
   )
 
   if (section.rows.length === 0) {
-    parts.push(`<text x="${PAD}" y="644" font-family="${FONT_SANS}" font-size="13" fill="${theme.textMuted}">${escapeXml(text.noModels)}</text>`)
+    parts.push(`<text x="${PAD}" y="638" font-family="${FONT_SANS}" font-size="13" fill="${theme.textMuted}">${escapeXml(text.noModels)}</text>`)
   }
 
   for (const [index, row] of section.rows.entries()) {
-    const top = 616 + index * 56
+    const top = 608 + index * 42
     const color = modelColor(section.rows, row.model)
     const share = row.tokenShare
     const width = Math.max(4, Math.round(Math.min(1, Math.max(0, share)) * (RIGHT - 86)))
@@ -353,32 +350,19 @@ function renderTopModels(
   if (section.other.count > 0) {
     const otherValue = `${tokenAmount(section.other.tokens)} · ${pct(section.other.share)}`
     parts.push(
-      `<text x="${PAD}" y="794" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(text.otherModels(section.other.count))}</text>`,
-      `<text x="${RIGHT}" y="794" text-anchor="end" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(otherValue)}</text>`,
+      `<text x="${PAD}" y="832" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(text.otherModels(section.other.count))}</text>`,
+      `<text x="${RIGHT}" y="832" text-anchor="end" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(otherValue)}</text>`,
     )
   } else {
-    parts.push(`<text x="${PAD}" y="794" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(text.modelsUsed(section.rows.length))}</text>`)
+    parts.push(`<text x="${PAD}" y="832" font-family="${FONT_SANS}" font-size="11.5" fill="${theme.textMuted}">${escapeXml(text.modelsUsed(section.rows.length))}</text>`)
   }
-  parts.push(divider(818, theme))
+  parts.push(divider(854, theme))
   return parts.join('')
 }
 
 function renderFooter(summary: BillShareSummary, theme: AnnualShareTheme, lang: BillShareLang): string {
   const text = textOf(lang)
-  const parts: string[] = []
-  const project = summary.topProject
-  if (project !== null) {
-    const name = project.name === '' ? text.untitledProject : project.name
-    parts.push(
-      `<text x="${PAD}" y="852" font-family="${FONT_SANS}" font-size="11" fill="${theme.textMuted}">${escapeXml(text.topProject)} <tspan dx="3" font-weight="600" fill="${theme.textSecondary}">${escapeXml(truncateText(name, 28))}</tspan><tspan dx="3" fill="${theme.textMuted}">${pct(project.share)}</tspan></text>`,
-    )
-  }
-  parts.push(
-    `<text x="${RIGHT}" y="852" text-anchor="end" font-family="${FONT_MONO}" font-size="10" fill="${theme.textMuted}">dsh-token-usage</text>`,
-    `<text x="${PAD}" y="878" font-family="${FONT_MONO}" font-size="9.5" fill="${theme.textMuted}">${escapeXml(`${text.generated} ${generatedText(summary.generatedAt)}`)}</text>`,
-    `<text x="${RIGHT}" y="878" text-anchor="end" font-family="${FONT_SANS}" font-size="10" fill="${theme.textMuted}">${escapeXml(text.onlyLocal)}</text>`,
-  )
-  return parts.join('')
+  return `<text x="${PAD}" y="882" font-family="${FONT_MONO}" font-size="9.5" fill="${theme.textMuted}">${escapeXml(`${text.generated} ${generatedText(summary.generatedAt)}`)}</text>`
 }
 
 function renderEmpty(

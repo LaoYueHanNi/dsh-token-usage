@@ -133,8 +133,8 @@ export function computeBillShare(input: ComputeBillShareInput): BillShareSummary
       }
     })
     .sort((a, b) => b.tokens - a.tokens || b.cost - a.cost || a.model.localeCompare(b.model))
-  const topModels = models.slice(0, 3)
-  const rest = models.slice(3)
+  const topModels = models.slice(0, 5)
+  const rest = models.slice(5)
   const otherModels = {
     count: rest.length,
     tokens: rest.reduce((sum, row) => sum + row.tokens, 0),
