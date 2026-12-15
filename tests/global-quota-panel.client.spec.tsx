@@ -166,6 +166,32 @@ describe('GlobalQuotaPanel', () => {
     })
   })
 
+  it('renders only the friendly copy for a quota error card, without the raw provider response', async () => {
+    const raw = 'this plan\'s usage is told only to a sign-in on the Qwen AI platform: sign in in Qwen'
+    const overview = {
+      status: 'ok',
+      fetchedAt: 1_700_000_000_000,
+      intervalSec: 60,
+      items: [{
+        status: 'error',
+        provider: 'magpie',
+        providerName: 'Magpie',
+        adapterId: 'magpie',
+        fetchedAt: 1_700_000_000_000,
+        intervalSec: 60,
+        error: { kind: 'http', reason: 'provider-error', message: raw, providerCode: 1001 },
+      }],
+    } satisfies QuotaOverviewPayload
+    vi.stubGlobal('fetch', vi.fn(async () => overviewResponse(overview)))
+    const { container } = render(<GlobalQuotaPanel t={t} />)
+
+    await screen.findByText(zh['quota.error.reason.providerError'])
+    const card = container.querySelector('[data-quota-provider="magpie"]')
+    expect(card?.textContent).toContain(zh['quota.error.reason.providerError'])
+    expect(card?.textContent).not.toContain(raw)
+    expect(card?.querySelector('[class*="errorDetail"]')).toBeNull()
+  })
+
   it('shows disabled state on 404 and empty state when no active subscriptions exist', async () => {
     const openPluginSettings = vi.fn()
     vi.stubGlobal('fetch', vi.fn(async () => new Response('not found', { status: 404 })))

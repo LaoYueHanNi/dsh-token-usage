@@ -271,7 +271,7 @@ describe('QuotaButton', () => {
     fireEvent.click(trigger)
     const panel = screen.getByRole('dialog')
     expect(panel.textContent).toContain('配额鉴权失败，请检查该供应商的 API Key 或账号权限。')
-    // Pure HTTP status codes are suppressed from the detail line.
+    // The raw diagnostic line is never rendered.
     expect(panel.querySelector('[class*="errorDetail"]')).toBeNull()
     expect(panel.querySelector('[class*="updated"]')).not.toBeNull()
     // Retry refetches.
@@ -281,11 +281,10 @@ describe('QuotaButton', () => {
     })
   })
 
-  it('renders actionable copy for every QuotaErrorReason and respects errorDetail / header rules', async () => {
+  it('renders only actionable copy for every QuotaErrorReason and respects header rules', async () => {
     const cases: Array<{
       error: QuotaError
       expectedText: string
-      expectedDetail?: string
       expectedTip: string
       expectedIcon: 'icon-warn' | 'icon-error'
       hideUpdated?: boolean
@@ -350,7 +349,6 @@ describe('QuotaButton', () => {
       {
         error: { kind: 'http', reason: 'provider-error', message: 'API error: token invalid', providerCode: 1001 },
         expectedText: '供应商返回错误，请稍后重试或检查套餐状态。',
-        expectedDetail: 'API error: token invalid',
         expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
         expectedIcon: 'icon-error',
       },
@@ -363,7 +361,6 @@ describe('QuotaButton', () => {
       {
         error: { kind: 'network', reason: 'unreachable', message: 'connect ECONNREFUSED\n127.0.0.1:3425' },
         expectedText: '无法连接到配额服务，请检查网络、代理或本地网关状态。',
-        expectedDetail: 'connect ECONNREFUSED 127.0.0.1:3425',
         expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
         expectedIcon: 'icon-error',
       },
@@ -376,21 +373,18 @@ describe('QuotaButton', () => {
       {
         error: { kind: 'parse', reason: 'invalid-json', message: 'Unexpected token < in JSON' },
         expectedText: '配额接口返回了非预期内容（可能被网关或代理拦截），请检查接口地址与代理设置。',
-        expectedDetail: 'Unexpected token < in JSON',
         expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
         expectedIcon: 'icon-error',
       },
       {
         error: { kind: 'parse', reason: 'unexpected-shape', message: 'missing "data.limits" array' },
         expectedText: '暂未读取到可用配额数据，该账号可能未开通对应套餐或上游格式已变更。',
-        expectedDetail: 'missing "data.limits" array',
         expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
         expectedIcon: 'icon-error',
       },
       {
         error: { kind: 'parse', reason: 'internal', message: 'Cannot read properties of undefined' },
         expectedText: '查询配额时发生异常，请稍后重试。',
-        expectedDetail: 'Cannot read properties of undefined',
         expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
         expectedIcon: 'icon-error',
       },
@@ -405,12 +399,10 @@ describe('QuotaButton', () => {
       fireEvent.click(trigger)
       const panel = screen.getByRole('dialog')
       expect(panel.querySelector('[class*="errorText"]')?.textContent).toBe(item.expectedText)
-      const detailNode = panel.querySelector('[class*="errorDetail"]')
-      if (item.expectedDetail !== undefined) {
-        expect(detailNode?.textContent).toBe(item.expectedDetail)
-        expect(detailNode?.getAttribute('title')).toBe(item.expectedDetail)
-      } else {
-        expect(detailNode).toBeNull()
+      expect(panel.querySelector('[class*="errorDetail"]')).toBeNull()
+      const rawMessage = item.error.message.replace(/\s+/g, ' ').trim()
+      if (rawMessage !== '' && !item.expectedText.includes(rawMessage)) {
+        expect(panel.textContent).not.toContain(rawMessage)
       }
       if (item.hideUpdated === true) {
         expect(panel.querySelector('[class*="updated"]')).toBeNull()
@@ -421,12 +413,12 @@ describe('QuotaButton', () => {
     }
   })
 
-  it('falls back cleanly for legacy hosts without reason and suppresses empty/status-only details', async () => {
-    const legacyCases: Array<{ error: QuotaError; expectedText: string; expectedDetail?: string }> = [
+  it('falls back cleanly for legacy hosts without reason and never leaks the raw message', async () => {
+    const legacyCases: Array<{ error: QuotaError; expectedText: string }> = [
       { error: { kind: 'no-credential', message: 'OPENAI_API_KEY' }, expectedText: '未配置 API Key（OPENAI_API_KEY），请先在供应商设置中填写。' },
       { error: { kind: 'http', message: 'HTTP 502' }, expectedText: '供应商返回错误，请稍后重试或检查套餐状态。' },
-      { error: { kind: 'http', message: 'upstream gateway timeout' }, expectedText: '供应商返回错误，请稍后重试或检查套餐状态。', expectedDetail: 'upstream gateway timeout' },
-      { error: { kind: 'network', message: 'ECONNREFUSED 127.0.0.1' }, expectedText: '无法连接到配额服务，请检查网络连接或代理后重试。', expectedDetail: 'ECONNREFUSED 127.0.0.1' },
+      { error: { kind: 'http', message: 'upstream gateway timeout' }, expectedText: '供应商返回错误，请稍后重试或检查套餐状态。' },
+      { error: { kind: 'network', message: 'ECONNREFUSED 127.0.0.1' }, expectedText: '无法连接到配额服务，请检查网络连接或代理后重试。' },
       { error: { kind: 'parse', message: '   ' }, expectedText: '暂未读取到可用配额数据，请稍后重试或检查接口配置。' },
     ]
     for (const item of legacyCases) {
@@ -435,11 +427,10 @@ describe('QuotaButton', () => {
       fireEvent.click(await screen.findByLabelText('供应商配额'))
       const panel = screen.getByRole('dialog')
       expect(panel.querySelector('[class*="errorText"]')?.textContent).toBe(item.expectedText)
-      const detailNode = panel.querySelector('[class*="errorDetail"]')
-      if (item.expectedDetail !== undefined) {
-        expect(detailNode?.textContent).toBe(item.expectedDetail)
-      } else {
-        expect(detailNode).toBeNull()
+      expect(panel.querySelector('[class*="errorDetail"]')).toBeNull()
+      const rawMessage = item.error.message.replace(/\s+/g, ' ').trim()
+      if (rawMessage !== '' && !item.expectedText.includes(rawMessage)) {
+        expect(panel.textContent).not.toContain(rawMessage)
       }
       view.unmount()
     }

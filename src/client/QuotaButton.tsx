@@ -60,12 +60,12 @@ import { localizedProviderLabel } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
 import { useAsyncResource } from './async-resource.ts'
 import {
-  errorDetail, errorText,
+  errorText,
   finestQuotaWindow, formatQuotaClock, groupQuotaWindows,
   poolQuotaWindows, quotaIconFillShare, quotaPoolSeverityOf, quotaRemainingPercent,
   quotaTriggerFigure, quotaUsedPercent,
 } from './quota-format.ts'
-export { errorDetail, errorText } from './quota-format.ts'
+export { errorText } from './quota-format.ts'
 import { QuotaWindowColumn } from './QuotaWindowColumn.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
@@ -269,7 +269,6 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
         : t('quota.triggerSummary', { name: providerLabel, figure })
   }
 
-  const detail = isError ? errorDetail(payload.error) : undefined
   const panel = open
     ? (
         <div
@@ -298,9 +297,6 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
             ? (
               <div className={styles.error}>
                 <span className={styles.errorText}>{errorText(payload.error, t)}</span>
-                {detail !== undefined
-                  ? <span className={styles.errorDetail} title={detail}>{detail}</span>
-                  : null}
                 <button type="button" className={styles.retry} onClick={retry}>
                   {t('quota.retry')}
                 </button>

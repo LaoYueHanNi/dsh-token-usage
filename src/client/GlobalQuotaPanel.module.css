@@ -348,18 +348,6 @@
   overflow-wrap: anywhere;
 }
 
-.errorDetail {
-  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--dsw-alias-label-tertiary);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: break-word;
-}
-
 .retryBtn {
   align-self: flex-start;
   padding: 4px 10px;

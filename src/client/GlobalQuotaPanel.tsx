@@ -16,7 +16,7 @@ import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { excludedCostProviderSet } from '../wire.ts'
 import { localizedProviderLabel } from './format.ts'
-import { errorDetail, errorText, formatQuotaClock, groupQuotaWindows } from './quota-format.ts'
+import { errorText, formatQuotaClock, groupQuotaWindows } from './quota-format.ts'
 import { REFRESH_INTERVAL_OPTIONS, useQuotaOverview } from './quota-overview.ts'
 import { QuotaWindowColumn } from './QuotaWindowColumn.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
@@ -191,7 +191,6 @@ export function GlobalQuotaPanel({
             const groups = item.status === 'ok' ? groupQuotaWindows(item.windows) : []
             const isMultiCard = groups.length > 1
             const busy = refreshingAll || refreshingProviders.has(item.provider)
-            const detail = item.status === 'error' ? errorDetail(item.error) : undefined
             const routeKeys = [...new Set([item.provider, ...(item.mergedProviders ?? [])])]
             const excludedCount = routeKeys.filter(key => excludedSet.has(key)).length
             const isCostExcluded = excludedCount === routeKeys.length
@@ -268,9 +267,6 @@ export function GlobalQuotaPanel({
                   ? (
                     <div className={styles['errorBody']}>
                       <span className={styles['errorText']}>{errorText(item.error, t)}</span>
-                      {detail !== undefined && (
-                        <span className={styles['errorDetail']} title={detail}>{detail}</span>
-                      )}
                       <button
                         type="button"
                         className={styles['retryBtn']}

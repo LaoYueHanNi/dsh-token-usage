@@ -14,6 +14,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中 `errorDetail` 次要排错行的展示已被 [DR: 配额查询失败界面只展示友好主文案](./2026-12-15-quota-error-friendly-copy-only.md) 取代（2026-12-15）；结构化 `reason`、`kind` 回退与 `errorText` 主文案映射仍生效。
+
 1. **在 `QuotaError` 上以可选字段扩展结构化诊断语义（[src/wire.ts](../../../src/wire.ts)、[src/quota/types.ts](../../../src/quota/types.ts)）**：
    - 保留 `QuotaErrorKind` 原有 6 项联合与 `message: string` 语义完全不变；
    - 新增 14 项稳定枚举 `QuotaErrorReason`（`missing-credential`、`signed-out`、`unauthorized`、`forbidden`、`rate-limited`、`endpoint-not-found`、`server-error`、`provider-error`、`timeout`、`unreachable`、`account-service-failed`、`invalid-json`、`unexpected-shape`、`internal`）；
@@ -24,7 +27,7 @@ Status: implemented
    - `deepseek-account`、`zhipu`、`minimax`、`magpie` 适配器分别透传 `signed-out`、`account-service-failed` / `timeout` 与 `provider-error`（附带上游业务码 `providerCode`）。
 3. **前端分层文案、次要排错行与主态反馈（[src/client/QuotaButton.tsx](../../../src/client/QuotaButton.tsx)、[src/client/locales.ts](../../../src/client/locales.ts)）**：
    - 优先按 `error.reason` 渲染自然、带可操作排查指引的双语主文案；当老 Host 未下发 `reason` 时自动回退到按 `error.kind` 映射；
-   - 仅对有额外排错价值的错误（`provider-error`、`unreachable`、`unexpected-shape`、`invalid-json`、`internal` 及老 Host 兜底）且 `message` 非空、非纯重复 HTTP 状态串时，在主文案下方以最多 2 行截断的淡色次要行（`.errorDetail`）展示精简细节；
+   - 仅对有额外排错价值的错误（`provider-error`、`unreachable`、`unexpected-shape`、`invalid-json`、`internal` 及老 Host 兜底）且 `message` 非空、非纯重复 HTTP 状态串时，在主文案下方以最多 2 行截断的淡色次要行（`.errorDetail`）展示精简细节；（该展示已于 2026-12-15 移除，见顶部 NOTE）
    - 失败态下按钮触发器使用主题语义警示色（配置/登录缺失用 `icon-warn`，查询失败用 `icon-error`）并在悬停 Tooltip 中直接点明供应商名与状态；未发起上游请求的 `no-credential` / `signed-out` 隐藏弹层头部「更新于」时间戳。
 
 ## Alternatives considered
@@ -35,4 +38,4 @@ Status: implemented
 ## Consequences
 
 - 代价：Wire 响应的 `QuotaError` 增加最多 4 个可选元数据字段，前端维护一份 `QuotaErrorReason` 与旧 `QuotaErrorKind` 双层文案映射表。
-- 换来：用户面对凭据缺失、未登录、鉴权失效、限流、超时、代理拦截或套餐结构变化时能直接读懂原因并按提示排查，同时保留精简排错细节且不破坏任何已有客户端或适配器单测契约。
+- 换来：用户面对凭据缺失、未登录、鉴权失效、限流、超时、代理拦截或套餐结构变化时能直接读懂原因并按提示排查，同时保留精简排错细节（该细节行已于 2026-12-15 移除，见顶部 NOTE）且不破坏任何已有客户端或适配器单测契约。

@@ -16,7 +16,7 @@
  */
 
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { QuotaError, QuotaErrorReason, QuotaWindow } from '../wire.ts'
+import type { QuotaError, QuotaWindow } from '../wire.ts'
 
 export function groupQuotaWindows(windows: readonly QuotaWindow[]): Array<{ card?: string; windows: QuotaWindow[] }> {
   const groups: Array<{ card?: string; windows: QuotaWindow[] }> = []
@@ -269,34 +269,6 @@ export function formatQuotaClock(ms: number): string {
 /** Clamp into 0–100. */
 function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value))
-}
-
-const DETAIL_REASONS = new Set<QuotaErrorReason>([
-  'provider-error',
-  'unreachable',
-  'unexpected-shape',
-  'invalid-json',
-  'internal',
-])
-
-/**
- * Concise secondary diagnostic line for errors whose underlying message adds
- * troubleshooting context; pure HTTP status strings and placeholder tokens are
- * suppressed so the primary copy stays calm.
- */
-export function errorDetail(error: QuotaError): string | undefined {
-  if (error.reason !== undefined) {
-    if (!DETAIL_REASONS.has(error.reason)) return undefined
-  } else if (error.kind === 'no-credential' || error.kind === 'signed-out') {
-    return undefined
-  }
-  const detail = error.message.replace(/\s+/g, ' ').trim()
-  if (detail === '') return undefined
-  if (/^HTTP \d{3}$/i.test(detail)) return undefined
-  if (detail.toLowerCase() === 'deepseek-account' || detail.toLowerCase() === 'account balance failed') {
-    return undefined
-  }
-  return detail
 }
 
 /** Friendly locale copy for one normalized quota query error. */
