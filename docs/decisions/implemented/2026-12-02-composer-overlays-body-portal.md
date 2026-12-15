@@ -20,6 +20,8 @@ Status: implemented
 4. **明确不迁移的边界**：`StatCard` 与 `UsageRows` 中的 `<Tooltip>` 位于非 composer 页面，且刻意依赖局部 `:global([role="tooltip"])` 覆写 `white-space: pre` 与 12px 紧凑排版；`DateRangePicker` 与 `MenuSelect` 仅位于筛选栏内且无 `will-change`/`backdrop-filter` 祖先。四者本次保持现状。
 5. **测试隔离**：新增最小 `vitest.config.ts` 排除 `.dsh/**`，避免仓库内检出的 git worktree 导致 `pnpm test` 重复执行旧测试套件。
 
+2026-12-15 更新：`ModelAssociationBadge`、`RequestPool` 的 7 处提示，以及 `StatCard` / `UsageRows` / `ContextHealthCard` / `QuotaButton` 的剩余宿主 `Tooltip` 已统一迁至插件共享的 `HoverHint`（`src/client/HoverHint.tsx`，复用 `useFloatingOverlay` 生命周期，统一 body portal 与原生 `<dialog>` 内挂载）。`StatCard.module.css` 与 `UsageRows.module.css` 中为宿主气泡编写的局部 `:global([role="tooltip"])` 覆写已随之移除；上述“保持现状”的边界仅适用于当时版本。
+
 ## Alternatives considered
 
 - **仅为 `QuotaButton` 与 `CostPill` 面板改按 `[data-conversation-scroll]` 右缘夹紧而继续保留 `position: absolute`**：在右侧栏打开且对话列较窄时，320px 面板可能被挤压左移甚至遮挡触发器，且仍受限于 `composerSeat` 的 `z-index: 9` 层叠上下文，也与宿主 `ContextMeter` 已采用的 body portal 范式背离。

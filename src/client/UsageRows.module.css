@@ -84,27 +84,12 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-/* The question-mark badge's hover wrap. The bubble is a Fragment sibling
- * (shell Tooltip is not a body portal), so a local `:global([role=tooltip])`
- * override pins its type to the pill tooltips' 12px with `pre` lines —
- * each reason line stays intact, same grammar as the failure pill. */
+/* The question-mark badge's hover wrap. Its hint card is the shared
+ * body-portaled HoverHint popover (pre-wrap copy keeps the numbered reason
+ * lines intact, same 12px grammar as the failure pill). */
 .hintWrap {
   display: inline-flex;
   min-width: 0;
-}
-
-.hintWrap :global([role="tooltip"]) {
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.4;
-  /* The reason list keeps its line breaks, but a long reason line wraps
-   * inside the bubble instead of running past the viewport — the shell's
-   * own width cap is overridden here, so the cap has to be restated. */
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  width: max-content;
-  min-width: 0;
-  max-width: min(360px, calc(100vw - 24px));
 }
 
 /* The question-mark badge beside the unattributed label: same compact

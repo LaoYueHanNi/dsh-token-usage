@@ -25,7 +25,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
 import { hasReliableContextLoss, MIN_PERF_SAMPLES, sortSessionRowsByLoss } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
@@ -34,6 +34,7 @@ import { dayKeyOf, totalTokens } from './day.ts'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatSpeed, formatTokens, formatTtft, hitRateDisplay, localizedProviderLabel } from './format.ts'
 import { formatHealthAmount } from './GlobalContextHealthPanel.tsx'
+import { HoverHint } from './HoverHint.tsx'
 import { ModelAssociationBadge, UnpricedModelTag } from './PricingAssociations.tsx'
 import type { ProjectUsageRow } from './project-rows.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
@@ -679,7 +680,7 @@ export function UsageRows({
                       {unattributed
                         ? (
                           <span className={styles['hintWrap']}>
-                            <Tooltip label={unattributedTooltip(t)} side="bottom" delayMs={100}>
+                            <HoverHint label={unattributedTooltip(t)} side="bottom">
                               <span
                                 className={styles['nameText']}
                                 aria-label={t('byProvider.unattributed')}
@@ -688,7 +689,7 @@ export function UsageRows({
                                 {t('byProvider.unattributed')}
                                 <span className={styles['nameHint']} aria-hidden={true}>?</span>
                               </span>
-                            </Tooltip>
+                            </HoverHint>
                           </span>
                         )
                         : <span className={styles['nameText']}>{displayName}</span>}

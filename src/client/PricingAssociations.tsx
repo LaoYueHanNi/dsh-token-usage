@@ -1,13 +1,13 @@
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ASSOCIATIONS_PATH, PRICING_PATH } from '../wire.ts'
 import type { ModelResolution, PricingAssociationStatus, PricingAssociationsPayload, PricingOverviewModel, PricingOverviewPayload } from '../wire.ts'
 import { modelKey } from '../model-resolution.ts'
 import { useAsyncResource } from './async-resource.ts'
 import type { CurrencyView } from './format.ts'
 import { currencyViewOf } from './format.ts'
+import { HoverHint } from './HoverHint.tsx'
 import { PricingDialog } from './PricingDialog.tsx'
 import { AssociationRequestError, pricingAssociationsChanged, pricingIssueUrl } from './pricing-associations.ts'
 import shared from './PricingDialog.module.css'
@@ -97,10 +97,10 @@ export function ModelAssociationBadge({ model, t }: { model: string; t: Translat
   const key = modelKey(model)
   const associated = ui.resolutions.filter(row => modelKey(row.modelId ?? row.rawName) === key && row.association !== undefined)
   const label = t('association.tooltip', { models: associated.map(row => row.rawName).join(', ') })
-  // Portal to document.body: this badge renders inside CostPill's backdrop-filter
-  // panel (itself inside composerSeat's `will-change: transform`), where an
-  // in-place fixed tooltip would be trapped by the panel's containing block.
-  return <span className={styles.badgeWrap}><Tooltip label={label} side="top" delayMs={100} maxWidth={360} portal>
+  // HoverHint portals to document.body: this badge renders inside CostPill's
+  // backdrop-filter panel (itself inside composerSeat's `will-change: transform`),
+  // where an in-place fixed tooltip would be trapped by the containing block.
+  return <span className={styles.badgeWrap}><HoverHint label={label} side="top" maxWidth={360}>
     <span className={styles.badge} role="img" aria-label={label} tabIndex={0}>
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <circle cx="8" cy="8" r="6" stroke="currentColor" />
@@ -108,7 +108,7 @@ export function ModelAssociationBadge({ model, t }: { model: string; t: Translat
       <circle cx="8" cy="10.5" r=".7" fill="currentColor" />
     </svg>
     </span>
-  </Tooltip></span>
+  </HoverHint></span>
 }
 
 function AssociationStatus({ row, t }: { row: PricingAssociationStatus; t: TranslateNS<'token-usage'> }): ReactNode {

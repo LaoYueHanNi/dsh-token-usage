@@ -18,11 +18,11 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PeakCostBreakdown, UsageAuxKindRow } from '../wire.ts'
 import type { CurrencyView } from './format.ts'
 import { failuresTooltip, formatCost, formatTokens, overheadTooltip } from './format.ts'
+import { HoverHint } from './HoverHint.tsx'
 import { useFloatingOverlay } from './use-floating-overlay.ts'
 import styles from './StatCard.module.css'
 import surface from './surface.module.css'
@@ -330,11 +330,7 @@ export function OverheadPill({
   if (requests === undefined || requests === 0) return null
   return (
     <span className={styles['pillWrap']}>
-      <Tooltip
-        label={overheadTooltip(byKind, t)}
-        side="bottom"
-        delayMs={200}
-      >
+      <HoverHint label={overheadTooltip(byKind, t)} side="bottom" tone="neutral">
         <button
           type="button"
           className={styles['pillNeutral']}
@@ -342,7 +338,7 @@ export function OverheadPill({
         >
           {t('stat.overheadPill', { count: requests.toLocaleString() })}
         </button>
-      </Tooltip>
+      </HoverHint>
     </span>
   )
 }

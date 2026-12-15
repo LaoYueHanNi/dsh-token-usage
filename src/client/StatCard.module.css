@@ -222,24 +222,11 @@
   min-width: 0;
 }
 
-/* Failure-count hover (card pill and the table's red B). The bubble is a
- * Fragment sibling (shell Tooltip is not a body portal). `pre` +
- * `max-content` keeps each `限流 ×n` line intact: CJK min-content of
- * `pre-line` is one glyph. QuotaButton's tooltip is outside `.pillWrap`
- * and keeps the shell default. */
+/* Failure-count / overhead pill wraps. Their hint cards are body-portaled
+ * shared HoverHint popovers, so no local role=tooltip override is needed. */
 .pillWrap {
   display: inline-flex;
   flex-shrink: 0;
-}
-
-.pillWrap :global([role="tooltip"]) {
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.4;
-  white-space: pre;
-  width: max-content;
-  min-width: max-content;
-  max-width: none;
 }
 
 /* Per-model request column: ONE plain column. The successful count and the
@@ -628,4 +615,3 @@
   line-height: 1.35;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
 }
-

@@ -16,7 +16,7 @@
  * Real timers only — fake timers break jsdom's Response body parsing.
  * Debounce waits use `waitFor` with a timeout past the 250 ms window.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -29,17 +29,9 @@ import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
 import type { ModelResolution, UsageSummary } from '../src/wire.ts'
 import { makeSessionStateHook, makeUseProjection, useSessionsFromState } from './test-kit.ts'
 
-const tooltipProps = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
-  const { cloneElement, useState } = await import('react')
-  return { Tooltip: (props: { label: string; children: React.ReactElement } & Record<string, unknown>) => {
-    tooltipProps.push(props)
-    const [visible, setVisible] = useState(false)
-    return <>{cloneElement(props.children, {
-      onMouseEnter: () => setVisible(true), onMouseLeave: () => setVisible(false),
-      onFocus: () => setVisible(true), onBlur: () => setVisible(false),
-    })}{visible && <span role="tooltip">{props.label}</span>}</>
-  } }
+  const { cloneElement } = await import('react')
+  return { Tooltip: (props: { children: React.ReactElement }) => cloneElement(props.children) }
 })
 
 /** zh-bound translate stub, template-replace semantics to match the real chain. */
@@ -499,7 +491,6 @@ describe('CostPill', () => {
   })
 
   it('positions the portaled panel in viewport coordinates, flips vertically, mirrors color-scheme, and portals association tooltips', async () => {
-    tooltipProps.length = 0
     document.documentElement.style.colorScheme = 'dark'
     const associatedResolution: ModelResolution = {
       rawName: 'custom/glm-5.3-flash',
@@ -547,9 +538,16 @@ describe('CostPill', () => {
     expect(panel.style.maxHeight).toBe('576px')
 
     // Association badge tooltip inside the backdrop-filter panel MUST portal to document.body.
-    await waitFor(() => {
-      expect(tooltipProps.some(tip => tip.portal === true && tip.maxWidth === 360)).toBe(true)
-    })
+    const associationTip = t('association.tooltip', { models: 'custom/glm-5.3-flash' })
+    const badge = await within(panel as HTMLElement).findByRole('img', { name: associationTip })
+    fireEvent.mouseEnter(badge)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.parentElement).toBe(document.body)
+    expect(container.contains(tip)).toBe(false)
+    expect(tip.textContent).toBe(associationTip)
+    expect(tip.style.maxWidth).toBe('min(360px, calc(100vw - 24px))')
+    fireEvent.mouseLeave(badge)
+    expect(screen.queryByRole('tooltip')).toBeNull()
 
     // Moving the trigger near the top flips the panel below with updated headroom.
     rect.mockReturnValue({ left: 950, width: 80, top: 70, bottom: 94 } as DOMRect)

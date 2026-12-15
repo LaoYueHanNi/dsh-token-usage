@@ -334,9 +334,29 @@ describe('UsageView — Step 1 single-session context health UI', () => {
 
     // Hovering "口径说明" reveals the methodology tooltip without cluttering the footer.
     const basisTrigger = screen.getByText(zh['contextHealth.footer.basis'])
+    expect(screen.queryByRole('tooltip')).toBeNull()
     fireEvent.mouseEnter(basisTrigger)
-    expect(screen.getByRole('tooltip').textContent).toContain('超过 3 轮用户对话')
+    const basisCard = screen.getByRole('tooltip')
+    expect(basisCard.textContent).toContain('超过 3 轮用户对话')
+    expect(within(basisCard).getAllByRole('listitem')).toHaveLength(4)
+    expect(basisCard.textContent).toContain('全程只读分析，不修改对话')
+    expect(basisTrigger.getAttribute('aria-describedby')).toBe(basisCard.id)
+
+    // Moving the pointer from the trigger onto the card keeps it open.
+    fireEvent.mouseEnter(basisCard)
     fireEvent.mouseLeave(basisTrigger)
+    expect(screen.getByRole('tooltip')).toBe(basisCard)
+
+    // Escape dismisses the card and clears the trigger's description reference.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(basisTrigger.getAttribute('aria-describedby')).toBeNull()
+
+    // Keyboard focus opens the same card; blur closes it.
+    fireEvent.focus(basisTrigger)
+    expect(screen.getByRole('tooltip').textContent).toContain('缓存统计自动跳过首轮')
+    fireEvent.blur(basisTrigger)
+    expect(screen.queryByRole('tooltip')).toBeNull()
 
     // Addition #2: Compaction row ROI badge omits "0 faults" noise and expands plain-language details in place.
     const roiBtn = screen.getByRole('button', { name: /减负 142K · 净省 ¥1\.84/ })

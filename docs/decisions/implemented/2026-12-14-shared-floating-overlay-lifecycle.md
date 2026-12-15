@@ -19,6 +19,7 @@ Status: implemented
   - `registerOverlayEscape` 在 `window` 捕获阶段维护模块级 LIFO 栈，每次 `Escape` 仅关闭最上层浮层并阻止传播，避免误关底层宿主设置页；若上层覆盖了原生 `dialog[open]` 且浮层不在其内，则放行给该模态对话框处理。
   - `useFloatingOverlay` 统一接入 `useColorSchemeMirror`、rAF 合并的 `resize`/`ResizeObserver`/外部 `scroll` 重排，并严格忽略面板内部滚动。通过 `onOutsideScroll: 'close' | 'reposition'`、`dismissOnOutsidePointer` 与 `restoreFocusOnDismiss` 保留不同交互语义：简短说明保持 hover/focus 与外部滚动关闭，可固定解释卡保留 140ms 移入防抖与点击钉选，三类点击详情卡在按 Esc 或点关闭按钮后恢复焦点至触发锚点。
 - **保留专用组件边界**：`useComposerPortalPanel`（输入栏纵向裁剪约束）、`useDropdownClamp`（下拉原地水平夹紧）与原生 `<dialog>`（模态焦点管理）维持原有职责；仅让 `useComposerPortalPanel` 复用 `registerOverlayEscape` 并忽略面板内部滚动的 rAF 重排，不改变其 `resize` 同步测量与输入区尺寸契约。
+- **2026-12-15 补充**：新增通用 `HoverHint`（`src/client/HoverHint.tsx`）承载紧凑说明类的悬停/聚焦提示——请求池缓存、模型、峰时与流式估算说明，运行开销 pill，未归属供应商原因，占空间工具目标摘要，模型关联角标与配额按钮提示共 12 处。它复用 `useFloatingOverlay` 的 portal、方向翻转、顶层 Esc 与外部滚动关闭生命周期，clone 触发元素保留既有布局与处理器，并以统一圆角卡片（中性/琥珀/错误色强调）替代宿主 `Tooltip`；触发详情见 [定价关联提示](./2026-10-10-pricing-association-entrypoints.md) 与 [Composer 浮层 body portal](./2026-12-02-composer-overlays-body-portal.md) 的 2026-12-15 更新。
 
 ## Alternatives considered
 

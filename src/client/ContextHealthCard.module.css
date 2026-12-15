@@ -1591,17 +1591,149 @@
 }
 
 .basis {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border-radius: 5px;
   font-size: 11px;
   color: var(--dsw-alias-label-tertiary);
   text-decoration: underline dotted;
   text-underline-offset: 3px;
   cursor: help;
   white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .basis:hover,
 .basis:focus-visible {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
   color: var(--dsw-alias-label-secondary);
+}
+
+.basis:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l2);
+  outline-offset: 1px;
+}
+
+/* ---- Methodology hover card (body portal, hover/focus) ---- */
+@keyframes basisPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.basisPopover {
+  --basis-accent: light-dark(#b45309, #fbbf24);
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  width: 348px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: light-dark(
+    var(--dsw-alias-bg-layer-1, #ffffff),
+    color-mix(in srgb, var(--dsw-alias-bg-base) 45%, var(--dsw-alias-bg-layer-1))
+  );
+  background-image: radial-gradient(
+    180px 72px at 14% 0%,
+    color-mix(in srgb, var(--basis-accent) 7%, transparent),
+    transparent 76%
+  );
+  box-shadow: var(--dsw-shadow-lv3, 0 10px 28px rgba(0, 0, 0, 0.36));
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  animation: basisPopIn 0.12s ease-out;
+}
+
+/* Invisible bridge across the 8px gap so the pointer can travel from the
+ * footer link onto the card without triggering the delayed close. */
+.basisPopover::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 8px;
+}
+
+.basisPopover[data-side='top']::after { top: 100%; }
+.basisPopover[data-side='bottom']::after { bottom: 100%; }
+
+.basisPopHead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.basisPopHead::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--basis-accent);
+}
+
+.basisPopTitle {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--dsw-alias-label-primary);
+}
+
+.basisPopList {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.basisPopItem {
+  position: relative;
+  margin: 0;
+  padding-left: 13px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.basisPopItem::before {
+  content: '';
+  position: absolute;
+  top: 0.68em;
+  left: 1px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--basis-accent) 78%, transparent);
+}
+
+.basisPopItem:last-child {
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .basisPopover {
+    animation: none;
+  }
 }
 
 /* ---- Inline request-pool active-compaction advisory strip ---- */

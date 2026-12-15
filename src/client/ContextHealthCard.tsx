@@ -15,8 +15,8 @@
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { HoverHint } from './HoverHint.tsx'
 import { useFloatingOverlay } from './use-floating-overlay.ts'
 import { explainCompactionTriggerTokens } from '../context-health.ts'
 import type {
@@ -342,6 +342,130 @@ function CompactionTriggerLabel(props: {
           pct: triggerPctText,
         })}
       </button>
+      {popover !== null && (overlay.portalTarget !== null ? createPortal(popover, overlay.portalTarget) : popover)}
+    </>
+  )
+}
+
+/** Split the localized methodology brief into individual bullet items. */
+function basisItemsOf(raw: string): string[] {
+  return raw
+    .split('\n')
+    .map(line => line.replace(/^\s*•\s*/u, '').trim())
+    .filter(line => line.length > 0)
+}
+
+/** Hover/focus methodology card attached to the footer "口径说明" link. */
+function BasisMethodologyHint(props: {
+  tau: string
+  steps: string
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const { tau, steps, t } = props
+  const tooltipId = useId()
+  const anchorRef = useRef<HTMLSpanElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const open = hovered || focused
+
+  const cancelClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleClose = useCallback(() => {
+    cancelClose()
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null
+      setHovered(false)
+    }, 140)
+  }, [cancelClose])
+
+  useEffect(() => cancelClose, [cancelClose])
+
+  const dismiss = useCallback(() => {
+    cancelClose()
+    setHovered(false)
+    setFocused(false)
+  }, [cancelClose])
+
+  const overlay = useFloatingOverlay({
+    open,
+    anchor: anchorRef,
+    panelRef: popoverRef,
+    preferredSide: 'top',
+    align: 'center',
+    gap: 8,
+    margin: 12,
+    estimatedWidth: 348,
+    estimatedHeight: 160,
+    constrainHeight: true,
+    maxHeightCap: 280,
+    onOutsideScroll: 'close',
+    onResize: 'close',
+    onDismiss: dismiss,
+    layoutDeps: [tau, steps, t],
+  })
+
+  const label = t('contextHealth.footer.basis')
+  const items = basisItemsOf(t('contextHealth.footer.basisTooltip', { tau, steps }))
+
+  const popover = open
+    ? (
+        <div
+          ref={popoverRef}
+          id={tooltipId}
+          role="tooltip"
+          data-side={overlay.side}
+          className={styles['basisPopover']}
+          style={{
+            left: `${overlay.left}px`,
+            top: `${overlay.top}px`,
+            ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
+          }}
+          onMouseEnter={() => {
+            cancelClose()
+            setHovered(true)
+          }}
+          onMouseLeave={scheduleClose}
+        >
+          <div className={styles['basisPopHead']}>
+            <span className={styles['basisPopTitle']}>{label}</span>
+          </div>
+          <ul className={styles['basisPopList']}>
+            {items.map((item, idx) => (
+              <li key={idx} className={styles['basisPopItem']}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )
+    : null
+
+  return (
+    <>
+      <span
+        ref={anchorRef}
+        className={styles['basis']}
+        tabIndex={0}
+        aria-describedby={open ? tooltipId : undefined}
+        onMouseEnter={() => {
+          cancelClose()
+          setHovered(true)
+        }}
+        onMouseLeave={scheduleClose}
+        onFocus={() => {
+          cancelClose()
+          setFocused(true)
+        }}
+        onBlur={() => setFocused(false)}
+      >
+        {label}
+      </span>
       {popover !== null && (overlay.portalTarget !== null ? createPortal(popover, overlay.portalTarget) : popover)}
     </>
   )
@@ -1266,9 +1390,9 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
                           <div className={styles['staleLeft']}>
                             <span className={styles['staleRank']}>{idx + 1}</span>
                             <span className={styles['staleTool']}>{item.toolName}</span>
-                            <Tooltip label={item.targetSummary} side="top" maxWidth={420} portal>
+                            <HoverHint label={item.targetSummary} side="top" maxWidth={420}>
                               <span className={styles['staleTarget']}>{item.targetSummary}</span>
-                            </Tooltip>
+                            </HoverHint>
                           </div>
                           <div className={styles['staleRight']}>
                             <span className={styles['staleMeta']}>
@@ -1352,20 +1476,11 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
               {compacting ? t('contextHealth.footer.compacting') : t('contextHealth.footer.compactNow')}
             </button>
           )}
-          <Tooltip
-            label={t('contextHealth.footer.basisTooltip', {
-              tau: String(axes.rot.graceTurnsTau),
-              steps: String(intraTurnSteps),
-            })}
-            side="top"
-            align="end"
-            maxWidth={340}
-            portal
-          >
-            <span className={styles['basis']} tabIndex={0}>
-              {t('contextHealth.footer.basis')}
-            </span>
-          </Tooltip>
+          <BasisMethodologyHint
+            tau={String(axes.rot.graceTurnsTau)}
+            steps={String(intraTurnSteps)}
+            t={t}
+          />
         </div>
       </div>
     </section>

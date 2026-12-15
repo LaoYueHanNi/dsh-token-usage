@@ -8,19 +8,12 @@ import { en, zh } from '../src/client/locales.ts'
 import type { ModelResolution, PricingAssociationStatus, PricingAssociationsPayload, PricingOverviewPayload } from '../src/wire.ts'
 import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
 
-// The host package imports CSS unavailable to Node. Keep hover/focus behavior
-// in the stand-in; positioning and timing remain the host Tooltip's job.
-const tooltipProps = vi.hoisted(() => [] as Array<Record<string, unknown>>)
+// The association badge uses the plugin's own HoverHint (no shell Tooltip
+// needed); the host primitives package is stubbed pass-through because its CSS
+// is unavailable to Node.
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
-  const { cloneElement, useState } = await import('react')
-  return { Tooltip: (props: { label: string; children: React.ReactElement } & Record<string, unknown>) => {
-    tooltipProps.push(props)
-    const [visible, setVisible] = useState(false)
-    return <>{cloneElement(props.children, {
-      onMouseEnter: () => setVisible(true), onMouseLeave: () => setVisible(false),
-      onFocus: () => setVisible(true), onBlur: () => setVisible(false),
-    })}{visible && <span role="tooltip">{props.label}</span>}</>
-  } }
+  const { cloneElement } = await import('react')
+  return { Tooltip: (props: { label: string; children: React.ReactElement }) => cloneElement(props.children) }
 })
 
 const t = ((key: string, params?: Record<string, unknown>) => ((zh as Record<string, string>)[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => String(params?.[name] ?? ''))) as TranslateNS<'token-usage'>
@@ -373,23 +366,25 @@ describe('saved association management', () => {
     expect((screen.getByRole('button', { name: t('association.revoke') }) as HTMLButtonElement).disabled).toBe(true)
   })
   it('folded rows retain every original source, including dormant associations', () => {
-    tooltipProps.length = 0
     const resolutions: ModelResolution[] = [
       { ...unresolved('direct'), status: 'matched', modelId: 'm', method: 'alias' },
       ...['p/one', 'q/two'].map(rawName => ({ ...unresolved(rawName), status: 'matched' as const, modelId: 'm', method: 'manual' as const, association: active(rawName) })),
       { ...unresolved('p/auto'), status: 'matched', modelId: 'm', association: { sourceModel: 'p/auto', targetModelId: 'b', state: 'automatic-takeover', automaticModelId: 'm', targetDiffers: true } },
     ]
     render(<PricingAssociationProvider resolutions={resolutions} view={{ symbol: '￥', rate: 1 }} t={t}><ModelAssociationBadge model="M" t={t} /></PricingAssociationProvider>)
-    expect(tooltipProps.at(-1)?.portal).toBe(true)
-    expect(tooltipProps.at(-1)?.maxWidth).toBe(360)
     const label = t('association.tooltip', { models: 'p/one, q/two, p/auto' })
     const icon = screen.getByRole('img', { name: label })
     expect(icon.hasAttribute('title')).toBe(false)
     expect(screen.queryByRole('tooltip')).toBeNull()
     fireEvent.mouseEnter(icon)
-    expect(screen.getByRole('tooltip').textContent).toBe(label)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toBe(label)
+    expect(tip.parentElement).toBe(document.body)
+    expect(tip.style.maxWidth).toBe('min(360px, calc(100vw - 24px))')
+    expect(icon.getAttribute('aria-describedby')).toBe(tip.id)
     fireEvent.mouseLeave(icon)
     expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(icon.hasAttribute('aria-describedby')).toBe(false)
     fireEvent.focus(icon)
     expect(screen.getByRole('tooltip').textContent).toBe(label)
     fireEvent.blur(icon)

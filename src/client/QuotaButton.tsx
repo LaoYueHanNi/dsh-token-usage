@@ -21,9 +21,9 @@
  * providers makes it appear again. A supported provider whose query fails
  * KEEPS the button and shows the error with a retry inside the panel.
  *
- * The hover tooltip reads provider name + the finest window's exact
+ * The hover hint reads provider name + the finest window's exact
  * remaining figure (percent, or the amount when no ratio exists). It MUST
- * ride the shell Tooltip's `portal` mode: the composer seat is a
+ * ride the shared HoverHint's body portal: the composer seat is a
  * `position: sticky` box carrying `will-change: transform` while the
  * conversation is active, which makes it the containing block of the
  * (otherwise viewport-positioned) fixed bubble. Rendered in place, the
@@ -47,7 +47,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges the standard session kit into the input-right runtime
 // props this component binds (the kit's SessionStandardProps declaration
@@ -58,6 +57,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { QuotaPayload, QuotaWindow } from '../wire.ts'
 import { QUOTA_PATH } from '../wire.ts'
 import { localizedProviderLabel } from './format.ts'
+import { HoverHint } from './HoverHint.tsx'
 import { useAsyncResource } from './async-resource.ts'
 import {
   errorDetail, errorText,
@@ -239,6 +239,9 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
     triggerClass.push(styles['icon-ok'])
   }
   const triggerClassName = triggerClass.join(' ').trim()
+  const triggerTone = isError
+    ? (isSetupError ? 'amber' : 'error')
+    : (severity === 'warn' || severity === 'exhausted' ? 'amber' : 'neutral')
 
   // The hover tooltip carries the exact figure the ring approximates:
   // provider name + the finest window's remaining share (its amount when
@@ -310,13 +313,14 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
 
   return (
     <span ref={rootRef} className={styles.root}>
-        {/* `portal` is load-bearing, not cosmetic: the composer seat is a
+        {/* Body portal is load-bearing, not cosmetic: the composer seat is a
           sticky, `will-change: transform` box, so an in-place fixed bubble
           would be laid out inside `[data-conversation-scroll]` and grow its
           scrollWidth into a horizontal scrollbar that shifts the composer —
           the hover/tooltip feedback loop this component must not create.
-          See docs/decisions/implemented/2026-12-02-composer-overlays-body-portal.md. */}
-        <Tooltip label={triggerTip} side="top" delayMs={200} disabled={open} portal>
+          HoverHint portals through the shared floating-overlay hook; see
+          docs/decisions/implemented/2026-12-02-composer-overlays-body-portal.md. */}
+        <HoverHint label={triggerTip} side="top" tone={triggerTone} disabled={open}>
         <button
           type="button"
           className={triggerClassName}
@@ -329,7 +333,7 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
         >
           <QuotaGlyph share={quotaIconFillShare(finest)} />
         </button>
-      </Tooltip>
+      </HoverHint>
       {panel !== null && (typeof document !== 'undefined' ? createPortal(panel, document.body) : panel)}
     </span>
   )

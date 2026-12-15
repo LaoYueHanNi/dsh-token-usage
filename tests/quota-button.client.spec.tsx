@@ -12,27 +12,15 @@
  * setInterval/clearInterval pair only.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { QuotaButton, type QuotaButtonProps } from '../src/client/QuotaButton.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import type { QuotaError, QuotaPayload } from '../src/wire.ts'
 
-// The tooltip is decoration around the trigger; stubbing it pass-through
-// keeps the css inside the primitives package out of the jsdom environment.
-// The stub records the props: jsdom performs no layout, so the ONE layout
-// contract this component owns — asking the shell Tooltip for a body portal
-// (an in-place fixed bubble is trapped by the composer seat's
-// `will-change: transform` containing block and grows the transcript's
-// horizontal scroll extent) — can only be pinned at this seam.
-const tooltipProps = vi.hoisted(() => [] as Array<Record<string, unknown>>)
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
-  Tooltip: (props: { children: ReactElement } & Record<string, unknown>) => {
-    tooltipProps.push(props)
-    return props.children
-  },
-}))
+// The hover hint is the plugin's own body-portaled HoverHint; its DOM contract
+// (role=tooltip under document.body, hidden while the panel is open) is
+// asserted directly below without mocking the shell primitives package.
 
 /** zh-bound translate stub, template-replace semantics to match the real chain. */
 const t = ((key: string, params?: Record<string, unknown>): string => {
@@ -145,7 +133,6 @@ function stubFetch(payload: QuotaPayload): ReturnType<typeof vi.fn> {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-  tooltipProps.length = 0
 })
 
 afterEach(() => {
@@ -153,6 +140,19 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
+
+/** Focus the trigger, assert the body-portaled hint copy/ARIA link, then blur. */
+function expectTriggerTip(trigger: HTMLElement, expected: string, tone?: string): void {
+  fireEvent.focus(trigger)
+  const tip = screen.getByRole('tooltip')
+  expect(tip.textContent).toBe(expected)
+  expect(tip.parentElement).toBe(document.body)
+  expect(trigger.getAttribute('aria-describedby')).toBe(tip.id)
+  if (tone !== undefined) expect(tip.dataset.tone).toBe(tone)
+  fireEvent.blur(trigger)
+  expect(screen.queryByRole('tooltip')).toBeNull()
+  expect(trigger.hasAttribute('aria-describedby')).toBe(false)
+}
 
 describe('QuotaButton', () => {
   it('renders nothing while the first fetch is in flight', () => {
@@ -267,7 +267,7 @@ describe('QuotaButton', () => {
     // No window to fill — the track sits empty until a retry succeeds.
     expect(trigger.querySelectorAll('circle')).toHaveLength(1)
     expect(trigger.className).toMatch(/icon-error/)
-    expect(tooltipProps.at(-1)?.label).toBe('智谱 GLM Coding Plan · 配额查询失败（点击查看）')
+    expectTriggerTip(trigger, '智谱 GLM Coding Plan · 配额查询失败（点击查看）', 'error')
     fireEvent.click(trigger)
     const panel = screen.getByRole('dialog')
     expect(panel.textContent).toContain('配额鉴权失败，请检查该供应商的 API Key 或账号权限。')
@@ -401,7 +401,7 @@ describe('QuotaButton', () => {
       const view = render(<QuotaButton {...propsOf()} />)
       const trigger = await screen.findByLabelText('供应商配额')
       expect(trigger.className).toContain(item.expectedIcon)
-      expect(tooltipProps.at(-1)?.label).toBe(item.expectedTip)
+      expectTriggerTip(trigger, item.expectedTip, item.expectedIcon === 'icon-error' ? 'error' : 'amber')
       fireEvent.click(trigger)
       const panel = screen.getByRole('dialog')
       expect(panel.querySelector('[class*="errorText"]')?.textContent).toBe(item.expectedText)
@@ -502,7 +502,7 @@ describe('QuotaButton', () => {
     render(<QuotaButton {...propsOf()} />)
     const trigger = await screen.findByLabelText('供应商配额')
     expect(trigger.className).toMatch(/icon-warn/)
-    expect(tooltipProps.at(-1)?.label).toBe('DeepSeek 账号 · 未登录 DeepSeek')
+    expectTriggerTip(trigger, 'DeepSeek 账号 · 未登录 DeepSeek', 'amber')
     fireEvent.click(trigger)
     const panel = screen.getByRole('dialog')
     expect(panel.textContent).toContain('尚未登录 DeepSeek 账号')
@@ -588,21 +588,30 @@ describe('QuotaButton', () => {
     // The widest tip shape the button paints: a host-matched route's
     // "alias · family" providerName plus the finest window's figure.
     stubFetch({ ...OK_PAYLOAD, providerName: 'cc · Command Code' })
-    render(<QuotaButton {...propsOf()} />)
+    const { container } = render(<QuotaButton {...propsOf()} />)
     const trigger = await screen.findByLabelText('供应商配额')
-    const tip = tooltipProps.at(-1)
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(700, 600, 28, 28))
+    fireEvent.mouseEnter(trigger)
+    const tip = screen.getByRole('tooltip')
     // Body portal: the bubble must not be laid out inside the composer seat
     // (a `will-change: transform` containing block), where its fixed box
     // would extend `[data-conversation-scroll]` horizontally.
-    expect(tip?.portal).toBe(true)
-    // The rest of the hover contract is unchanged.
-    expect(tip?.side).toBe('top')
-    expect(tip?.delayMs).toBe(200)
-    expect(tip?.label).toBe('cc · Command Code · 37.5%')
-    expect(tip?.disabled).toBe(false)
-    // An open panel still hides the hover tip.
+    expect(tip.parentElement).toBe(document.body)
+    expect(container.contains(tip)).toBe(false)
+    expect(tip.dataset.side).toBe('top')
+    expect(tip.dataset.tone).toBe('amber')
+    expect(tip.textContent).toBe('cc · Command Code · 37.5%')
+    // An open panel still hides the hover tip, even if the pointer re-enters.
     fireEvent.click(trigger)
-    expect(tooltipProps.at(-1)?.disabled).toBe(true)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.mouseEnter(trigger)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    // Closing the panel re-arms the hint; leaving dismisses it immediately.
+    fireEvent.click(trigger)
+    fireEvent.mouseEnter(trigger)
+    expect(screen.getByRole('tooltip').textContent).toBe('cc · Command Code · 37.5%')
+    fireEvent.mouseLeave(trigger)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('closes on outside pointerdown and on Escape', async () => {
