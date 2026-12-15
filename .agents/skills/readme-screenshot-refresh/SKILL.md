@@ -27,6 +27,7 @@ description: >-
    - `pricing-table`（实时定价表与别名弹窗）
    - `peak-pricing`（费用卡峰谷拆解浮窗 + 北京时间阴影趋势图）
    - `composer-pill`（输入栏实时峰谷药丸与用量明细浮窗特写）
+   - `annual-report`（限时年度报告扇形牌组；仅 `--demo`，季节性 README 展示与清理规则见 docs/decisions 中的年度报告记录）
 
 ---
 

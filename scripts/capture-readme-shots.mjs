@@ -45,7 +45,7 @@ const PUBLIC_PROJECTS = [
   'ai-test',
 ]
 
-const ALL_SHOTS = ['token-usage', 'settings-usage', 'usage-tab', 'pricing-table', 'peak-pricing', 'composer-pill']
+const ALL_SHOTS = ['annual-report', 'token-usage', 'settings-usage', 'usage-tab', 'pricing-table', 'peak-pricing', 'composer-pill']
 
 function parseArgs(argv) {
   const opts = {
@@ -74,7 +74,7 @@ function parseArgs(argv) {
       opts.dpr = Number.isFinite(n) && n >= 0 ? n : 1.5
     }
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: node scripts/capture-readme-shots.mjs [--demo|--real] [--url <dsh-web-url>] [--only token-usage,settings-usage,usage-tab,pricing-table,peak-pricing,composer-pill] [--lang zh|en|both] [--session-id <id>] [--width 1660] [--dpr 1.5]')
+      console.log('Usage: node scripts/capture-readme-shots.mjs [--demo|--real] [--url <dsh-web-url>] [--only annual-report,token-usage,settings-usage,usage-tab,pricing-table,peak-pricing,composer-pill] [--lang zh|en|both] [--session-id <id>] [--width 1660] [--dpr 1.5]')
       process.exit(0)
     }
   }
@@ -243,6 +243,16 @@ function buildFetchSanitizerSource(options = { demo: true }) {
         if (window.__dshReadmeShotSanitizeEnabled && window.__dshDemoResponder && url.includes('/token-usage/stats')) {
           try {
             const payload = window.__dshDemoResponder.handleStats(url);
+            return new Response(JSON.stringify(payload), {
+              status: 200,
+              statusText: 'OK',
+              headers: { 'Content-Type': 'application/json' },
+            });
+          } catch {}
+        }
+        if (window.__dshReadmeShotSanitizeEnabled && window.__dshDemoResponder && /\\/token-usage\\/annual-report(?:\\?|$)/.test(url)) {
+          try {
+            const payload = window.__dshDemoResponder.handleAnnualReport(url);
             return new Response(JSON.stringify(payload), {
               status: 200,
               statusText: 'OK',
@@ -860,6 +870,84 @@ async function captureTokenUsage(lang, opts, tabId) {
 }
 
 /**
+ * Seasonal annual report fan deck. Demo mode only: the yearly payload comes
+ * from the deterministic, privacy-safe fixture and never from real usage.
+ */
+async function captureAnnualReport(lang, opts, tabId) {
+  if (!opts.demo) throw new Error('annual-report shot is demo-only; run without --real')
+
+  await closeSettingsDialog(tabId)
+  await setViewport(opts.width, 840, opts.dpr, tabId)
+  await setSidebarCollapsed(false, tabId)
+  await setDemoClock(Date.parse(DEMO_FROZEN_NOW_ISO), tabId)
+
+  await clickByText(['用量分析', 'Usage Analytics'], null, tabId)
+  const buttonReady = await waitForCondition(
+    `Boolean(document.querySelector('[data-annual-year="2026"]'))`,
+    10000,
+    tabId,
+  )
+  if (!buttonReady) throw new Error('Annual report entry button did not appear')
+
+  const opened = await evalJs(`(() => {
+    const btn = document.querySelector('[data-annual-year="2026"]');
+    if (!btn || btn.disabled) return false;
+    btn.click();
+    return true;
+  })()`)
+  if (!opened) throw new Error('Could not open annual report modal')
+
+  const ready = await waitForCondition(`(() => {
+    const dlg = document.querySelector('[role="dialog"][aria-modal="true"]');
+    return Boolean(dlg) && dlg.querySelectorAll('article').length >= 4;
+  })()`, 10000, tabId)
+  if (!ready) throw new Error('Annual report fan deck did not render')
+
+  await sleep(900)
+
+  // The modal's translucent backdrop lets the dashboard (and its text) bleed
+  // through the header and footer. Hide every sibling subtree under <body>
+  // while capturing, then restore it before closing the modal.
+  await evalJs(`(() => {
+    const dlg = document.querySelector('[role="dialog"][aria-modal="true"]');
+    if (!dlg) return;
+    let top = dlg;
+    while (top.parentElement && top.parentElement !== document.body) top = top.parentElement;
+    window.__dshAnnualHiddenSiblings = [];
+    if (top.parentElement === document.body) {
+      for (const el of document.body.children) {
+        if (el === top || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
+        window.__dshAnnualHiddenSiblings.push([el, el.style.visibility]);
+        el.style.visibility = 'hidden';
+      }
+    }
+  })()`)
+
+  const clip = await evalJs(`(() => {
+    const dlg = document.querySelector('[role="dialog"][aria-modal="true"]');
+    if (!dlg) return null;
+    const r = dlg.getBoundingClientRect();
+    return { x: r.left - 1, y: r.top - 1, width: r.width + 2, height: r.height + 2 };
+  })()`)
+  if (!clip) throw new Error('Could not measure annual report modal')
+
+  const file = lang === 'zh' ? 'annual-report_zh.png' : 'annual-report.png'
+  await captureClipPng(clip, path.join(OUT_DIR, file), tabId)
+
+  await evalJs(`(() => {
+    for (const [el, visibility] of window.__dshAnnualHiddenSiblings || []) el.style.visibility = visibility;
+    window.__dshAnnualHiddenSiblings = [];
+    const dlg = document.querySelector('[role="dialog"][aria-modal="true"]');
+    const close = dlg && [...dlg.querySelectorAll('button')].find(b =>
+      /^(关闭年度报告|Close annual report)$/.test((b.getAttribute('aria-label') || '').trim()));
+    if (close) close.click();
+    else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  })()`)
+  await waitForCondition(`!document.querySelector('[role="dialog"][aria-modal="true"]')`, 3000, tabId)
+  await setSidebarCollapsed(false, tabId)
+}
+
+/**
  * Shot 2: Settings -> Token Usage modal (7d + Cost trend with peak/off-peak + By model tab).
  */
 async function captureSettingsUsage(lang, opts, tabId) {
@@ -1400,6 +1488,10 @@ async function main() {
       if (opts.only.includes('token-usage')) {
         console.log('  -> token-usage')
         await captureTokenUsage(lang, opts, tabId)
+      }
+      if (opts.only.includes('annual-report')) {
+        console.log('  -> annual-report')
+        await captureAnnualReport(lang, opts, tabId)
       }
       if (opts.only.includes('settings-usage')) {
         console.log('  -> settings-usage')

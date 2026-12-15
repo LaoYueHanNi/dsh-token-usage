@@ -212,6 +212,19 @@ Per-request cost is calculated live at each record's own timestamp (`¥` or `$` 
 
 ---
 
+<!-- Time-limited: the 2026 Year in Review entry is only shown from 2026-12-01 through 2027-01-10.
+     Starting 2027-01-11 remove this section and its image reference, but keep docs/images/annual-report*.png and the annual-report entry in screenshots.json. -->
+
+## Limited-time: Year in Review
+
+From December 1 through January 10 each year, a **Year in Review** entry appears in the Usage Analytics header (this round covers 2026): it folds the year's token totals, activity heatmap, working habits, cost with cache/off-peak savings, and collaboration peaks into four draggable fan cards. Export a 2×2 grid, a 1×4 vertical poster, or the current card as 2× PNG, save a self-contained offline HTML report, or redact project names and spend with the **Anonymize projects** and **Hide spend** toggles.
+
+<p align="center">
+  <img src="docs/images/annual-report.png" alt="2026 Year in Review overview card with yearly tokens, requests, spend, active days, a 365-day activity heatmap, first record, and busiest month" width="100%" />
+</p>
+
+---
+
 ## Provider Quota & Subscriptions Overview
 
 - **Global Subscriptions tab**: the full-width Usage Analytics dashboard adds a peer **Subscriptions** tab listing every configured, supported subscription plan and account balance in one responsive grid (unconfigured and unsupported providers stay hidden). Each card includes an inline **Include in cost** toggle synced with the Providers billing card so flat-rate subscription providers can be excluded from pay-as-you-go spend totals with one click.

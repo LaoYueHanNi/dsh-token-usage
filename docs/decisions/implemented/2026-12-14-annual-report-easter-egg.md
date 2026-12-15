@@ -43,3 +43,4 @@ Status: implemented
 
 - **所得**：保持 `package.json` 零新增运行时依赖与插件包轻量离线可用；隔离 `/token-usage/stats` 热路径，日常筛选与高频轮询零性能回退；跨年窗口无需发版即可自动开启与关闭，同时保留 `localStorage` 调试覆盖方便测试验证；应用内扇形视图、多版式 PNG 导出与离线 HTML 存档共享同一 `AnnualReportPayload` 与 `applyAnnualReportPrivacy` 逻辑，指标与脱敏完全对齐。
 - **代价**：存在 DOM 扇形 Modal、纯原生 SVG 导出器与离线 HTML 模板三套渲染视图，后续新增或调整年度指标文案与排版时需同步更新三处视图。
+- 文档侧的限时展示、清理时点与市场截图顺位见 [DR: 年度报告 README 限时展示与市场截图顺位](2026-12-15-annual-report-readme-seasonal-showcase.md)。

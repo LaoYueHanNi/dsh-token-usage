@@ -11,6 +11,8 @@
  * @module scripts/demo-fixture
  */
 
+import demoAnnualReport from './demo-annual-report.json' with { type: 'json' }
+
 export const DEMO_ANCHOR_DAY = '2026-12-04' // Friday (Beijing UTC+8), ordinary workday
 export const DEMO_FROZEN_NOW_ISO = '2026-12-04T10:42:00+08:00'
 
@@ -23,6 +25,7 @@ export function buildDemoResponderSource() {
   return `function createDemoResponder(hostSessionId) {
     const ANCHOR_DAY = ${JSON.stringify(DEMO_ANCHOR_DAY)};
     const FROZEN_NOW_MS = Date.parse(${JSON.stringify(DEMO_FROZEN_NOW_ISO)});
+    const DEMO_ANNUAL_REPORT = ${JSON.stringify(demoAnnualReport)};
     const SESSION_ID = hostSessionId || 'demo-deepseek-peak-session';
 
     // Beijing (UTC+8) weekday peak schedule for DeepSeek V4 family (2x off-peak base)
@@ -1643,6 +1646,40 @@ export function buildDemoResponderSource() {
           return buildSessionPayload(scope, fields);
         }
         return buildWholePayload(u.searchParams);
+      },
+      handleAnnualReport(rawUrl) {
+        const u = new URL(rawUrl, location.origin);
+        const year = Number(u.searchParams.get('year'));
+        if (year !== DEMO_ANNUAL_REPORT.year) {
+          return {
+            ...DEMO_ANNUAL_REPORT,
+            year,
+            from: String(year) + '-01-01',
+            to: String(year) + '-12-31',
+            isYtd: false,
+            hasData: false,
+            privacy: { anonProject: false, hideCost: false },
+            overview: {
+              ...DEMO_ANNUAL_REPORT.overview,
+              totalTokens: 0,
+              requests: 0,
+              billedCost: 0,
+              referenceCost: 0,
+              activeDays: 0,
+              longestStreak: 0,
+              firstRecord: null,
+              busiestMonth: null,
+              heatmap: DEMO_ANNUAL_REPORT.overview.heatmap.map(d => ({
+                day: d.day.replace(/^\\d{4}/, String(year)),
+                tokens: 0,
+                requests: 0,
+                cost: 0,
+                level: 0,
+              })),
+            },
+          };
+        }
+        return JSON.parse(JSON.stringify(DEMO_ANNUAL_REPORT));
       },
     };
   }`

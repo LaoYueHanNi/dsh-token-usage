@@ -1,0 +1,2707 @@
+{
+  "year": 2026,
+  "from": "2026-01-01",
+  "to": "2026-12-04",
+  "isYtd": true,
+  "generatedAt": 1796352120000,
+  "currency": "CNY",
+  "usdExchangeRate": 7.2,
+  "costState": "ready",
+  "hasData": true,
+  "privacy": {
+    "anonProject": false,
+    "hideCost": false
+  },
+  "title": {
+    "gettingStarted": false,
+    "rhythmId": "steady-streaker",
+    "computeId": "high-cache"
+  },
+  "overview": {
+    "totalTokens": 4244258091,
+    "requests": 19249,
+    "billedCost": 2226.083283389839,
+    "referenceCost": 2226.083283389839,
+    "isSubscriptionOnly": false,
+    "activeDays": 246,
+    "longestStreak": 14,
+    "firstRecord": {
+      "day": "2026-01-01",
+      "timeMs": 1767225660000,
+      "model": "deepseek-v4-pro"
+    },
+    "busiestMonth": {
+      "month": 7,
+      "tokens": 470065891,
+      "requests": 2142
+    },
+    "heatmap": [
+      {
+        "day": "2026-01-01",
+        "tokens": 18412897,
+        "requests": 84,
+        "cost": 10.12979547,
+        "level": 3
+      },
+      {
+        "day": "2026-01-02",
+        "tokens": 13476682,
+        "requests": 58,
+        "cost": 5.955981370000003,
+        "level": 3
+      },
+      {
+        "day": "2026-01-03",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-01-04",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-01-05",
+        "tokens": 23646413,
+        "requests": 108,
+        "cost": 14.460206659999999,
+        "level": 4
+      },
+      {
+        "day": "2026-01-06",
+        "tokens": 26248843,
+        "requests": 119,
+        "cost": 14.244682740000005,
+        "level": 4
+      },
+      {
+        "day": "2026-01-07",
+        "tokens": 20476595,
+        "requests": 94,
+        "cost": 10.443057880000003,
+        "level": 4
+      },
+      {
+        "day": "2026-01-08",
+        "tokens": 15558007,
+        "requests": 71,
+        "cost": 9.46277334,
+        "level": 3
+      },
+      {
+        "day": "2026-01-09",
+        "tokens": 19766910,
+        "requests": 86,
+        "cost": 10.938629659999984,
+        "level": 4
+      },
+      {
+        "day": "2026-01-10",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-01-11",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-01-12",
+        "tokens": 9642078,
+        "requests": 44,
+        "cost": 5.183987370000001,
+        "level": 2
+      },
+      {
+        "day": "2026-01-13",
+        "tokens": 15617050,
+        "requests": 71,
+        "cost": 8.93472075,
+        "level": 3
+      },
+      {
+        "day": "2026-01-14",
+        "tokens": 15713484,
+        "requests": 72,
+        "cost": 8.62180728,
+        "level": 3
+      },
+      {
+        "day": "2026-01-15",
+        "tokens": 13080220,
+        "requests": 62,
+        "cost": 5.909280170000002,
+        "level": 3
+      },
+      {
+        "day": "2026-01-16",
+        "tokens": 24644624,
+        "requests": 107,
+        "cost": 13.615066559999992,
+        "level": 4
+      },
+      {
+        "day": "2026-01-17",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-01-18",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-01-19",
+        "tokens": 14471589,
+        "requests": 66,
+        "cost": 8.716202559999997,
+        "level": 3
+      },
+      {
+        "day": "2026-01-20",
+        "tokens": 10199042,
+        "requests": 48,
+        "cost": 6.140682190000001,
+        "level": 2
+      },
+      {
+        "day": "2026-01-21",
+        "tokens": 15008138,
+        "requests": 68,
+        "cost": 8.37777707,
+        "level": 3
+      },
+      {
+        "day": "2026-01-22",
+        "tokens": 8419727,
+        "requests": 38,
+        "cost": 5.21575123,
+        "level": 2
+      },
+      {
+        "day": "2026-01-23",
+        "tokens": 18596437,
+        "requests": 82,
+        "cost": 8.86712079999999,
+        "level": 3
+      },
+      {
+        "day": "2026-01-24",
+        "tokens": 8328637,
+        "requests": 38,
+        "cost": 3.6897663700000005,
+        "level": 2
+      },
+      {
+        "day": "2026-01-25",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-01-26",
+        "tokens": 23365852,
+        "requests": 106,
+        "cost": 11.405954529999994,
+        "level": 4
+      },
+      {
+        "day": "2026-01-27",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-01-28",
+        "tokens": 14484452,
+        "requests": 67,
+        "cost": 8.863068359999998,
+        "level": 3
+      },
+      {
+        "day": "2026-01-29",
+        "tokens": 17384002,
+        "requests": 80,
+        "cost": 9.44282362,
+        "level": 3
+      },
+      {
+        "day": "2026-01-30",
+        "tokens": 20754127,
+        "requests": 91,
+        "cost": 10.632175649999992,
+        "level": 4
+      },
+      {
+        "day": "2026-01-31",
+        "tokens": 9798210,
+        "requests": 45,
+        "cost": 4.251118890000001,
+        "level": 2
+      },
+      {
+        "day": "2026-02-01",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-02",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-03",
+        "tokens": 14765225,
+        "requests": 66,
+        "cost": 9.785421549999999,
+        "level": 3
+      },
+      {
+        "day": "2026-02-04",
+        "tokens": 15458274,
+        "requests": 72,
+        "cost": 7.439646969999996,
+        "level": 3
+      },
+      {
+        "day": "2026-02-05",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-06",
+        "tokens": 24091983,
+        "requests": 107,
+        "cost": 12.165309579999985,
+        "level": 4
+      },
+      {
+        "day": "2026-02-07",
+        "tokens": 23027309,
+        "requests": 109,
+        "cost": 9.496480279999997,
+        "level": 4
+      },
+      {
+        "day": "2026-02-08",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-09",
+        "tokens": 10910368,
+        "requests": 50,
+        "cost": 6.305053890000001,
+        "level": 2
+      },
+      {
+        "day": "2026-02-10",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-11",
+        "tokens": 18542353,
+        "requests": 84,
+        "cost": 11.251865640000002,
+        "level": 3
+      },
+      {
+        "day": "2026-02-12",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-13",
+        "tokens": 26535509,
+        "requests": 118,
+        "cost": 13.398536589999983,
+        "level": 4
+      },
+      {
+        "day": "2026-02-14",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-15",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-16",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-17",
+        "tokens": 15361953,
+        "requests": 69,
+        "cost": 9.714299880000002,
+        "level": 3
+      },
+      {
+        "day": "2026-02-18",
+        "tokens": 11931814,
+        "requests": 56,
+        "cost": 5.688952450000002,
+        "level": 2
+      },
+      {
+        "day": "2026-02-19",
+        "tokens": 11217262,
+        "requests": 51,
+        "cost": 7.174193700000001,
+        "level": 2
+      },
+      {
+        "day": "2026-02-20",
+        "tokens": 18739770,
+        "requests": 82,
+        "cost": 7.947928140000003,
+        "level": 3
+      },
+      {
+        "day": "2026-02-21",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-22",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-02-23",
+        "tokens": 16301795,
+        "requests": 77,
+        "cost": 8.300695710000003,
+        "level": 3
+      },
+      {
+        "day": "2026-02-24",
+        "tokens": 25245616,
+        "requests": 114,
+        "cost": 14.695638959999991,
+        "level": 4
+      },
+      {
+        "day": "2026-02-25",
+        "tokens": 24719855,
+        "requests": 110,
+        "cost": 16.307432249999998,
+        "level": 4
+      },
+      {
+        "day": "2026-02-26",
+        "tokens": 18837513,
+        "requests": 86,
+        "cost": 10.67835773,
+        "level": 3
+      },
+      {
+        "day": "2026-02-27",
+        "tokens": 15418602,
+        "requests": 69,
+        "cost": 6.581148660000001,
+        "level": 3
+      },
+      {
+        "day": "2026-02-28",
+        "tokens": 10443884,
+        "requests": 49,
+        "cost": 3.9427697900000003,
+        "level": 2
+      },
+      {
+        "day": "2026-03-01",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-03-02",
+        "tokens": 16954377,
+        "requests": 77,
+        "cost": 10.29257319,
+        "level": 3
+      },
+      {
+        "day": "2026-03-03",
+        "tokens": 12406957,
+        "requests": 58,
+        "cost": 6.208679460000001,
+        "level": 2
+      },
+      {
+        "day": "2026-03-04",
+        "tokens": 16257513,
+        "requests": 74,
+        "cost": 9.690645559999998,
+        "level": 3
+      },
+      {
+        "day": "2026-03-05",
+        "tokens": 25154758,
+        "requests": 114,
+        "cost": 14.609287430000009,
+        "level": 4
+      },
+      {
+        "day": "2026-03-06",
+        "tokens": 18488495,
+        "requests": 81,
+        "cost": 8.944021289999991,
+        "level": 3
+      },
+      {
+        "day": "2026-03-07",
+        "tokens": 9435534,
+        "requests": 43,
+        "cost": 5.4445258800000005,
+        "level": 2
+      },
+      {
+        "day": "2026-03-08",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-03-09",
+        "tokens": 26108879,
+        "requests": 117,
+        "cost": 15.230321,
+        "level": 4
+      },
+      {
+        "day": "2026-03-10",
+        "tokens": 15752194,
+        "requests": 71,
+        "cost": 9.803677789999998,
+        "level": 3
+      },
+      {
+        "day": "2026-03-11",
+        "tokens": 23456372,
+        "requests": 109,
+        "cost": 13.397021469999999,
+        "level": 4
+      },
+      {
+        "day": "2026-03-12",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-03-13",
+        "tokens": 13556058,
+        "requests": 59,
+        "cost": 7.357648060000002,
+        "level": 3
+      },
+      {
+        "day": "2026-03-14",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-03-15",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-03-16",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-03-17",
+        "tokens": 14227502,
+        "requests": 64,
+        "cost": 8.815643389999998,
+        "level": 3
+      },
+      {
+        "day": "2026-03-18",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-03-19",
+        "tokens": 8356146,
+        "requests": 37,
+        "cost": 4.917509530000001,
+        "level": 2
+      },
+      {
+        "day": "2026-03-20",
+        "tokens": 12141882,
+        "requests": 51,
+        "cost": 6.562258290000002,
+        "level": 2
+      },
+      {
+        "day": "2026-03-21",
+        "tokens": 25554645,
+        "requests": 116,
+        "cost": 12.615931769999996,
+        "level": 4
+      },
+      {
+        "day": "2026-03-22",
+        "tokens": 24811718,
+        "requests": 114,
+        "cost": 10.99456640999999,
+        "level": 4
+      },
+      {
+        "day": "2026-03-23",
+        "tokens": 9318740,
+        "requests": 44,
+        "cost": 4.65327135,
+        "level": 2
+      },
+      {
+        "day": "2026-03-24",
+        "tokens": 23360300,
+        "requests": 108,
+        "cost": 12.868014759999998,
+        "level": 4
+      },
+      {
+        "day": "2026-03-25",
+        "tokens": 17540596,
+        "requests": 80,
+        "cost": 10.460243259999999,
+        "level": 3
+      },
+      {
+        "day": "2026-03-26",
+        "tokens": 24113495,
+        "requests": 111,
+        "cost": 11.589833429999997,
+        "level": 4
+      },
+      {
+        "day": "2026-03-27",
+        "tokens": 11568044,
+        "requests": 49,
+        "cost": 4.868806000000002,
+        "level": 2
+      },
+      {
+        "day": "2026-03-28",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-03-29",
+        "tokens": 22467364,
+        "requests": 105,
+        "cost": 9.708932359999993,
+        "level": 4
+      },
+      {
+        "day": "2026-03-30",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-03-31",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-04-01",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-04-02",
+        "tokens": 14500166,
+        "requests": 67,
+        "cost": 7.583916550000002,
+        "level": 3
+      },
+      {
+        "day": "2026-04-03",
+        "tokens": 21643200,
+        "requests": 97,
+        "cost": 9.278284469999992,
+        "level": 4
+      },
+      {
+        "day": "2026-04-04",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-04-05",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-04-06",
+        "tokens": 15751772,
+        "requests": 72,
+        "cost": 8.358801459999999,
+        "level": 3
+      },
+      {
+        "day": "2026-04-07",
+        "tokens": 24520916,
+        "requests": 112,
+        "cost": 13.671339279999996,
+        "level": 4
+      },
+      {
+        "day": "2026-04-08",
+        "tokens": 11219576,
+        "requests": 53,
+        "cost": 5.248208320000001,
+        "level": 2
+      },
+      {
+        "day": "2026-04-09",
+        "tokens": 15276477,
+        "requests": 72,
+        "cost": 8.458054689999997,
+        "level": 3
+      },
+      {
+        "day": "2026-04-10",
+        "tokens": 27063844,
+        "requests": 122,
+        "cost": 12.968850259999988,
+        "level": 4
+      },
+      {
+        "day": "2026-04-11",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-04-12",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-04-13",
+        "tokens": 24268964,
+        "requests": 114,
+        "cost": 12.489943030000008,
+        "level": 4
+      },
+      {
+        "day": "2026-04-14",
+        "tokens": 9369724,
+        "requests": 45,
+        "cost": 4.74842195,
+        "level": 2
+      },
+      {
+        "day": "2026-04-15",
+        "tokens": 22187754,
+        "requests": 99,
+        "cost": 12.510318909999997,
+        "level": 4
+      },
+      {
+        "day": "2026-04-16",
+        "tokens": 16605639,
+        "requests": 78,
+        "cost": 8.802052869999999,
+        "level": 3
+      },
+      {
+        "day": "2026-04-17",
+        "tokens": 17300110,
+        "requests": 75,
+        "cost": 8.138858720000004,
+        "level": 3
+      },
+      {
+        "day": "2026-04-18",
+        "tokens": 19353749,
+        "requests": 90,
+        "cost": 8.502725799999997,
+        "level": 4
+      },
+      {
+        "day": "2026-04-19",
+        "tokens": 24816615,
+        "requests": 116,
+        "cost": 9.63788452,
+        "level": 4
+      },
+      {
+        "day": "2026-04-20",
+        "tokens": 11669988,
+        "requests": 54,
+        "cost": 6.153456369999999,
+        "level": 2
+      },
+      {
+        "day": "2026-04-21",
+        "tokens": 23353087,
+        "requests": 105,
+        "cost": 14.019629560000002,
+        "level": 4
+      },
+      {
+        "day": "2026-04-22",
+        "tokens": 14115715,
+        "requests": 66,
+        "cost": 7.621583949999998,
+        "level": 3
+      },
+      {
+        "day": "2026-04-23",
+        "tokens": 14055256,
+        "requests": 64,
+        "cost": 7.78823316,
+        "level": 3
+      },
+      {
+        "day": "2026-04-24",
+        "tokens": 20487463,
+        "requests": 90,
+        "cost": 9.88381020999999,
+        "level": 4
+      },
+      {
+        "day": "2026-04-25",
+        "tokens": 23548258,
+        "requests": 110,
+        "cost": 9.154007560000002,
+        "level": 4
+      },
+      {
+        "day": "2026-04-26",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-04-27",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-04-28",
+        "tokens": 17222932,
+        "requests": 80,
+        "cost": 10.477024549999998,
+        "level": 3
+      },
+      {
+        "day": "2026-04-29",
+        "tokens": 9648100,
+        "requests": 44,
+        "cost": 5.269392539999999,
+        "level": 2
+      },
+      {
+        "day": "2026-04-30",
+        "tokens": 25403532,
+        "requests": 117,
+        "cost": 14.086160880000003,
+        "level": 4
+      },
+      {
+        "day": "2026-05-01",
+        "tokens": 22857534,
+        "requests": 103,
+        "cost": 10.846345749999989,
+        "level": 4
+      },
+      {
+        "day": "2026-05-02",
+        "tokens": 21620061,
+        "requests": 98,
+        "cost": 9.069603919999999,
+        "level": 4
+      },
+      {
+        "day": "2026-05-03",
+        "tokens": 24138934,
+        "requests": 112,
+        "cost": 10.253286990000001,
+        "level": 4
+      },
+      {
+        "day": "2026-05-04",
+        "tokens": 9209359,
+        "requests": 43,
+        "cost": 5.7896184900000005,
+        "level": 2
+      },
+      {
+        "day": "2026-05-05",
+        "tokens": 19759543,
+        "requests": 91,
+        "cost": 11.97574383,
+        "level": 4
+      },
+      {
+        "day": "2026-05-06",
+        "tokens": 20326487,
+        "requests": 94,
+        "cost": 11.29524105,
+        "level": 4
+      },
+      {
+        "day": "2026-05-07",
+        "tokens": 9640870,
+        "requests": 45,
+        "cost": 4.84822107,
+        "level": 2
+      },
+      {
+        "day": "2026-05-08",
+        "tokens": 25363814,
+        "requests": 113,
+        "cost": 12.213238529999991,
+        "level": 4
+      },
+      {
+        "day": "2026-05-09",
+        "tokens": 11466420,
+        "requests": 53,
+        "cost": 5.027658230000001,
+        "level": 2
+      },
+      {
+        "day": "2026-05-10",
+        "tokens": 21751542,
+        "requests": 102,
+        "cost": 8.032323549999997,
+        "level": 4
+      },
+      {
+        "day": "2026-05-11",
+        "tokens": 11992426,
+        "requests": 55,
+        "cost": 5.18643501,
+        "level": 2
+      },
+      {
+        "day": "2026-05-12",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-05-13",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-05-14",
+        "tokens": 24990352,
+        "requests": 113,
+        "cost": 14.349987500000001,
+        "level": 4
+      },
+      {
+        "day": "2026-05-15",
+        "tokens": 18628457,
+        "requests": 80,
+        "cost": 9.311838029999988,
+        "level": 3
+      },
+      {
+        "day": "2026-05-16",
+        "tokens": 14030650,
+        "requests": 66,
+        "cost": 5.847937090000001,
+        "level": 3
+      },
+      {
+        "day": "2026-05-17",
+        "tokens": 9095527,
+        "requests": 42,
+        "cost": 3.8129785699999994,
+        "level": 2
+      },
+      {
+        "day": "2026-05-18",
+        "tokens": 22835865,
+        "requests": 105,
+        "cost": 11.522758679999999,
+        "level": 4
+      },
+      {
+        "day": "2026-05-19",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-05-20",
+        "tokens": 20934689,
+        "requests": 96,
+        "cost": 11.481457659999998,
+        "level": 4
+      },
+      {
+        "day": "2026-05-21",
+        "tokens": 19226257,
+        "requests": 89,
+        "cost": 11.322584599999999,
+        "level": 4
+      },
+      {
+        "day": "2026-05-22",
+        "tokens": 19912217,
+        "requests": 87,
+        "cost": 10.667252409999989,
+        "level": 4
+      },
+      {
+        "day": "2026-05-23",
+        "tokens": 13514886,
+        "requests": 62,
+        "cost": 5.43113529,
+        "level": 3
+      },
+      {
+        "day": "2026-05-24",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-05-25",
+        "tokens": 16647542,
+        "requests": 75,
+        "cost": 9.65136161,
+        "level": 3
+      },
+      {
+        "day": "2026-05-26",
+        "tokens": 12009470,
+        "requests": 56,
+        "cost": 5.85202173,
+        "level": 2
+      },
+      {
+        "day": "2026-05-27",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-05-28",
+        "tokens": 20696318,
+        "requests": 96,
+        "cost": 10.561499300000001,
+        "level": 4
+      },
+      {
+        "day": "2026-05-29",
+        "tokens": 13683180,
+        "requests": 61,
+        "cost": 5.414077880000003,
+        "level": 3
+      },
+      {
+        "day": "2026-05-30",
+        "tokens": 8855744,
+        "requests": 41,
+        "cost": 4.202787930000001,
+        "level": 2
+      },
+      {
+        "day": "2026-05-31",
+        "tokens": 20865791,
+        "requests": 93,
+        "cost": 10.626181900000004,
+        "level": 4
+      },
+      {
+        "day": "2026-06-01",
+        "tokens": 12728295,
+        "requests": 59,
+        "cost": 7.2599093,
+        "level": 3
+      },
+      {
+        "day": "2026-06-02",
+        "tokens": 9018857,
+        "requests": 41,
+        "cost": 4.721803540000001,
+        "level": 2
+      },
+      {
+        "day": "2026-06-03",
+        "tokens": 23028283,
+        "requests": 105,
+        "cost": 12.972665510000002,
+        "level": 4
+      },
+      {
+        "day": "2026-06-04",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-05",
+        "tokens": 21963525,
+        "requests": 98,
+        "cost": 9.996516989999984,
+        "level": 4
+      },
+      {
+        "day": "2026-06-06",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-07",
+        "tokens": 15189935,
+        "requests": 72,
+        "cost": 6.834294400000001,
+        "level": 3
+      },
+      {
+        "day": "2026-06-08",
+        "tokens": 15786696,
+        "requests": 72,
+        "cost": 9.813752639999999,
+        "level": 3
+      },
+      {
+        "day": "2026-06-09",
+        "tokens": 24009828,
+        "requests": 111,
+        "cost": 15.102685390000005,
+        "level": 4
+      },
+      {
+        "day": "2026-06-10",
+        "tokens": 10676252,
+        "requests": 50,
+        "cost": 5.989512489999999,
+        "level": 2
+      },
+      {
+        "day": "2026-06-11",
+        "tokens": 22988517,
+        "requests": 104,
+        "cost": 12.67174996,
+        "level": 4
+      },
+      {
+        "day": "2026-06-12",
+        "tokens": 23108895,
+        "requests": 101,
+        "cost": 11.63236399999999,
+        "level": 4
+      },
+      {
+        "day": "2026-06-13",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-14",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-15",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-16",
+        "tokens": 9425955,
+        "requests": 44,
+        "cost": 5.002272360000001,
+        "level": 2
+      },
+      {
+        "day": "2026-06-17",
+        "tokens": 22387608,
+        "requests": 102,
+        "cost": 13.287251780000007,
+        "level": 4
+      },
+      {
+        "day": "2026-06-18",
+        "tokens": 19547327,
+        "requests": 90,
+        "cost": 9.984689979999999,
+        "level": 4
+      },
+      {
+        "day": "2026-06-19",
+        "tokens": 25226818,
+        "requests": 110,
+        "cost": 11.987760839999993,
+        "level": 4
+      },
+      {
+        "day": "2026-06-20",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-21",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-22",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-23",
+        "tokens": 19642912,
+        "requests": 93,
+        "cost": 10.277182590000006,
+        "level": 4
+      },
+      {
+        "day": "2026-06-24",
+        "tokens": 17028710,
+        "requests": 76,
+        "cost": 11.179782700000002,
+        "level": 3
+      },
+      {
+        "day": "2026-06-25",
+        "tokens": 18618132,
+        "requests": 86,
+        "cost": 10.689546819999993,
+        "level": 3
+      },
+      {
+        "day": "2026-06-26",
+        "tokens": 16961030,
+        "requests": 76,
+        "cost": 7.827750980000002,
+        "level": 3
+      },
+      {
+        "day": "2026-06-27",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-28",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-06-29",
+        "tokens": 20499902,
+        "requests": 93,
+        "cost": 12.600765569999998,
+        "level": 4
+      },
+      {
+        "day": "2026-06-30",
+        "tokens": 8696318,
+        "requests": 39,
+        "cost": 4.7866561999999995,
+        "level": 2
+      },
+      {
+        "day": "2026-07-01",
+        "tokens": 18102968,
+        "requests": 84,
+        "cost": 9.165181160000001,
+        "level": 3
+      },
+      {
+        "day": "2026-07-02",
+        "tokens": 19115146,
+        "requests": 87,
+        "cost": 10.558779149999998,
+        "level": 4
+      },
+      {
+        "day": "2026-07-03",
+        "tokens": 4141500,
+        "requests": 15,
+        "cost": 0.8280000000000003,
+        "level": 1
+      },
+      {
+        "day": "2026-07-04",
+        "tokens": 22811753,
+        "requests": 104,
+        "cost": 10.364971599999997,
+        "level": 4
+      },
+      {
+        "day": "2026-07-05",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-07-06",
+        "tokens": 13488328,
+        "requests": 63,
+        "cost": 6.964619550000001,
+        "level": 3
+      },
+      {
+        "day": "2026-07-07",
+        "tokens": 22678933,
+        "requests": 103,
+        "cost": 12.857171739999997,
+        "level": 4
+      },
+      {
+        "day": "2026-07-08",
+        "tokens": 11930311,
+        "requests": 56,
+        "cost": 6.446058610000002,
+        "level": 2
+      },
+      {
+        "day": "2026-07-09",
+        "tokens": 10865849,
+        "requests": 49,
+        "cost": 6.8209141,
+        "level": 2
+      },
+      {
+        "day": "2026-07-10",
+        "tokens": 20938117,
+        "requests": 89,
+        "cost": 11.58521421999999,
+        "level": 4
+      },
+      {
+        "day": "2026-07-11",
+        "tokens": 21427635,
+        "requests": 99,
+        "cost": 8.975684199999998,
+        "level": 4
+      },
+      {
+        "day": "2026-07-12",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-07-13",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-07-14",
+        "tokens": 19184483,
+        "requests": 87,
+        "cost": 12.134839190000006,
+        "level": 4
+      },
+      {
+        "day": "2026-07-15",
+        "tokens": 23629338,
+        "requests": 107,
+        "cost": 13.002956270000002,
+        "level": 4
+      },
+      {
+        "day": "2026-07-16",
+        "tokens": 18399580,
+        "requests": 85,
+        "cost": 9.424065940000002,
+        "level": 3
+      },
+      {
+        "day": "2026-07-17",
+        "tokens": 28754216,
+        "requests": 129,
+        "cost": 13.712793899999992,
+        "level": 4
+      },
+      {
+        "day": "2026-07-18",
+        "tokens": 11219454,
+        "requests": 52,
+        "cost": 5.101976690000002,
+        "level": 2
+      },
+      {
+        "day": "2026-07-19",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-07-20",
+        "tokens": 18102907,
+        "requests": 85,
+        "cost": 9.580156480000001,
+        "level": 3
+      },
+      {
+        "day": "2026-07-21",
+        "tokens": 9943307,
+        "requests": 43,
+        "cost": 6.367759980000001,
+        "level": 2
+      },
+      {
+        "day": "2026-07-22",
+        "tokens": 15726839,
+        "requests": 73,
+        "cost": 8.774165589999999,
+        "level": 3
+      },
+      {
+        "day": "2026-07-23",
+        "tokens": 11677463,
+        "requests": 53,
+        "cost": 6.5082541800000016,
+        "level": 2
+      },
+      {
+        "day": "2026-07-24",
+        "tokens": 18056004,
+        "requests": 78,
+        "cost": 8.492729329999996,
+        "level": 3
+      },
+      {
+        "day": "2026-07-25",
+        "tokens": 24494064,
+        "requests": 115,
+        "cost": 11.267750399999999,
+        "level": 4
+      },
+      {
+        "day": "2026-07-26",
+        "tokens": 13889097,
+        "requests": 65,
+        "cost": 5.64003219,
+        "level": 3
+      },
+      {
+        "day": "2026-07-27",
+        "tokens": 14191882,
+        "requests": 66,
+        "cost": 7.1969106200000015,
+        "level": 3
+      },
+      {
+        "day": "2026-07-28",
+        "tokens": 22448925,
+        "requests": 104,
+        "cost": 12.38109735,
+        "level": 4
+      },
+      {
+        "day": "2026-07-29",
+        "tokens": 11620737,
+        "requests": 55,
+        "cost": 6.32480893,
+        "level": 2
+      },
+      {
+        "day": "2026-07-30",
+        "tokens": 16001739,
+        "requests": 73,
+        "cost": 8.258775949999999,
+        "level": 3
+      },
+      {
+        "day": "2026-07-31",
+        "tokens": 27225316,
+        "requests": 123,
+        "cost": 12.791484689999992,
+        "level": 4
+      },
+      {
+        "day": "2026-08-01",
+        "tokens": 23538861,
+        "requests": 108,
+        "cost": 10.96784349,
+        "level": 4
+      },
+      {
+        "day": "2026-08-02",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-03",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-04",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-05",
+        "tokens": 24360588,
+        "requests": 112,
+        "cost": 12.830280070000008,
+        "level": 4
+      },
+      {
+        "day": "2026-08-06",
+        "tokens": 19072878,
+        "requests": 89,
+        "cost": 10.755452689999998,
+        "level": 4
+      },
+      {
+        "day": "2026-08-07",
+        "tokens": 22371760,
+        "requests": 102,
+        "cost": 9.408228189999988,
+        "level": 4
+      },
+      {
+        "day": "2026-08-08",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-09",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-10",
+        "tokens": 7882843,
+        "requests": 36,
+        "cost": 4.46513447,
+        "level": 2
+      },
+      {
+        "day": "2026-08-11",
+        "tokens": 9859095,
+        "requests": 47,
+        "cost": 5.426764340000004,
+        "level": 2
+      },
+      {
+        "day": "2026-08-12",
+        "tokens": 15117988,
+        "requests": 70,
+        "cost": 8.26081623,
+        "level": 3
+      },
+      {
+        "day": "2026-08-13",
+        "tokens": 10545725,
+        "requests": 48,
+        "cost": 6.552651,
+        "level": 2
+      },
+      {
+        "day": "2026-08-14",
+        "tokens": 16304139,
+        "requests": 71,
+        "cost": 7.897807010000004,
+        "level": 3
+      },
+      {
+        "day": "2026-08-15",
+        "tokens": 11972582,
+        "requests": 56,
+        "cost": 4.516971100000002,
+        "level": 2
+      },
+      {
+        "day": "2026-08-16",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-17",
+        "tokens": 21693358,
+        "requests": 103,
+        "cost": 10.348521829999996,
+        "level": 4
+      },
+      {
+        "day": "2026-08-18",
+        "tokens": 22939750,
+        "requests": 106,
+        "cost": 12.068723859999997,
+        "level": 4
+      },
+      {
+        "day": "2026-08-19",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-20",
+        "tokens": 14451164,
+        "requests": 68,
+        "cost": 7.715556839999997,
+        "level": 3
+      },
+      {
+        "day": "2026-08-21",
+        "tokens": 27784854,
+        "requests": 121,
+        "cost": 15.953858229999991,
+        "level": 4
+      },
+      {
+        "day": "2026-08-22",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-23",
+        "tokens": 23931089,
+        "requests": 111,
+        "cost": 9.512139170000003,
+        "level": 4
+      },
+      {
+        "day": "2026-08-24",
+        "tokens": 17575161,
+        "requests": 82,
+        "cost": 8.89455827,
+        "level": 3
+      },
+      {
+        "day": "2026-08-25",
+        "tokens": 14687005,
+        "requests": 69,
+        "cost": 6.801943260000001,
+        "level": 3
+      },
+      {
+        "day": "2026-08-26",
+        "tokens": 14195245,
+        "requests": 63,
+        "cost": 9.222040679999997,
+        "level": 3
+      },
+      {
+        "day": "2026-08-27",
+        "tokens": 23941486,
+        "requests": 109,
+        "cost": 16.128840140000005,
+        "level": 4
+      },
+      {
+        "day": "2026-08-28",
+        "tokens": 27560685,
+        "requests": 122,
+        "cost": 14.306626859999986,
+        "level": 4
+      },
+      {
+        "day": "2026-08-29",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-30",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-08-31",
+        "tokens": 24739962,
+        "requests": 114,
+        "cost": 13.905692430000009,
+        "level": 4
+      },
+      {
+        "day": "2026-09-01",
+        "tokens": 13326004,
+        "requests": 63,
+        "cost": 6.846701230000001,
+        "level": 3
+      },
+      {
+        "day": "2026-09-02",
+        "tokens": 16888025,
+        "requests": 77,
+        "cost": 9.96964692,
+        "level": 3
+      },
+      {
+        "day": "2026-09-03",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-04",
+        "tokens": 19314873,
+        "requests": 84,
+        "cost": 9.408824349999987,
+        "level": 4
+      },
+      {
+        "day": "2026-09-05",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-06",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-07",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-08",
+        "tokens": 11754752,
+        "requests": 55,
+        "cost": 5.63663866,
+        "level": 2
+      },
+      {
+        "day": "2026-09-09",
+        "tokens": 16868618,
+        "requests": 79,
+        "cost": 9.903595400000006,
+        "level": 3
+      },
+      {
+        "day": "2026-09-10",
+        "tokens": 14566101,
+        "requests": 68,
+        "cost": 9.011919940000002,
+        "level": 3
+      },
+      {
+        "day": "2026-09-11",
+        "tokens": 29450495,
+        "requests": 131,
+        "cost": 15.969950589999984,
+        "level": 4
+      },
+      {
+        "day": "2026-09-12",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-13",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-14",
+        "tokens": 8861822,
+        "requests": 43,
+        "cost": 4.1499504400000005,
+        "level": 2
+      },
+      {
+        "day": "2026-09-15",
+        "tokens": 20375161,
+        "requests": 94,
+        "cost": 11.04315298,
+        "level": 4
+      },
+      {
+        "day": "2026-09-16",
+        "tokens": 17494996,
+        "requests": 81,
+        "cost": 10.05682193,
+        "level": 3
+      },
+      {
+        "day": "2026-09-17",
+        "tokens": 22245521,
+        "requests": 104,
+        "cost": 13.181928900000004,
+        "level": 4
+      },
+      {
+        "day": "2026-09-18",
+        "tokens": 4141500,
+        "requests": 15,
+        "cost": 0.8280000000000003,
+        "level": 1
+      },
+      {
+        "day": "2026-09-19",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-20",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-21",
+        "tokens": 19510166,
+        "requests": 90,
+        "cost": 11.788433050000002,
+        "level": 4
+      },
+      {
+        "day": "2026-09-22",
+        "tokens": 17290441,
+        "requests": 78,
+        "cost": 9.20126612,
+        "level": 3
+      },
+      {
+        "day": "2026-09-23",
+        "tokens": 16916012,
+        "requests": 76,
+        "cost": 10.908286880000004,
+        "level": 3
+      },
+      {
+        "day": "2026-09-24",
+        "tokens": 20280449,
+        "requests": 90,
+        "cost": 12.922645329999998,
+        "level": 4
+      },
+      {
+        "day": "2026-09-25",
+        "tokens": 23489797,
+        "requests": 104,
+        "cost": 12.056302969999996,
+        "level": 4
+      },
+      {
+        "day": "2026-09-26",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-27",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-28",
+        "tokens": 9013751,
+        "requests": 42,
+        "cost": 5.5144722800000014,
+        "level": 2
+      },
+      {
+        "day": "2026-09-29",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-09-30",
+        "tokens": 19397060,
+        "requests": 91,
+        "cost": 9.811743319999998,
+        "level": 4
+      },
+      {
+        "day": "2026-10-01",
+        "tokens": 8884601,
+        "requests": 41,
+        "cost": 4.3138401,
+        "level": 2
+      },
+      {
+        "day": "2026-10-02",
+        "tokens": 12762608,
+        "requests": 56,
+        "cost": 5.138293950000003,
+        "level": 3
+      },
+      {
+        "day": "2026-10-03",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-10-04",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-10-05",
+        "tokens": 19111370,
+        "requests": 86,
+        "cost": 11.038772370000002,
+        "level": 4
+      },
+      {
+        "day": "2026-10-06",
+        "tokens": 13125854,
+        "requests": 61,
+        "cost": 7.625154219999998,
+        "level": 3
+      },
+      {
+        "day": "2026-10-07",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-10-08",
+        "tokens": 12445611,
+        "requests": 57,
+        "cost": 7.583801529999999,
+        "level": 2
+      },
+      {
+        "day": "2026-10-09",
+        "tokens": 4141500,
+        "requests": 15,
+        "cost": 0.8280000000000003,
+        "level": 1
+      },
+      {
+        "day": "2026-10-10",
+        "tokens": 10585839,
+        "requests": 49,
+        "cost": 5.233156720000001,
+        "level": 2
+      },
+      {
+        "day": "2026-10-11",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-10-12",
+        "tokens": 11795090,
+        "requests": 54,
+        "cost": 6.100557820000001,
+        "level": 2
+      },
+      {
+        "day": "2026-10-13",
+        "tokens": 7663775,
+        "requests": 37,
+        "cost": 3.672431090000001,
+        "level": 2
+      },
+      {
+        "day": "2026-10-14",
+        "tokens": 17255659,
+        "requests": 80,
+        "cost": 8.860840679999994,
+        "level": 3
+      },
+      {
+        "day": "2026-10-15",
+        "tokens": 21097460,
+        "requests": 98,
+        "cost": 11.29172887,
+        "level": 4
+      },
+      {
+        "day": "2026-10-16",
+        "tokens": 24154554,
+        "requests": 106,
+        "cost": 12.07913794999999,
+        "level": 4
+      },
+      {
+        "day": "2026-10-17",
+        "tokens": 18525175,
+        "requests": 84,
+        "cost": 8.64749729,
+        "level": 3
+      },
+      {
+        "day": "2026-10-18",
+        "tokens": 17787571,
+        "requests": 81,
+        "cost": 8.07556241,
+        "level": 3
+      },
+      {
+        "day": "2026-10-19",
+        "tokens": 11906225,
+        "requests": 53,
+        "cost": 6.7834089299999984,
+        "level": 2
+      },
+      {
+        "day": "2026-10-20",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-10-21",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-10-22",
+        "tokens": 54367615,
+        "requests": 171,
+        "cost": 28.48263843999998,
+        "level": 4
+      },
+      {
+        "day": "2026-10-23",
+        "tokens": 15461181,
+        "requests": 67,
+        "cost": 7.401048510000001,
+        "level": 3
+      },
+      {
+        "day": "2026-10-24",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-10-25",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-10-26",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-10-27",
+        "tokens": 14747825,
+        "requests": 70,
+        "cost": 8.386821479999998,
+        "level": 3
+      },
+      {
+        "day": "2026-10-28",
+        "tokens": 9149440,
+        "requests": 44,
+        "cost": 4.33257108,
+        "level": 2
+      },
+      {
+        "day": "2026-10-29",
+        "tokens": 16944568,
+        "requests": 76,
+        "cost": 9.68637225,
+        "level": 3
+      },
+      {
+        "day": "2026-10-30",
+        "tokens": 29125544,
+        "requests": 130,
+        "cost": 14.852750829999984,
+        "level": 4
+      },
+      {
+        "day": "2026-10-31",
+        "tokens": 23901571,
+        "requests": 108,
+        "cost": 10.295117380000006,
+        "level": 4
+      },
+      {
+        "day": "2026-11-01",
+        "tokens": 7819480,
+        "requests": 35,
+        "cost": 3.4536926100000005,
+        "level": 2
+      },
+      {
+        "day": "2026-11-02",
+        "tokens": 11754819,
+        "requests": 54,
+        "cost": 5.9854957099999995,
+        "level": 2
+      },
+      {
+        "day": "2026-11-03",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-11-04",
+        "tokens": 10590368,
+        "requests": 48,
+        "cost": 6.41042979,
+        "level": 2
+      },
+      {
+        "day": "2026-11-05",
+        "tokens": 11800906,
+        "requests": 53,
+        "cost": 8.129997099999999,
+        "level": 2
+      },
+      {
+        "day": "2026-11-06",
+        "tokens": 23718735,
+        "requests": 105,
+        "cost": 11.852208049999982,
+        "level": 4
+      },
+      {
+        "day": "2026-11-07",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-11-08",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-11-09",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-11-10",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-11-11",
+        "tokens": 14008378,
+        "requests": 64,
+        "cost": 8.384759480000001,
+        "level": 3
+      },
+      {
+        "day": "2026-11-12",
+        "tokens": 8491467,
+        "requests": 40,
+        "cost": 5.050447370000001,
+        "level": 2
+      },
+      {
+        "day": "2026-11-13",
+        "tokens": 16860650,
+        "requests": 74,
+        "cost": 7.570456240000002,
+        "level": 3
+      },
+      {
+        "day": "2026-11-14",
+        "tokens": 12235913,
+        "requests": 57,
+        "cost": 5.10804177,
+        "level": 2
+      },
+      {
+        "day": "2026-11-15",
+        "tokens": 12605253,
+        "requests": 58,
+        "cost": 4.5944854400000015,
+        "level": 2
+      },
+      {
+        "day": "2026-11-16",
+        "tokens": 15692946,
+        "requests": 71,
+        "cost": 9.201143929999999,
+        "level": 3
+      },
+      {
+        "day": "2026-11-17",
+        "tokens": 21971914,
+        "requests": 100,
+        "cost": 11.29786423,
+        "level": 4
+      },
+      {
+        "day": "2026-11-18",
+        "tokens": 7396299,
+        "requests": 34,
+        "cost": 4.44630986,
+        "level": 2
+      },
+      {
+        "day": "2026-11-19",
+        "tokens": 13352461,
+        "requests": 62,
+        "cost": 7.35048353,
+        "level": 3
+      },
+      {
+        "day": "2026-11-20",
+        "tokens": 4141500,
+        "requests": 15,
+        "cost": 0.8280000000000003,
+        "level": 1
+      },
+      {
+        "day": "2026-11-21",
+        "tokens": 14297951,
+        "requests": 66,
+        "cost": 6.147399720000003,
+        "level": 3
+      },
+      {
+        "day": "2026-11-22",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-11-23",
+        "tokens": 20417033,
+        "requests": 95,
+        "cost": 12.227068449999999,
+        "level": 4
+      },
+      {
+        "day": "2026-11-24",
+        "tokens": 10245141,
+        "requests": 48,
+        "cost": 5.610429150000001,
+        "level": 2
+      },
+      {
+        "day": "2026-11-25",
+        "tokens": 8964871,
+        "requests": 41,
+        "cost": 4.982444090000001,
+        "level": 2
+      },
+      {
+        "day": "2026-11-26",
+        "tokens": 24177980,
+        "requests": 112,
+        "cost": 13.040535519999997,
+        "level": 4
+      },
+      {
+        "day": "2026-11-27",
+        "tokens": 12010618,
+        "requests": 50,
+        "cost": 6.208907540000003,
+        "level": 2
+      },
+      {
+        "day": "2026-11-28",
+        "tokens": 23954692,
+        "requests": 109,
+        "cost": 11.359370479999999,
+        "level": 4
+      },
+      {
+        "day": "2026-11-29",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-11-30",
+        "tokens": 13342016,
+        "requests": 62,
+        "cost": 6.7662917799999995,
+        "level": 3
+      },
+      {
+        "day": "2026-12-01",
+        "tokens": 17576200,
+        "requests": 80,
+        "cost": 11.290488980000001,
+        "level": 3
+      },
+      {
+        "day": "2026-12-02",
+        "tokens": 13905614,
+        "requests": 64,
+        "cost": 8.870618890000005,
+        "level": 3
+      },
+      {
+        "day": "2026-12-03",
+        "tokens": 24573166,
+        "requests": 113,
+        "cost": 13.68713955,
+        "level": 4
+      },
+      {
+        "day": "2026-12-04",
+        "tokens": 23988194,
+        "requests": 110,
+        "cost": 12.368362549999993,
+        "level": 4
+      },
+      {
+        "day": "2026-12-05",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-06",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-07",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-08",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-09",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-10",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-11",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-12",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-13",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-14",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-15",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-16",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-17",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-18",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-19",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-20",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-21",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-22",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-23",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-24",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-25",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-26",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-27",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-28",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-29",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-30",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      },
+      {
+        "day": "2026-12-31",
+        "tokens": 0,
+        "requests": 0,
+        "cost": 0,
+        "level": 0
+      }
+    ]
+  },
+  "habits": {
+    "hasLatency": true,
+    "totalLatencyMs": 648403670,
+    "avgOutputTokPerSec": 65.78680839360456,
+    "avgTtftMs": 793.3764870902385,
+    "peakDurationDay": {
+      "day": "2026-03-09",
+      "totalMs": 4260022,
+      "maxSingleMs": 51907,
+      "requests": 117
+    },
+    "peakWindow": {
+      "startHour": 10,
+      "endHour": 13,
+      "share": 0.23253156008104317
+    },
+    "busiestWeekday": {
+      "weekday": 5,
+      "share": 0.2163748766169671,
+      "requests": 4165
+    },
+    "weekdayShare": 0.8424333731622422,
+    "latestActive": null,
+    "topModels": [
+      {
+        "model": "deepseek-v4.1-flash",
+        "tokens": 1871823976,
+        "requests": 9378,
+        "share": 0.44102501211441997,
+        "cost": 312.4633913200095
+      },
+      {
+        "model": "deepseek-v4-pro",
+        "tokens": 1600315612,
+        "requests": 6182,
+        "share": 0.37705426429968725,
+        "cost": 1200.6644983499996
+      },
+      {
+        "model": "glm-5.4",
+        "tokens": 520923037,
+        "requests": 2324,
+        "share": 0.12273594720938943,
+        "cost": 602.0264276000005
+      },
+      {
+        "model": "MiniMax-M4",
+        "tokens": 251195466,
+        "requests": 1365,
+        "share": 0.05918477637650335,
+        "cost": 110.92896612000004
+      }
+    ],
+    "totalModels": 4
+  },
+  "spend": {
+    "peakSpendDay": {
+      "day": "2026-10-22",
+      "tokens": 54367615,
+      "requests": 171,
+      "cost": 28.48263843999998,
+      "topModel": "deepseek-v4-pro",
+      "sameAsOtherPeak": true
+    },
+    "peakSpendIsReference": false,
+    "cacheHitRate": 0.941155721400162,
+    "cacheSavedCost": 13509.932686009535,
+    "hasPeakRules": true,
+    "offPeakShare": 0.575642673521851,
+    "offPeakSavedCost": 641.280815909999,
+    "buckets": {
+      "inputTokens": 247240220,
+      "outputTokens": 42656408,
+      "cacheReadTokens": 3954361463,
+      "cacheWriteTokens": 0
+    },
+    "maxContextTokens": 501000
+  },
+  "workflow": {
+    "peakUsageDay": {
+      "day": "2026-10-22",
+      "tokens": 54367615,
+      "requests": 171,
+      "cost": 28.48263843999998,
+      "topModel": "deepseek-v4-pro",
+      "sameAsOtherPeak": true
+    },
+    "peakSwarmSession": {
+      "rootSessionId": "annual-swarm-root",
+      "day": "2026-10-22",
+      "subagentCount": 14,
+      "tokens": 40550400,
+      "project": "dsh-token-usage"
+    },
+    "subagentRequests": 804,
+    "subagentShare": 0.041768403553431345,
+    "compactionCount": 171,
+    "webSearchCount": 42,
+    "rateLimitTotal": 12,
+    "peakRateLimitDay": {
+      "day": "2026-07-19",
+      "count": 12
+    },
+    "topProject": {
+      "name": "dsh-token-usage",
+      "tokens": 1710520294,
+      "requests": 7631,
+      "share": 0.4030198582002303
+    },
+    "totalProjects": 6
+  }
+}
