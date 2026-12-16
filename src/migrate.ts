@@ -40,6 +40,7 @@ const OWNED_PATTERNS = [
   /^providers\.json$/u,
   /^pricing-associations\.json$/u,
   /^context-advisories\.jsonl$/u,
+  /^image-compressions\.jsonl$/u,
 ] as const
 
 /**

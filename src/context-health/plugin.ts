@@ -24,8 +24,16 @@ import {
   type ActiveCompactionToggleConfig,
   type ContextHealthPluginConfig,
   type ContextHealthProvider,
+  type ImageCompressionConfig,
 } from './contract.ts'
 import { ActiveCompactionCoordinator } from './coordinator.ts'
+import { ImageCompressionLog } from './image-compression-log.ts'
+import {
+  IMAGE_COMPRESSION_PRESETS,
+  isImageCompressionPreset,
+  mountRequestImageCompression,
+  resolveImageCompressionPolicy,
+} from './request-image-compression.ts'
 
 export const name = TOKEN_USAGE_CONTEXT_HEALTH_NS
 export const inject = ['tokenUsageCore', 'sessions', 'sessionPersistence']
@@ -44,6 +52,13 @@ export const Config: z<any> = z.object({
     enabled: z.boolean(),
     toolEnabled: z.boolean(),
     advisoryEnabled: z.boolean(),
+  }).volatile(),
+  imageCompression: z.object({
+    enabled: z.boolean(),
+    preset: z.union(IMAGE_COMPRESSION_PRESETS.map(p => z.const(p))),
+    maxLongEdge: z.number().step(1).min(64),
+    targetBytes: z.number().step(1).min(1024),
+    maxBytes: z.number().step(1).min(1024),
   }).volatile(),
   contextHealth: z.object({
     workingSetGraceTurns: z.number().min(WORKING_SET_GRACE_MIN).max(WORKING_SET_GRACE_MAX),
@@ -76,8 +91,17 @@ export const Config: z<any> = z.object({
 const KNOWN_TOP_KEYS = new Set([
   'contextHealthEnabled',
   'activeCompaction',
+  'imageCompression',
   'contextHealth',
   'activeCompactionPolicy',
+])
+
+const KNOWN_IMAGE_COMPRESSION_KEYS = new Set<keyof ImageCompressionConfig>([
+  'enabled',
+  'preset',
+  'maxLongEdge',
+  'targetBytes',
+  'maxBytes',
 ])
 
 const KNOWN_POLICY_KEYS = new Set<keyof ActiveCompactionPolicyConfig>([
@@ -125,6 +149,39 @@ export function validateContextHealthPluginConfig(config: ContextHealthPluginCon
     }
     if (active.advisoryEnabled !== undefined && typeof active.advisoryEnabled !== 'boolean') {
       throw new Error('ContextHealthPluginConfig: activeCompaction "advisoryEnabled" must be a boolean')
+    }
+  }
+  const imageCompression = readVolatile(config.imageCompression)
+  if (imageCompression !== undefined) {
+    if (typeof imageCompression !== 'object' || imageCompression === null || Array.isArray(imageCompression)) {
+      throw new Error('ContextHealthPluginConfig: "imageCompression" must be an object')
+    }
+    const imgUnknown = Object.keys(imageCompression).find(key => !KNOWN_IMAGE_COMPRESSION_KEYS.has(key as keyof ImageCompressionConfig))
+    if (imgUnknown !== undefined) {
+      throw new Error(`ContextHealthPluginConfig: unknown imageCompression key "${imgUnknown}"`)
+    }
+    if (imageCompression.enabled !== undefined && typeof imageCompression.enabled !== 'boolean') {
+      throw new Error('ContextHealthPluginConfig: imageCompression "enabled" must be a boolean')
+    }
+    if (imageCompression.preset !== undefined && !isImageCompressionPreset(imageCompression.preset)) {
+      throw new Error(`ContextHealthPluginConfig: imageCompression "preset" must be one of ${IMAGE_COMPRESSION_PRESETS.join(', ')}`)
+    }
+    if (imageCompression.maxLongEdge !== undefined
+      && (!Number.isSafeInteger(imageCompression.maxLongEdge) || imageCompression.maxLongEdge < 64)) {
+      throw new Error('ContextHealthPluginConfig: imageCompression "maxLongEdge" must be an integer >= 64')
+    }
+    if (imageCompression.targetBytes !== undefined
+      && (!Number.isSafeInteger(imageCompression.targetBytes) || imageCompression.targetBytes < 1024)) {
+      throw new Error('ContextHealthPluginConfig: imageCompression "targetBytes" must be an integer >= 1024')
+    }
+    if (imageCompression.maxBytes !== undefined
+      && (!Number.isSafeInteger(imageCompression.maxBytes) || imageCompression.maxBytes < 1024)) {
+      throw new Error('ContextHealthPluginConfig: imageCompression "maxBytes" must be an integer >= 1024')
+    }
+    if (imageCompression.targetBytes !== undefined
+      && imageCompression.maxBytes !== undefined
+      && imageCompression.targetBytes > imageCompression.maxBytes) {
+      throw new Error('ContextHealthPluginConfig: imageCompression "targetBytes" must not exceed "maxBytes"')
     }
   }
   if (config.contextHealth !== undefined) {
@@ -242,6 +299,15 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
     return active.advisoryEnabled === true
   }
 
+  // Independent from `contextHealthEnabled`: users can compress large request
+  // images without turning on context-health diagnostics or active compaction.
+  const readImageCompressionConfig = (): ImageCompressionConfig | undefined =>
+    readVolatile(currentConfig().imageCompression)
+  const isImageCompressionEnabled = (): boolean =>
+    readImageCompressionConfig()?.enabled === true
+  const effectiveImageCompressionPolicy = () =>
+    resolveImageCompressionPolicy(readImageCompressionConfig())
+
   const effectivePolicy = () =>
     resolveActiveCompactionPolicy(currentConfig().activeCompactionPolicy)
 
@@ -278,6 +344,7 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
   })
 
   const advisoryLog = new ContextAdvisoryLog(() => core.getDataDir(), logger)
+  const imageCompressionLog = new ImageCompressionLog(() => core.getDataDir(), logger)
 
   const provider: ContextHealthProvider = {
     isEnabled: isHealthEnabled,
@@ -313,6 +380,14 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
     logger,
   })
   ctx.effect(() => coordinator.mount(), 'token-usage-context-health: active compaction coordinator')
+
+  mountRequestImageCompression({
+    ctx,
+    isEnabled: isImageCompressionEnabled,
+    getPolicy: effectiveImageCompressionPolicy,
+    compressionLog: imageCompressionLog,
+    logger,
+  })
 
   // Settings are rendered cohesively inside the bundle's TokenUsageCard rather
   // than generating a duplicate standalone schema form.

@@ -75,12 +75,34 @@ export interface ActiveCompactionPolicyConfig {
   maxIgnoredCritical?: number
 }
 
+/** Preset tiers for opt-in request-image compression before model dispatch. */
+export type ImageCompressionPreset = 'compact' | 'balanced' | 'quality'
+
+/**
+ * Independent Beta settings for compressing model-bound request images via
+ * `ctx.attachments.readImageRequest` (not gated on `contextHealthEnabled`).
+ */
+export interface ImageCompressionConfig {
+  /** Whether request-image compression is active (default `false`). */
+  enabled?: boolean
+  /** Selected preset tier controlling long-edge and byte budgets (default `'balanced'`). */
+  preset?: ImageCompressionPreset
+  /** Optional composition override for maximum long-edge pixels. */
+  maxLongEdge?: number
+  /** Optional composition override for preferred encoded-byte target. */
+  targetBytes?: number
+  /** Optional composition override for hard encoded-byte cap (`>= targetBytes`). */
+  maxBytes?: number
+}
+
 /** Configuration schema of the `token-usage-context-health` sub-component. */
 export interface ContextHealthPluginConfig {
   /** Beta master switch for single-session & global context health checkup (default `false`). */
   contextHealthEnabled?: Volatile<boolean | undefined> | boolean
   /** Beta tiered switches for active compaction (strictly gated on `contextHealthEnabled === true`). */
   activeCompaction?: Volatile<ActiveCompactionToggleConfig | undefined> | ActiveCompactionToggleConfig
+  /** Independent Beta switch & tier for compressing model-bound request images (default disabled). */
+  imageCompression?: Volatile<ImageCompressionConfig | undefined> | ImageCompressionConfig
   /** Optional overrides for the orthogonal context health diagnostic model (composition-only). */
   contextHealth?: Partial<ContextHealthConfig>
   /** Optional overrides for active compaction gating & cooldowns (composition-only). */

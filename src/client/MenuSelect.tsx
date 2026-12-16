@@ -37,6 +37,8 @@ export interface MenuOption {
 
 /** Props: the committed value, the option list, and the change lift. */
 export interface MenuSelectProps {
+  /** Optional DOM id on the trigger button so a form `<label htmlFor>` binds to it. */
+  id?: string
   value: string
   options: readonly MenuOption[]
   /** Accessible name for the trigger and the listbox popup. */
@@ -44,6 +46,10 @@ export interface MenuSelectProps {
   onChange: (next: string) => void
   /** Stretch variant: shrinkable, capped, ellipsized (the model menu). */
   grow?: boolean
+  /** Full-width form variant: fills its parent row and aligns trigger text left. */
+  fullWidth?: boolean
+  /** Disable opening and interaction while preserving the current selection display. */
+  disabled?: boolean
 }
 
 /**
@@ -51,7 +57,16 @@ export interface MenuSelectProps {
  * @param props - the committed value, options, name, and change lift.
  * @returns the inline wrapper holding the trigger and, while open, the list.
  */
-export function MenuSelect({ value, options, ariaLabel, onChange, grow = false }: MenuSelectProps): ReactNode {
+export function MenuSelect({
+  id,
+  value,
+  options,
+  ariaLabel,
+  onChange,
+  grow = false,
+  fullWidth = false,
+  disabled = false,
+}: MenuSelectProps): ReactNode {
   const rootRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -66,17 +81,22 @@ export function MenuSelect({ value, options, ariaLabel, onChange, grow = false }
 
   const close = (): void => {
     setOpen(false)
-    triggerRef.current?.focus()
+    triggerRef.current?.focus({ preventScroll: true })
   }
 
   // Opening lands focus on the selected option (or the first), centered
   // in the list — native-select parity, so a long model list opens with
   // the current choice in view.
   const openMenu = (): void => {
+    if (disabled) return
     const selected = options.findIndex(option => option.value === value)
     focusIndexRef.current = selected >= 0 ? selected : 0
     setOpen(true)
   }
+
+  useEffect(() => {
+    if (disabled && open) setOpen(false)
+  }, [disabled, open])
 
   // Outside pointerdown / Escape close — register on the shared LIFO Escape
   // stack so Escape never leaks to an enclosing dialog. The outside path
@@ -99,15 +119,18 @@ export function MenuSelect({ value, options, ariaLabel, onChange, grow = false }
     }
   }, [open])
 
-  // After the panel renders: focus the remembered row without scrolling,
-  // then center it explicitly (a bare focus() would only kiss the edge).
-  // scrollIntoView is guarded — jsdom does not implement it.
+  // After the panel renders: focus the remembered row without scrolling the
+  // page, then center it ONLY inside the panel's own scrollport (calling
+  // `scrollIntoView` would bubble up and jump enclosing settings scroll containers).
   useEffect(() => {
     if (!open) return
     const button = optionRefs.current[focusIndexRef.current]
     if (button === undefined || button === null) return
     button.focus({ preventScroll: true })
-    if (typeof button.scrollIntoView === 'function') button.scrollIntoView({ block: 'center' })
+    const panel = panelRef.current
+    if (panel !== null && panel.scrollHeight > panel.clientHeight) {
+      panel.scrollTop = Math.max(0, button.offsetTop - (panel.clientHeight - button.offsetHeight) / 2)
+    }
   }, [open])
 
   const commit = (index: number): void => {
@@ -150,6 +173,7 @@ export function MenuSelect({ value, options, ariaLabel, onChange, grow = false }
   // The trigger's arrow keys open the menu too (Enter/Space come for free
   // as button clicks).
   const onTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>): void => {
+    if (disabled) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (!open) openMenu()
@@ -157,14 +181,22 @@ export function MenuSelect({ value, options, ariaLabel, onChange, grow = false }
   }
 
   const selected = options.find(option => option.value === value)
-  const triggerClass = [styles['trigger'], grow === true ? styles['grow'] : ''].join(' ').trim()
+  const wrapperClass = [styles['wrapper'], fullWidth ? styles['fullWidth'] : ''].join(' ').trim()
+  const triggerClass = [
+    styles['trigger'],
+    grow === true ? styles['grow'] : '',
+    fullWidth ? styles['triggerFullWidth'] : '',
+  ].join(' ').trim()
+  const panelClass = [styles['panel'], fullWidth ? styles['panelFullWidth'] : ''].join(' ').trim()
 
   return (
-    <span ref={rootRef} className={styles['wrapper']}>
+    <span ref={rootRef} className={wrapperClass}>
       <button
+        id={id}
         type="button"
         ref={triggerRef}
         className={triggerClass}
+        disabled={disabled}
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-haspopup="listbox"
@@ -177,7 +209,7 @@ export function MenuSelect({ value, options, ariaLabel, onChange, grow = false }
         ? (
           <div
             ref={panelRef}
-            className={styles['panel']}
+            className={panelClass}
             style={shiftX !== 0 ? { transform: `translateX(${String(shiftX)}px)` } : undefined}
             role="listbox"
             aria-label={ariaLabel}

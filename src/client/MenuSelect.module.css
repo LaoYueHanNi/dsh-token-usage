@@ -14,6 +14,11 @@
   max-width: 100%;
 }
 
+.fullWidth {
+  display: flex;
+  width: 100%;
+}
+
 /* Trigger: the filter-bar control family — box metrics plus the same
  * neutral chevron the old selects carried (it reads on both themes). */
 .trigger {
@@ -36,9 +41,21 @@
   background-size: 12px 12px;
 }
 
-.trigger:hover,
+.trigger:hover:not(:disabled),
 .trigger[aria-expanded='true'] {
   background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+.trigger:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.triggerFullWidth {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
 }
 
 /* Stretch variant (the model menu): shrinkable in the flex row, capped,
@@ -71,6 +88,10 @@
   color: var(--dsw-alias-label-secondary);
   text-align: left;
   cursor: default;
+}
+
+.panelFullWidth {
+  max-width: calc(100vw - 16px);
 }
 
 /* One option row: label left, check right when selected. */

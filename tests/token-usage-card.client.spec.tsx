@@ -399,7 +399,7 @@ describe('TokenUsageCard', () => {
     render(<TokenUsageCard {...propsOf(scope)} />)
     expect(screen.queryByLabelText('定价区域')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
-    expect((screen.getByLabelText('定价区域') as HTMLSelectElement).value).toBe('overseas')
+    expect(screen.getByLabelText('定价区域').textContent).toBe(t('card.region.overseas'))
   })
 
   it('discloses the data-directory control seeded from the resolved value', () => {
@@ -415,7 +415,8 @@ describe('TokenUsageCard', () => {
     render(<TokenUsageCard {...propsOf(scope)} />)
     fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
     expect(screen.queryByText('未保存')).toBeNull()
-    fireEvent.change(screen.getByLabelText('定价区域'), { target: { value: 'overseas' } })
+    fireEvent.click(screen.getByLabelText('定价区域'))
+    fireEvent.click(screen.getByRole('option', { name: t('card.region.overseas') }))
     expect(screen.getByText('未保存')).not.toBeNull()
   })
 
@@ -423,7 +424,7 @@ describe('TokenUsageCard', () => {
     const scope = new FakeScope({ ...ready({}), writable: false })
     render(<TokenUsageCard {...propsOf(scope)} />)
     fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
-    expect((screen.getByLabelText('定价区域') as HTMLSelectElement).disabled).toBe(true)
+    expect((screen.getByLabelText('定价区域') as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText('设置文档当前为只读，本次无法修改。')).not.toBeNull()
   })
 
@@ -433,7 +434,8 @@ describe('TokenUsageCard', () => {
     fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
     const save = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement
     expect(save.disabled).toBe(true)
-    fireEvent.change(screen.getByLabelText('定价区域'), { target: { value: 'overseas' } })
+    fireEvent.click(screen.getByLabelText('定价区域'))
+    fireEvent.click(screen.getByRole('option', { name: t('card.region.overseas') }))
     expect(save.disabled).toBe(false)
   })
 
@@ -474,7 +476,8 @@ describe('TokenUsageCard', () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
     render(<TokenUsageCard {...propsOf(new FakeScope(ready({})))} view="page" />)
-    fireEvent.change(screen.getByLabelText('定价区域'), { target: { value: 'overseas' } })
+    fireEvent.click(screen.getByLabelText('定价区域'))
+    fireEvent.click(screen.getByRole('option', { name: t('card.region.overseas') }))
     const button = screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement
     expect(button.disabled).toBe(true)
     fireEvent.click(button)
@@ -820,6 +823,67 @@ describe('TokenUsageCard', () => {
     })
   })
 
+  it('allows enabling request-image compression and picking a preset independently of contextHealthEnabled', async () => {
+    const mainScope = new FakeScope(ready({}))
+    const chScope = new FakeScope(ready({
+      value: {
+        contextHealthEnabled: false,
+        imageCompression: { enabled: false, preset: 'balanced', maxLongEdge: 1200 },
+      } as unknown as SectionValue,
+      user: {
+        imageCompression: { enabled: false, preset: 'balanced', maxLongEdge: 1200 },
+      } as unknown as Record<string, unknown>,
+    }))
+    const form = new CardForm(
+      mainScope as unknown as SettingsScope<SectionValue>,
+      chScope as unknown as SettingsScope<SectionValue>,
+    )
+    const store = form.bind()
+    const useTokenUsageCard = <T,>(selector: (s: CardState) => T): T => {
+      const [, force] = useState(0)
+      useEffect(() => store.subscribe(() => { force(v => v + 1) }), [])
+      return selector(store.getSnapshot())
+    }
+    render(
+      <TokenUsageCard
+        view="page"
+        t={t}
+        useTokenUsageCard={useTokenUsageCard as TokenUsageCardProps['useTokenUsageCard']}
+        {...form.actions()}
+        pickDirectory={async () => null}
+      />,
+    )
+
+    const healthBox = screen.getByLabelText(/上下文体检/) as HTMLInputElement
+    const imgCompBox = screen.getByLabelText(/压缩发往模型的请求图片/) as HTMLInputElement
+
+    // Independent from contextHealthEnabled: editable even while contextHealthEnabled is off.
+    expect(healthBox.checked).toBe(false)
+    expect(imgCompBox.checked).toBe(false)
+    expect(imgCompBox.disabled).toBe(false)
+    expect(screen.queryByLabelText(/压缩档位/)).toBeNull()
+
+    // Enabling reveals the multi-tier preset select; switching preset and saving persists to chScope
+    // while preserving composition/advanced numeric overrides.
+    fireEvent.click(imgCompBox)
+    const presetTrigger = screen.getByLabelText(/压缩档位/) as HTMLButtonElement
+    expect(presetTrigger.textContent).toBe(t('card.imageCompression.preset.balanced'))
+    fireEvent.click(presetTrigger)
+    fireEvent.click(screen.getByRole('option', { name: t('card.imageCompression.preset.compact') }))
+    expect(presetTrigger.textContent).toBe(t('card.imageCompression.preset.compact'))
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() => {
+      expect(chScope.set).toHaveBeenCalledWith('imageCompression', {
+        maxLongEdge: 1200,
+        enabled: true,
+        preset: 'compact',
+      })
+      expect(mainScope.set).not.toHaveBeenCalled()
+      expect(screen.queryByText(t('card.unsaved'))).toBeNull()
+    })
+  })
+
   it('shows a read-only collapsed notice when the context-health sub-component is disabled', () => {
     const mainScope = new FakeScope(ready({}))
     const disabledChScope = new FakeScope({
@@ -1086,8 +1150,8 @@ describe('TokenUsageCard', () => {
     try {
       const scope = new FakeScope(ready({ value: { pricingRegion: 'domestic' } }))
       render(<TokenUsageCard {...propsOf(scope, async () => null, tWithVars)} view="page" />)
-      const regionSelect = screen.getByRole('combobox', { name: '定价区域' })
-      fireEvent.change(regionSelect, { target: { value: 'overseas' } })
+      fireEvent.click(screen.getByLabelText('定价区域'))
+      fireEvent.click(screen.getByRole('option', { name: t('card.region.overseas') }))
       fireEvent.click(screen.getByRole('button', { name: '保存' }))
       await waitFor(() => {
         expect(onChanged).toHaveBeenCalledTimes(1)

@@ -108,6 +108,14 @@ import {
 export type { ContextHealthFeatureSource }
 import { CostPill } from './CostPill.tsx'
 import {
+  IMAGE_COMPRESSED_EVENT_TYPE,
+  ImageCompressedNodeView,
+  ImageCompressionPill,
+  parseImageCompressedEvent,
+  type ImageCompressedRecord,
+  type SessionEventSourceLike,
+} from './ImageCompressedViews.tsx'
+import {
   CompactContextToolRow,
   ContextAdvisoryNodeView,
   DeferCompactionToolRow,
@@ -621,12 +629,31 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   // session / subagents split, and the per-model breakdown. The component
   // self-gates: a session with zero recorded requests renders nothing; a
   // transient fetch miss keeps the previous render.
-  ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-    name: 'conversation.composer.dock',
-    id: 'token-usage-cost',
-    order: 10,
-    locale: NS,
-  }, CostPill))
+  ctx.slots.inject('conversation.composer.dock', () => {
+    const disposeCost = ctx.slots.register({
+      name: 'conversation.composer.dock',
+      id: 'token-usage-cost',
+      order: 10,
+      locale: NS,
+    }, CostPill)
+    const disposeImageComp = ctx.slots.register({
+      name: 'conversation.composer.dock',
+      id: 'token-usage-image-compression',
+      order: 12,
+      locale: NS,
+      inject: () => ({
+        getSessionEvents: (sessionId: SessionId): SessionEventSourceLike | undefined => {
+          const sessions = ctx.get('sessions') as ISessions | undefined
+          const binding = sessions?.binding?.(sessionId) as { events?: SessionEventSourceLike } | undefined
+          return binding?.events
+        },
+      }),
+    }, ImageCompressionPill)
+    return () => {
+      disposeCost()
+      disposeImageComp()
+    }
+  })
 
   // The input-bar quota button: one entry of the `conversation.input.right`
   // slot list (the tool row's right end, before the send button — the host
@@ -757,6 +784,69 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
           }
         },
       }), 'token-usage: localized chat advisory node definition')
+    })
+    return () => {
+      void convFork.dispose()
+      disposeView()
+    }
+  })
+
+  // Compact inline chat notice for plugin-compressed request images
+  // (`token-usage/image-compressed` ignorable events): right-aligned under
+  // user bubbles, left-aligned under tool screenshot rows.
+  ctx.slots.inject('conversation.chat.node', () => {
+    const disposeView = ctx.slots.register({
+      name: 'conversation.chat.node',
+      key: IMAGE_COMPRESSED_EVENT_TYPE,
+      locale: NS,
+    }, ImageCompressedNodeView as never)
+    const convFork = ctx.inject(['uiConversation'], (convCtx) => {
+      const uiConversation = (convCtx as unknown as {
+        uiConversation?: {
+          events?: {
+            register?: (definition: unknown) => () => void
+          }
+        }
+      }).uiConversation
+      if (typeof uiConversation?.events?.register !== 'function') return
+      convCtx.effect(() => uiConversation.events!.register!({
+        kind: IMAGE_COMPRESSED_EVENT_TYPE,
+        target: 'chat',
+        match: (event: unknown) => {
+          const parsed = parseImageCompressedEvent(event as { type?: unknown; seq?: unknown; time?: unknown; data?: unknown })
+          if (parsed === undefined) return null
+          return {
+            id: `${parsed.attachmentId}:${parsed.variantId}`,
+            role: 'start',
+            exclusive: true,
+          }
+        },
+        start: (_context: unknown, match: {
+          event: { type?: unknown; seq?: unknown; time?: unknown; data?: unknown }
+        }): ImageCompressedRecord | undefined => parseImageCompressedEvent(match.event),
+        update: (context: { state?: ImageCompressedRecord }) => context.state,
+        buildViewNode: (context: {
+          key: string
+          id: string
+          state?: ImageCompressedRecord
+          start?: { location?: unknown }
+          matches?: readonly { location?: unknown }[]
+        }) => {
+          if (context.state === undefined) return null
+          const location = context.start?.location ?? context.matches?.[0]?.location ?? { kind: 'unresolved' }
+          return {
+            key: context.key,
+            kind: IMAGE_COMPRESSED_EVENT_TYPE,
+            id: context.id,
+            target: 'chat',
+            anchorSeq: context.state.seq,
+            location,
+            visibility: 'visible',
+            groupTree: undefined,
+            data: context.state,
+          }
+        },
+      }), 'token-usage: image-compressed chat node definition')
     })
     return () => {
       void convFork.dispose()

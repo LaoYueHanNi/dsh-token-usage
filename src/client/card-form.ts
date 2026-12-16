@@ -72,10 +72,30 @@ export interface ActiveCompactionSectionValue {
   advisoryEnabled?: boolean
 }
 
+/** Preset tiers for opt-in request-image compression stored under `token-usage-context-health`. */
+export type ImageCompressionPreset = 'compact' | 'balanced' | 'quality'
+
+/** Default preset shown when image compression has no explicit preset stored. */
+export const DEFAULT_IMAGE_COMPRESSION_PRESET: ImageCompressionPreset = 'balanced'
+
+function isImageCompressionPreset(value: unknown): value is ImageCompressionPreset {
+  return value === 'compact' || value === 'balanced' || value === 'quality'
+}
+
+/** Resolved request-image compression settings stored under `token-usage-context-health`. */
+export interface ImageCompressionSectionValue {
+  enabled?: boolean
+  preset?: ImageCompressionPreset
+  maxLongEdge?: number
+  targetBytes?: number
+  maxBytes?: number
+}
+
 /** Resolved settings section of the `token-usage-context-health` sub-component. */
 export interface ContextHealthSectionValue {
   contextHealthEnabled?: boolean
   activeCompaction?: ActiveCompactionSectionValue
+  imageCompression?: ImageCompressionSectionValue
 }
 
 /** Placeholder target while the configForms service has not mounted (or its
@@ -107,6 +127,7 @@ export interface SectionValue {
   settingsSectionEnabled?: boolean
   contextHealthEnabled?: boolean
   activeCompaction?: ActiveCompactionSectionValue
+  imageCompression?: ImageCompressionSectionValue
   agentToolEnabled?: boolean
   requestPoolLimit?: number
   budget?: BudgetConfig
@@ -404,6 +425,14 @@ export interface CardState {
   activeCompactionEnabled: boolean
   /** Staged active-compaction collaboration toggle; undefined while untouched. */
   activeCompactionDraft: boolean | undefined
+  /** Whether independent request-image compression is enabled (default false). */
+  imageCompressionEnabled: boolean
+  /** Staged request-image compression toggle; undefined while untouched. */
+  imageCompressionEnabledDraft: boolean | undefined
+  /** Effective request-image compression preset tier (default `'balanced'`). */
+  imageCompressionPreset: ImageCompressionPreset
+  /** Staged request-image compression preset tier; undefined while untouched. */
+  imageCompressionPresetDraft: ImageCompressionPreset | undefined
   /** Whether the Agent read-only stats tool (`token_usage_stats`) is enabled (default false). */
   agentToolEnabled: boolean
   /** Staged Agent tool toggle; undefined while untouched. */
@@ -453,6 +482,10 @@ export interface CardActions {
   editContextHealth: (value: boolean) => void
   /** Stage the unified active-compaction collaboration toggle; commits on save. */
   editActiveCompaction: (value: boolean) => void
+  /** Stage the independent request-image compression toggle; commits on save. */
+  editImageCompressionEnabled: (value: boolean) => void
+  /** Stage the request-image compression preset tier; commits on save. */
+  editImageCompressionPreset: (preset: ImageCompressionPreset) => void
   /** Stage the Agent usage tool toggle; it commits only on save. */
   editAgentTool: (value: boolean) => void
   /** Stage draft text for the request-pool display cap ('' restores default). */
@@ -494,6 +527,10 @@ export class CardForm {
   private draftContextHealth: boolean | undefined
   /** Staged unified active-compaction toggle; undefined while untouched. */
   private draftActiveCompaction: boolean | undefined
+  /** Staged request-image compression toggle; undefined while untouched. */
+  private draftImageCompressionEnabled: boolean | undefined
+  /** Staged request-image compression preset tier; undefined while untouched. */
+  private draftImageCompressionPreset: ImageCompressionPreset | undefined
   /** Staged Agent usage tool toggle; undefined while untouched. */
   private draftAgentTool: boolean | undefined
   /** Staged request-pool cap text; undefined while untouched. */
@@ -567,6 +604,18 @@ export class CardForm {
         this.refusal = undefined
         this.publish()
       },
+      editImageCompressionEnabled: (value) => {
+        this.draftImageCompressionEnabled = value
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
+      editImageCompressionPreset: (preset) => {
+        this.draftImageCompressionPreset = preset
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
       editAgentTool: (value) => {
         this.draftAgentTool = value
         this.failed = false
@@ -611,6 +660,8 @@ export class CardForm {
           && this.draftSettingsSection === undefined
           && this.draftContextHealth === undefined
           && this.draftActiveCompaction === undefined
+          && this.draftImageCompressionEnabled === undefined
+          && this.draftImageCompressionPreset === undefined
           && this.draftAgentTool === undefined
           && this.draftPoolLimit === undefined
           && Object.keys(this.budgetDrafts).length === 0
@@ -620,6 +671,8 @@ export class CardForm {
         this.draftSettingsSection = undefined
         this.draftContextHealth = undefined
         this.draftActiveCompaction = undefined
+        this.draftImageCompressionEnabled = undefined
+        this.draftImageCompressionPreset = undefined
         this.draftAgentTool = undefined
         this.draftPoolLimit = undefined
         this.budgetDrafts = {}
@@ -669,6 +722,31 @@ export class CardForm {
         advisoryEnabled: this.draftActiveCompaction!,
       }
       : undefined
+    const imageCompEnabledEffective = this.effectiveImageCompressionEnabled()
+    const imageCompPresetEffective = this.effectiveImageCompressionPreset()
+    const imageCompEnabledChanged = chAvailable
+      && this.draftImageCompressionEnabled !== undefined
+      && this.draftImageCompressionEnabled !== imageCompEnabledEffective
+    const imageCompPresetChanged = chAvailable
+      && this.draftImageCompressionPreset !== undefined
+      && this.draftImageCompressionPreset !== imageCompPresetEffective
+    const nextImageCompression: ImageCompressionSectionValue | undefined = (imageCompEnabledChanged || imageCompPresetChanged)
+      ? (() => {
+        const stored = this.contextHealthStoredValue('imageCompression')
+        const preserved: ImageCompressionSectionValue = isPlainRecord(stored)
+          ? {
+            ...(typeof stored['maxLongEdge'] === 'number' ? { maxLongEdge: stored['maxLongEdge'] } : {}),
+            ...(typeof stored['targetBytes'] === 'number' ? { targetBytes: stored['targetBytes'] } : {}),
+            ...(typeof stored['maxBytes'] === 'number' ? { maxBytes: stored['maxBytes'] } : {}),
+          }
+          : {}
+        return {
+          ...preserved,
+          enabled: this.draftImageCompressionEnabled ?? imageCompEnabledEffective,
+          preset: this.draftImageCompressionPreset ?? imageCompPresetEffective,
+        }
+      })()
+      : undefined
     const agentToolEffective = this.snapshot().value?.agentToolEnabled === true
     const agentToolEdit = this.draftAgentTool !== undefined && this.draftAgentTool !== agentToolEffective
       ? this.draftAgentTool
@@ -689,6 +767,7 @@ export class CardForm {
         && sectionEdit === undefined
         && contextHealthEdit === undefined
         && nextActiveCompaction === undefined
+        && nextImageCompression === undefined
         && agentToolAction === undefined
         && poolEdit === undefined
         && !budgetState.dirty)
@@ -731,6 +810,7 @@ export class CardForm {
       const chWriteTarget = this.contextHealthWriteTarget()
       if (contextHealthEdit !== undefined) await chWriteTarget.set('contextHealthEnabled', contextHealthEdit)
       if (nextActiveCompaction !== undefined) await chWriteTarget.set('activeCompaction', nextActiveCompaction)
+      if (nextImageCompression !== undefined) await chWriteTarget.set('imageCompression', nextImageCompression)
       if (agentToolAction === 'set-true') await this.target.set('agentToolEnabled', true)
       else if (agentToolAction === 'set-false') await this.target.set('agentToolEnabled', false)
       else if (agentToolAction === 'unset') await this.target.unset('agentToolEnabled')
@@ -762,6 +842,14 @@ export class CardForm {
           landed = false
         }
       }
+      if (nextImageCompression !== undefined) {
+        const storedImageComp = this.contextHealthStoredValue('imageCompression')
+        if (!isPlainRecord(storedImageComp)
+          || storedImageComp['enabled'] !== nextImageCompression.enabled
+          || storedImageComp['preset'] !== nextImageCompression.preset) {
+          landed = false
+        }
+      }
       if (agentToolAction === 'set-true' && this.storedValue('agentToolEnabled') !== true) landed = false
       else if (agentToolAction === 'set-false' && this.storedValue('agentToolEnabled') !== false) landed = false
       else if (agentToolAction === 'unset' && this.stored('agentToolEnabled')) landed = false
@@ -788,6 +876,8 @@ export class CardForm {
       this.draftSettingsSection = undefined
       this.draftContextHealth = undefined
       this.draftActiveCompaction = undefined
+      this.draftImageCompressionEnabled = undefined
+      this.draftImageCompressionPreset = undefined
       this.draftAgentTool = undefined
       if (poolChanged) this.draftPoolLimit = undefined
       if (budgetState.dirty) this.budgetDrafts = {}
@@ -907,6 +997,23 @@ export class CardForm {
     if (raw === undefined) return false
     if (raw.enabled !== undefined) return raw.enabled === true
     return raw.toolEnabled === true || raw.advisoryEnabled === true
+  }
+
+  private effectiveImageCompression(): ImageCompressionSectionValue | undefined {
+    if (this.contextHealthTarget !== undefined) {
+      const snap = this.contextHealthTarget.getSnapshot()
+      return snap.status === 'ready' ? snap.value?.imageCompression : undefined
+    }
+    return this.snapshot().value?.imageCompression
+  }
+
+  private effectiveImageCompressionEnabled(): boolean {
+    return this.effectiveImageCompression()?.enabled === true
+  }
+
+  private effectiveImageCompressionPreset(): ImageCompressionPreset {
+    const raw = this.effectiveImageCompression()?.preset
+    return isImageCompressionPreset(raw) ? raw : DEFAULT_IMAGE_COMPRESSION_PRESET
   }
 
   private contextHealthStoredValue(field: string): unknown {
@@ -1131,6 +1238,8 @@ export class CardForm {
     const contextHealthWritable = this.isContextHealthWritable()
     const contextHealthEffective = this.effectiveContextHealthEnabled()
     const activeCompactionEffective = this.effectiveActiveCompactionEnabled()
+    const imageCompressionEnabledEffective = this.effectiveImageCompressionEnabled()
+    const imageCompressionPresetEffective = this.effectiveImageCompressionPreset()
     const agentToolEffective = snapshot.value?.agentToolEnabled === true
     const poolEffective = this.effectivePoolLimit()
     const poolText = this.draftPoolLimit ?? poolEffective
@@ -1189,6 +1298,10 @@ export class CardForm {
       contextHealthDraft: contextHealthSubcomponentAvailable ? this.draftContextHealth : undefined,
       activeCompactionEnabled: activeCompactionEffective,
       activeCompactionDraft: contextHealthSubcomponentAvailable ? this.draftActiveCompaction : undefined,
+      imageCompressionEnabled: imageCompressionEnabledEffective,
+      imageCompressionEnabledDraft: contextHealthSubcomponentAvailable ? this.draftImageCompressionEnabled : undefined,
+      imageCompressionPreset: imageCompressionPresetEffective,
+      imageCompressionPresetDraft: contextHealthSubcomponentAvailable ? this.draftImageCompressionPreset : undefined,
       agentToolEnabled: agentToolEffective,
       agentToolDraft: this.draftAgentTool,
       requestPoolLimitText: poolText,
@@ -1204,6 +1317,8 @@ export class CardForm {
         || (this.draftSettingsSection !== undefined && this.draftSettingsSection !== sectionEffective)
         || (contextHealthSubcomponentAvailable && this.draftContextHealth !== undefined && this.draftContextHealth !== contextHealthEffective)
         || (contextHealthSubcomponentAvailable && this.draftActiveCompaction !== undefined && this.draftActiveCompaction !== activeCompactionEffective)
+        || (contextHealthSubcomponentAvailable && this.draftImageCompressionEnabled !== undefined && this.draftImageCompressionEnabled !== imageCompressionEnabledEffective)
+        || (contextHealthSubcomponentAvailable && this.draftImageCompressionPreset !== undefined && this.draftImageCompressionPreset !== imageCompressionPresetEffective)
         || (this.draftAgentTool !== undefined && this.draftAgentTool !== agentToolEffective)
         || poolDirty
         || budgetEval.dirty,

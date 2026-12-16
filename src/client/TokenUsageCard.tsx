@@ -19,13 +19,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { CardActions, CardStore } from './card-form.ts'
+import type { CardActions, CardStore, ImageCompressionPreset } from './card-form.ts'
 import {
   BUDGET_WARN_RATIO_DEFAULT, BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
   FULL_SYNC_PATH, PRICING_SYNC_PATH, REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   type FullSyncView, type PricingSyncResult,
 } from '../wire.ts'
 import { ExcludedProvidersDialog } from './ExcludedProvidersDialog.tsx'
+import { MenuSelect } from './MenuSelect.tsx'
 import { pricingTableChanged } from './pricing-associations.ts'
 import css from './TokenUsageCard.module.css'
 
@@ -85,6 +86,8 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const contextHealthChecked = state.contextHealthDraft ?? state.contextHealthEnabled
   const activeCompactionChecked = state.activeCompactionDraft ?? state.activeCompactionEnabled
   const lockActiveCompaction = lockHealthInput || !contextHealthChecked
+  const imageCompressionChecked = state.imageCompressionEnabledDraft ?? state.imageCompressionEnabled
+  const imageCompressionPreset = state.imageCompressionPresetDraft ?? state.imageCompressionPreset
   const lockDiscard = !state.dirty || state.saving || migrating
   const lockSave = lockDiscard || state.requestPoolLimitInvalid || state.budget.invalid
   const budgetCurrency = state.budget.currency
@@ -245,17 +248,19 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
             <div className={css.field}>
               <label className={css.fieldLabel} htmlFor="token-usage-card-region">{t('card.regionLabel')}</label>
               <div className={css.regionRow}>
-                <select
+                <MenuSelect
                   id="token-usage-card-region"
-                  className={css.input}
+                  ariaLabel={t('card.regionLabel')}
                   value={state.fields.pricingRegion}
                   disabled={lockInput}
-                  onChange={event => { props.editField('pricingRegion', event.target.value) }}
-                >
-                  <option value="">{t('card.regionDefault')}</option>
-                  <option value="domestic">{t('card.region.domestic')}</option>
-                  <option value="overseas">{t('card.region.overseas')}</option>
-                </select>
+                  fullWidth
+                  options={[
+                    { value: '', label: t('card.regionDefault') },
+                    { value: 'domestic', label: t('card.region.domestic') },
+                    { value: 'overseas', label: t('card.region.overseas') },
+                  ]}
+                  onChange={next => { props.editField('pricingRegion', next) }}
+                />
                 <PricingSyncButton disabled={lockInput || state.saving || state.textDirty} dirty={state.textDirty} t={t} />
               </div>
             </div>
@@ -351,6 +356,49 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                         </label>
                         <p className={css.hint}>{t('card.activeCompaction.enabled.hint')}</p>
                       </div>
+                    </div>
+                    <div className={css.independentSubBlock}>
+                      <div className={css.field}>
+                        <label className={css.pinRow} htmlFor="token-usage-card-image-compression">
+                          <input
+                            id="token-usage-card-image-compression"
+                            type="checkbox"
+                            className={css.pinCheck}
+                            checked={imageCompressionChecked}
+                            disabled={lockHealthInput}
+                            onChange={event => { props.editImageCompressionEnabled(event.target.checked) }}
+                          />
+                          <span className={css.fieldLabel}>{t('card.imageCompression.enabled.label')}</span>
+                        </label>
+                        <p className={css.hint}>{t('card.imageCompression.enabled.hint')}</p>
+                      </div>
+                      {imageCompressionChecked
+                        ? (
+                          <div className={css.nestedToggles}>
+                            <div className={css.field}>
+                              <label className={css.fieldLabel} htmlFor="token-usage-card-image-compression-preset">
+                                {t('card.imageCompression.preset.label')}
+                              </label>
+                              <MenuSelect
+                                id="token-usage-card-image-compression-preset"
+                                ariaLabel={t('card.imageCompression.preset.label')}
+                                value={imageCompressionPreset}
+                                disabled={lockHealthInput}
+                                fullWidth
+                                options={[
+                                  { value: 'compact', label: t('card.imageCompression.preset.compact') },
+                                  { value: 'balanced', label: t('card.imageCompression.preset.balanced') },
+                                  { value: 'quality', label: t('card.imageCompression.preset.quality') },
+                                ]}
+                                onChange={next => {
+                                  props.editImageCompressionPreset(next as ImageCompressionPreset)
+                                }}
+                              />
+                              <p className={css.hint}>{t('card.imageCompression.preset.hint')}</p>
+                            </div>
+                          </div>
+                        )
+                        : null}
                     </div>
                   </>
                 )
