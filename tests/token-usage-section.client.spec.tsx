@@ -1360,7 +1360,7 @@ describe('MenuSelect', () => {
     expect(url.searchParams.get('to')).toBe(dayKey(0))
   })
 
-  it('opens with focus on the selected option, scrolled into view', async () => {
+  it('opens with focus on the selected option, centered inside the panel scrollport without scrollIntoView', async () => {
     stubFetch(async () => ({ ok: true, json: async () => SUMMARY }))
     render(<TokenUsageSection close={() => {}} t={t} />)
     await screen.findAllByText('总 token')
@@ -1368,14 +1368,37 @@ describe('MenuSelect', () => {
     fireEvent.click(screen.getByRole('button', { name: '模型' }))
     fireEvent.click(screen.getByRole('option', { name: 'deepseek-reasoner' }))
     await screen.findAllByText('总 token')
-    // jsdom ships no scrollIntoView; record the elements it is asked to show.
-    const scrolled: Element[] = []
-    Element.prototype.scrollIntoView = function (this: Element): void { scrolled.push(this) }
-    fireEvent.click(screen.getByRole('button', { name: '模型' }))
-    const focused = document.activeElement as HTMLElement
-    expect(focused.getAttribute('aria-selected')).toBe('true')
-    expect(focused.textContent).toContain('deepseek-reasoner')
-    expect(scrolled).toContain(focused)
+    // MenuSelect scrolls only its own panel scrollport (never scrollIntoView,
+    // which would jump enclosing settings containers).
+    const origScrollIntoView = Element.prototype.scrollIntoView
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'listbox' ? 400 : 0
+    })
+    const clientHeightSpy = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'listbox' ? 100 : 0
+    })
+    const offsetTopSpy = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('aria-selected') === 'true' ? 180 : 0
+    })
+    const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('aria-selected') === 'true' ? 20 : 0
+    })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '模型' }))
+      const focused = document.activeElement as HTMLElement
+      expect(focused.getAttribute('aria-selected')).toBe('true')
+      expect(focused.textContent).toContain('deepseek-reasoner')
+      expect(scrollIntoView).not.toHaveBeenCalled()
+      expect(screen.getByRole('listbox').scrollTop).toBe(140)
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView
+      scrollHeightSpy.mockRestore()
+      clientHeightSpy.mockRestore()
+      offsetTopSpy.mockRestore()
+      offsetHeightSpy.mockRestore()
+    }
   })
 
   it('shows a toast warning when opening a session whose workspace is deleted', async () => {
