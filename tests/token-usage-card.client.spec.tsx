@@ -371,6 +371,8 @@ describe('TokenUsageCard', () => {
       editBudgetWarnPct: actions.editBudgetWarnPct,
       editBudgetHardBlock: actions.editBudgetHardBlock,
       saveExcludedCostProviders: actions.saveExcludedCostProviders,
+      saveProviderBudgets: actions.saveProviderBudgets,
+      saveBudget: actions.saveBudget,
       clearField: actions.clearField,
       save: actions.save,
       discard: actions.discard,

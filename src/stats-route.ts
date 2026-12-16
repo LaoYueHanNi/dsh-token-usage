@@ -182,6 +182,9 @@ export interface StatsRouteOptions {
    * display name) for the payload's `providerNames`; omitted serves the
    * payload without it and the client falls back to the raw keys. */
   providerNames?: () => Promise<Readonly<Record<string, string>>>
+  /** Returns currently configured/active provider route keys from the host LLM
+   * directory for `fields=providers` responses. */
+  activeProviders?: () => readonly string[] | undefined
   /** Diagnostic sink for data reads; defaults to console. */
   logger?: LoggerLike
   /** Reads the live request-pool display cap (default `REQUEST_POOL_LIMIT` = 20)
@@ -531,9 +534,10 @@ function slimSessionPayload(input: {
   subagents: SubagentRoster | undefined
   contextHealth: SessionContextHealthSnapshot | undefined
   peakSchedule: ActivePeakSchedule | undefined
+  activeProvider: string | undefined
   budget: BudgetSnapshot | undefined
 }): SessionChipStatsPayload | SessionDetailStatsPayload | SessionFullStatsPayload {
-  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth, peakSchedule, budget } = input
+  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth, peakSchedule, activeProvider, budget } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
@@ -557,6 +561,7 @@ function slimSessionPayload(input: {
     usdExchangeRate,
     ...children !== undefined ? { children } : {},
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
+    ...(activeProvider !== undefined ? { activeProvider } : {}),
     ...(budget !== undefined ? { budget } : {}),
   } satisfies SessionChipStatsPayload
   if (fields === 'chip') return chip
@@ -580,6 +585,7 @@ function slimSessionPayload(input: {
     ...children !== undefined ? { children } : {},
     ...timing !== undefined ? { timing } : {},
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
+    ...(activeProvider !== undefined ? { activeProvider } : {}),
     ...(budget !== undefined ? { budget } : {}),
   } satisfies SessionFullStatsPayload
   if (fields === 'full') return full
@@ -671,6 +677,10 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           const providerNames = options.providerNames !== undefined
             ? await options.providerNames().catch(() => undefined)
             : undefined
+          const rawActive = options.activeProviders?.()
+          const activeProviders = rawActive !== undefined
+            ? [...new Set(rawActive.filter(key => typeof key === 'string' && key !== ''))]
+            : undefined
           res.writeHead(200, {
             'content-type': 'application/json; charset=utf-8',
             'cache-control': 'no-store',
@@ -679,6 +689,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             scope: 'whole' as const,
             byProvider: summary.byProvider,
             ...(providerNames !== undefined ? { providerNames } : {}),
+            ...(activeProviders !== undefined ? { activeProviders } : {}),
           } satisfies ProvidersStatsPayload))
           return
         }
@@ -759,7 +770,15 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // host without the observer seam still gets the pool, honestly
         // capped at `settled-only` (persisted records alone).
         const liveObserver = scoped !== undefined && filter.fields === 'session' ? options.live?.() : undefined
-        const budget = evaluateGlobalBudget(whole, context, options.budgetConfig?.(), currency, asOf, excludedCostProviders)
+        const budget = evaluateGlobalBudget(
+          whole,
+          context,
+          options.budgetConfig?.(),
+          currency,
+          asOf,
+          excludedCostProviders,
+          providerNames,
+        )
         const sessionAdvisories = healthEnabled
           && scoped !== undefined
           && filter.fields === 'session'
@@ -876,6 +895,20 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             ...(loaded.projectSessionIds !== undefined ? { projectSessionIds: loaded.projectSessionIds } : {}),
           })
           : undefined
+        const activeProvider = scoped !== undefined && (budget?.providers?.length ?? 0) > 0
+          ? (() => {
+            let fallback = ''
+            for (let i = scoped.length - 1; i >= 0; i -= 1) {
+              const rec = scoped[i]!
+              if (rec.kind === 'web' || rec.provider === undefined || rec.provider === '') continue
+              if (rec.kind !== 'aux') return rec.provider
+              if (fallback === '') fallback = rec.provider
+            }
+            if (fallback !== '') return fallback
+            const row = summary.byProvider.find(item => item.provider !== '')
+            return row?.provider
+          })()
+          : undefined
         const payload = scoped !== undefined
           ? slimSessionPayload({
             summary,
@@ -893,6 +926,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             subagents,
             contextHealth,
             peakSchedule,
+            activeProvider,
             budget,
           })
           : {

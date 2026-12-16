@@ -8,8 +8,8 @@
 
 import { Fragment, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { BudgetLevel, BudgetPeriodStatus, BudgetSnapshot } from '../wire.ts'
-import { formatBudgetAmount, formatBudgetPair } from './format.ts'
+import type { BudgetLevel, BudgetPeriodStatus, BudgetSnapshot, ProviderBudgetStatus } from '../wire.ts'
+import { formatBudgetAmount, formatBudgetPair, localizedProviderLabel } from './format.ts'
 import styles from './BudgetBar.module.css'
 import surface from './surface.module.css'
 
@@ -95,16 +95,46 @@ function periodClasses(level: BudgetLevel | null, ready: boolean): {
   }
 }
 
+function pickMostUrgentPeriod(periods: readonly BudgetPeriodStatus[]): BudgetPeriodStatus | undefined {
+  let chosen = periods[0]
+  for (const period of periods) {
+    if (period.ratio !== null && (chosen?.ratio === null || chosen?.ratio === undefined || period.ratio > chosen.ratio)) {
+      chosen = period
+    }
+  }
+  return chosen
+}
+
+function providerPillClass(status: ProviderBudgetStatus): string {
+  const base = styles['providerPill'] ?? ''
+  if (status.overall === 'exceeded') return `${base} ${styles['providerPillExceeded'] ?? ''}`
+  if (status.overall === 'warn') return `${base} ${styles['providerPillWarn'] ?? ''}`
+  return base
+}
+
 /**
  * Render the single-line compact global spending budget bar, or `null` when
- * no budget period is configured for the active display currency.
+ * neither global nor per-provider budget periods are configured for the active
+ * display currency.
  */
 export function BudgetBar({ budget, onOpenSettings, now, t }: BudgetBarProps): ReactNode {
-  if (budget === undefined || budget.periods.length === 0) return null
+  const providerBudgets = budget?.providers ?? []
+  if (budget === undefined || (budget.periods.length === 0 && providerBudgets.length === 0)) return null
 
-  const surfaceTone = budget.overall === 'exceeded'
+  const worstProviderLevel: BudgetLevel | null = providerBudgets.some(p => p.overall === 'exceeded')
+    ? 'exceeded'
+    : providerBudgets.some(p => p.overall === 'warn')
+      ? 'warn'
+      : null
+  const effectiveOverall = budget.overall === 'exceeded' || worstProviderLevel === 'exceeded'
+    ? 'exceeded'
+    : budget.overall === 'warn' || worstProviderLevel === 'warn'
+      ? 'warn'
+      : budget.overall
+
+  const surfaceTone = effectiveOverall === 'exceeded'
     ? styles['barExceeded']
-    : budget.overall === 'warn'
+    : effectiveOverall === 'warn'
       ? styles['barWarn']
       : ''
   const barClass = surfaceTone !== ''
@@ -112,8 +142,10 @@ export function BudgetBar({ budget, onOpenSettings, now, t }: BudgetBarProps): R
     : `${surface['surface']} ${styles['bar']}`
 
   return (
-    <div className={barClass} data-budget-bar data-budget-overall={budget.overall ?? 'unavailable'}>
-      <span className={styles['title']}>{t('budget.title')}</span>
+    <div className={barClass} data-budget-bar data-budget-overall={effectiveOverall ?? 'unavailable'}>
+      <span className={styles['title']}>
+        {t(budget.periods.length > 0 ? 'budget.title' : 'budget.providersTitle')}
+      </span>
       <div className={styles['periods']}>
         {budget.periods.map((item, index) => {
           const ready = budget.costReady && item.spent !== null && item.ratio !== null
@@ -157,6 +189,35 @@ export function BudgetBar({ budget, onOpenSettings, now, t }: BudgetBarProps): R
         })}
         {budget.blocked === true
           ? <span className={styles['pausedPill']}>{t('budget.paused')}</span>
+          : null}
+        {providerBudgets.length > 0
+          ? (
+            <div className={styles['providerPills']} data-budget-providers>
+              {providerBudgets.map((item) => {
+                const label = localizedProviderLabel(item.provider, item.displayName, t)
+                const focus = pickMostUrgentPeriod(item.periods)
+                const ready = budget.costReady && focus !== undefined && focus.spent !== null
+                const metric = item.excludedFromCost
+                  ? t('budget.providerExcluded')
+                  : focus !== undefined
+                    ? formatBudgetPair(ready ? focus.spent : null, focus.limit, budget.currency, false)
+                    : ''
+                return (
+                  <button
+                    key={item.provider}
+                    type="button"
+                    className={providerPillClass(item)}
+                    data-budget-provider={item.provider}
+                    data-budget-provider-overall={item.overall ?? 'unavailable'}
+                    onClick={onOpenSettings}
+                  >
+                    <span className={styles['providerPillName']}>{label}</span>
+                    {metric !== '' ? <span className={styles['providerPillMeta']}>{metric}</span> : null}
+                  </button>
+                )
+              })}
+            </div>
+          )
           : null}
       </div>
       {onOpenSettings !== undefined

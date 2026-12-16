@@ -265,10 +265,14 @@ export function decodeProvidersStats(value: unknown): ProvidersStatsPayload {
     }
   }
   const providerNames = decodeProviderNamesMap(value['providerNames'])
+  const activeProviders = Array.isArray(value['activeProviders'])
+    ? [...new Set(value['activeProviders'].filter((item): item is string => typeof item === 'string' && item !== ''))]
+    : undefined
   return {
     scope: 'whole',
     byProvider,
     ...(providerNames !== undefined ? { providerNames } : {}),
+    ...(activeProviders !== undefined ? { activeProviders } : {}),
   }
 }
 
@@ -311,6 +315,9 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
   if (value['pricingUnavailableReason'] !== undefined && typeof value['pricingUnavailableReason'] !== 'string') {
     throw invalidResponse('chip', 'invalid pricingUnavailableReason')
   }
+  if (value['activeProvider'] !== undefined && typeof value['activeProvider'] !== 'string') {
+    throw invalidResponse('chip', 'invalid activeProvider')
+  }
 
   return {
     scope: 'session',
@@ -332,6 +339,9 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
       : {}),
     ...(children !== undefined ? { children } : {}),
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
+    ...(typeof value['activeProvider'] === 'string' && value['activeProvider'] !== ''
+      ? { activeProvider: value['activeProvider'] }
+      : {}),
     ...(budget !== undefined ? { budget } : {}),
   }
 }

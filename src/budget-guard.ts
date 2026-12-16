@@ -10,7 +10,8 @@
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import {
   formatBudgetExceededMessage,
-  hasConfiguredBudget,
+  hasAnyConfiguredBudget,
+  hasAnyHardBlockEnabled,
   localDayAndMonthKeys,
   reapplyBudgetConfig,
 } from './budget.ts'
@@ -24,6 +25,7 @@ import {
   type BudgetConfig,
   type BudgetSnapshot,
   type DisplayCurrency,
+  type ProviderBudgetStatus,
 } from './wire.ts'
 
 /** Dependencies injected into {@link BudgetGuard}. */
@@ -36,6 +38,8 @@ export interface BudgetGuardDeps {
   currency: () => DisplayCurrency
   /** Reads the active set of provider route keys excluded from billing. */
   excludedCostProviders?: () => ReadonlySet<string>
+  /** Reads the route key → display name mapping for friendly block messages. */
+  providerNames?: () => Promise<Readonly<Record<string, string>>>
   /** Diagnostic sink; defaults to console. */
   logger?: LoggerLike
   /** Wall-clock source; defaults to `Date.now`. */
@@ -47,6 +51,8 @@ export interface BudgetGuardDeps {
 /** Verdict returned when a request is synchronously blocked by budget limits. */
 export interface BudgetBlockVerdict {
   snapshot: BudgetSnapshot
+  /** Present when the block was triggered by a per-provider cap. */
+  provider?: ProviderBudgetStatus
   message: string
 }
 
@@ -181,11 +187,16 @@ export class BudgetGuard {
   private async computeSnapshot(nowMs: number): Promise<BudgetSnapshot | undefined> {
     const config = this.deps.config()
     const currency = this.deps.currency()
-    if (!hasConfiguredBudget(config, currency)) return undefined
+    if (!hasAnyConfiguredBudget(config, currency)) return undefined
 
     const dataDir = this.deps.dir()
     const excludedCostProviders = this.deps.excludedCostProviders?.()
-    const context = await readPricingContext(dataDir, this.logger)
+    const [context, providerNames] = await Promise.all([
+      readPricingContext(dataDir, this.logger),
+      this.deps.providerNames !== undefined
+        ? this.deps.providerNames().catch(() => undefined)
+        : Promise.resolve(undefined),
+    ])
     this.evaluatingPricing = { fingerprint: context.fingerprint, usdExchangeRate: context.usdExchangeRate, currency }
     const whole = await buildSummary(dataDir, () => new Date(nowMs), createPricingRateResolver(context), this.logger, {
       fingerprint: context.fingerprint,
@@ -193,7 +204,7 @@ export class BudgetGuard {
         this.deps.dir() === dataDir
         && (await readPricingContext(dataDir, this.logger)).fingerprint === context.fingerprint,
     })
-    return evaluateGlobalBudget(whole, context, config, currency, nowMs, excludedCostProviders)
+    return evaluateGlobalBudget(whole, context, config, currency, nowMs, excludedCostProviders, providerNames)
   }
 
   /**
@@ -204,13 +215,15 @@ export class BudgetGuard {
    * @param config - latest budget config.
    * @param currency - active display currency.
    * @param nowMs - wall-clock timestamp (defaults to injected `now()`).
+   * @param provider - outgoing request provider route key (`options.provider`).
    */
   checkBlock(
     config: BudgetConfig | undefined,
     currency: DisplayCurrency,
     nowMs: number = this.now(),
+    provider?: string,
   ): BudgetBlockVerdict | undefined {
-    if (config?.hardBlock !== true || !hasConfiguredBudget(config, currency)) {
+    if (!hasAnyHardBlockEnabled(config, currency)) {
       return undefined
     }
     const cached = this.cached
@@ -225,6 +238,22 @@ export class BudgetGuard {
     if (effective === undefined) {
       this.scheduleRefresh()
       return undefined
+    }
+    if (provider !== undefined && provider !== '') {
+      const providerStatus = effective.providers?.find(item => item.provider === provider)
+      if (providerStatus !== undefined && providerStatus.blocked) {
+        return {
+          snapshot: effective,
+          provider: providerStatus,
+          message: formatBudgetExceededMessage(
+            { currency: effective.currency, periods: providerStatus.periods },
+            {
+              provider,
+              ...(providerStatus.displayName !== undefined ? { providerDisplayName: providerStatus.displayName } : {}),
+            },
+          ),
+        }
+      }
     }
     if (effective.blocked) {
       return {

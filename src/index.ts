@@ -72,7 +72,7 @@ import type {
   TokenUsageCoreService,
 } from './context-health/contract.ts'
 import type { UsageRecord } from './usage-record.ts'
-import { hasConfiguredBudget, validateBudgetConfig } from './budget.ts'
+import { hasAnyHardBlockEnabled, validateBudgetConfig } from './budget.ts'
 import { BudgetGuard, createBudgetExceededError } from './budget-guard.ts'
 import {
   BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
@@ -224,6 +224,18 @@ export const Config: z<any> = z.object({
     }),
     warnRatio: z.number().min(BUDGET_WARN_RATIO_MIN).max(BUDGET_WARN_RATIO_MAX),
     hardBlock: z.boolean(),
+    providers: z.dict(z.object({
+      daily: z.object({
+        cny: z.number().min(0),
+        usd: z.number().min(0),
+      }),
+      monthly: z.object({
+        cny: z.number().min(0),
+        usd: z.number().min(0),
+      }),
+      warnRatio: z.number().min(BUDGET_WARN_RATIO_MIN).max(BUDGET_WARN_RATIO_MAX),
+      hardBlock: z.boolean(),
+    })),
   }).volatile(),
   agentToolEnabled: z.boolean().volatile(),
   excludedCostProviders: z.array(z.string()).volatile(),
@@ -666,6 +678,8 @@ export function apply(ctx: Context, config: Config = {}) {
   let namedProviders: readonly { provider: string; displayName?: string }[] = []
   /** Replaced while the llm service is attached. Never throws. */
   let refreshNamedProviders: () => void = () => {}
+  /** Returns currently registered/active provider route ids from `llm.listProviders()`. */
+  let readActiveProviders: () => readonly string[] | undefined = () => undefined
   /** When the provider directory was last read. Every recorded row asks for
    * the display names, so the host directory is consulted at most once per
    * interval instead of once per request. */
@@ -1035,11 +1049,27 @@ export function apply(ctx: Context, config: Config = {}) {
           // Inactive context: the last snapshot still names the routes.
         }
       }
+      readActiveProviders = () => {
+        try {
+          const list = typeof llmCtx.llm.listProviders === 'function'
+            ? llmCtx.llm.listProviders()
+            : undefined
+          if (!Array.isArray(list)) return undefined
+          const seen = new Set<string>()
+          for (const entry of list) {
+            if (typeof entry?.id === 'string' && entry.id !== '') seen.add(entry.id)
+          }
+          return [...seen]
+        } catch {
+          return undefined
+        }
+      }
       // The llm service is attached: read the directory right away, so the
       // names land on disk without waiting for the next recorded row.
       rememberProviderNames(undefined, true)
       return () => {
         refreshNamedProviders = () => {}
+        readActiveProviders = () => undefined
         namedProviders = []
       }
     }, 'token-usage: provider directory')
@@ -1125,12 +1155,13 @@ export function apply(ctx: Context, config: Config = {}) {
     config: () => readVolatile(currentConfig().budget),
     currency: () => currencyOfRegion(effectiveInput().pricingRegion),
     excludedCostProviders: effectiveExcludedCostProviders,
+    providerNames: () => current?.names.read() ?? Promise.resolve({}),
     logger,
   })
   const refreshBudgetGuardIfNeeded = (): void => {
     const cfg = readVolatile(currentConfig().budget)
     const cur = currencyOfRegion(effectiveInput().pricingRegion)
-    if (cfg?.hardBlock === true && hasConfiguredBudget(cfg, cur)) {
+    if (hasAnyHardBlockEnabled(cfg, cur)) {
       budgetGuard.scheduleRefresh()
     }
   }
@@ -1157,6 +1188,7 @@ export function apply(ctx: Context, config: Config = {}) {
         readVolatile(currentConfig().budget),
         currencyOfRegion(effectiveInput().pricingRegion),
         Date.now(),
+        options.provider,
       )
       if (verdict !== undefined) {
         throw createBudgetExceededError(verdict.message)
@@ -1685,6 +1717,10 @@ export function apply(ctx: Context, config: Config = {}) {
           // The provider dimension's display names: the running directory's
           // registry, read per request so a relocation serves the moved file.
           providerNames: () => current?.names.read() ?? Promise.resolve({}),
+          activeProviders: () => {
+            rememberProviderNames(undefined, false)
+            return readActiveProviders()
+          },
           logger,
           live: () => ({
             snapshot: (sessionIds, asOf) => {
@@ -1820,7 +1856,10 @@ export function apply(ctx: Context, config: Config = {}) {
       lastExcludedProviders = normalizeExcludedCostProviders(nextExcludedRaw)
       budgetGuard.clear()
     }
-    if (readVolatile(currentConfig().budget)?.hardBlock !== true) {
+    if (!hasAnyHardBlockEnabled(
+      readVolatile(currentConfig().budget),
+      currencyOfRegion(effectiveInput().pricingRegion),
+    )) {
       budgetGuard.clear()
     }
     notifyInvalidated()

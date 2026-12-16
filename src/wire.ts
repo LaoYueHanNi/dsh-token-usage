@@ -1426,12 +1426,22 @@ export interface BudgetAmountByCurrency {
   usd?: number
 }
 
+/** Per-provider spending limit and optional policy overrides. */
+export interface ProviderBudgetConfig {
+  daily?: BudgetAmountByCurrency
+  monthly?: BudgetAmountByCurrency
+  warnRatio?: number
+  hardBlock?: boolean
+}
+
 /** User-configurable spending budget limits and hard-block policy. */
 export interface BudgetConfig {
   daily?: BudgetAmountByCurrency
   monthly?: BudgetAmountByCurrency
   warnRatio?: number
   hardBlock?: boolean
+  /** Per-provider spending budgets keyed by provider route key. */
+  providers?: Readonly<Record<string, ProviderBudgetConfig>>
 }
 
 /** Budget evaluation period kind (`daily` always precedes `monthly`). */
@@ -1455,7 +1465,19 @@ export interface BudgetPeriodStatus {
   level: BudgetLevel | null
 }
 
-/** Global spending budget evaluation snapshot attached to stats payloads. */
+/** Per-provider spending budget evaluation status attached to {@link BudgetSnapshot}. */
+export interface ProviderBudgetStatus {
+  provider: string
+  displayName?: string
+  warnRatio: number
+  hardBlock: boolean
+  excludedFromCost: boolean
+  periods: readonly BudgetPeriodStatus[]
+  overall: BudgetLevel | null
+  blocked: boolean
+}
+
+/** Global and per-provider spending budget evaluation snapshot attached to stats payloads. */
 export interface BudgetSnapshot {
   currency: DisplayCurrency
   warnRatio: number
@@ -1464,6 +1486,7 @@ export interface BudgetSnapshot {
   periods: readonly BudgetPeriodStatus[]
   overall: BudgetLevel | null
   blocked: boolean
+  providers?: readonly ProviderBudgetStatus[]
 }
 
 /**
@@ -1617,12 +1640,14 @@ export type WholeStatsView = Omit<WholeStatsPayload, 'projectRows'> & {
   projectRows?: readonly ProjectUsageRow[]
 }
 
-/** Provider-picker payload (`fields=providers`): whole-log provider rows and
- * optional display-name registry only. */
+/** Provider-picker payload (`fields=providers`): whole-log provider rows,
+ * optional display-name registry, and currently active host providers. */
 export interface ProvidersStatsPayload {
   scope: 'whole'
   byProvider: CostedProviderRow[]
   providerNames?: Readonly<Record<string, string>>
+  /** Route keys currently configured and active in the host LLM directory. */
+  activeProviders?: readonly string[]
 }
 
 /** Lightweight composer-pill payload (`fields=chip` with a session selector):
@@ -1636,6 +1661,8 @@ export interface SessionChipStatsPayload extends StatsCostTotalsFields {
   /** Active model's daily peak/off-peak schedule; omitted for flat-rate models
    * or when pricing is unavailable. */
   peakSchedule?: ActivePeakSchedule
+  /** Route key of the latest recorded request in this session when available. */
+  activeProvider?: string
   /** Global spending budget evaluation snapshot; omitted when no positive
    * limit is configured for the active display currency. */
   budget?: BudgetSnapshot

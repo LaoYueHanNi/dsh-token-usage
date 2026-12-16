@@ -22,13 +22,14 @@ import { IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primiti
 import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CardActions, CardStore, ImageCompressionPreset } from './card-form.ts'
 import {
-  BUDGET_WARN_RATIO_DEFAULT, BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
+  BUDGET_WARN_RATIO_DEFAULT,
   FULL_SYNC_PATH, PRICING_SYNC_PATH, REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   type FullSyncView, type PricingSyncResult,
 } from '../wire.ts'
 import { ExcludedProvidersDialog } from './ExcludedProvidersDialog.tsx'
 import { HoverHint } from './HoverHint.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
+import { ProviderBudgetDialog } from './ProviderBudgetDialog.tsx'
 import { pricingTableChanged } from './pricing-associations.ts'
 import css from './TokenUsageCard.module.css'
 
@@ -89,6 +90,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const [open, setOpen] = useState(props.view === 'page')
   const [picking, setPicking] = useState(false)
   const [providersDialogOpen, setProvidersDialogOpen] = useState(false)
+  const [providerBudgetDialogOpen, setProviderBudgetDialogOpen] = useState(false)
   const { t } = props
   const state = props.useTokenUsageCard(snapshot => snapshot)
 
@@ -113,9 +115,8 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const lockSave = lockDiscard || state.requestPoolLimitInvalid || state.budget.invalid
   const budgetCurrency = state.budget.currency
   const budgetSymbol = budgetCurrency === 'USD' ? '$' : '￥'
+  const budgetCurrencyKey = budgetCurrency === 'USD' ? 'usd' : 'cny'
   const warnPctDefault = Math.round(BUDGET_WARN_RATIO_DEFAULT * 100)
-  const warnPctMin = Math.round(BUDGET_WARN_RATIO_MIN * 100)
-  const warnPctMax = Math.round(BUDGET_WARN_RATIO_MAX * 100)
 
   /**
    * Open the shell's native folder dialog and stage the chosen path — the
@@ -489,94 +490,65 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 </p>
               )
               : null}
-            <div className={css.budgetSection}>
+            <div className={css.budgetSection} data-budget-section="true">
               <div className={css.budgetHead}>
                 <span className={css.titleWithHint}>
                   <span className={css.budgetTitle}>{t('card.budget.title')}</span>
                   <SettingHint label={t(budgetCurrency === 'USD' ? 'card.budget.currencyUsd' : 'card.budget.currencyCny')} ariaLabel={t('card.hintBadgeAria')} />
                 </span>
-                <span className={css.budgetUnlimited}>{t('card.budget.unlimitedHint')}</span>
               </div>
-              <div className={css.budgetGrid}>
-                <label className={css.field} htmlFor="token-usage-card-budget-daily">
-                  <span className={css.fieldLabel}>{t('card.budget.dailyLabel', { symbol: budgetSymbol })}</span>
-                  <span className={css.budgetInputWrap}>
-                    <span className={css.budgetPrefix} aria-hidden="true">{budgetSymbol}</span>
-                    <input
-                      id="token-usage-card-budget-daily"
-                      className={`${css.input} ${css.budgetInput}`}
-                      type="text"
-                      inputMode="decimal"
-                      placeholder={t('card.budget.placeholder')}
-                      value={state.budget.dailyText}
-                      disabled={lockInput}
-                      aria-invalid={state.budget.dailyInvalid || undefined}
-                      onChange={event => { props.editBudgetLimit('daily', budgetCurrency, event.target.value) }}
-                    />
-                  </span>
-                </label>
-                <label className={css.field} htmlFor="token-usage-card-budget-monthly">
-                  <span className={css.fieldLabel}>{t('card.budget.monthlyLabel', { symbol: budgetSymbol })}</span>
-                  <span className={css.budgetInputWrap}>
-                    <span className={css.budgetPrefix} aria-hidden="true">{budgetSymbol}</span>
-                    <input
-                      id="token-usage-card-budget-monthly"
-                      className={`${css.input} ${css.budgetInput}`}
-                      type="text"
-                      inputMode="decimal"
-                      placeholder={t('card.budget.placeholder')}
-                      value={state.budget.monthlyText}
-                      disabled={lockInput}
-                      aria-invalid={state.budget.monthlyInvalid || undefined}
-                      onChange={event => { props.editBudgetLimit('monthly', budgetCurrency, event.target.value) }}
-                    />
-                  </span>
-                </label>
-              </div>
-              {state.budget.dailyInvalid || state.budget.monthlyInvalid
-                ? <p className={css.failed} role="alert">{t('card.budget.limitInvalid')}</p>
-                : null}
-              <div className={css.field}>
-                <label className={css.fieldLabel} htmlFor="token-usage-card-budget-warn">{t('card.budget.warnLabel')}</label>
-                <div className={css.budgetWarnRow}>
-                  <input
-                    id="token-usage-card-budget-warn"
-                    className={`${css.input} ${css.budgetWarnInput}`}
-                    type="text"
-                    inputMode="numeric"
-                    placeholder={String(warnPctDefault)}
-                    value={state.budget.warnPctText}
-                    disabled={lockInput}
-                    aria-invalid={state.budget.warnPctInvalid || undefined}
-                    onChange={event => { props.editBudgetWarnPct(event.target.value) }}
-                  />
-                  <span className={css.hint}>{t('card.budget.warnSuffix', { default: String(warnPctDefault) })}</span>
-                </div>
-                {state.budget.warnPctInvalid
-                  ? (
-                    <p className={css.failed} role="alert">
-                      {t('card.budget.warnInvalid', { min: String(warnPctMin), max: String(warnPctMax) })}
-                    </p>
-                  )
-                  : null}
-              </div>
-              <div className={css.field}>
-                <div className={css.checkFieldRow}>
-                  <label className={css.pinRow} htmlFor="token-usage-card-budget-hard-block">
-                    <input
-                      id="token-usage-card-budget-hard-block"
-                      type="checkbox"
-                      className={css.pinCheck}
-                      checked={state.budget.hardBlock}
-                      disabled={lockInput}
-                      onChange={event => { props.editBudgetHardBlock(event.target.checked) }}
-                    />
-                    <span className={css.fieldLabel}>{t('card.budget.hardBlockLabel')}</span>
-                  </label>
-                  <SettingHint label={t('card.budget.hardBlockHint')} ariaLabel={t('card.hintBadgeAria')} />
-                </div>
+              <div className={css.excludedSummaryRow} data-provider-budgets-summary="true">
+                <span className={css.excludedSummaryText}>
+                  {(() => {
+                    const g = state.budget.globalLimits
+                    const dailyCap = g.daily?.[budgetCurrencyKey]
+                    const monthlyCap = g.monthly?.[budgetCurrencyKey]
+                    const hasDaily = typeof dailyCap === 'number' && Number.isFinite(dailyCap) && dailyCap > 0
+                    const hasMonthly = typeof monthlyCap === 'number' && Number.isFinite(monthlyCap) && monthlyCap > 0
+                    const warnPct = typeof g.warnRatio === 'number' && Number.isFinite(g.warnRatio)
+                      ? Math.round(g.warnRatio * 100)
+                      : undefined
+                    const hasCustomWarn = warnPct !== undefined && warnPct !== warnPctDefault
+                    const hasHardBlock = g.hardBlock === true
+                    const providerCount = Object.keys(state.budget.providerBudgets).length
+                    if (!hasDaily && !hasMonthly && !hasCustomWarn && !hasHardBlock && providerCount === 0) {
+                      return t('card.budget.summaryNone')
+                    }
+                    const parts: string[] = []
+                    if (hasDaily) parts.push(t('card.budget.summaryDaily', { limit: `${budgetSymbol}${String(dailyCap)}` }))
+                    if (hasMonthly) parts.push(t('card.budget.summaryMonthly', { limit: `${budgetSymbol}${String(monthlyCap)}` }))
+                    if (!hasDaily && !hasMonthly) parts.push(t('card.budget.summaryGlobalUnlimited'))
+                    if (hasCustomWarn) parts.push(t('card.budget.summaryWarn', { pct: String(warnPct) }))
+                    if (hasHardBlock) parts.push(t('card.budget.summaryHardBlock'))
+                    if (providerCount > 0) parts.push(t('card.budget.summaryProviders', { count: String(providerCount) }))
+                    return parts.join(' · ')
+                  })()}
+                </span>
+                <button
+                  type="button"
+                  className={css.browse}
+                  aria-haspopup="dialog"
+                  data-provider-budgets-manage
+                  onClick={() => { setProviderBudgetDialogOpen(true) }}
+                >
+                  {t('card.budget.manage')}
+                </button>
               </div>
             </div>
+            {providerBudgetDialogOpen
+              ? (
+                <ProviderBudgetDialog
+                  currency={budgetCurrency}
+                  globalLimits={state.budget.globalLimits}
+                  providerBudgets={state.budget.providerBudgets}
+                  excludedCostProviders={state.excludedCostProviders}
+                  locked={lockInput}
+                  onSaveBudget={nextBudget => props.saveBudget?.(nextBudget) ?? Promise.resolve(false)}
+                  onClose={() => { setProviderBudgetDialogOpen(false) }}
+                  t={t}
+                />
+              )
+              : null}
             <div className={css.budgetSection} data-excluded-providers-section="true">
               <div className={css.budgetHead}>
                 <span className={css.titleWithHint}>

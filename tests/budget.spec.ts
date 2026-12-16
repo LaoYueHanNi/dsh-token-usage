@@ -10,6 +10,7 @@ import { LlmError, type GenerateOptions, type StreamChunk } from '@deepseek-ai/d
 import * as plugin from '../src/index.ts'
 import {
   evaluateBudgetSnapshot,
+  findProviderBudgetExceedances,
   formatBudgetExceededMessage,
   hasConfiguredBudget,
   localDayAndMonthKeys,
@@ -1083,5 +1084,177 @@ describe('BudgetGuard & hard-block integration', () => {
     }, { timeout: 3_000 })
 
     app.registry.delete(plugin)
+  })
+})
+
+describe('Per-provider spending budget', () => {
+  it('validates providers schema and strictly rejects provider limits exceeding global limits of the same period', () => {
+    expect(() => validateBudgetConfig({
+      daily: { cny: 50 },
+      providers: {
+        glm: { daily: { cny: 50 }, monthly: { cny: 200 }, hardBlock: true },
+        openrouter: { daily: { cny: 30 }, warnRatio: 0.85 },
+      },
+    })).not.toThrow()
+
+    // Shared pool where sum > global is valid as long as each provider <= global.
+    expect(findProviderBudgetExceedances({
+      daily: { cny: 100 },
+      providers: {
+        glm: { daily: { cny: 60 } },
+        openrouter: { daily: { cny: 60 } },
+      },
+    })).toEqual([])
+
+    // Single provider exceeding same-period global limit is strictly rejected.
+    expect(() => validateBudgetConfig({
+      daily: { cny: 50 },
+      providers: { glm: { daily: { cny: 100 } } },
+    })).toThrow(/cannot exceed global budget\.daily\.cny/)
+
+    expect(() => validateBudgetConfig({
+      monthly: { usd: 20 },
+      providers: { openrouter: { monthly: { usd: 25 } } },
+    })).toThrow(/cannot exceed global budget\.monthly\.usd/)
+
+    expect(() => validateBudgetConfig({
+      providers: { '   ': { daily: { cny: 10 } } },
+    })).toThrow(/non-empty trimmed string/)
+
+    expect(() => validateBudgetConfig({
+      providers: { glm: { warnRatio: 0.2 } },
+    })).toThrow(/warnRatio/)
+  })
+
+  it('evaluates provider-only budgets without global caps and honors excludedCostProviders', () => {
+    const nowMs = new Date(2026, 11, 16, 10, 0).getTime()
+    const snapshot = evaluateBudgetSnapshot({
+      config: {
+        hardBlock: false,
+        providers: {
+          openrouter: { daily: { cny: 10 }, hardBlock: true },
+          glm: { monthly: { cny: 50 } },
+        },
+      },
+      currency: 'CNY',
+      costState: 'ready',
+      usdExchangeRate: DEFAULT_USD_EXCHANGE_RATE,
+      byDay: [],
+      nowMs,
+      providerDailyCostRmb: new Map([['openrouter', 12], ['glm', 30]]),
+      providerMonthlyCostRmb: new Map([['openrouter', 12], ['glm', 30]]),
+      excludedCostProviders: new Set(['glm']),
+      providerNames: { openrouter: 'OpenRouter' },
+    })
+
+    expect(snapshot).toBeDefined()
+    expect(snapshot?.periods).toEqual([])
+    expect(snapshot?.blocked).toBe(false)
+    expect(snapshot?.providers).toHaveLength(2)
+
+    const glm = snapshot?.providers?.find(p => p.provider === 'glm')
+    expect(glm?.excludedFromCost).toBe(true)
+    expect(glm?.periods[0]?.spent).toBe(0)
+    expect(glm?.blocked).toBe(false)
+
+    const openrouter = snapshot?.providers?.find(p => p.provider === 'openrouter')
+    expect(openrouter?.displayName).toBe('OpenRouter')
+    expect(openrouter?.overall).toBe('exceeded')
+    expect(openrouter?.blocked).toBe(true)
+  })
+
+  it('synchronously reapplies provider configs and isolates hard-block by outgoing provider route key', async () => {
+    const nowMs = new Date(2026, 11, 16, 12, 0).getTime()
+    const { day, month } = localDayAndMonthKeys(nowMs)
+
+    const config: BudgetConfig = {
+      daily: { cny: 50 },
+      hardBlock: true,
+      providers: {
+        openrouter: { daily: { cny: 10 } },
+        deepseek: { daily: { cny: 40 } },
+      },
+    }
+
+    const guard = new BudgetGuard({
+      dir: () => '/tmp/unused',
+      config: () => config,
+      currency: () => 'CNY',
+      now: () => nowMs,
+      evaluate: async () => ({
+        currency: 'CNY',
+        warnRatio: 0.8,
+        hardBlock: true,
+        costReady: true,
+        periods: [{ period: 'daily', key: day, limit: 50, spent: 25, ratio: 0.5, level: 'ok' }],
+        overall: 'ok',
+        blocked: false,
+        providers: [
+          {
+            provider: 'openrouter',
+            displayName: 'OpenRouter',
+            warnRatio: 0.8,
+            hardBlock: true,
+            excludedFromCost: false,
+            periods: [{ period: 'daily', key: day, limit: 10, spent: 12, ratio: 1.2, level: 'exceeded' }],
+            overall: 'exceeded',
+            blocked: true,
+          },
+          {
+            provider: 'deepseek',
+            displayName: 'DeepSeek',
+            warnRatio: 0.8,
+            hardBlock: true,
+            excludedFromCost: false,
+            periods: [{ period: 'daily', key: day, limit: 40, spent: 13, ratio: 0.325, level: 'ok' }],
+            overall: 'ok',
+            blocked: false,
+          },
+        ],
+      }),
+    })
+
+    guard.scheduleRefresh()
+    await guard.waitForIdle()
+
+    // OpenRouter is blocked with attribution and switch hint; DeepSeek passes.
+    const blockedOpenRouter = guard.checkBlock(config, 'CNY', nowMs, 'openrouter')
+    expect(blockedOpenRouter?.provider?.provider).toBe('openrouter')
+    expect(blockedOpenRouter?.message).toContain('OpenRouter')
+    expect(blockedOpenRouter?.message).toContain('可切换其他供应商继续对话')
+    expect(guard.checkBlock(config, 'CNY', nowMs, 'deepseek')).toBeUndefined()
+
+    // Setting hardBlock: false override on OpenRouter unblocks synchronously.
+    const warnOnlyConfig: BudgetConfig = {
+      ...config,
+      providers: {
+        ...config.providers,
+        openrouter: { daily: { cny: 10 }, hardBlock: false },
+      },
+    }
+    expect(guard.checkBlock(warnOnlyConfig, 'CNY', nowMs, 'openrouter')).toBeUndefined()
+
+    // Global cap blocks even when individual provider is under its own cap (shared pool).
+    const globalExceededConfig: BudgetConfig = {
+      daily: { cny: 20 },
+      hardBlock: true,
+      providers: {
+        deepseek: { daily: { cny: 20 } },
+      },
+    }
+    const globalVerdict = guard.checkBlock(globalExceededConfig, 'CNY', nowMs, 'deepseek')
+    expect(globalVerdict?.provider).toBeUndefined()
+    expect(globalVerdict?.message).toContain('今日已用 ¥25.00 / ¥20.00')
+
+    // Adding a brand new period key not in snapshot forces fail-open refresh.
+    const addedMonthConfig: BudgetConfig = {
+      ...config,
+      providers: {
+        ...config.providers,
+        openrouter: { daily: { cny: 10 }, monthly: { cny: 30 } },
+      },
+    }
+    expect(reapplyBudgetConfig(guard.getSnapshot()!, addedMonthConfig, nowMs)).toBeUndefined()
+    expect(month).toMatch(/^\d{4}-\d{2}$/)
   })
 })

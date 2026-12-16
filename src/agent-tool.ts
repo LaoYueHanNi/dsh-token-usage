@@ -499,12 +499,22 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
       const currency = options.currency?.() ?? 'CNY'
       const costReady = summary.costState === 'ready'
 
-      const providerNames = groupBy === 'provider' && options.providerNames !== undefined
+      const budgetCfg = options.budgetConfig?.()
+      const hasProviderBudgetCfg = budgetCfg?.providers !== undefined && Object.keys(budgetCfg.providers).length > 0
+      const providerNames = (groupBy === 'provider' || hasProviderBudgetCfg) && options.providerNames !== undefined
         ? await options.providerNames().catch(() => undefined)
         : undefined
       throwIfAborted(exec.signal)
 
-      const budgetSnapshot = evaluateGlobalBudget(whole, context, options.budgetConfig?.(), currency, nowMs, excludedCostProviders)
+      const budgetSnapshot = evaluateGlobalBudget(
+        whole,
+        context,
+        budgetCfg,
+        currency,
+        nowMs,
+        excludedCostProviders,
+        providerNames,
+      )
 
       const healthSnapshot = effectiveScope === 'current_session'
         && targetSessionId !== undefined
@@ -649,6 +659,24 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
               costReady: budgetSnapshot.costReady,
               ...(dailyPeriod !== undefined ? { daily: formatBudgetPeriod(dailyPeriod) } : {}),
               ...(monthlyPeriod !== undefined ? { monthly: formatBudgetPeriod(monthlyPeriod) } : {}),
+              ...(budgetSnapshot.providers !== undefined && budgetSnapshot.providers.length > 0
+                ? {
+                  providers: budgetSnapshot.providers.map((item) => {
+                    const pDaily = item.periods.find(p => p.period === 'daily')
+                    const pMonthly = item.periods.find(p => p.period === 'monthly')
+                    return {
+                      provider: item.provider,
+                      ...(item.displayName !== undefined ? { displayName: item.displayName } : {}),
+                      hardBlock: item.hardBlock,
+                      excludedFromCost: item.excludedFromCost,
+                      overall: item.overall,
+                      blocked: item.blocked,
+                      ...(pDaily !== undefined ? { daily: formatBudgetPeriod(pDaily) } : {}),
+                      ...(pMonthly !== undefined ? { monthly: formatBudgetPeriod(pMonthly) } : {}),
+                    }
+                  }),
+                }
+                : {}),
             },
           }
           : {}),

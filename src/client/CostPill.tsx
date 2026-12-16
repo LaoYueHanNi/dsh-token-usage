@@ -47,7 +47,7 @@ import { localDayKey, localWeekday, peakScheduleStatus } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import { fetchStats } from './stats-client.ts'
 import { totalTokens } from './day.ts'
-import { currencyViewOf, formatBudgetPair, formatCost, formatTokens, hitRateDisplay } from './format.ts'
+import { currencyViewOf, formatBudgetPair, formatCost, formatTokens, hitRateDisplay, localizedProviderLabel } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import { costCardDisplay, ExcludedCostValue, excludedCostSubline } from './ExcludedCostText.tsx'
 import { hasModelAssociation, ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
@@ -371,10 +371,20 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     ? t('pill.costWithSubs', { value: costText })
     : t('pill.cost', { value: costText })
   const budget = summary.budget
+  const activeProviderKey = summary.activeProvider ?? detail?.byProvider?.find(row => row.provider !== '')?.provider
+  const activeProviderBudget = activeProviderKey !== undefined
+    ? budget?.providers?.find(item => item.provider === activeProviderKey)
+    : undefined
   const budgetAlertState: 'warn' | 'exceeded' | null =
-    budget !== undefined && (budget.overall === 'warn' || budget.overall === 'exceeded')
-      ? budget.overall
-      : null
+    budget?.overall === 'exceeded' || activeProviderBudget?.overall === 'exceeded'
+      ? 'exceeded'
+      : budget?.overall === 'warn' || activeProviderBudget?.overall === 'warn'
+        ? 'warn'
+        : null
+  const panelBudgetTone: BudgetLevel | null =
+    budgetAlertState !== null
+      ? budgetAlertState
+      : (budget?.overall ?? activeProviderBudget?.overall ?? null)
   const budgetStateLabel = budgetAlertState === 'exceeded'
     ? t('pill.budget.exceeded')
     : budgetAlertState === 'warn'
@@ -537,9 +547,9 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
               </div>
             )}
           </div>
-          {budget !== undefined && budget.periods.length > 0 && (
+          {budget !== undefined && (budget.periods.length > 0 || activeProviderBudget !== undefined) && (
             <div
-              className={`${styles.budgetFooter} ${budgetFooterToneClass(budget.overall)}`}
+              className={`${styles.budgetFooter} ${budgetFooterToneClass(panelBudgetTone)}`}
               data-budget-panel
             >
               {budget.periods.map(item => {
@@ -561,6 +571,48 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
               })}
               {budget.blocked === true && (
                 <div className={styles.budgetBlockedNote}>{t('panel.budget.blocked')}</div>
+              )}
+              {activeProviderBudget !== undefined && (
+                <>
+                  <div className={styles.budgetFooterRow} data-budget-provider-header={activeProviderBudget.provider}>
+                    <span className={styles.budgetFooterLabel}>
+                      {t('panel.budget.providerHeader', {
+                        provider: localizedProviderLabel(
+                          activeProviderBudget.provider,
+                          activeProviderBudget.displayName ?? detail?.providerNames?.[activeProviderBudget.provider],
+                          t,
+                        ),
+                      })}
+                    </span>
+                  </div>
+                  {activeProviderBudget.periods.map(item => {
+                    const ready = budget.costReady && item.spent !== null && item.ratio !== null
+                    const pairText = formatBudgetPair(ready ? item.spent : null, item.limit, budget.currency, false)
+                    const pctText = ready && item.ratio !== null ? `${String(Math.round(item.ratio * 100))}%` : null
+                    return (
+                      <div
+                        key={`provider-${item.period}`}
+                        className={styles.budgetFooterRow}
+                        data-budget-provider-period={item.period}
+                      >
+                        <span className={styles.budgetFooterLabel}>
+                          <span className={`${styles.budgetDot} ${budgetPeriodDotClass(item.level, ready)}`} aria-hidden="true" />
+                          {t(item.period === 'daily' ? 'panel.budget.daily' : 'panel.budget.monthly')}
+                        </span>
+                        <span className={budgetFooterValClass(item.level, ready)}>{pairText}</span>
+                        {pctText !== null && (
+                          <span className={budgetFooterPctClass(item.level, ready)}>{pctText}</span>
+                        )}
+                      </div>
+                    )
+                  })}
+                  {activeProviderBudget.excludedFromCost && (
+                    <div className={styles.budgetBlockedNote}>{t('panel.budget.providerExcluded')}</div>
+                  )}
+                  {activeProviderBudget.blocked && !activeProviderBudget.excludedFromCost && (
+                    <div className={styles.budgetBlockedNote}>{t('panel.budget.providerBlocked')}</div>
+                  )}
+                </>
               )}
             </div>
           )}

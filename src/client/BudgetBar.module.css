@@ -178,6 +178,53 @@
   border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent);
 }
 
+.providerPills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.providerPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  border: 1px solid var(--dsw-alias-border-primary, rgba(128, 128, 128, 0.24));
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.providerPill:hover {
+  border-color: var(--dsw-alias-label-secondary);
+}
+
+.providerPillWarn {
+  color: light-dark(#b45309, #fbbf24);
+  border-color: light-dark(rgba(217, 119, 6, 0.35), rgba(251, 191, 36, 0.35));
+  background: light-dark(rgba(217, 119, 6, 0.08), rgba(251, 191, 36, 0.1));
+}
+
+.providerPillExceeded {
+  color: var(--dsw-alias-state-error-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  font-weight: 600;
+}
+
+.providerPillName {
+  font-weight: 600;
+}
+
+.providerPillMeta {
+  opacity: 0.85;
+}
+
 .adjustBtn {
   appearance: none;
   margin-left: auto;

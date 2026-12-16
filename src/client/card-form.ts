@@ -19,11 +19,15 @@
  */
 
 import {
+  findProviderBudgetExceedances,
+  type ProviderLimitConflict,
+} from '../budget.ts'
+import {
   BUDGET_WARN_RATIO_DEFAULT, BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
   DIR_GUARD_PATH, MIGRATION_PATH, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   excludedCostProvidersEqual, excludedCostProvidersExactEqual, normalizeExcludedCostProviders,
   type BudgetAmountByCurrency, type BudgetConfig, type BudgetPeriodKind,
-  type DirectoryGuardView, type DisplayCurrency,
+  type DirectoryGuardView, type DisplayCurrency, type ProviderBudgetConfig,
 } from '../wire.ts'
 import { excludedCostProvidersChanged, pricingTableChanged } from './pricing-associations.ts'
 
@@ -297,13 +301,7 @@ function budgetAmountsEqual(a: unknown, b: unknown): boolean {
   return a['cny'] === b['cny'] && a['usd'] === b['usd']
 }
 
-/**
- * Deep field-by-field comparison of two {@link BudgetConfig} objects (used
- * for settings write read-back verification instead of reference equality).
- * @param a - stored budget object.
- * @param b - expected budget object.
- */
-export function budgetEquals(a: unknown, b: unknown): boolean {
+function providerBudgetEntryEquals(a: unknown, b: unknown): boolean {
   if (a === undefined && b === undefined) return true
   if (!isPlainRecord(a) || !isPlainRecord(b)) return false
   for (const key of Object.keys(a)) {
@@ -316,6 +314,272 @@ export function budgetEquals(a: unknown, b: unknown): boolean {
     && budgetAmountsEqual(a['monthly'], b['monthly'])
     && a['warnRatio'] === b['warnRatio']
     && a['hardBlock'] === b['hardBlock']
+}
+
+function normalizeProviderMap(raw: unknown): Record<string, unknown> | undefined {
+  if (raw === undefined) return undefined
+  if (!isPlainRecord(raw)) return undefined
+  const entries = Object.entries(raw)
+  if (entries.length === 0) return undefined
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of entries) {
+    out[k] = v
+  }
+  return out
+}
+
+function providerMapsEqual(a: unknown, b: unknown): boolean {
+  if (a !== undefined && !isPlainRecord(a)) return false
+  if (b !== undefined && !isPlainRecord(b)) return false
+  const mapA = normalizeProviderMap(a)
+  const mapB = normalizeProviderMap(b)
+  if (mapA === undefined && mapB === undefined) return true
+  if (mapA === undefined || mapB === undefined) return false
+  const keysA = Object.keys(mapA)
+  const keysB = Object.keys(mapB)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (!Object.hasOwn(mapB, key)) return false
+    if (!providerBudgetEntryEquals(mapA[key], mapB[key])) return false
+  }
+  return true
+}
+
+/**
+ * Deep field-by-field comparison of two {@link BudgetConfig} objects (used
+ * for settings write read-back verification instead of reference equality).
+ * @param a - stored budget object.
+ * @param b - expected budget object.
+ */
+export function budgetEquals(a: unknown, b: unknown): boolean {
+  if (a === undefined && b === undefined) return true
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return false
+  for (const key of Object.keys(a)) {
+    if (key !== 'daily' && key !== 'monthly' && key !== 'warnRatio' && key !== 'hardBlock' && key !== 'providers') return false
+  }
+  for (const key of Object.keys(b)) {
+    if (key !== 'daily' && key !== 'monthly' && key !== 'warnRatio' && key !== 'hardBlock' && key !== 'providers') return false
+  }
+  return budgetAmountsEqual(a['daily'], b['daily'])
+    && budgetAmountsEqual(a['monthly'], b['monthly'])
+    && a['warnRatio'] === b['warnRatio']
+    && a['hardBlock'] === b['hardBlock']
+    && providerMapsEqual(a['providers'], b['providers'])
+}
+
+const budgetWriteQueues = new WeakMap<CardFormTarget<SectionValue>, Promise<void>>()
+
+function sanitizeProviderBudgets(
+  raw: Readonly<Record<string, ProviderBudgetConfig>> | undefined,
+): Record<string, ProviderBudgetConfig> | undefined {
+  if (raw === undefined) return undefined
+  const out: Record<string, ProviderBudgetConfig> = {}
+  for (const [key, entry] of Object.entries(raw)) {
+    const provider = key.trim()
+    if (provider === '' || entry === undefined) continue
+    const clean: ProviderBudgetConfig = {}
+    if (entry.daily !== undefined) {
+      const daily: BudgetAmountByCurrency = {}
+      if (typeof entry.daily.cny === 'number' && Number.isFinite(entry.daily.cny) && entry.daily.cny > 0) {
+        daily.cny = entry.daily.cny
+      }
+      if (typeof entry.daily.usd === 'number' && Number.isFinite(entry.daily.usd) && entry.daily.usd > 0) {
+        daily.usd = entry.daily.usd
+      }
+      if (daily.cny !== undefined || daily.usd !== undefined) clean.daily = daily
+    }
+    if (entry.monthly !== undefined) {
+      const monthly: BudgetAmountByCurrency = {}
+      if (typeof entry.monthly.cny === 'number' && Number.isFinite(entry.monthly.cny) && entry.monthly.cny > 0) {
+        monthly.cny = entry.monthly.cny
+      }
+      if (typeof entry.monthly.usd === 'number' && Number.isFinite(entry.monthly.usd) && entry.monthly.usd > 0) {
+        monthly.usd = entry.monthly.usd
+      }
+      if (monthly.cny !== undefined || monthly.usd !== undefined) clean.monthly = monthly
+    }
+    if (typeof entry.warnRatio === 'number' && Number.isFinite(entry.warnRatio)) {
+      clean.warnRatio = entry.warnRatio
+    }
+    if (typeof entry.hardBlock === 'boolean') {
+      clean.hardBlock = entry.hardBlock
+    }
+    if (clean.daily !== undefined || clean.monthly !== undefined) {
+      out[provider] = clean
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/**
+ * Persist updated per-provider budget map in a serialized write queue without
+ * altering top-level global budget limits or policy fields.
+ */
+export function saveProviderBudgets(
+  target: CardFormTarget<SectionValue>,
+  nextProviders: Readonly<Record<string, ProviderBudgetConfig>>,
+): Promise<boolean> {
+  const tail = budgetWriteQueues.get(target) ?? Promise.resolve()
+  const result = tail.then(async () => {
+    try {
+      const snapshot = target.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable || snapshot.value === undefined) return false
+      const effectiveBudget = isPlainRecord(snapshot.value.budget)
+        ? (snapshot.value.budget as BudgetConfig)
+        : undefined
+      const userLayer = isPlainRecord(snapshot.user) ? snapshot.user : undefined
+      const userBudget = userLayer !== undefined && isPlainRecord(userLayer['budget'])
+        ? (userLayer['budget'] as BudgetConfig)
+        : undefined
+
+      const cleanProviders = sanitizeProviderBudgets(nextProviders)
+      const candidateForValidation: BudgetConfig = {
+        ...(effectiveBudget?.daily !== undefined ? { daily: effectiveBudget.daily } : {}),
+        ...(effectiveBudget?.monthly !== undefined ? { monthly: effectiveBudget.monthly } : {}),
+        ...(cleanProviders !== undefined ? { providers: cleanProviders } : {}),
+      }
+      if (findProviderBudgetExceedances(candidateForValidation).length > 0) {
+        return false
+      }
+
+      const nextBudget: BudgetConfig = {}
+      if (userBudget?.daily !== undefined) nextBudget.daily = userBudget.daily
+      if (userBudget?.monthly !== undefined) nextBudget.monthly = userBudget.monthly
+      if (typeof userBudget?.warnRatio === 'number' && Number.isFinite(userBudget.warnRatio)) {
+        nextBudget.warnRatio = userBudget.warnRatio
+      }
+      if (typeof userBudget?.hardBlock === 'boolean') {
+        nextBudget.hardBlock = userBudget.hardBlock
+      }
+      if (cleanProviders !== undefined) {
+        nextBudget.providers = cleanProviders
+      }
+
+      const hasAnyField = nextBudget.daily !== undefined
+        || nextBudget.monthly !== undefined
+        || nextBudget.warnRatio !== undefined
+        || nextBudget.hardBlock !== undefined
+        || nextBudget.providers !== undefined
+
+      const ok = hasAnyField
+        ? await target.set('budget', nextBudget)
+        : await target.unset('budget')
+      if (ok === false) return false
+
+      const after = target.getSnapshot()
+      if (after.status !== 'ready') return false
+      const afterUser = isPlainRecord(after.user) ? after.user : undefined
+      const afterStored = afterUser !== undefined ? afterUser['budget'] : undefined
+      const verified = hasAnyField
+        ? budgetEquals(afterStored, nextBudget)
+        : (afterUser === undefined || !Object.hasOwn(afterUser, 'budget'))
+      if (!verified) return false
+    } catch {
+      return false
+    }
+    pricingTableChanged()
+    return true
+  })
+  budgetWriteQueues.set(target, result.then(() => undefined, () => undefined))
+  return result
+}
+
+/**
+ * Persist a full spending budget (global caps, warn threshold, hard-block flag,
+ * and per-provider caps) through the serialized write queue.
+ */
+export function saveBudget(
+  target: CardFormTarget<SectionValue>,
+  nextInput: BudgetConfig | undefined,
+): Promise<boolean> {
+  const tail = budgetWriteQueues.get(target) ?? Promise.resolve()
+  const result = tail.then(async () => {
+    try {
+      const snapshot = target.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable || snapshot.value === undefined) return false
+      const baseRaw = (snapshot as { base?: SectionValue }).base?.budget
+      const baseBudget = isPlainRecord(baseRaw) ? (baseRaw as BudgetConfig) : undefined
+
+      const cleanProviders = sanitizeProviderBudgets(nextInput?.providers)
+      const resolvePeriod = (period: BudgetPeriodKind): { cny?: number; usd?: number } | undefined => {
+        const out: { cny?: number; usd?: number } = {}
+        for (const key of ['cny', 'usd'] as const) {
+          const v = nextInput?.[period]?.[key]
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+            out[key] = v
+          } else {
+            const baseVal = baseBudget?.[period]?.[key]
+            if (typeof baseVal === 'number' && Number.isFinite(baseVal) && baseVal > 0) {
+              out[key] = 0
+            }
+          }
+        }
+        return out.cny !== undefined || out.usd !== undefined ? out : undefined
+      }
+
+      const nextBudget: BudgetConfig = {}
+      const nextDaily = resolvePeriod('daily')
+      const nextMonthly = resolvePeriod('monthly')
+      if (nextDaily !== undefined) nextBudget.daily = nextDaily
+      if (nextMonthly !== undefined) nextBudget.monthly = nextMonthly
+
+      const inputWarn = nextInput?.warnRatio
+      if (
+        typeof inputWarn === 'number'
+        && Number.isFinite(inputWarn)
+        && inputWarn >= BUDGET_WARN_RATIO_MIN
+        && inputWarn <= BUDGET_WARN_RATIO_MAX
+      ) {
+        nextBudget.warnRatio = inputWarn
+      } else if (
+        typeof baseBudget?.warnRatio === 'number'
+        && Number.isFinite(baseBudget.warnRatio)
+        && Math.abs(baseBudget.warnRatio - BUDGET_WARN_RATIO_DEFAULT) > 1e-9
+      ) {
+        nextBudget.warnRatio = BUDGET_WARN_RATIO_DEFAULT
+      }
+
+      if (nextInput?.hardBlock === true) {
+        nextBudget.hardBlock = true
+      } else if (baseBudget?.hardBlock === true) {
+        nextBudget.hardBlock = false
+      }
+
+      if (cleanProviders !== undefined) {
+        nextBudget.providers = cleanProviders
+      }
+
+      if (findProviderBudgetExceedances(nextBudget).length > 0) {
+        return false
+      }
+
+      const hasAnyField = nextBudget.daily !== undefined
+        || nextBudget.monthly !== undefined
+        || nextBudget.warnRatio !== undefined
+        || nextBudget.hardBlock !== undefined
+        || nextBudget.providers !== undefined
+
+      const ok = hasAnyField
+        ? await target.set('budget', nextBudget)
+        : await target.unset('budget')
+      if (ok === false) return false
+
+      const after = target.getSnapshot()
+      if (after.status !== 'ready') return false
+      const afterUser = isPlainRecord(after.user) ? after.user : undefined
+      const afterStored = afterUser !== undefined ? afterUser['budget'] : undefined
+      const verified = hasAnyField
+        ? budgetEquals(afterStored, nextBudget)
+        : (afterUser === undefined || !Object.hasOwn(afterUser, 'budget'))
+      if (!verified) return false
+    } catch {
+      return false
+    }
+    pricingTableChanged()
+    return true
+  })
+  budgetWriteQueues.set(target, result.then(() => undefined, () => undefined))
+  return result
 }
 
 function budgetLimitSlotKey(period: BudgetPeriodKind, currency: DisplayCurrency): keyof Pick<
@@ -393,6 +657,12 @@ export interface BudgetFormState {
   warnPctInvalid: boolean
   invalid: boolean
   overridden: boolean
+  /** Active effective per-provider budget map. */
+  providerBudgets: Readonly<Record<string, ProviderBudgetConfig>>
+  /** Effective global limits for cross-checking in secondary dialog. */
+  globalLimits: Pick<BudgetConfig, 'daily' | 'monthly' | 'warnRatio' | 'hardBlock'>
+  /** Same-period conflicts where a configured provider limit exceeds the staged global limit. */
+  providerConflicts: readonly ProviderLimitConflict[]
 }
 
 /** What the token-usage settings card renders. */
@@ -498,6 +768,10 @@ export interface CardActions {
   editBudgetHardBlock: (value: boolean) => void
   /** Commit the full excluded-cost provider list from the secondary management dialog. */
   saveExcludedCostProviders: (nextList: readonly string[]) => Promise<boolean>
+  /** Commit the full per-provider spending budget map from the secondary dialog. */
+  saveProviderBudgets: (nextProviders: Readonly<Record<string, ProviderBudgetConfig>>) => Promise<boolean>
+  /** Commit the complete spending budget (global + per-provider) from the budget dialog. */
+  saveBudget: (nextBudget: BudgetConfig | undefined) => Promise<boolean>
   /** Stage a clear for one field, so saving lets it re-inherit the composition layer. */
   clearField: (field: CardField) => void
   /** Write every staged edit, then re-seed from what the Host accepted. */
@@ -647,6 +921,8 @@ export class CardForm {
         this.publish()
       },
       saveExcludedCostProviders: (nextList) => saveExcludedCostProviders(this.target, nextList),
+      saveProviderBudgets: (nextProviders) => saveProviderBudgets(this.target, nextProviders),
+      saveBudget: (nextBudget) => saveBudget(this.target, nextBudget),
       clearField: (field) => {
         this.drafts[field] = ''
         this.failed = false
@@ -1105,6 +1381,7 @@ export class CardForm {
     monthlyCnyInvalid: boolean
     monthlyUsdInvalid: boolean
     warnPctInvalid: boolean
+    providerConflicts: readonly ProviderLimitConflict[]
   } {
     const effDailyCny = this.effectiveBudgetLimitText('daily', 'CNY')
     const effDailyUsd = this.effectiveBudgetLimitText('daily', 'USD')
@@ -1114,11 +1391,57 @@ export class CardForm {
     const effHardBlock = this.effectiveBudgetHardBlock()
 
     const { dailyCny, dailyUsd, monthlyCny, monthlyUsd, warnPct, hardBlock } = this.budgetDrafts
-    const dailyCnyInvalid = dailyCny !== undefined && parseBudgetLimitInput(dailyCny).kind === 'invalid'
-    const dailyUsdInvalid = dailyUsd !== undefined && parseBudgetLimitInput(dailyUsd).kind === 'invalid'
-    const monthlyCnyInvalid = monthlyCny !== undefined && parseBudgetLimitInput(monthlyCny).kind === 'invalid'
-    const monthlyUsdInvalid = monthlyUsd !== undefined && parseBudgetLimitInput(monthlyUsd).kind === 'invalid'
+    const dailyCnySyntaxInvalid = dailyCny !== undefined && parseBudgetLimitInput(dailyCny).kind === 'invalid'
+    const dailyUsdSyntaxInvalid = dailyUsd !== undefined && parseBudgetLimitInput(dailyUsd).kind === 'invalid'
+    const monthlyCnySyntaxInvalid = monthlyCny !== undefined && parseBudgetLimitInput(monthlyCny).kind === 'invalid'
+    const monthlyUsdSyntaxInvalid = monthlyUsd !== undefined && parseBudgetLimitInput(monthlyUsd).kind === 'invalid'
     const warnPctInvalid = warnPct !== undefined && parseBudgetWarnPctInput(warnPct).kind === 'invalid'
+
+    const effBudget = this.effectiveBudgetConfig()
+    const resolveEffectiveAmount = (
+      period: BudgetPeriodKind,
+      currency: DisplayCurrency,
+      draft: string | undefined,
+      syntaxInvalid: boolean,
+    ): number | undefined => {
+      if (syntaxInvalid) return undefined
+      if (draft !== undefined) {
+        const parsed = parseBudgetLimitInput(draft)
+        if (parsed.kind === 'value') return parsed.value
+        if (parsed.kind === 'clear') return undefined
+      }
+      const key = currency === 'USD' ? 'usd' : 'cny'
+      const raw = effBudget?.[period]?.[key]
+      return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined
+    }
+    const dCny = resolveEffectiveAmount('daily', 'CNY', dailyCny, dailyCnySyntaxInvalid)
+    const dUsd = resolveEffectiveAmount('daily', 'USD', dailyUsd, dailyUsdSyntaxInvalid)
+    const mCny = resolveEffectiveAmount('monthly', 'CNY', monthlyCny, monthlyCnySyntaxInvalid)
+    const mUsd = resolveEffectiveAmount('monthly', 'USD', monthlyUsd, monthlyUsdSyntaxInvalid)
+    const stagedGlobal: BudgetConfig = {
+      ...(dCny !== undefined || dUsd !== undefined ? {
+        daily: {
+          ...(dCny !== undefined ? { cny: dCny } : {}),
+          ...(dUsd !== undefined ? { usd: dUsd } : {}),
+        },
+      } : {}),
+      ...(mCny !== undefined || mUsd !== undefined ? {
+        monthly: {
+          ...(mCny !== undefined ? { cny: mCny } : {}),
+          ...(mUsd !== undefined ? { usd: mUsd } : {}),
+        },
+      } : {}),
+      ...(effBudget?.providers !== undefined ? { providers: effBudget.providers } : {}),
+    }
+    const providerConflicts = findProviderBudgetExceedances(stagedGlobal)
+    const dailyCnyInvalid = dailyCnySyntaxInvalid
+      || providerConflicts.some(c => c.period === 'daily' && c.currency === 'CNY')
+    const dailyUsdInvalid = dailyUsdSyntaxInvalid
+      || providerConflicts.some(c => c.period === 'daily' && c.currency === 'USD')
+    const monthlyCnyInvalid = monthlyCnySyntaxInvalid
+      || providerConflicts.some(c => c.period === 'monthly' && c.currency === 'CNY')
+    const monthlyUsdInvalid = monthlyUsdSyntaxInvalid
+      || providerConflicts.some(c => c.period === 'monthly' && c.currency === 'USD')
 
     const dirty = (dailyCny !== undefined && dailyCny.trim() !== effDailyCny)
       || (dailyUsd !== undefined && dailyUsd.trim() !== effDailyUsd)
@@ -1135,6 +1458,7 @@ export class CardForm {
       monthlyCnyInvalid,
       monthlyUsdInvalid,
       warnPctInvalid,
+      providerConflicts,
     }
   }
 
@@ -1222,10 +1546,16 @@ export class CardForm {
       }
     }
 
+    const preservedProviders = sanitizeProviderBudgets(userBudget?.providers)
+    if (preservedProviders !== undefined) {
+      next.providers = preservedProviders
+    }
+
     return next.daily !== undefined
       || next.monthly !== undefined
       || next.warnRatio !== undefined
       || next.hardBlock !== undefined
+      || next.providers !== undefined
       ? next
       : undefined
   }
@@ -1273,6 +1603,8 @@ export class CardForm {
       : this.stored('budget')
     const excludedCostProviders = this.effectiveExcludedCostProviders()
     const excludedCostProvidersOverridden = this.stored('excludedCostProviders')
+    const effBudget = this.effectiveBudgetConfig()
+    const providerBudgets = sanitizeProviderBudgets(effBudget?.providers) ?? {}
     const budgetState: BudgetFormState = {
       currency: activeCurrency,
       dailyText: dailyDraft ?? this.effectiveBudgetLimitText('daily', activeCurrency),
@@ -1284,6 +1616,14 @@ export class CardForm {
       warnPctInvalid: budgetEval.warnPctInvalid,
       invalid: budgetEval.anyInvalid,
       overridden: budgetOverridden,
+      providerBudgets,
+      globalLimits: {
+        ...(effBudget?.daily !== undefined ? { daily: effBudget.daily } : {}),
+        ...(effBudget?.monthly !== undefined ? { monthly: effBudget.monthly } : {}),
+        ...(typeof effBudget?.warnRatio === 'number' ? { warnRatio: effBudget.warnRatio } : {}),
+        ...(typeof effBudget?.hardBlock === 'boolean' ? { hardBlock: effBudget.hardBlock } : {}),
+      },
+      providerConflicts: budgetEval.providerConflicts,
     }
     return {
       available: snapshot.status === 'ready',
