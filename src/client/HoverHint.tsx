@@ -28,6 +28,8 @@ export interface HoverHintProps {
   children: ReactNode
   /** Preferred side; flips automatically when the viewport lacks room. */
   side?: 'top' | 'bottom' | undefined
+  /** Horizontal alignment relative to the trigger (default `'center'`). */
+  align?: 'center' | 'start' | undefined
   /** Accent tone (default `'neutral'`). */
   tone?: HoverHintTone | undefined
   /** Optional cap (px) for wider copy such as paths; viewport-clamped. */
@@ -52,6 +54,7 @@ export function HoverHint({
   label,
   children,
   side = 'top',
+  align = 'center',
   tone = 'neutral',
   maxWidth,
   disabled = false,
@@ -83,7 +86,7 @@ export function HoverHint({
     anchor: anchorRef,
     panelRef: bubbleRef,
     preferredSide: side,
-    align: 'center',
+    align,
     gap: 8,
     margin: 12,
     estimatedWidth: Math.min(maxWidth ?? 300, 360),

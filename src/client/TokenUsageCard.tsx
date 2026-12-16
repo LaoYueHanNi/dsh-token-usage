@@ -16,6 +16,7 @@
  * @module token-usage/client/TokenUsageCard
  */
 
+import type { ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -26,12 +27,32 @@ import {
   type FullSyncView, type PricingSyncResult,
 } from '../wire.ts'
 import { ExcludedProvidersDialog } from './ExcludedProvidersDialog.tsx'
+import { HoverHint } from './HoverHint.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
 import { pricingTableChanged } from './pricing-associations.ts'
 import css from './TokenUsageCard.module.css'
 
 /** Public issues list. Viewing does not require a GitHub login; opening a new issue still does. */
 const CONTEXT_HEALTH_ISSUE_URL = 'https://github.com/LaoYueHanNi/dsh-token-usage/issues'
+
+function SettingHint({ label, ariaLabel }: { label: string; ariaLabel: string }): ReactNode {
+  return (
+    <HoverHint label={label} side="top" align="start" maxWidth={560}>
+      <span
+        className={css.helpBadge}
+        tabIndex={0}
+        role="note"
+        aria-label={ariaLabel}
+        onClick={event => {
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+      >
+        ?
+      </span>
+    </HoverHint>
+  )
+}
 
 /** The view the Plugins page asks for under `plugins.bundle.config`. */
 export interface PluginConfigViewProps {
@@ -222,8 +243,11 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
         ? (
           <div className={css.body}>
             {!state.writable ? <p className={css.note} role="status">{t('card.readOnly')}</p> : null}
-            <label className={css.field} htmlFor="token-usage-card-path">
-              <span className={css.fieldLabel}>{t('card.pathLabel')}</span>
+            <div className={css.field}>
+              <div className={css.labelRow}>
+                <label className={css.fieldLabel} htmlFor="token-usage-card-path">{t('card.pathLabel')}</label>
+                <SettingHint label={t('card.pathHint')} ariaLabel={t('card.hintBadgeAria')} />
+              </div>
               <span className={css.inputRow}>
                 <input
                   id="token-usage-card-path"
@@ -243,10 +267,13 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                   {t(picking ? 'card.picking' : 'card.browse')}
                 </button>
               </span>
-            </label>
-            <p className={css.hint}>{t('card.pathHint')}</p>
+            </div>
             <div className={css.field}>
-              <label className={css.fieldLabel} htmlFor="token-usage-card-region">{t('card.regionLabel')}</label>
+              <div className={css.labelRow}>
+                <label className={css.fieldLabel} htmlFor="token-usage-card-region">{t('card.regionLabel')}</label>
+                <SettingHint label={t('card.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                {state.overridden.pricingRegion ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+              </div>
               <div className={css.regionRow}>
                 <MenuSelect
                   id="token-usage-card-region"
@@ -264,10 +291,6 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 <PricingSyncButton disabled={lockInput || state.saving || state.textDirty} dirty={state.textDirty} t={t} />
               </div>
             </div>
-            <p className={css.hint}>
-              {t('card.hint')}
-              {state.overridden.pricingRegion ? ` ${t('card.overridden')}` : ''}
-            </p>
             <div className={css.field}>
               <label className={css.pinRow} htmlFor="token-usage-card-pin">
                 <input
@@ -280,7 +303,6 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 />
                 <span className={css.fieldLabel}>{t('card.sidebarPinned.label')}</span>
               </label>
-              <p className={css.hint}>{t('card.sidebarPinned.hint')}</p>
             </div>
             <div className={css.field}>
               <label className={css.pinRow} htmlFor="token-usage-card-settings-section">
@@ -294,7 +316,6 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 />
                 <span className={css.fieldLabel}>{t('card.settingsSectionEnabled.label')}</span>
               </label>
-              <p className={css.hint}>{t('card.settingsSectionEnabled.hint')}</p>
             </div>
             <div className={css.contextHealthSection}>
               <div className={css.budgetHead}>
@@ -323,62 +344,71 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 ? (
                   <>
                     <div className={css.field}>
-                      <label className={css.pinRow} htmlFor="token-usage-card-context-health">
-                        <input
-                          id="token-usage-card-context-health"
-                          type="checkbox"
-                          className={css.pinCheck}
-                          checked={contextHealthChecked}
-                          disabled={lockHealthInput}
-                          onChange={event => { props.editContextHealth(event.target.checked) }}
-                        />
-                        <span className={css.fieldLabel}>{t('card.contextHealthEnabled.label')}</span>
-                      </label>
-                      <p className={css.hint}>{t('card.contextHealthEnabled.hint')}</p>
+                      <div className={css.checkFieldRow}>
+                        <label className={css.pinRow} htmlFor="token-usage-card-context-health">
+                          <input
+                            id="token-usage-card-context-health"
+                            type="checkbox"
+                            className={css.pinCheck}
+                            checked={contextHealthChecked}
+                            disabled={lockHealthInput}
+                            onChange={event => { props.editContextHealth(event.target.checked) }}
+                          />
+                          <span className={css.fieldLabel}>{t('card.contextHealthEnabled.label')}</span>
+                        </label>
+                        <SettingHint label={t('card.contextHealthEnabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                      </div>
                     </div>
                     <div className={contextHealthChecked ? css.nestedToggles : `${css.nestedToggles} ${css.nestedTogglesDisabled}`}>
                       <p className={css.nestedSectionLead}>
                         {t(contextHealthChecked ? 'card.activeCompaction.lead' : 'card.activeCompaction.requiresHealth')}
                       </p>
                       <div className={css.field}>
-                        <label className={css.pinRow} htmlFor="token-usage-card-active-compaction">
-                          <input
-                            id="token-usage-card-active-compaction"
-                            type="checkbox"
-                            className={css.pinCheck}
-                            checked={activeCompactionChecked}
-                            disabled={lockActiveCompaction}
-                            onChange={event => { props.editActiveCompaction(event.target.checked) }}
-                          />
-                          <span className={css.fieldLabel}>{t('card.activeCompaction.enabled.label')}</span>
-                          <span className={css.codeTag}>compact_context</span>
-                          <span className={css.codeTag}>defer_compaction</span>
-                        </label>
-                        <p className={css.hint}>{t('card.activeCompaction.enabled.hint')}</p>
+                        <div className={css.checkFieldRow}>
+                          <label className={css.pinRow} htmlFor="token-usage-card-active-compaction">
+                            <input
+                              id="token-usage-card-active-compaction"
+                              type="checkbox"
+                              className={css.pinCheck}
+                              checked={activeCompactionChecked}
+                              disabled={lockActiveCompaction}
+                              onChange={event => { props.editActiveCompaction(event.target.checked) }}
+                            />
+                            <span className={css.fieldLabel}>{t('card.activeCompaction.enabled.label')}</span>
+                            <span className={css.codeTag}>compact_context</span>
+                            <span className={css.codeTag}>defer_compaction</span>
+                          </label>
+                          <SettingHint label={t('card.activeCompaction.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                        </div>
                       </div>
                     </div>
                     <div className={css.independentSubBlock}>
                       <div className={css.field}>
-                        <label className={css.pinRow} htmlFor="token-usage-card-image-compression">
-                          <input
-                            id="token-usage-card-image-compression"
-                            type="checkbox"
-                            className={css.pinCheck}
-                            checked={imageCompressionChecked}
-                            disabled={lockHealthInput}
-                            onChange={event => { props.editImageCompressionEnabled(event.target.checked) }}
-                          />
-                          <span className={css.fieldLabel}>{t('card.imageCompression.enabled.label')}</span>
-                        </label>
-                        <p className={css.hint}>{t('card.imageCompression.enabled.hint')}</p>
+                        <div className={css.checkFieldRow}>
+                          <label className={css.pinRow} htmlFor="token-usage-card-image-compression">
+                            <input
+                              id="token-usage-card-image-compression"
+                              type="checkbox"
+                              className={css.pinCheck}
+                              checked={imageCompressionChecked}
+                              disabled={lockHealthInput}
+                              onChange={event => { props.editImageCompressionEnabled(event.target.checked) }}
+                            />
+                            <span className={css.fieldLabel}>{t('card.imageCompression.enabled.label')}</span>
+                          </label>
+                          <SettingHint label={t('card.imageCompression.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                        </div>
                       </div>
                       {imageCompressionChecked
                         ? (
                           <div className={css.nestedToggles}>
                             <div className={css.field}>
-                              <label className={css.fieldLabel} htmlFor="token-usage-card-image-compression-preset">
-                                {t('card.imageCompression.preset.label')}
-                              </label>
+                              <div className={css.labelRow}>
+                                <label className={css.fieldLabel} htmlFor="token-usage-card-image-compression-preset">
+                                  {t('card.imageCompression.preset.label')}
+                                </label>
+                                <SettingHint label={t('card.imageCompression.preset.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                              </div>
                               <MenuSelect
                                 id="token-usage-card-image-compression-preset"
                                 ariaLabel={t('card.imageCompression.preset.label')}
@@ -394,7 +424,6 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                                   props.editImageCompressionPreset(next as ImageCompressionPreset)
                                 }}
                               />
-                              <p className={css.hint}>{t('card.imageCompression.preset.hint')}</p>
                             </div>
                           </div>
                         )
@@ -407,22 +436,35 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 )}
             </div>
             <div className={css.field}>
-              <label className={css.pinRow} htmlFor="token-usage-card-agent-tool">
-                <input
-                  id="token-usage-card-agent-tool"
-                  type="checkbox"
-                  className={css.pinCheck}
-                  checked={state.agentToolDraft ?? state.agentToolEnabled}
-                  disabled={lockInput}
-                  onChange={event => { props.editAgentTool(event.target.checked) }}
-                />
-                <span className={css.fieldLabel}>{t('card.agentToolEnabled.label')}</span>
-                <span className={css.codeTag}>token_usage_stats</span>
-              </label>
-              <p className={css.hint}>{t('card.agentToolEnabled.hint')}</p>
+              <div className={css.checkFieldRow}>
+                <label className={css.pinRow} htmlFor="token-usage-card-agent-tool">
+                  <input
+                    id="token-usage-card-agent-tool"
+                    type="checkbox"
+                    className={css.pinCheck}
+                    checked={state.agentToolDraft ?? state.agentToolEnabled}
+                    disabled={lockInput}
+                    onChange={event => { props.editAgentTool(event.target.checked) }}
+                  />
+                  <span className={css.fieldLabel}>{t('card.agentToolEnabled.label')}</span>
+                  <span className={css.codeTag}>token_usage_stats</span>
+                </label>
+                <SettingHint label={t('card.agentToolEnabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+              </div>
             </div>
-            <label className={css.field} htmlFor="token-usage-card-pool-limit">
-              <span className={css.fieldLabel}>{t('card.requestPoolLimit.label')}</span>
+            <div className={css.field}>
+              <div className={css.labelRow}>
+                <label className={css.fieldLabel} htmlFor="token-usage-card-pool-limit">{t('card.requestPoolLimit.label')}</label>
+                <SettingHint
+                  label={t('card.requestPoolLimit.hint', {
+                    default: String(REQUEST_POOL_LIMIT),
+                    min: String(REQUEST_POOL_LIMIT_MIN),
+                    max: String(REQUEST_POOL_LIMIT_MAX),
+                  })}
+                  ariaLabel={t('card.hintBadgeAria')}
+                />
+                {state.requestPoolLimitOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+              </div>
               <input
                 id="token-usage-card-pool-limit"
                 className={css.input}
@@ -436,7 +478,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 aria-invalid={state.requestPoolLimitInvalid || undefined}
                 onChange={event => { props.editRequestPoolLimit(event.target.value) }}
               />
-            </label>
+            </div>
             {state.requestPoolLimitInvalid
               ? (
                 <p className={css.failed} role="alert">
@@ -446,24 +488,15 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                   })}
                 </p>
               )
-              : (
-                <p className={css.hint}>
-                  {t('card.requestPoolLimit.hint', {
-                    default: String(REQUEST_POOL_LIMIT),
-                    min: String(REQUEST_POOL_LIMIT_MIN),
-                    max: String(REQUEST_POOL_LIMIT_MAX),
-                  })}
-                  {state.requestPoolLimitOverridden ? ` ${t('card.overridden')}` : ''}
-                </p>
-              )}
+              : null}
             <div className={css.budgetSection}>
               <div className={css.budgetHead}>
-                <span className={css.budgetTitle}>{t('card.budget.title')}</span>
+                <span className={css.titleWithHint}>
+                  <span className={css.budgetTitle}>{t('card.budget.title')}</span>
+                  <SettingHint label={t(budgetCurrency === 'USD' ? 'card.budget.currencyUsd' : 'card.budget.currencyCny')} ariaLabel={t('card.hintBadgeAria')} />
+                </span>
                 <span className={css.budgetUnlimited}>{t('card.budget.unlimitedHint')}</span>
               </div>
-              <p className={css.hint}>
-                {t(budgetCurrency === 'USD' ? 'card.budget.currencyUsd' : 'card.budget.currencyCny')}
-              </p>
               <div className={css.budgetGrid}>
                 <label className={css.field} htmlFor="token-usage-card-budget-daily">
                   <span className={css.fieldLabel}>{t('card.budget.dailyLabel', { symbol: budgetSymbol })}</span>
@@ -528,25 +561,29 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                   : null}
               </div>
               <div className={css.field}>
-                <label className={css.pinRow} htmlFor="token-usage-card-budget-hard-block">
-                  <input
-                    id="token-usage-card-budget-hard-block"
-                    type="checkbox"
-                    className={css.pinCheck}
-                    checked={state.budget.hardBlock}
-                    disabled={lockInput}
-                    onChange={event => { props.editBudgetHardBlock(event.target.checked) }}
-                  />
-                  <span className={css.fieldLabel}>{t('card.budget.hardBlockLabel')}</span>
-                </label>
-                <p className={css.hint}>{t('card.budget.hardBlockHint')}</p>
+                <div className={css.checkFieldRow}>
+                  <label className={css.pinRow} htmlFor="token-usage-card-budget-hard-block">
+                    <input
+                      id="token-usage-card-budget-hard-block"
+                      type="checkbox"
+                      className={css.pinCheck}
+                      checked={state.budget.hardBlock}
+                      disabled={lockInput}
+                      onChange={event => { props.editBudgetHardBlock(event.target.checked) }}
+                    />
+                    <span className={css.fieldLabel}>{t('card.budget.hardBlockLabel')}</span>
+                  </label>
+                  <SettingHint label={t('card.budget.hardBlockHint')} ariaLabel={t('card.hintBadgeAria')} />
+                </div>
               </div>
             </div>
             <div className={css.budgetSection} data-excluded-providers-section="true">
               <div className={css.budgetHead}>
-                <span className={css.budgetTitle}>{t('card.excludedProviders.title')}</span>
+                <span className={css.titleWithHint}>
+                  <span className={css.budgetTitle}>{t('card.excludedProviders.title')}</span>
+                  <SettingHint label={t('card.excludedProviders.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                </span>
               </div>
-              <p className={css.hint}>{t('card.excludedProviders.hint')}</p>
               <div className={css.excludedSummaryRow}>
                 <span className={css.excludedSummaryText}>
                   {state.excludedCostProviders.length > 0
@@ -595,7 +632,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
             <div className={css.fullSync}>
               <div className={css.fullSyncHeader}>
                 <span className={css.fullSyncTitle}>{t('card.fullSync.title')}</span>
-                <span className={css.fullSyncHint}>{t('card.fullSync.hint')}</span>
+                <SettingHint label={t('card.fullSync.hint')} ariaLabel={t('card.hintBadgeAria')} />
               </div>
               <button
                 type="button"

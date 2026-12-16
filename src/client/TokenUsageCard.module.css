@@ -116,6 +116,61 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.labelRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.checkFieldRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.titleWithHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Compact question-mark badge beside settings needing explanation; pairs with
+ * the shared body-portaled HoverHint card. */
+.helpBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: help;
+  user-select: none;
+  transition: border-color .15s, color .15s, background-color .15s;
+}
+
+.helpBadge:hover,
+.helpBadge:focus-visible {
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-label-dimmed);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.helpBadge:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
 .input {
   box-sizing: border-box;
   width: 100%;
@@ -385,8 +440,8 @@
 
 .fullSyncHeader {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 6px;
 }
 
 .fullSyncTitle {
@@ -394,12 +449,6 @@
   font-weight: 600;
   line-height: 1.4;
   color: var(--dsw-alias-label-primary);
-}
-
-.fullSyncHint {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--dsw-alias-label-tertiary);
 }
 
 .fullSyncButton {

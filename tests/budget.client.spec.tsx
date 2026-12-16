@@ -608,7 +608,12 @@ describe('CardForm & TokenUsageCard budget settings', () => {
 
     expect(dailyInput().value).toBe('5')
     expect(monthlyInput().value).toBe('60')
-    expect(screen.getByText(t('card.budget.currencyUsd'))).toBeTruthy()
+    const budgetTitle = screen.getByText(t('card.budget.title'))
+    const budgetCurrencyHint = budgetTitle.parentElement?.querySelector('[role="note"]')
+    expect(budgetCurrencyHint).not.toBeNull()
+    fireEvent.mouseEnter(budgetCurrencyHint!)
+    expect(screen.getByRole('tooltip').textContent).toBe(t('card.budget.currencyUsd'))
+    fireEvent.mouseLeave(budgetCurrencyHint!)
 
     // Edit USD monthly limit, then switch back to domestic to confirm CNY draft is still intact
     fireEvent.change(monthlyInput(), { target: { value: '80' } })

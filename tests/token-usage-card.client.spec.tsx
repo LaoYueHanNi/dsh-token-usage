@@ -545,14 +545,38 @@ describe('TokenUsageCard', () => {
     expect(screen.getByText('有会话正在进行对话，无法保存目录修改；请等待对话结束（当前 2 个）。')).not.toBeNull()
   })
 
-  it('shows only the default-location hint under the directory field, even when overridden', () => {
+  it('shows the directory hint in a HoverHint badge rather than inline below the field, even when overridden', () => {
     const scope = new FakeScope(ready({ value: { path: 'D:/data' }, user: { path: 'D:/data' } }))
     render(<TokenUsageCard {...propsOf(scope)} />)
     fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
-    expect(screen.getByText('留空使用默认位置（~/.dsh/token-usage）。')).not.toBeNull()
-    // The directory hint carries no override prefix (that badge belongs to the
-    // region hint, unset here).
+    expect(screen.queryByText('留空使用默认位置（~/.dsh/token-usage）。')).toBeNull()
+    const pathLabel = screen.getByText('数据目录')
+    const badge = pathLabel.parentElement?.querySelector('[role="note"]')
+    expect(badge).not.toBeNull()
+    fireEvent.mouseEnter(badge!)
+    expect(screen.getByRole('tooltip').textContent).toBe('留空使用默认位置（~/.dsh/token-usage）。')
+    fireEvent.mouseLeave(badge!)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    // The directory row carries no override badge (that badge belongs to the
+    // region row, unset here).
     expect(screen.queryByText('已覆盖默认值')).toBeNull()
+  })
+
+  it('omits self-explanatory hints and prevents question-mark clicks from toggling checkboxes', () => {
+    const scope = new FakeScope(ready({ contextHealthSubcomponentAvailable: true, contextHealthEnabled: false }))
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
+    expect(screen.queryByText(/固定为左侧边栏的一行/)).toBeNull()
+    expect(screen.queryByText(/关闭后隐藏设置内的该扩展页/)).toBeNull()
+
+    const contextHealthCheckbox = screen.getByLabelText('上下文体检') as HTMLInputElement
+    expect(contextHealthCheckbox.checked).toBe(false)
+    const hintText = '开启后的能力范围（更改随「保存」生效）：\n  1. 启用单会话「用量」页的上下文健康分析\n  2. 启用「用量分析 → 上下文体检」全局复盘\n  3. 在对话结算及全量扫描时计算上下文健康指标'
+    const badge = contextHealthCheckbox.closest('div')?.querySelector('[role="note"]')
+    expect(badge).not.toBeNull()
+    fireEvent.click(badge!)
+    expect(contextHealthCheckbox.checked).toBe(false)
+    fireEvent.mouseEnter(badge!)
+    expect(screen.getByRole('tooltip').textContent).toBe(hintText)
   })
 
   it('stages the picked directory into the input as a dirty draft', async () => {
