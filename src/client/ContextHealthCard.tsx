@@ -31,6 +31,7 @@ import {
 } from './ContextCompositionBreakdown.tsx'
 import type { BreakdownColumn } from './ContextCompositionBreakdown.tsx'
 import { formatTokens } from './format.ts'
+import { ToolAttributionPanel } from './ToolAttributionPanel.tsx'
 import styles from './ContextHealthCard.module.css'
 import surface from './surface.module.css'
 
@@ -758,6 +759,7 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
 
   const [axesOpen, setAxesOpen] = useState(level !== 'ok')
   const [staleOpen, setStaleOpen] = useState(level !== 'ok' && hasStaleItems)
+  const [toolsOpen, setToolsOpen] = useState(false)
   const [staleExpandedAll, setStaleExpandedAll] = useState(false)
   const [formulaOpen, setFormulaOpen] = useState(false)
   const [flash, setFlash] = useState(false)
@@ -812,6 +814,7 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
       clearHighlightTimer()
       setAxesOpen(snapshot.level !== 'ok')
       setStaleOpen(snapshot.level !== 'ok' && snapshot.axes.rot.topStaleItems.length > 0)
+      setToolsOpen(false)
       setStaleExpandedAll(false)
       setFormulaOpen(false)
       setBreakdownOpen(defaultBreakdownOpen(snapshot))
@@ -1109,6 +1112,18 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
             <span>{t('contextHealth.toggle.staleTop', { count: String(axes.rot.staleCount) })}</span>
             <span aria-hidden="true">{staleOpen ? '▴' : '▾'}</span>
           </button>
+          {snapshot.toolAttribution !== undefined && (snapshot.toolAttribution.totalCalls > 0 || snapshot.toolAttribution.items.length > 0) && (
+            <button
+              type="button"
+              className={styles['toggleBtn']}
+              aria-expanded={toolsOpen}
+              data-context-health-tools-toggle
+              onClick={() => setToolsOpen(prev => !prev)}
+            >
+              <span>{t('contextHealth.toggle.tools', { count: String(snapshot.toolAttribution.totalCalls) })}</span>
+              <span aria-hidden="true">{toolsOpen ? '▴' : '▾'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1453,6 +1468,22 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
                 </>
               )}
         </div>
+      )}
+
+      {/* 5. Expandable per-session Tool / MCP context re-read token ranking */}
+      {toolsOpen && snapshot.toolAttribution !== undefined && (
+        <ToolAttributionPanel
+          variant="session"
+          resetKey={snapshot.sessionId}
+          currency={currency}
+          items={snapshot.toolAttribution.items}
+          rereadTokens={snapshot.toolAttribution.rereadTokens}
+          {...(snapshot.toolAttribution.schemaTokensBySource !== undefined
+            ? { schemaTokensBySource: snapshot.toolAttribution.schemaTokensBySource }
+            : {})}
+          {...(onInspectCall !== undefined ? { onInspectCall } : {})}
+          t={t}
+        />
       )}
 
       {/* Footer action advice */}

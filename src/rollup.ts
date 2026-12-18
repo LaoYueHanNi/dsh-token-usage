@@ -18,6 +18,7 @@ import { coerceRecord, AUX_KINDS, isWebTool, WEB_SEARCH_TOOL } from './usage-rec
 import type { AuxKind, UsageRecord } from './usage-record.ts'
 import type { ContextHealthRollupSummary, ContextHealthTriggerReason, DisplayCurrency, HealthLevel, ModelSwitchSegment, RateKey, UsageAuxRow, UsageDayRow, UsageHourRateRow, UsageHourRow, UsageModelRow, UsageProviderRow, UsageRateRow, UsageSessionRow, UsageTotals, UsageWebRow } from './wire.ts'
 import { MAX_PERSISTED_MODEL_TRAIL_SEGMENTS } from './wire.ts'
+import { coercePersistedToolAttribution } from './tool-attribution.ts'
 
 const ROLLUP_FILE = 'rollup.json'
 const TMP_FILE = 'rollup.json.tmp'
@@ -293,6 +294,10 @@ export function coerceContextHealthRollupSummary(value: unknown): ContextHealthR
       if (trail.length >= MAX_PERSISTED_MODEL_TRAIL_SEGMENTS) break
     }
     if (trail.length > 0) out.modelTrail = trail
+  }
+  if (raw.toolAttribution !== undefined) {
+    const toolAttribution = coercePersistedToolAttribution(raw.toolAttribution)
+    if (toolAttribution !== undefined) out.toolAttribution = toolAttribution
   }
   return out
 }

@@ -26,6 +26,7 @@ import type {
 } from '../wire.ts'
 import { formatTimeOfDay, formatTokens } from './format.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
+import { ToolAttributionPanel } from './ToolAttributionPanel.tsx'
 import shared from './PricingDialog.module.css'
 import surface from './surface.module.css'
 import styles from './GlobalContextHealthPanel.module.css'
@@ -1480,6 +1481,30 @@ export function GlobalContextHealthPanel({
         />
       )}
       </div>
+      {overview?.toolAttribution !== undefined && (!compact || overview.toolAttribution.totalCalls > 0) && (
+        <div className={styles['detailGrid']} data-global-tool-attribution-row>
+          <section
+            className={`${surface['surface']} ${styles['card']}`}
+            data-global-tool-attribution-section
+          >
+            <ToolAttributionPanel
+              variant="global"
+              currency={overview.toolAttribution.currency}
+              items={overview.toolAttribution.items}
+              rereadTokens={overview.toolAttribution.rereadTokens}
+              {...(overview.toolAttribution.schemaTokensBySource !== undefined
+                ? { schemaTokensBySource: overview.toolAttribution.schemaTokensBySource }
+                : {})}
+              {...(overview.toolAttribution.sourceTopSessions !== undefined
+                ? { sourceTopSessions: overview.toolAttribution.sourceTopSessions }
+                : {})}
+              {...(sessionListed !== undefined ? { sessionListed } : {})}
+              {...(onSessionOpen !== undefined ? { onSessionOpen } : {})}
+              t={t}
+            />
+          </section>
+        </div>
+      )}
       {switchDialogRow !== null && (
         <ModelSwitchTrailDialog
           row={switchDialogRow}

@@ -21,6 +21,7 @@ import { consoleLogger, type LoggerLike } from './log.ts'
 import type { AuxKind, UsageRecord, WebTool } from './usage-record.ts'
 import { AUX_KINDS, effectiveModelOf, isWebTool, WEB_SEARCH_TOOL, WEB_TOOLS } from './usage-record.ts'
 import { readRollup, withRollupLock, writeRollup, ROLLUP_FILE_NAME, ROLLUP_TMP_FILE_NAME, ROLLUP_AGGREGATE_FORMAT } from './rollup.ts'
+import { buildGlobalToolAttributionOverview } from './tool-attribution.ts'
 import type { RollupFile } from './rollup.ts'
 import type { SessionMeta } from './session-meta.ts'
 import type {
@@ -2031,6 +2032,10 @@ export function buildGlobalContextHealthOverview(
         ? (options.contextHealthSynced ? 'unavailable-logs' as const : 'needs-scan' as const)
         : undefined
     : undefined
+  const toolAttribution = buildGlobalToolAttributionOverview(allSessionRows, {
+    displayCurrency: options.displayCurrency,
+    usdExchangeRate: options.usdExchangeRate,
+  })
   return {
     totalSessions,
     scannedSessions,
@@ -2047,6 +2052,7 @@ export function buildGlobalContextHealthOverview(
     },
     abnormalSessions: abnormalList.slice(0, limit),
     abnormalTotalCount: abnormalList.length,
+    ...(toolAttribution !== undefined ? { toolAttribution } : {}),
   }
 }
 

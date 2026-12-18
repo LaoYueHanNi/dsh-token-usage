@@ -22,6 +22,7 @@ import { readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { coerceContextHealthRollupSummary } from './rollup.ts'
+import { samePersistedToolAttribution } from './tool-attribution.ts'
 import { isSubagentMode, type ContextHealthRollupSummary, type SubagentMode } from './wire.ts'
 
 const SESSIONS_FILE = 'sessions.json'
@@ -159,6 +160,7 @@ function sameContextHealth(
     && left.latestCompactionPageFaults === right.latestCompactionPageFaults
     && left.modelSwitchCount === right.modelSwitchCount
     && sameModelTrail(left.modelTrail, right.modelTrail)
+    && samePersistedToolAttribution(left.toolAttribution, right.toolAttribution)
 }
 
 /** Merge `patch` onto `current` (latest-wins per key, or fill-only). */

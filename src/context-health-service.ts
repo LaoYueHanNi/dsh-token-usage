@@ -61,7 +61,17 @@ import { consoleLogger, type LoggerLike } from './log.ts'
 import { costOf, readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
 import { patchRollupContextHealth } from './rollup.ts'
 import type { SessionMetaStore } from './session-meta.ts'
-import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
+import { effectiveModelOf, IMPORTED_CHAT_EXPORT_PROVIDER, type UsageRecord } from './usage-record.ts'
+import {
+  buildSessionToolAttribution,
+  buildToolSourceMeta,
+  samePersistedToolAttribution,
+  sanitizeToolCallId,
+  type ExtractedToolAttributionFacts,
+  type RawToolAttributionCallFact,
+  type RawToolAttributionSpan,
+  type RawToolAttributionStepFact,
+} from './tool-attribution.ts'
 import type {
   ContextCompositionSnapshot,
   ContextHealthConfig,
@@ -178,6 +188,8 @@ export interface ExtractedSessionContextFacts {
   latestContextWindow?: number
   /** Total main assistant requests observed in this session log. */
   mainTurnCount: number
+  /** Sanitized tool invocation & residency span facts for post-fork own events. */
+  toolAttribution: ExtractedToolAttributionFacts
   /** Main-step index of the latest committed `compaction/end`, or null when none. */
   lastCompactionMainTurn: number | null
   /** Main-step index of the latest `token-usage-context-advisory` injection, or null when none. */
@@ -338,6 +350,35 @@ export function extractSessionContextFacts(
   let latestCompactionEndSeq = -1
   let pendingPostRewrite = false
 
+  let lastInheritedSeedIdx = -1
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]
+    if (ev?.type === 'session/end-seed' && asRecord(ev.data)?.inherited === true) {
+      lastInheritedSeedIdx = i
+      break
+    }
+  }
+
+  interface MutableSpan extends RawToolAttributionSpan {
+    startStep: number
+    endStep: number
+    tokens: number
+    nodeSeq?: number
+    wasPruned?: boolean
+  }
+  interface MutableCallFact {
+    toolName: string
+    turnNumber: number
+    seq: number
+    callId?: string
+    rawOutTokens: number
+    spans: MutableSpan[]
+    activeSpanIdx: number | null
+  }
+  const attrSteps: RawToolAttributionStepFact[] = []
+  const attrCalls: MutableCallFact[] = []
+  const activeCallBySurfaceSeq = new Map<number, number>()
+
   interface PendingCompaction {
     compactionId?: string
     summarySeq: number
@@ -367,7 +408,9 @@ export function extractSessionContextFacts(
     recordReadFile(mainTurnCount, meta.readFilePath)
   }
 
-  for (const event of events) {
+  for (let eventIdx = 0; eventIdx < events.length; eventIdx += 1) {
+    const event = events[eventIdx]!
+    const isOwnEvent = eventIdx > lastInheritedSeedIdx
     if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq
     const data = asRecord(event.data)
 
@@ -459,6 +502,19 @@ export function extractSessionContextFacts(
       const lastComp = compactions[compactions.length - 1]
       if (lastComp !== undefined) lastComp.subsequentTurns += 1
 
+      if (isOwnEvent) {
+        const isImported = source?.provider === IMPORTED_CHAT_EXPORT_PROVIDER && prompt === undefined
+        if (!isImported) {
+          const stepModel = typeof source?.model === 'string' && source.model !== '' ? source.model : latestModel
+          attrSteps.push({
+            ...(typeof message?.id === 'string' && message.id !== '' ? { messageId: message.id } : {}),
+            ...(stepModel !== undefined && stepModel !== '' ? { model: stepModel } : {}),
+            ...(typeof event.time === 'number' && Number.isFinite(event.time) ? { time: event.time } : {}),
+            ...(prompt !== undefined ? { promptTokens: prompt } : {}),
+          })
+        }
+      }
+
       // Also scan embedded tool-call blocks inside assistant messages.
       const content = Array.isArray(message?.content) ? message.content : undefined
       if (content !== undefined) {
@@ -536,6 +592,7 @@ export function extractSessionContextFacts(
       userTurnCount += 1
       userTurnStartRequest.set(userTurnCount, mainTurnCount)
     }
+    const currentOwnStep = attrSteps.length
     if (op === 'append' || isImplicitSurface) {
       surface.push({
         seq: event.seq,
@@ -543,6 +600,35 @@ export function extractSessionContextFacts(
         enteredMainTurn: mainTurnCount,
         enteredUserTurn: userTurnCount,
       })
+      if (isOwnEvent && event.type === 'tool/result') {
+        const identity = extractToolResultIdentity(event)
+        const rawCallId = identity.toolCallId
+        const callMeta = rawCallId !== undefined ? callRegistry.get(rawCallId) : undefined
+        const rawToolName = callMeta?.toolName ?? identity.toolName ?? 'tool'
+        const toolName = buildToolSourceMeta(rawToolName).toolName
+        const callId = sanitizeToolCallId(rawCallId)
+        const anchorSeq = callMeta?.callSeq !== undefined && event.seq >= 0
+          ? Math.min(callMeta.callSeq, event.seq)
+          : (callMeta?.callSeq ?? event.seq)
+        const rawOutTokens = classifySurfaceNode(event).tokens
+        const turnNumber = userTurnCount > 0 ? userTurnCount : Math.max(1, mainTurnCount)
+        const callIndex = attrCalls.length
+        attrCalls.push({
+          toolName,
+          turnNumber,
+          seq: anchorSeq,
+          ...(callId !== undefined ? { callId } : {}),
+          rawOutTokens,
+          spans: [{
+            startStep: currentOwnStep,
+            endStep: currentOwnStep,
+            tokens: rawOutTokens,
+            nodeSeq: event.seq,
+          }],
+          activeSpanIdx: 0,
+        })
+        activeCallBySurfaceSeq.set(event.seq, callIndex)
+      }
     } else if (op !== undefined && typeof op === 'object') {
       let startIdx = surface.findIndex(node => node.seq === op.startSeq)
       let endIdx = surface.findIndex(node => node.seq === op.endSeq)
@@ -577,12 +663,61 @@ export function extractSessionContextFacts(
         ...(fallbackToolName !== undefined ? { fallbackToolName } : {}),
       }
       if (startIdx >= 0 && endIdx >= startIdx) {
+        if (preserveToolAge && priorSingle !== undefined) {
+          const callIndex = activeCallBySurfaceSeq.get(priorSingle.seq)
+          if (callIndex !== undefined) {
+            const tracked = attrCalls[callIndex]!
+            if (tracked.activeSpanIdx !== null) {
+              tracked.spans[tracked.activeSpanIdx]!.endStep = currentOwnStep
+            }
+            activeCallBySurfaceSeq.delete(priorSingle.seq)
+            const prunedTokens = classifySurfaceNode(event).tokens
+            tracked.spans.push({
+              startStep: currentOwnStep,
+              endStep: currentOwnStep,
+              tokens: prunedTokens,
+              nodeSeq: event.seq,
+              wasPruned: true,
+            })
+            tracked.activeSpanIdx = tracked.spans.length - 1
+            activeCallBySurfaceSeq.set(event.seq, callIndex)
+          }
+        } else {
+          for (let idx = startIdx; idx <= endIdx; idx += 1) {
+            const removed = surface[idx]!
+            const callIndex = activeCallBySurfaceSeq.get(removed.seq)
+            if (callIndex !== undefined) {
+              const tracked = attrCalls[callIndex]!
+              if (tracked.activeSpanIdx !== null) {
+                tracked.spans[tracked.activeSpanIdx]!.endStep = currentOwnStep
+                tracked.activeSpanIdx = null
+              }
+              activeCallBySurfaceSeq.delete(removed.seq)
+            }
+          }
+        }
         surface.splice(startIdx, endIdx - startIdx + 1, replacement)
       } else if (surface.length === 0) {
         surface.push(replacement)
       }
     }
   }
+
+  for (const tracked of attrCalls) {
+    if (tracked.activeSpanIdx !== null) {
+      tracked.spans[tracked.activeSpanIdx]!.endStep = attrSteps.length
+      tracked.activeSpanIdx = null
+    }
+  }
+
+  const normalizedAttrCalls: RawToolAttributionCallFact[] = attrCalls.map((tracked) => ({
+    toolName: tracked.toolName,
+    turnNumber: tracked.turnNumber,
+    seq: tracked.seq,
+    ...(tracked.callId !== undefined ? { callId: tracked.callId } : {}),
+    rawOutTokens: tracked.rawOutTokens,
+    spans: tracked.spans,
+  }))
 
   const toolsDefTokens = hasHeaderTools ? estimateHeuristicTokens(latestHeaderTools) : 0
 
@@ -748,6 +883,10 @@ export function extractSessionContextFacts(
     ...(latestMaxTokens !== undefined ? { latestMaxTokens } : {}),
     ...(latestContextWindow !== undefined ? { latestContextWindow } : {}),
     mainTurnCount,
+    toolAttribution: {
+      mainSteps: attrSteps,
+      calls: normalizedAttrCalls,
+    },
     lastCompactionMainTurn,
     lastAdvisoryMainTurn,
     lastAdvisoryLevel,
@@ -1847,6 +1986,7 @@ export class ContextHealthService {
 
     // Build main turns, compaction costs, failed retry cost, and total session cost.
     const mainTurns: ContextHealthTurnSample[] = []
+    const recordRatesByRequestId = new Map<string, ContextHealthUnitRates | null>()
     const compactionRecordCosts = new Map<string, { cost: number | null; cacheReadPerM: number | null; outputTokens?: number }>()
     let sessionTotalCost = 0
     let failedRetryCost = 0
@@ -1897,6 +2037,7 @@ export class ContextHealthService {
       const afterCompaction = (record.compactionAttribution !== undefined && record.compactionAttribution.length > 0)
         || facts.postRewriteRequestIds.has(record.requestId)
         || pendingFallbackCompaction
+      recordRatesByRequestId.set(record.requestId, rates)
       mainTurns.push({
         time: record.time,
         promptTokens,
@@ -2008,6 +2149,27 @@ export class ContextHealthService {
 
     const { modelSwitchCount, modelTrail } = extractModelTrailFromTurns(mainTurns)
 
+    const resolveStepCacheReadPerM = (step: RawToolAttributionStepFact): number | null => {
+      if (!pricingReliable) return null
+      if (step.messageId !== undefined && recordRatesByRequestId.has(step.messageId)) {
+        const recRates = recordRatesByRequestId.get(step.messageId)
+        return (recRates ?? activeRates)?.cacheReadPerM ?? null
+      }
+      const stepModel = step.model ?? activeModel
+      const stepRates = stepModel !== ''
+        ? resolveUnitRates(stepModel, step.time ?? lastMainRecord?.time ?? Date.now(), step.promptTokens ?? activeTokens)
+        : null
+      return (stepRates ?? activeRates)?.cacheReadPerM ?? null
+    }
+
+    const toolAttribution = buildSessionToolAttribution({
+      facts: facts.toolAttribution,
+      pricingReliable,
+      resolveStepCacheReadPerM,
+      toolsBreakdown: alignedBreakdown.fixed.tools,
+      ...(hostProj.nodeTokensBySeq !== undefined ? { nodeTokensBySeq: hostProj.nodeTokensBySeq } : {}),
+    })
+
     const snapshot = computeSessionContextHealth({
       sessionId: input.sessionId,
       computedAt: Date.now(),
@@ -2035,6 +2197,7 @@ export class ContextHealthService {
       activeToolItems: facts.activeToolItems,
       compactions,
       config: resolvedCfg,
+      toolAttribution,
     })
     return {
       snapshot,
@@ -2068,6 +2231,10 @@ export class ContextHealthService {
       )
       const trailMissingOrChanged = (candidate.modelTrail !== undefined && existing?.modelTrail === undefined)
         || JSON.stringify(existing?.modelTrail) !== JSON.stringify(candidate.modelTrail)
+      const toolAttributionMissingOrChanged = !samePersistedToolAttribution(
+        existing?.toolAttribution,
+        candidate.toolAttribution,
+      )
       const needsWrite = existing === undefined
         || existing.version !== 1
         || existing.healthLevel !== candidate.healthLevel
@@ -2081,6 +2248,7 @@ export class ContextHealthService {
         || existing.contextWindow !== candidate.contextWindow
         || existing.modelSwitchCount !== candidate.modelSwitchCount
         || trailMissingOrChanged
+        || toolAttributionMissingOrChanged
       if (!needsWrite) return
       const dir = this.options.currentDir()
       await this.persistRollupScalars(dir, sessionId, snapshot, cached?.modelSwitchCount, cached?.modelTrail)

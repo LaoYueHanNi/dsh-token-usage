@@ -20,9 +20,11 @@ import type {
   HealthLevel,
   ModelSwitchSegment,
   SessionContextHealthSnapshot,
+  SessionToolAttributionSnapshot,
   StaleToolDragItem,
 } from './wire.ts'
 import { MAX_PERSISTED_MODEL_TRAIL_SEGMENTS } from './wire.ts'
+import { toPersistedToolAttribution } from './tool-attribution.ts'
 
 /** Allowed bounds for the working-set grace window `tau` (user conversation turns). */
 export const WORKING_SET_GRACE_MIN = 1
@@ -161,6 +163,8 @@ export interface ComputeSessionContextHealthInput {
   activeToolItems: readonly ActiveToolResultItem[]
   compactions: readonly CompactionEventSample[]
   config?: Partial<ContextHealthConfig>
+  /** Optional sanitized tool & MCP consumption attribution computed alongside surface extraction. */
+  toolAttribution?: SessionToolAttributionSnapshot
 }
 
 const LEVEL_RANK: Record<HealthLevel, number> = {
@@ -384,7 +388,7 @@ export function sanitizeContextHealthRollup(
     'composition' | 'avoidableWaste' | 'axes' | 'level'
   > & Partial<Pick<
     SessionContextHealthSnapshot,
-    'computedAt' | 'triggerReason' | 'currency' | 'pricingReliable'
+    'computedAt' | 'triggerReason' | 'currency' | 'pricingReliable' | 'toolAttribution'
   >>,
   previousPeakTokens = 0,
   extra?: {
@@ -437,6 +441,7 @@ export function sanitizeContextHealthRollup(
     ? Math.floor(extra.modelSwitchCount)
     : undefined
   const modelTrail = sanitizeModelTrail(extra?.modelTrail)
+  const toolAttribution = toPersistedToolAttribution(snapshot.toolAttribution)
   return {
     version: 1,
     ...(scannedAt !== undefined ? { scannedAt } : {}),
@@ -457,6 +462,7 @@ export function sanitizeContextHealthRollup(
     latestCompactionPageFaults,
     ...(modelSwitchCount !== undefined && modelSwitchCount > 0 ? { modelSwitchCount } : {}),
     ...(modelTrail !== undefined ? { modelTrail } : {}),
+    ...(toolAttribution !== undefined ? { toolAttribution } : {}),
   }
 }
 
@@ -933,5 +939,6 @@ export function computeSessionContextHealth(
       },
     },
     compactionRois,
+    ...(input.toolAttribution !== undefined ? { toolAttribution: input.toolAttribution } : {}),
   }
 }

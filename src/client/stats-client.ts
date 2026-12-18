@@ -34,6 +34,7 @@ import {
   type CostedProviderRow,
   type DisplayCurrency,
   type GlobalContextHealthOverview,
+  type GlobalToolAttributionOverview,
   type ModelResolution,
   type PeakCostBreakdown,
   type PricingTable,
@@ -46,6 +47,7 @@ import {
   type SessionContextHealthSnapshot,
   type SessionDetailStatsPayload,
   type SessionRequestDetails,
+  type SessionToolAttributionSnapshot,
   type SessionUsageRow,
   type StatsScope,
   type SubagentRoster,
@@ -201,6 +203,29 @@ function decodeCheckedArray<T>(
 function decodeOptionalArray<T>(value: unknown): T[] | null | undefined {
   if (value === undefined) return undefined
   return Array.isArray(value) ? (value as T[]) : null
+}
+
+function isToolAttributionShape(value: unknown): boolean {
+  if (!isPlainObject(value)) return false
+  return isFiniteNumber(value['totalCalls'])
+    && value['totalCalls'] >= 0
+    && isFiniteNumber(value['totalOutTokens'])
+    && value['totalOutTokens'] >= 0
+    && isFiniteNumber(value['rereadTokens'])
+    && value['rereadTokens'] >= 0
+    && (value['rereadCost'] === null || (isFiniteNumber(value['rereadCost']) && value['rereadCost'] >= 0))
+    && Array.isArray(value['items'])
+}
+
+function sanitizeSessionToolAttribution(raw: unknown): SessionToolAttributionSnapshot | undefined {
+  return isToolAttributionShape(raw) ? (raw as SessionToolAttributionSnapshot) : undefined
+}
+
+function sanitizeGlobalToolAttribution(raw: unknown): GlobalToolAttributionOverview | undefined {
+  if (!isToolAttributionShape(raw)) return undefined
+  const obj = raw as Record<string, unknown>
+  if (obj['currency'] !== 'CNY' && obj['currency'] !== 'USD') return undefined
+  return raw as GlobalToolAttributionOverview
 }
 
 function decodeOptionalObject<T>(value: unknown): T | null | undefined {
@@ -389,8 +414,22 @@ export function decodeSessionDetailStats(value: unknown): SessionDetailStatsPayl
   if (requestDetails === null) throw invalidResponse('session', 'invalid requestDetails')
   const subagents = decodeOptionalObject<SubagentRoster>(raw['subagents'])
   if (subagents === null) throw invalidResponse('session', 'invalid subagents')
-  const contextHealth = decodeOptionalObject<SessionContextHealthSnapshot>(raw['contextHealth'])
-  if (contextHealth === null) throw invalidResponse('session', 'invalid contextHealth')
+  const rawContextHealth = decodeOptionalObject<SessionContextHealthSnapshot>(raw['contextHealth'])
+  if (rawContextHealth === null) throw invalidResponse('session', 'invalid contextHealth')
+  let contextHealth: SessionContextHealthSnapshot | undefined
+  if (rawContextHealth !== undefined) {
+    if ((rawContextHealth as unknown as Record<string, unknown>)['toolAttribution'] !== undefined) {
+      const cleanToolAttr = sanitizeSessionToolAttribution(rawContextHealth.toolAttribution)
+      if (cleanToolAttr !== undefined) {
+        contextHealth = { ...rawContextHealth, toolAttribution: cleanToolAttr }
+      } else {
+        const { toolAttribution: _ignored, ...restHealth } = rawContextHealth
+        contextHealth = restHealth
+      }
+    } else {
+      contextHealth = rawContextHealth
+    }
+  }
 
   return {
     ...chip,
@@ -484,8 +523,22 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     throw invalidResponse('whole', 'invalid providerNames')
   }
   const providerNames = decodeProviderNamesMap(value['providerNames'])
-  const contextHealthOverview = decodeOptionalObject<GlobalContextHealthOverview>(value['contextHealthOverview'])
-  if (contextHealthOverview === null) throw invalidResponse('whole', 'invalid contextHealthOverview')
+  const rawContextHealthOverview = decodeOptionalObject<GlobalContextHealthOverview>(value['contextHealthOverview'])
+  if (rawContextHealthOverview === null) throw invalidResponse('whole', 'invalid contextHealthOverview')
+  let contextHealthOverview: GlobalContextHealthOverview | undefined
+  if (rawContextHealthOverview !== undefined) {
+    if ((rawContextHealthOverview as unknown as Record<string, unknown>)['toolAttribution'] !== undefined) {
+      const cleanGlobalToolAttr = sanitizeGlobalToolAttribution(rawContextHealthOverview.toolAttribution)
+      if (cleanGlobalToolAttr !== undefined) {
+        contextHealthOverview = { ...rawContextHealthOverview, toolAttribution: cleanGlobalToolAttr }
+      } else {
+        const { toolAttribution: _ignored, ...restOverview } = rawContextHealthOverview
+        contextHealthOverview = restOverview
+      }
+    } else {
+      contextHealthOverview = rawContextHealthOverview
+    }
+  }
   const budget = decodeOptionalObject<BudgetSnapshot>(value['budget'])
   if (budget === null) throw invalidResponse('whole', 'invalid budget')
   const activity = decodeOptionalObject<ActivityInsights>(value['activity'])

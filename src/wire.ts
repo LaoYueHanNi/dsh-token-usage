@@ -2065,6 +2065,165 @@ export interface SessionContextHealthSnapshot {
 
   /** Completed compaction ROI and page-fault audit records in this session. */
   compactionRois: CompactionRoiRecord[]
+  /** Sanitized tool & MCP consumption attribution summary; absent on legacy snapshots. */
+  toolAttribution?: SessionToolAttributionSnapshot
+}
+
+/** Four-bucket per-call output volume histogram: `[<2K, 2–8K, 8–20K, 20K+]`. */
+export type ToolAttributionSizeBuckets = readonly [number, number, number, number]
+
+/** Token cutoffs partitioning tool result outputs into the four attribution histogram buckets. */
+export const TOOL_ATTRIBUTION_BUCKET_LIMITS = [2_000, 8_000, 20_000] as const
+
+/** Upper bound of distinct tools persisted per session inside {@link PersistedSessionToolAttribution.tools}. */
+export const MAX_PERSISTED_TOOL_ATTRIBUTIONS = 30
+
+/** Upper bound of high-cost calls or associated sessions kept per tool/source attribution entry. */
+export const MAX_TOOL_ATTRIBUTION_TOP_REFS = 3
+
+/** Sanitized metadata for one high-cost tool call/turn in a session (zero arguments, paths, or output bodies). */
+export interface ToolAttributionCallRef {
+  /** 1-based user conversation turn index (falls back to assistant step index when no user message precedes it). */
+  turnNumber: number
+  /** Durable session event sequence number when available for Trajectory inspection. */
+  seq?: number
+  /** Opaque durable tool-call identifier when recorded (never includes arguments or paths). */
+  callId?: string
+  /** Estimated output tokens returned by this call (pre-prune initial size). */
+  outTokens: number
+  /** Total request steps across which this call's output remained on the context surface. */
+  retainedTurns: number
+  /** Total cache re-read tokens accumulated across surviving spans (`sum(spanTokens * retainedSteps)`). */
+  rereadTokens: number
+  /** Estimated cache re-read cost in snapshot currency; `null` when pricing is unavailable or unreliable. */
+  rereadCost: number | null
+}
+
+/** Sanitized reference to one top-consuming session for a tool or origin group in the global overview. */
+export interface ToolAttributionSessionRef {
+  sessionId: string
+  /** Sanitized single-line session title when present; absent when untitled. */
+  title?: string
+  /** Tool or source call count contributed by this session. */
+  calls: number
+  /** Re-read tokens contributed by this tool or source in this session. */
+  rereadTokens: number
+  /** Maximum single-call re-read tokens observed for this tool or source in this session. */
+  peakRereadTokens?: number
+  /** Estimated re-read cost in the global overview display currency; `null` when unpriced. */
+  rereadCost: number | null
+}
+
+/** Sanitized tool consumption attribution row (single-session or global). Zero tool arguments, paths, or output bodies. */
+export interface ToolAttributionItem {
+  /** Sanitized single-line tool name (`<= 80` chars). */
+  toolName: string
+  /** Origin category aligned with `ToolsDefBreakdown` (`mcp` | `builtin` | `plugin`). */
+  sourceKind: ToolDefGroupKind
+  /** Canonical origin id (`builtin`, `plugin`, or `mcp:<serverName>`). */
+  sourceId: string
+  /** Sanitized display source label (`MCP · <serverName>`, `builtin`, or `plugin`). */
+  sourceName: string
+  /** Sanitized MCP server name (`<= 64` chars); present only when `sourceKind === 'mcp'`. */
+  serverName?: string
+  /** Total invocation count across own events (excluding fork-inherited prefixes). */
+  calls: number
+  /** Estimated static tool schema tokens from `request/header.tools` when known. */
+  schemaTokens?: number
+  /** Cumulative pre-prune output tokens emitted by this tool. */
+  totalOutTokens: number
+  /** Mean output tokens per call (`round(totalOutTokens / calls)`). */
+  avgOutTokens: number
+  /** Maximum single-call output tokens observed. */
+  peakOutTokens: number
+  /** Sum of retained turn counts across calls (supports exact cross-session weighted averages). */
+  retainedTurnsSum: number
+  /** Mean retained request steps per call (`retainedTurnsSum / calls`). */
+  avgRetainedTurns: number
+  /** Maximum single-call retained request steps observed. */
+  peakRetainedTurns?: number
+  /** Total re-read tokens weighted across post-call survival spans. */
+  rereadTokens: number
+  /** Maximum single-call re-read tokens observed (`max(spanTokens * retainedSteps)`). */
+  peakRereadTokens?: number
+  /** Initial output tokens of the single call that produced `peakRereadTokens`. */
+  peakRereadOutTokens?: number
+  /** Retained request steps of the single call that produced `peakRereadTokens`. */
+  peakRereadTurns?: number
+  /** Estimated cache re-read cost; `null` when unpriced or unreliable. */
+  rereadCost: number | null
+  /** Number of calls whose re-read cost is unpriced in cross-session global aggregation. */
+  unpricedCalls?: number
+  /** Per-call initial output distribution across `[<2K, 2–8K, 8–20K, 20K+]`. */
+  sizeBuckets: ToolAttributionSizeBuckets
+  /** Single-session detail: up to top 3 heavy calls/turns ordered by re-read impact. */
+  topCalls?: readonly ToolAttributionCallRef[]
+  /** Global overview detail: up to top 3 contributing sessions ordered by re-read impact. */
+  topSessions?: readonly ToolAttributionSessionRef[]
+}
+
+/** Single-session sanitized tool/MCP token attribution attached to {@link SessionContextHealthSnapshot}. */
+export interface SessionToolAttributionSnapshot {
+  totalCalls: number
+  totalOutTokens: number
+  rereadTokens: number
+  /** Estimated total cache re-read cost across all tool calls in snapshot currency; `null` when unpriced. */
+  rereadCost: number | null
+  /** Static schema token totals indexed by canonical `sourceId` (includes enabled unused tools of an MCP server). */
+  schemaTokensBySource?: Readonly<Record<string, number>>
+  /** Per-tool attribution items ordered by re-read cost then re-read tokens descending. */
+  items: readonly ToolAttributionItem[]
+}
+
+/** Compact per-tool scalar attribution persisted in `sessions.json` / `rollup.json` (zero arguments, paths, or output text). */
+export interface PersistedToolAttributionEntry {
+  toolName: string
+  sourceKind: ToolDefGroupKind
+  sourceId: string
+  sourceName: string
+  serverName?: string
+  calls: number
+  schemaTokens?: number
+  totalOutTokens: number
+  peakOutTokens: number
+  retainedTurnsSum: number
+  peakRetainedTurns?: number
+  rereadTokens: number
+  peakRereadTokens?: number
+  peakRereadOutTokens?: number
+  peakRereadTurns?: number
+  rereadCost: number | null
+  sizeBuckets: ToolAttributionSizeBuckets
+}
+
+/** Compact session-level sanitized tool/MCP attribution summary persisted alongside health rollup scalars. */
+export interface PersistedSessionToolAttribution {
+  totalCalls: number
+  totalOutTokens: number
+  rereadTokens: number
+  rereadCost: number | null
+  schemaTokensBySource?: Readonly<Record<string, number>>
+  tools: readonly PersistedToolAttributionEntry[]
+}
+
+/** Cross-session sanitized tool/MCP consumption ranking served inside {@link GlobalContextHealthOverview}. */
+export interface GlobalToolAttributionOverview {
+  /** Active display currency into which priced re-read costs were normalized. */
+  currency: DisplayCurrency
+  scannedSessionsWithTools: number
+  totalCalls: number
+  totalOutTokens: number
+  rereadTokens: number
+  /** Sum of priced re-read costs in `currency`; `null` when no tool calls carry reliable pricing. */
+  rereadCost: number | null
+  /** Number of tool calls whose session lacked reliable pricing and were omitted from `rereadCost`. */
+  unpricedCalls: number
+  /** Static schema token totals indexed by canonical `sourceId` (combining distinct tools cleanly across sessions). */
+  schemaTokensBySource?: Readonly<Record<string, number>>
+  /** Global per-tool attribution items with top 3 contributing sessions each. */
+  items: readonly ToolAttributionItem[]
+  /** Top 3 contributing sessions aggregated by canonical `sourceId` for source-grouped inspection. */
+  sourceTopSessions?: Readonly<Record<string, readonly ToolAttributionSessionRef[]>>
 }
 
 /** Upper bound on contiguous `(model, provider)` segments persisted per session. */
@@ -2131,6 +2290,9 @@ export interface ContextHealthRollupSummary {
   /** Chronological contiguous `(model, provider)` segments of main-session turns
    * (capped at {@link MAX_PERSISTED_MODEL_TRAIL_SEGMENTS}). */
   modelTrail?: ModelSwitchSegment[]
+  /** Compact sanitized tool/MCP attribution scalars (capped at {@link MAX_PERSISTED_TOOL_ATTRIBUTIONS};
+   * zero arguments, paths, or output text). Absent on legacy rows. */
+  toolAttribution?: PersistedSessionToolAttribution
 }
 
 /** One currency bucket of accumulated avoidable waste across scanned priced sessions. */
@@ -2293,6 +2455,8 @@ export interface GlobalContextHealthOverview {
   abnormalTotalCount: number
   /** Active-compaction advisory/decision interaction summary for the active filter window. */
   advisories?: GlobalAdvisoryOverview
+  /** Cross-session sanitized tool & MCP token consumption ranking for the active filter window. */
+  toolAttribution?: GlobalToolAttributionOverview
 }
 
 /** Whether a persisted session context health summary carries a reliable

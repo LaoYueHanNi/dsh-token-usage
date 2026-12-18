@@ -780,9 +780,10 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
     expect(snap!.axes.rot.topStaleItems[0]?.seq).toBe(1)
     expect(snap!.axes.rot.topStaleItems[0]?.targetSummary).toBe('src/secret.ts')
 
-    // Verify sessions.json persists strictly the whitelisted lightweight scalars and zero tool body.
+    // Verify sessions.json persists strictly the whitelisted lightweight scalars and zero tool body / file path.
     const sessionsRaw = await readFile(join(dir, 'sessions.json'), 'utf8')
     expect(sessionsRaw).not.toContain(secretToolBody)
+    expect(sessionsRaw).not.toContain('src/secret.ts')
     const metaIndex = await meta.read()
     const savedMetaHealth = metaIndex['sess-t7']?.contextHealth
     expect(savedMetaHealth).toBeDefined()
@@ -803,14 +804,16 @@ describe('T7: Rollup 6-scalar persistence contract & host integration', () => {
       'pricingReliable',
       'scannedAt',
       'staleDragCost',
+      'toolAttribution',
       'triggerReason',
       'version',
     ])
     expect(savedMetaHealth!.peakContextTokens).toBe(48_000)
 
-    // Verify rollup.json also persists strictly the 6 scalars and zero tool body.
+    // Verify rollup.json also persists strictly the whitelisted scalars and zero tool body / file path.
     const rollupRaw = await readFile(join(dir, 'rollup.json'), 'utf8')
     expect(rollupRaw).not.toContain(secretToolBody)
+    expect(rollupRaw).not.toContain('src/secret.ts')
     const loadedRollup = await readRollup(dir)
     const savedRollupHealth = loadedRollup?.contextHealthBySession?.['sess-t7']
     expect(savedRollupHealth).toEqual(savedMetaHealth)
