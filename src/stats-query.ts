@@ -199,13 +199,29 @@ export interface LoadedCostedStats {
   projectSessionIds: readonly string[] | undefined
 }
 
+/** Lightweight stats context for `fields=alerts`: skips filtered summary & cost attachment. */
+export interface LoadedAlertsStatsBase {
+  dataDir: string
+  meta: Map<string, SessionMetaEntry>
+  context: PricingContext
+  resolve: RateResolver
+  whole: TokenSummary & {
+    dataDir: string
+    costState?: CostedSummary['costState']
+    contextHealthBySession?: Record<string, import('./wire.ts').ContextHealthRollupSummary>
+  }
+  sessionIds: readonly string[]
+  childGroups: readonly ChildGroup[]
+  allRecords: UsageRecord[] | undefined
+  scoped: UsageRecord[] | undefined
+}
+
 /**
- * Load metadata, pricing context, raw/rollup usage, apply scope/project/date/model
- * filters, and attach costs using the canonical stats-route semantics.
- * @param options - query and cancellation options.
- * @returns resolved metadata, pricing context, whole summary, and filtered costed summary.
+ * Load metadata, pricing context, cached usage records, and whole rollup
+ * without running filtered summary folding or `attachCosts` (used by the
+ * lightweight `fields=alerts` fast path and reused by {@link loadCostedStats}).
  */
-export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<LoadedCostedStats> {
+export async function loadAlertsStatsBase(options: LoadCostedStatsOptions): Promise<LoadedAlertsStatsBase> {
   const logger = options.logger ?? consoleLogger
   const { dataDir, signal } = options
   throwIfAborted(signal)
@@ -224,7 +240,6 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
 
   const context = await readPricingContext(dataDir, logger)
   throwIfAborted(signal)
-  const { table: pricing, canonical } = context
   const resolve = createPricingRateResolver(context)
 
   const shouldReadRecords = options.needAllRecords === true
@@ -247,6 +262,30 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
       && (await readPricingContext(dataDir, logger)).fingerprint === context.fingerprint,
   })
   throwIfAborted(signal)
+
+  return {
+    dataDir,
+    meta,
+    context,
+    resolve,
+    whole,
+    sessionIds,
+    childGroups,
+    allRecords,
+    scoped,
+  }
+}
+
+/**
+ * Load metadata, pricing context, raw/rollup usage, apply scope/project/date/model
+ * filters, and attach costs using the canonical stats-route semantics.
+ * @param options - query and cancellation options.
+ * @returns resolved metadata, pricing context, whole summary, and filtered costed summary.
+ */
+export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<LoadedCostedStats> {
+  const baseLoaded = await loadAlertsStatsBase(options)
+  const { dataDir, meta, context, resolve, whole, sessionIds, allRecords, scoped } = baseLoaded
+  const { table: pricing, canonical } = context
 
   let base: TokenSummary & { dataDir: string; costState?: CostedSummary['costState'] }
   let projectSessionIds: readonly string[] | undefined
@@ -281,16 +320,8 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
   )
 
   return {
-    dataDir,
-    meta,
-    context,
-    resolve,
-    whole,
+    ...baseLoaded,
     summary,
-    sessionIds,
-    childGroups,
-    allRecords,
-    scoped,
     projectSessionIds,
   }
 }

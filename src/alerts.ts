@@ -1,0 +1,720 @@
+/**
+ * Shared proactive light-reminder configuration validation, pure DeepSeek
+ * peak/off-peak & holiday transition evaluators, spending-budget crossing
+ * evaluators, and day-scoped localStorage dedupe/mute persistence.
+ *
+ * Zero Node I/O so both the host plugin (`src/index.ts`, `src/stats-route.ts`)
+ * and the browser runtime (`src/client/*`) share one deterministic module.
+ *
+ * @module token-usage/alerts
+ */
+
+import { localDayAndMonthKeys } from './budget.ts'
+import {
+  DEFAULT_ALERTS_CONFIG,
+  localDayKey,
+  localMinuteOfDay,
+  matchingDailySlot,
+  PEAK_ALERT_LEAD_OPTIONS,
+  peakMultiplierOf,
+  peakWindowsInEpochSpan,
+  SLOT_TZ_OFFSET_HOURS,
+  type ActivePeakSchedule,
+  type AlertsConfig,
+  type BudgetPeriodKind,
+  type BudgetSnapshot,
+  type DisplayCurrency,
+  type PeakAlertLeadMinutes,
+  type ResolvedAlertsConfig,
+} from './wire.ts'
+
+/** Grace window after entering off-peak (`[endMs, endMs + grace]`) so a brief
+ * refresh or focus return right around switchover still delivers once. */
+export const OFFPEAK_ENTRY_GRACE_MS = 5 * 60_000
+
+/** Horizon scanned for upcoming peak/off-peak transitions (matches `peakScheduleStatus`). */
+const PEAK_HORIZON_MS = 15 * 86_400_000
+
+/** Versioned `localStorage` key storing cycle dedupe keys & "mute today" categories. */
+export const ALERTS_LEDGER_STORAGE_KEY = 'dsh-token-usage:alerts-ledger:v1'
+
+/** Alert category identifier used for "Mute today" suppression. */
+export type ProactiveAlertCategory = 'peak' | 'budget'
+
+/** Semantic severity controlling status dot color & progress accent. */
+export type ProactiveAlertSeverity = 'warning' | 'success' | 'error'
+
+/** Action affordance carried only when genuinely actionable. */
+export type ProactiveAlertAction = 'open-budget-settings'
+
+/** Peak warning candidate triggered `<= leadMinutes` before entering `>1x` peak pricing. */
+export interface PeakUpcomingAlertCandidate {
+  kind: 'peak-upcoming'
+  dedupeKey: string
+  cycleKey: string
+  category: 'peak'
+  severity: 'warning'
+  brandKey: string
+  brandLabel: string
+  multiplier: number
+  leadMinutes: PeakAlertLeadMinutes
+  remainingMinutes: number
+  windowStartMinute: number
+  windowEndMinute: number
+  transitionAtMs: number
+}
+
+/** Off-peak entry candidate triggered right when switching back into `1x` base pricing. */
+export interface OffPeakStartAlertCandidate {
+  kind: 'offpeak-start'
+  dedupeKey: string
+  cycleKey: string
+  category: 'peak'
+  severity: 'success'
+  brandKey: string
+  brandLabel: string
+  offPeakStartMinute: number
+  offPeakEndMinute: number | null
+  transitionAtMs: number
+}
+
+/** Spending budget crossing candidate (`warn` or `exceeded` / `blocked`). */
+export interface BudgetCrossedAlertCandidate {
+  kind: 'budget-crossed'
+  dedupeKey: string
+  cycleKey: string
+  category: 'budget'
+  severity: 'warning' | 'error'
+  level: 'warn' | 'exceeded'
+  blocked: boolean
+  scope: 'global' | 'provider'
+  provider?: string
+  providerDisplayName?: string
+  period: BudgetPeriodKind
+  currency: DisplayCurrency
+  spent: number
+  limit: number
+  ratio: number
+  pct: number
+  action: ProactiveAlertAction
+}
+
+/** Discriminated union of all proactive alert candidates. */
+export type ProactiveAlertCandidate =
+  | PeakUpcomingAlertCandidate
+  | OffPeakStartAlertCandidate
+  | BudgetCrossedAlertCandidate
+
+/** Minimal storage interface matching `window.localStorage`. */
+export interface AlertStorageLike {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+  removeItem?(key: string): void
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isLeadMinutes(value: unknown): value is PeakAlertLeadMinutes {
+  return (PEAK_ALERT_LEAD_OPTIONS as readonly unknown[]).includes(value)
+}
+
+/**
+ * Validate raw `alerts` plugin configuration strictly, throwing actionable
+ * errors on unknown keys, wrong types, or unsupported `leadMinutes` options.
+ * @param value - raw `alerts` field (after volatile unwrap).
+ */
+export function validateAlertsConfig(value: unknown): void {
+  if (value === undefined) return
+  if (!isPlainObject(value)) {
+    throw new Error('TokenUsageConfig: "alerts" must be an object')
+  }
+  const unknown = Object.keys(value).find(
+    key => key !== 'enabled' && key !== 'inAppToast' && key !== 'osNotification' && key !== 'peak' && key !== 'budget',
+  )
+  if (unknown !== undefined) {
+    throw new Error(`TokenUsageConfig: unknown alerts key "${unknown}"`)
+  }
+  for (const flagKey of ['enabled', 'inAppToast', 'osNotification'] as const) {
+    const flag = value[flagKey]
+    if (flag !== undefined && typeof flag !== 'boolean') {
+      throw new Error(`TokenUsageConfig: alerts "${flagKey}" must be a boolean`)
+    }
+  }
+  const peak = value['peak']
+  if (peak !== undefined) {
+    if (!isPlainObject(peak)) {
+      throw new Error('TokenUsageConfig: alerts "peak" must be an object')
+    }
+    const peakUnknown = Object.keys(peak).find(
+      key => key !== 'enabled' && key !== 'leadMinutes' && key !== 'notifyOffPeak',
+    )
+    if (peakUnknown !== undefined) {
+      throw new Error(`TokenUsageConfig: unknown alerts.peak key "${peakUnknown}"`)
+    }
+    if (peak['enabled'] !== undefined && typeof peak['enabled'] !== 'boolean') {
+      throw new Error('TokenUsageConfig: alerts.peak "enabled" must be a boolean')
+    }
+    if (peak['notifyOffPeak'] !== undefined && typeof peak['notifyOffPeak'] !== 'boolean') {
+      throw new Error('TokenUsageConfig: alerts.peak "notifyOffPeak" must be a boolean')
+    }
+    if (peak['leadMinutes'] !== undefined && !isLeadMinutes(peak['leadMinutes'])) {
+      throw new Error(
+        `TokenUsageConfig: alerts.peak "leadMinutes" must be one of ${PEAK_ALERT_LEAD_OPTIONS.join(', ')}`,
+      )
+    }
+  }
+  const budget = value['budget']
+  if (budget !== undefined) {
+    if (!isPlainObject(budget)) {
+      throw new Error('TokenUsageConfig: alerts "budget" must be an object')
+    }
+    const budgetUnknown = Object.keys(budget).find(key => key !== 'enabled')
+    if (budgetUnknown !== undefined) {
+      throw new Error(`TokenUsageConfig: unknown alerts.budget key "${budgetUnknown}"`)
+    }
+    if (budget['enabled'] !== undefined && typeof budget['enabled'] !== 'boolean') {
+      throw new Error('TokenUsageConfig: alerts.budget "enabled" must be a boolean')
+    }
+  }
+}
+
+/**
+ * Resolve partial or missing `alerts` config into full concrete defaults.
+ * Missing or malformed fields fall back cleanly to {@link DEFAULT_ALERTS_CONFIG}.
+ */
+export function resolveAlertsConfig(raw: unknown): ResolvedAlertsConfig {
+  const root = isPlainObject(raw) ? raw : undefined
+  const peakRaw = root !== undefined && isPlainObject(root['peak']) ? root['peak'] : undefined
+  const budgetRaw = root !== undefined && isPlainObject(root['budget']) ? root['budget'] : undefined
+  return {
+    enabled: typeof root?.['enabled'] === 'boolean' ? root['enabled'] : DEFAULT_ALERTS_CONFIG.enabled,
+    inAppToast: typeof root?.['inAppToast'] === 'boolean' ? root['inAppToast'] : DEFAULT_ALERTS_CONFIG.inAppToast,
+    osNotification: typeof root?.['osNotification'] === 'boolean'
+      ? root['osNotification']
+      : DEFAULT_ALERTS_CONFIG.osNotification,
+    peak: {
+      enabled: typeof peakRaw?.['enabled'] === 'boolean'
+        ? peakRaw['enabled']
+        : DEFAULT_ALERTS_CONFIG.peak.enabled,
+      leadMinutes: isLeadMinutes(peakRaw?.['leadMinutes'])
+        ? peakRaw['leadMinutes']
+        : DEFAULT_ALERTS_CONFIG.peak.leadMinutes,
+      notifyOffPeak: typeof peakRaw?.['notifyOffPeak'] === 'boolean'
+        ? peakRaw['notifyOffPeak']
+        : DEFAULT_ALERTS_CONFIG.peak.notifyOffPeak,
+    },
+    budget: {
+      enabled: typeof budgetRaw?.['enabled'] === 'boolean'
+        ? budgetRaw['enabled']
+        : DEFAULT_ALERTS_CONFIG.budget.enabled,
+    },
+  }
+}
+
+/** Serialize a resolved config into a plain object ready for settings persistence. */
+export function serializeAlertsConfig(resolved: ResolvedAlertsConfig): AlertsConfig {
+  return {
+    enabled: resolved.enabled,
+    inAppToast: resolved.inAppToast,
+    osNotification: resolved.osNotification,
+    peak: {
+      enabled: resolved.peak.enabled,
+      leadMinutes: resolved.peak.leadMinutes,
+      notifyOffPeak: resolved.peak.notifyOffPeak,
+    },
+    budget: {
+      enabled: resolved.budget.enabled,
+    },
+  }
+}
+
+/** Compare two raw `alerts` settings values after default resolution. */
+export function alertsConfigEquals(left: unknown, right: unknown): boolean {
+  const a = resolveAlertsConfig(left)
+  const b = resolveAlertsConfig(right)
+  return a.enabled === b.enabled
+    && a.inAppToast === b.inAppToast
+    && a.osNotification === b.osNotification
+    && a.peak.enabled === b.peak.enabled
+    && a.peak.leadMinutes === b.peak.leadMinutes
+    && a.peak.notifyOffPeak === b.peak.notifyOffPeak
+    && a.budget.enabled === b.budget.enabled
+}
+
+/** Format a local minute of day (`0..1440`) as `HH:MM`. */
+export function formatAlertClockMinute(minute: number): string {
+  if (minute >= 1440) return '24:00'
+  const clamped = Math.max(0, Math.floor(minute))
+  const h = Math.floor(clamped / 60)
+  const m = clamped % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+}
+
+/** Derive unified brand identity from a canonical model name so sibling models
+ * (e.g. `deepseek-chat` and `deepseek-reasoner`) share one alert per transition. */
+export function peakBrandOfModel(model: string): { brandKey: string; brandLabel: string } {
+  const trimmed = model.trim()
+  if (trimmed.toLowerCase().includes('deepseek')) {
+    return { brandKey: 'deepseek', brandLabel: 'DeepSeek' }
+  }
+  const fallback = trimmed === '' ? 'Model' : trimmed
+  return { brandKey: fallback.toLowerCase(), brandLabel: fallback }
+}
+
+function resolveSpanEndMinute(startMs: number, endMs: number, tzOffsetHours: number): number {
+  const endMinute = localMinuteOfDay(Math.floor(endMs / 1000), tzOffsetHours)
+  if (endMinute === 0 && endMs > startMs) {
+    const startDay = localDayKey(Math.floor(startMs / 1000), tzOffsetHours)
+    const beforeEndDay = localDayKey(Math.floor((endMs - 1) / 1000), tzOffsetHours)
+    if (startDay === beforeEndDay) return 1440
+  }
+  return endMinute
+}
+
+/**
+ * Evaluate DeepSeek (or any slotted model's) peak/off-peak transitions at `nowMs`:
+ * - Fires `peak-upcoming` when currently off-peak on an active schedule day and
+ *   within `(0, leadMinutes]` before a `>1x` peak span opens.
+ * - Fires `offpeak-start` when `notifyOffPeak` is true and `nowMs` is within
+ *   `[endMs, endMs + OFFPEAK_ENTRY_GRACE_MS]` after a peak span ended on an
+ *   active schedule day.
+ * - Remains completely silent on weekends and statutory holidays where no slot
+ *   applies on the UTC+8 calendar day (`offDays` > `workDays` > `daysOfWeek`).
+ */
+export function evaluatePeakAlerts(
+  schedules: readonly ActivePeakSchedule[],
+  nowMs: number,
+  config: ResolvedAlertsConfig,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+): Array<PeakUpcomingAlertCandidate | OffPeakStartAlertCandidate> {
+  if (!config.enabled || !config.peak.enabled || schedules.length === 0 || !Number.isFinite(nowMs)) {
+    return []
+  }
+
+  const out: Array<PeakUpcomingAlertCandidate | OffPeakStartAlertCandidate> = []
+  const seenKeys = new Set<string>()
+
+  for (const schedule of schedules) {
+    if (schedule.slots.length === 0) continue
+
+    const spans = peakWindowsInEpochSpan(schedule.slots, nowMs - 86_400_000, nowMs + PEAK_HORIZON_MS, tzOffsetHours)
+    if (spans.length === 0) continue
+
+    const activeSpan = spans.find(span => span.startMs <= nowMs && nowMs < span.endMs)
+    if (activeSpan !== undefined) continue
+
+    const { brandKey, brandLabel } = peakBrandOfModel(schedule.model)
+    const nextSpan = spans.find(span => span.startMs > nowMs)
+
+    if (nextSpan !== undefined) {
+      const deltaMs = nextSpan.startMs - nowMs
+      if (deltaMs > 0 && deltaMs <= config.peak.leadMinutes * 60_000) {
+        const startSec = Math.floor(nextSpan.startMs / 1000)
+        const slotIdx = matchingDailySlot(schedule.slots, startSec, tzOffsetHours)
+        const slot = slotIdx >= 0 ? schedule.slots[slotIdx] : schedule.slots[0]
+        const multiplier = slot !== undefined ? peakMultiplierOf(slot.rates, schedule.base) : undefined
+        if (multiplier !== undefined && multiplier > 1) {
+          const cycleKey = localDayKey(startSec, tzOffsetHours)
+          const windowStartMinute = localMinuteOfDay(startSec, tzOffsetHours)
+          const windowEndMinute = resolveSpanEndMinute(nextSpan.startMs, nextSpan.endMs, tzOffsetHours)
+          const startClock = formatAlertClockMinute(windowStartMinute)
+          const dedupeKey = `peak:upcoming:${brandKey}:${cycleKey}:${startClock}:x${String(multiplier)}`
+          if (!seenKeys.has(dedupeKey)) {
+            seenKeys.add(dedupeKey)
+            out.push({
+              kind: 'peak-upcoming',
+              dedupeKey,
+              cycleKey,
+              category: 'peak',
+              severity: 'warning',
+              brandKey,
+              brandLabel,
+              multiplier,
+              leadMinutes: config.peak.leadMinutes,
+              remainingMinutes: Math.max(1, Math.ceil(deltaMs / 60_000)),
+              windowStartMinute,
+              windowEndMinute,
+              transitionAtMs: nextSpan.startMs,
+            })
+          }
+        }
+      }
+    }
+
+    if (config.peak.notifyOffPeak) {
+      let prevSpan: (typeof spans)[number] | undefined
+      for (let i = spans.length - 1; i >= 0; i -= 1) {
+        if (spans[i]!.endMs <= nowMs) {
+          prevSpan = spans[i]
+          break
+        }
+      }
+      if (prevSpan !== undefined) {
+        const elapsedMs = nowMs - prevSpan.endMs
+        if (elapsedMs >= 0 && elapsedMs <= OFFPEAK_ENTRY_GRACE_MS) {
+          const offPeakStartSec = Math.floor(prevSpan.endMs / 1000)
+          const cycleKey = localDayKey(offPeakStartSec, tzOffsetHours)
+          const offPeakStartMinute = localMinuteOfDay(offPeakStartSec, tzOffsetHours)
+          const startClock = formatAlertClockMinute(offPeakStartMinute)
+          const offPeakEndMinute = nextSpan !== undefined && (nextSpan.startMs - prevSpan.endMs) < 24 * 3_600_000
+            ? localMinuteOfDay(Math.floor(nextSpan.startMs / 1000), tzOffsetHours)
+            : null
+          const dedupeKey = `peak:offpeak:${brandKey}:${cycleKey}:${startClock}`
+          if (!seenKeys.has(dedupeKey)) {
+            seenKeys.add(dedupeKey)
+            out.push({
+              kind: 'offpeak-start',
+              dedupeKey,
+              cycleKey,
+              category: 'peak',
+              severity: 'success',
+              brandKey,
+              brandLabel,
+              offPeakStartMinute,
+              offPeakEndMinute,
+              transitionAtMs: prevSpan.endMs,
+            })
+          }
+        }
+      }
+    }
+  }
+
+  return out
+}
+
+/**
+ * Compute the earliest future epoch timestamp (`> nowMs`) at which a peak
+ * warning or off-peak transition notification should wake up and evaluate.
+ * Returns `null` when alerts or peak notifications are disabled or no schedule
+ * is active (preserving zero-idle-timer operation for flat-rate users).
+ */
+export function nextPeakAlertWakeMs(
+  schedules: readonly ActivePeakSchedule[],
+  nowMs: number,
+  config: ResolvedAlertsConfig,
+  dedupedKeys?: ReadonlySet<string>,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+): number | null {
+  if (!config.enabled || !config.peak.enabled || schedules.length === 0 || !Number.isFinite(nowMs)) {
+    return null
+  }
+  let earliest: number | null = null
+  const consider = (candidateMs: number): void => {
+    if (candidateMs <= nowMs) return
+    if (earliest === null || candidateMs < earliest) earliest = candidateMs
+  }
+  const leadMs = config.peak.leadMinutes * 60_000
+
+  for (const schedule of schedules) {
+    if (schedule.slots.length === 0) continue
+    const spans = peakWindowsInEpochSpan(schedule.slots, nowMs, nowMs + PEAK_HORIZON_MS, tzOffsetHours)
+    const { brandKey } = peakBrandOfModel(schedule.model)
+
+    for (const span of spans) {
+      if (span.startMs > nowMs) {
+        const startSec = Math.floor(span.startMs / 1000)
+        const warnAt = span.startMs - leadMs
+        if (warnAt > nowMs) {
+          const slotIdx = matchingDailySlot(schedule.slots, startSec, tzOffsetHours)
+          const slot = slotIdx >= 0 ? schedule.slots[slotIdx] : schedule.slots[0]
+          const multiplier = slot !== undefined ? peakMultiplierOf(slot.rates, schedule.base) : undefined
+          if (multiplier !== undefined && multiplier > 1) {
+            const cycleKey = localDayKey(startSec, tzOffsetHours)
+            const startClock = formatAlertClockMinute(localMinuteOfDay(startSec, tzOffsetHours))
+            const dedupeKey = `peak:upcoming:${brandKey}:${cycleKey}:${startClock}:x${String(multiplier)}`
+            if (dedupedKeys?.has(dedupeKey) !== true) {
+              consider(warnAt)
+            }
+          }
+        }
+      }
+
+      if (config.peak.notifyOffPeak && span.endMs > nowMs) {
+        const endSec = Math.floor(span.endMs / 1000)
+        const cycleKey = localDayKey(endSec, tzOffsetHours)
+        const startClock = formatAlertClockMinute(localMinuteOfDay(endSec, tzOffsetHours))
+        const dedupeKey = `peak:offpeak:${brandKey}:${cycleKey}:${startClock}`
+        if (dedupedKeys?.has(dedupeKey) !== true) {
+          consider(span.endMs)
+        }
+      }
+    }
+  }
+
+  return earliest
+}
+
+function formatBudgetLimitKey(limit: number): string {
+  return Number.isFinite(limit) ? String(Number(limit.toFixed(6))) : String(limit)
+}
+
+/**
+ * Evaluate global and per-provider spending budget crossings (`warn` and
+ * `exceeded` / `blocked`). Jumps directly from `ok` to `exceeded` emit only
+ * the `exceeded` alert without back-firing `warn`.
+ */
+export function evaluateBudgetAlerts(
+  budget: BudgetSnapshot | undefined,
+  config: ResolvedAlertsConfig,
+): BudgetCrossedAlertCandidate[] {
+  if (!config.enabled || !config.budget.enabled || budget === undefined || !budget.costReady) {
+    return []
+  }
+
+  const out: BudgetCrossedAlertCandidate[] = []
+
+  for (const period of budget.periods) {
+    if (period.level === null || period.level === 'ok' || period.spent === null || period.ratio === null) continue
+    const level = period.level
+    const limitKey = formatBudgetLimitKey(period.limit)
+    out.push({
+      kind: 'budget-crossed',
+      dedupeKey: `budget:${period.period}:global:${level}:${period.key}:${limitKey}`,
+      cycleKey: period.key,
+      category: 'budget',
+      severity: level === 'exceeded' ? 'error' : 'warning',
+      level,
+      blocked: level === 'exceeded' && budget.hardBlock,
+      scope: 'global',
+      period: period.period,
+      currency: budget.currency,
+      spent: period.spent,
+      limit: period.limit,
+      ratio: period.ratio,
+      pct: Math.round(period.ratio * 100),
+      action: 'open-budget-settings',
+    })
+  }
+
+  for (const provider of budget.providers ?? []) {
+    if (provider.excludedFromCost) continue
+    for (const period of provider.periods) {
+      if (period.level === null || period.level === 'ok' || period.spent === null || period.ratio === null) continue
+      const level = period.level
+      const limitKey = formatBudgetLimitKey(period.limit)
+      out.push({
+        kind: 'budget-crossed',
+        dedupeKey: `budget:${period.period}:provider:${provider.provider}:${level}:${period.key}:${limitKey}`,
+        cycleKey: period.key,
+        category: 'budget',
+        severity: level === 'exceeded' ? 'error' : 'warning',
+        level,
+        blocked: level === 'exceeded' && provider.hardBlock,
+        scope: 'provider',
+        provider: provider.provider,
+        ...(provider.displayName !== undefined && provider.displayName !== ''
+          ? { providerDisplayName: provider.displayName }
+          : {}),
+        period: period.period,
+        currency: budget.currency,
+        spent: period.spent,
+        limit: period.limit,
+        ratio: period.ratio,
+        pct: Math.round(period.ratio * 100),
+        action: 'open-budget-settings',
+      })
+    }
+  }
+
+  // Prioritize hard-blocked / exceeded before warnings, global before provider, daily before monthly.
+  out.sort((left, right) => {
+    if (left.blocked !== right.blocked) return left.blocked ? -1 : 1
+    if (left.level !== right.level) return left.level === 'exceeded' ? -1 : 1
+    if (left.scope !== right.scope) return left.scope === 'global' ? -1 : 1
+    if (left.period !== right.period) return left.period === 'daily' ? -1 : 1
+    return (left.provider ?? '').localeCompare(right.provider ?? '')
+  })
+
+  return out
+}
+
+interface PersistedAlertsLedger {
+  v: 1
+  deduped: Record<string, string>
+  muted: Partial<Record<ProactiveAlertCategory, string>>
+}
+
+function emptyLedger(): PersistedAlertsLedger {
+  return { v: 1, deduped: {}, muted: {} }
+}
+
+function parseLedger(raw: unknown): PersistedAlertsLedger {
+  if (!isPlainObject(raw)) return emptyLedger()
+  const deduped: Record<string, string> = {}
+  if (isPlainObject(raw['deduped'])) {
+    for (const [k, v] of Object.entries(raw['deduped'])) {
+      if (typeof k === 'string' && k !== '' && typeof v === 'string' && /^\d{4}-\d{2}(?:-\d{2})?$/.test(v)) {
+        deduped[k] = v
+      }
+    }
+  }
+  const muted: Partial<Record<ProactiveAlertCategory, string>> = {}
+  if (isPlainObject(raw['muted'])) {
+    for (const cat of ['peak', 'budget'] as const) {
+      const day = raw['muted'][cat]
+      if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        muted[cat] = day
+      }
+    }
+  }
+  return { v: 1, deduped, muted }
+}
+
+function activeCycleKeysAt(nowMs: number, tzOffsetHours: number): {
+  localDay: string
+  localMonth: string
+  slotDay: string
+} {
+  const { day, month } = localDayAndMonthKeys(nowMs)
+  const slotDay = localDayKey(Math.floor(nowMs / 1000), tzOffsetHours)
+  return { localDay: day, localMonth: month, slotDay }
+}
+
+/**
+ * Local-storage backed + in-memory idempotency ledger storing cycle dedupe
+ * entries and per-category "Mute today" flags with automatic cross-day cleanup.
+ */
+export class AlertsLedgerStore {
+  private ledger: PersistedAlertsLedger
+  private readonly storage: AlertStorageLike | undefined
+
+  constructor(storage?: AlertStorageLike) {
+    this.storage = storage ?? (typeof window !== 'undefined' ? safeLocalStorage() : undefined)
+    this.ledger = this.readFromStorage() ?? emptyLedger()
+  }
+
+  private readFromStorage(): PersistedAlertsLedger | undefined {
+    if (this.storage === undefined) return undefined
+    try {
+      const raw = this.storage.getItem(ALERTS_LEDGER_STORAGE_KEY)
+      if (raw === null) return undefined
+      return parseLedger(JSON.parse(raw))
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Merge latest persisted keys from shared `localStorage` so sibling tabs stay coordinated. */
+  private syncFromStorage(): void {
+    const persisted = this.readFromStorage()
+    if (persisted === undefined) return
+    for (const [key, cycleKey] of Object.entries(persisted.deduped)) {
+      const existing = this.ledger.deduped[key]
+      if (existing === undefined || cycleKey > existing) {
+        this.ledger.deduped[key] = cycleKey
+      }
+    }
+    for (const cat of ['peak', 'budget'] as const) {
+      const persistedDay = persisted.muted[cat]
+      if (persistedDay === undefined) continue
+      const currentDay = this.ledger.muted[cat]
+      if (currentDay === undefined || persistedDay > currentDay) {
+        this.ledger.muted[cat] = persistedDay
+      }
+    }
+  }
+
+  private writeToStorage(): void {
+    if (this.storage === undefined) return
+    try {
+      this.storage.setItem(ALERTS_LEDGER_STORAGE_KEY, JSON.stringify(this.ledger))
+    } catch {
+      // Ignore storage write failures (private browsing / quota full); in-memory state keeps working.
+    }
+  }
+
+  /**
+   * Drop expired `muted` categories (`mutedDay !== today`) and expired cycle
+   * dedupe keys (keeping active/upcoming daily/slot-day and monthly cycle keys).
+   * Returns true if any expired entry was removed.
+   */
+  prune(nowMs: number, tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS): boolean {
+    const { localDay, localMonth, slotDay } = activeCycleKeysAt(nowMs, tzOffsetHours)
+    let changed = false
+
+    for (const cat of ['peak', 'budget'] as const) {
+      const mutedDay = this.ledger.muted[cat]
+      if (mutedDay !== undefined && mutedDay !== localDay) {
+        delete this.ledger.muted[cat]
+        changed = true
+      }
+    }
+
+    for (const [key, cycleKey] of Object.entries(this.ledger.deduped)) {
+      const alive = cycleKey.length === 7
+        ? cycleKey >= localMonth
+        : cycleKey >= localDay || cycleKey >= slotDay
+      if (!alive) {
+        delete this.ledger.deduped[key]
+        changed = true
+      }
+    }
+
+    if (changed) this.writeToStorage()
+    return changed
+  }
+
+  hasDeduped(dedupeKey: string, nowMs: number): boolean {
+    this.syncFromStorage()
+    this.prune(nowMs)
+    return Object.hasOwn(this.ledger.deduped, dedupeKey)
+  }
+
+  markDeduped(dedupeKey: string, cycleKey: string, nowMs: number): void {
+    this.syncFromStorage()
+    this.prune(nowMs)
+    if (this.ledger.deduped[dedupeKey] === cycleKey) return
+    this.ledger.deduped[dedupeKey] = cycleKey
+    this.writeToStorage()
+  }
+
+  dedupedKeySet(nowMs: number): Set<string> {
+    this.syncFromStorage()
+    this.prune(nowMs)
+    return new Set(Object.keys(this.ledger.deduped))
+  }
+
+  isMutedToday(category: ProactiveAlertCategory, nowMs: number): boolean {
+    this.syncFromStorage()
+    this.prune(nowMs)
+    const { localDay } = activeCycleKeysAt(nowMs, SLOT_TZ_OFFSET_HOURS)
+    return this.ledger.muted[category] === localDay
+  }
+
+  muteToday(category: ProactiveAlertCategory, nowMs: number): void {
+    this.syncFromStorage()
+    this.prune(nowMs)
+    const { localDay } = activeCycleKeysAt(nowMs, SLOT_TZ_OFFSET_HOURS)
+    if (this.ledger.muted[category] === localDay) return
+    this.ledger.muted[category] = localDay
+    this.writeToStorage()
+  }
+
+  clear(): void {
+    this.ledger = emptyLedger()
+    if (this.storage !== undefined) {
+      try {
+        this.storage.removeItem?.(ALERTS_LEDGER_STORAGE_KEY)
+      } catch {
+        // Ignore removal errors.
+      }
+    }
+  }
+}
+
+function safeLocalStorage(): AlertStorageLike | undefined {
+  try {
+    if (typeof window === 'undefined') return undefined
+    const storage = window.localStorage as Partial<AlertStorageLike> | undefined
+    return storage !== undefined
+      && typeof storage.getItem === 'function'
+      && typeof storage.setItem === 'function'
+      ? (storage as AlertStorageLike)
+      : undefined
+  } catch {
+    return undefined
+  }
+}

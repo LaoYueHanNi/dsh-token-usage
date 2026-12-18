@@ -23,8 +23,8 @@ import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-clie
 import type { CardActions, CardStore, ImageCompressionPreset } from './card-form.ts'
 import {
   BUDGET_WARN_RATIO_DEFAULT,
-  FULL_SYNC_PATH, PRICING_SYNC_PATH, REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
-  type FullSyncView, type PricingSyncResult,
+  FULL_SYNC_PATH, PEAK_ALERT_LEAD_OPTIONS, PRICING_SYNC_PATH, REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
+  type FullSyncView, type PeakAlertLeadMinutes, type PricingSyncResult,
 } from '../wire.ts'
 import { ExcludedProvidersDialog } from './ExcludedProvidersDialog.tsx'
 import { HoverHint } from './HoverHint.tsx'
@@ -91,8 +91,19 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const [picking, setPicking] = useState(false)
   const [providersDialogOpen, setProvidersDialogOpen] = useState(false)
   const [providerBudgetDialogOpen, setProviderBudgetDialogOpen] = useState(false)
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() => {
+    if (typeof window === 'undefined') return 'unsupported'
+    const raw = (window as unknown as { Notification?: { permission?: NotificationPermission } }).Notification
+    return raw?.permission ?? 'unsupported'
+  })
   const { t } = props
   const state = props.useTokenUsageCard(snapshot => snapshot)
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return
+    const raw = (window as unknown as { Notification?: { permission?: NotificationPermission } }).Notification
+    setNotifPermission(raw?.permission ?? 'unsupported')
+  }, [open, state.alerts.osNotification])
 
   // Discard unstaged changes when navigating away from the page.
   const discardRef = useRef(props.discard)
@@ -549,6 +560,152 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 />
               )
               : null}
+            <div className={css.budgetSection} data-alerts-section="true">
+              <div className={css.budgetHead}>
+                <span className={css.titleWithHint}>
+                  <span className={css.budgetTitle}>{t('card.alerts.title')}</span>
+                  <SettingHint label={t('card.alerts.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                  {state.alertsOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+                </span>
+              </div>
+              <div className={css.field}>
+                <label className={css.pinRow} htmlFor="token-usage-card-alerts-enabled">
+                  <input
+                    id="token-usage-card-alerts-enabled"
+                    type="checkbox"
+                    className={css.pinCheck}
+                    checked={state.alerts.enabled}
+                    disabled={lockInput}
+                    onChange={event => { props.editAlerts({ enabled: event.target.checked }) }}
+                  />
+                  <span className={css.fieldLabel}>{t('card.alerts.enabled.label')}</span>
+                </label>
+              </div>
+              <div className={state.alerts.enabled ? css.nestedToggles : `${css.nestedToggles} ${css.nestedTogglesDisabled}`}>
+                <div className={css.alertsChannelRow}>
+                  <label className={css.pinRow} htmlFor="token-usage-card-alerts-toast">
+                    <input
+                      id="token-usage-card-alerts-toast"
+                      type="checkbox"
+                      className={css.pinCheck}
+                      checked={state.alerts.inAppToast}
+                      disabled={lockInput || !state.alerts.enabled}
+                      onChange={event => { props.editAlerts({ inAppToast: event.target.checked }) }}
+                    />
+                    <span className={css.fieldLabel}>{t('card.alerts.inAppToast.label')}</span>
+                  </label>
+                  <span className={css.checkFieldRow}>
+                    <label className={css.pinRow} htmlFor="token-usage-card-alerts-os">
+                      <input
+                        id="token-usage-card-alerts-os"
+                        type="checkbox"
+                        className={css.pinCheck}
+                        checked={state.alerts.osNotification}
+                        disabled={lockInput || !state.alerts.enabled}
+                        onChange={event => {
+                          const checked = event.target.checked
+                          props.editAlerts({ osNotification: checked })
+                          if (checked && typeof window !== 'undefined') {
+                            const notif = (window as unknown as {
+                              Notification?: {
+                                permission?: NotificationPermission
+                                requestPermission?: () => Promise<NotificationPermission>
+                              }
+                            }).Notification
+                            if (notif?.permission === 'default' && typeof notif.requestPermission === 'function') {
+                              void notif.requestPermission()
+                                .then(perm => { setNotifPermission(perm) })
+                                .catch(() => { /* ignore permission errors */ })
+                            } else if (notif?.permission !== undefined) {
+                              setNotifPermission(notif.permission)
+                            }
+                          }
+                        }}
+                      />
+                      <span className={css.fieldLabel}>{t('card.alerts.osNotification.label')}</span>
+                    </label>
+                    <SettingHint label={t('card.alerts.osNotification.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                  </span>
+                </div>
+                {state.alerts.enabled && state.alerts.osNotification && notifPermission === 'denied'
+                  ? <p className={css.hint} role="status">{t('card.alerts.osNotification.denied')}</p>
+                  : state.alerts.enabled && state.alerts.osNotification && notifPermission === 'unsupported'
+                    ? <p className={css.hint} role="status">{t('card.alerts.osNotification.unsupported')}</p>
+                    : null}
+                <div className={css.field}>
+                  <div className={css.checkFieldRow}>
+                    <label className={css.pinRow} htmlFor="token-usage-card-alerts-peak">
+                      <input
+                        id="token-usage-card-alerts-peak"
+                        type="checkbox"
+                        className={css.pinCheck}
+                        checked={state.alerts.peak.enabled}
+                        disabled={lockInput || !state.alerts.enabled}
+                        onChange={event => { props.editAlerts({ peakEnabled: event.target.checked }) }}
+                      />
+                      <span className={css.fieldLabel}>{t('card.alerts.peak.enabled.label')}</span>
+                    </label>
+                    <SettingHint label={t('card.alerts.peak.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                  </div>
+                </div>
+                {state.alerts.peak.enabled
+                  ? (
+                    <div className={css.nestedToggles}>
+                      <div className={css.alertsLeadRow}>
+                        <span className={css.alertsLeadSelectWrap}>
+                          <label className={css.fieldLabel} htmlFor="token-usage-card-alerts-peak-lead">
+                            {t('card.alerts.peak.lead.label')}
+                          </label>
+                          <MenuSelect
+                            id="token-usage-card-alerts-peak-lead"
+                            ariaLabel={t('card.alerts.peak.lead.label')}
+                            value={String(state.alerts.peak.leadMinutes)}
+                            disabled={lockInput || !state.alerts.enabled}
+                            options={PEAK_ALERT_LEAD_OPTIONS.map(minutes => ({
+                              value: String(minutes),
+                              label: t('card.alerts.peak.leadOption', { minutes: String(minutes) }),
+                            }))}
+                            onChange={next => {
+                              const parsed = Number(next)
+                              if (parsed === 5 || parsed === 10 || parsed === 15) {
+                                props.editAlerts({ peakLeadMinutes: parsed as PeakAlertLeadMinutes })
+                              }
+                            }}
+                          />
+                        </span>
+                        <label className={css.pinRow} htmlFor="token-usage-card-alerts-offpeak">
+                          <input
+                            id="token-usage-card-alerts-offpeak"
+                            type="checkbox"
+                            className={css.pinCheck}
+                            checked={state.alerts.peak.notifyOffPeak}
+                            disabled={lockInput || !state.alerts.enabled}
+                            onChange={event => { props.editAlerts({ peakNotifyOffPeak: event.target.checked }) }}
+                          />
+                          <span className={css.fieldLabel}>{t('card.alerts.peak.notifyOffPeak.label')}</span>
+                        </label>
+                      </div>
+                    </div>
+                  )
+                  : null}
+                <div className={css.field}>
+                  <div className={css.checkFieldRow}>
+                    <label className={css.pinRow} htmlFor="token-usage-card-alerts-budget">
+                      <input
+                        id="token-usage-card-alerts-budget"
+                        type="checkbox"
+                        className={css.pinCheck}
+                        checked={state.alerts.budget.enabled}
+                        disabled={lockInput || !state.alerts.enabled}
+                        onChange={event => { props.editAlerts({ budgetEnabled: event.target.checked }) }}
+                      />
+                      <span className={css.fieldLabel}>{t('card.alerts.budget.enabled.label')}</span>
+                    </label>
+                    <SettingHint label={t('card.alerts.budget.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                  </div>
+                </div>
+              </div>
+            </div>
             <div className={css.budgetSection} data-excluded-providers-section="true">
               <div className={css.budgetHead}>
                 <span className={css.titleWithHint}>

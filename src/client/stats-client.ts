@@ -20,6 +20,7 @@ import {
   encodeStatsQuery,
   type ActivePeakSchedule,
   type ActivityInsights,
+  type AlertsStatsPayload,
   type AnnualReportPayload,
   type AnnualReportPrivacy,
   type AssociationStorageError,
@@ -50,6 +51,7 @@ import {
   type SessionToolAttributionSnapshot,
   type SessionUsageRow,
   type StatsScope,
+  type StatsPayload,
   type SubagentRoster,
   type UsageAuxRow,
   type UsageDayRow,
@@ -72,6 +74,7 @@ export type StatsQueryRequest =
     project?: string | undefined
   }
   | { intent: 'providers' }
+  | { intent: 'alerts'; root?: string | undefined; model?: string | undefined; provider?: string | undefined }
   | { intent: 'chip'; root: string; scope: StatsScope }
   | { intent: 'session'; root: string; scope: StatsScope }
 
@@ -79,6 +82,7 @@ export type StatsQueryRequest =
 export interface StatsResponseMap {
   whole: WholeStatsView
   providers: ProvidersStatsPayload
+  alerts: AlertsStatsPayload
   chip: SessionChipStatsPayload
   session: SessionDetailStatsPayload
 }
@@ -247,6 +251,13 @@ export function statsQueryUrl(request: StatsQueryRequest): string {
   switch (request.intent) {
     case 'providers':
       return STATS_PATH + encodeStatsQuery({ fields: 'providers' })
+    case 'alerts':
+      return STATS_PATH + encodeStatsQuery({
+        fields: 'alerts',
+        ...(request.root !== undefined && request.root !== '' ? { root: request.root } : {}),
+        ...(request.model !== undefined && request.model !== '' ? { model: request.model } : {}),
+        ...(request.provider !== undefined && request.provider !== '' ? { provider: request.provider } : {}),
+      })
     case 'chip':
       return STATS_PATH + encodeStatsQuery({ root: request.root, scope: request.scope, fields: 'chip' })
     case 'session':
@@ -298,6 +309,41 @@ export function decodeProvidersStats(value: unknown): ProvidersStatsPayload {
     byProvider,
     ...(providerNames !== undefined ? { providerNames } : {}),
     ...(activeProviders !== undefined ? { activeProviders } : {}),
+  }
+}
+
+/**
+ * Decode a `fields=alerts` payload from `unknown`. Validates `asOf`, optional
+ * `budget`, and active/recent peak-pricing schedules.
+ */
+export function decodeAlertsStats(value: unknown): AlertsStatsPayload {
+  if (!isPlainObject(value)) throw invalidResponse('alerts', 'body must be an object')
+  if (value['scope'] !== undefined && value['scope'] !== 'alerts') {
+    throw invalidResponse('alerts', 'scope mismatch')
+  }
+  const asOf = isFiniteNumber(value['asOf']) ? value['asOf'] : Date.now()
+  const budget = decodeOptionalObject<BudgetSnapshot>(value['budget'])
+  if (budget === null) throw invalidResponse('alerts', 'invalid budget')
+  const rawSchedules = value['peakSchedules']
+  if (rawSchedules !== undefined && !Array.isArray(rawSchedules)) {
+    throw invalidResponse('alerts', 'invalid peakSchedules')
+  }
+  const peakSchedules: ActivePeakSchedule[] = []
+  for (const item of rawSchedules ?? []) {
+    if (
+      isPlainObject(item)
+      && typeof item['model'] === 'string'
+      && isPlainObject(item['base'])
+      && Array.isArray(item['slots'])
+    ) {
+      peakSchedules.push(item as unknown as ActivePeakSchedule)
+    }
+  }
+  return {
+    scope: 'alerts',
+    asOf,
+    ...(budget !== undefined ? { budget } : {}),
+    peakSchedules,
   }
 }
 
@@ -591,6 +637,28 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
  * @param options - optional `AbortSignal` forwarded to `fetch`.
  * @returns the decoded response narrowed to the matching intent contract.
  */
+const statsListeners = new Set<(payload: StatsPayload) => void>()
+
+/**
+ * Subscribe to decoded `/token-usage/stats` payloads across all stats readers
+ * (`chip`, `session`, `whole`, `alerts`). Used by proactive alerts to reuse
+ * live updates without issuing redundant HTTP requests.
+ */
+export function subscribeStatsPayload(listener: (payload: StatsPayload) => void): () => void {
+  statsListeners.add(listener)
+  return () => { statsListeners.delete(listener) }
+}
+
+function notifyStatsListeners(payload: StatsPayload): void {
+  for (const listener of [...statsListeners]) {
+    try {
+      listener(payload)
+    } catch {
+      // Listener errors must never break the triggering caller's fetch.
+    }
+  }
+}
+
 export async function fetchStats<R extends StatsQueryRequest>(
   request: R,
   options: FetchStatsOptions = {},
@@ -604,16 +672,29 @@ export async function fetchStats<R extends StatsQueryRequest>(
     throw new Error(`HTTP ${String(response?.status ?? 'unknown')}`)
   }
   const body: unknown = await response.json()
+  let decoded: StatsResponseMap[R['intent']]
   switch (request.intent) {
     case 'providers':
-      return decodeProvidersStats(body) as StatsResponseMap[R['intent']]
+      decoded = decodeProvidersStats(body) as StatsResponseMap[R['intent']]
+      break
+    case 'alerts':
+      decoded = decodeAlertsStats(body) as StatsResponseMap[R['intent']]
+      notifyStatsListeners(decoded as StatsPayload)
+      break
     case 'chip':
-      return decodeSessionChipStats(body) as StatsResponseMap[R['intent']]
+      decoded = decodeSessionChipStats(body) as StatsResponseMap[R['intent']]
+      notifyStatsListeners(decoded as StatsPayload)
+      break
     case 'session':
-      return decodeSessionDetailStats(body) as StatsResponseMap[R['intent']]
+      decoded = decodeSessionDetailStats(body) as StatsResponseMap[R['intent']]
+      notifyStatsListeners(decoded as StatsPayload)
+      break
     case 'whole':
-      return decodeWholeStats(body) as StatsResponseMap[R['intent']]
+      decoded = decodeWholeStats(body) as StatsResponseMap[R['intent']]
+      notifyStatsListeners(decoded as StatsPayload)
+      break
   }
+  return decoded
 }
 
 /** Query parameters for the annual report JSON endpoint. */

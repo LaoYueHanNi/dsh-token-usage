@@ -124,6 +124,11 @@ import {
 import type { ManualCompactResult } from './ContextHealthCard.tsx'
 import { PanellistMoreEntry } from './PanellistMoreEntry.tsx'
 import { PanellistPinEntry } from './PanellistPinEntry.tsx'
+import { resolveAlertsConfig } from '../alerts.ts'
+import type { AlertsConfig, BudgetConfig } from '../wire.ts'
+import { formatProactiveAlertCopy } from './proactive-alert-copy.ts'
+import { ProactiveAlertsController } from './proactive-alerts-controller.ts'
+import { ProactiveAlertHost } from './ProactiveAlertToast.tsx'
 import { QuotaButton, type ModelSelectionSource } from './QuotaButton.tsx'
 import { TokenUsageCard } from './TokenUsageCard.tsx'
 import { TokenUsageSection } from './TokenUsageSection.tsx'
@@ -226,6 +231,10 @@ export interface SyncedConfigLike {
   readonly sidebarPinned?: SyncedConfigRefLike<boolean | undefined>
   readonly settingsSectionEnabled?: SyncedConfigRefLike<boolean | undefined>
   readonly contextHealthEnabled?: SyncedConfigRefLike<boolean | undefined>
+  readonly pricingRegion?: SyncedConfigRefLike<'domestic' | 'overseas' | undefined>
+  readonly budget?: SyncedConfigRefLike<BudgetConfig | undefined>
+  readonly excludedCostProviders?: SyncedConfigRefLike<readonly string[] | undefined>
+  readonly alerts?: SyncedConfigRefLike<AlertsConfig | undefined>
 }
 
 const hasSyncedRef = <T>(ref: SyncedConfigRefLike<T> | undefined): ref is SyncedConfigRefLike<T> =>
@@ -421,6 +430,10 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   const pinnedRef = hasSyncedRef(config?.sidebarPinned) ? config.sidebarPinned : undefined
   const sectionRef = hasSyncedRef(config?.settingsSectionEnabled) ? config.settingsSectionEnabled : undefined
   const contextHealthRef = hasSyncedRef(config?.contextHealthEnabled) ? config.contextHealthEnabled : undefined
+  const pricingRegionRef = hasSyncedRef(config?.pricingRegion) ? config.pricingRegion : undefined
+  const budgetRef = hasSyncedRef(config?.budget) ? config.budget : undefined
+  const excludedProvidersRef = hasSyncedRef(config?.excludedCostProviders) ? config.excludedCostProviders : undefined
+  const alertsRef = hasSyncedRef(config?.alerts) ? config.alerts : undefined
 
   const readContextHealthEnabled = (): boolean => {
     const chSnap = activeContextHealthTarget.getSnapshot()
@@ -611,12 +624,144 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   })
   ctx.effect(() => () => { disposeDock() }, 'token-usage: dock controller')
 
-  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-    name: 'shell.overlay',
-    id: 'token-usage-dock-fallback',
-    locale: NS,
-    inject: () => ({ dockController }),
-  }, DockFallbackNoticeToast))
+  let budgetScrollTimer: ReturnType<typeof setTimeout> | undefined
+  const openBudgetSettings = (): void => {
+    openPluginSettings()
+    if (typeof document === 'undefined') return
+    if (budgetScrollTimer !== undefined) {
+      clearTimeout(budgetScrollTimer)
+      budgetScrollTimer = undefined
+    }
+    // Plugin settings view & README mount asynchronously after navigation; wait until
+    // the budget section is mounted and its layout position settles before scrolling once.
+    let attempts = 0
+    let lastTop: number | undefined
+    const MAX_ATTEMPTS = 25
+    const tryScroll = (): void => {
+      budgetScrollTimer = undefined
+      const target = document.querySelector<HTMLElement>('[data-budget-section]')
+      const rect = target?.getBoundingClientRect()
+      if (target !== null && rect !== undefined && rect.height > 0) {
+        const currentTop = Math.round(rect.top)
+        if (lastTop !== undefined && Math.abs(currentTop - lastTop) <= 2) {
+          target.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+          return
+        }
+        lastTop = currentTop
+      }
+      attempts += 1
+      if (attempts < MAX_ATTEMPTS) {
+        budgetScrollTimer = setTimeout(tryScroll, 80)
+      } else if (target !== null) {
+        target.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+      }
+    }
+    budgetScrollTimer = setTimeout(tryScroll, 80)
+  }
+
+  const getUiSessionCurrentSource = () => (ctx.get?.('uiSession' as never) as {
+    readonly adapter?: {
+      readonly current?: {
+        getSnapshot(): { readonly key?: string | undefined } | undefined
+        subscribe?(listener: () => void): () => void
+      }
+    }
+  } | undefined)?.adapter?.current
+
+  const getActiveSessionId = (): string | undefined => {
+    const fromAdapter = getUiSessionCurrentSource()?.getSnapshot()?.key
+    if (typeof fromAdapter === 'string' && fromAdapter !== '') return fromAdapter
+    const snap = getSessions()?.list?.getSnapshot() as {
+      readonly current?: unknown
+      readonly byId?: Readonly<Record<string, { readonly id?: unknown; readonly retainedBy?: { readonly mainView?: number } }>>
+    } | undefined
+    if (typeof snap?.current === 'string' && snap.current !== '') return snap.current
+    if (snap?.byId !== undefined) {
+      for (const item of Object.values(snap.byId)) {
+        if ((item.retainedBy?.mainView ?? 0) > 0 && typeof item.id === 'string' && item.id !== '') {
+          return item.id
+        }
+      }
+    }
+    return undefined
+  }
+
+  const modelDirectory: { service: ModelSelectionSource | undefined } = { service: undefined }
+  const alertsController = new ProactiveAlertsController({
+    getConfig: () => resolveAlertsConfig(
+      alertsRef !== undefined ? alertsRef.get() : activeTarget.getSnapshot().value?.alerts,
+    ),
+    subscribeConfig: (listener) => {
+      if (alertsRef !== undefined) return alertsRef.subscribe(listener)
+      targetListeners.add(listener)
+      return () => { targetListeners.delete(listener) }
+    },
+    getActiveSessionId,
+    getModelSelection: (sid) => {
+      try {
+        return modelDirectory.service?.directoryFor(sid).store.getSnapshot().current ?? undefined
+      } catch {
+        return undefined
+      }
+    },
+    subscribeSessionChanges: (listener) => {
+      const list = getSessions()?.list as { subscribe?: (cb: () => void) => () => void } | undefined
+      const unsubList = typeof list?.subscribe === 'function' ? list.subscribe(listener) : undefined
+      const currentSource = getUiSessionCurrentSource()
+      const unsubCurrent = typeof currentSource?.subscribe === 'function'
+        ? currentSource.subscribe(listener)
+        : undefined
+      return () => {
+        unsubList?.()
+        unsubCurrent?.()
+      }
+    },
+    subscribeModelSelection: (sid, listener) => {
+      if (modelDirectory.service === undefined) return () => {}
+      try {
+        return modelDirectory.service.directoryFor(sid).store.subscribe(listener)
+      } catch {
+        return () => {}
+      }
+    },
+    onOpenBudgetSettings: openBudgetSettings,
+    formatAlert: alert => formatProactiveAlertCopy(alert, t),
+  })
+
+  ctx.effect(() => {
+    const unsubPricing = pricingRegionRef?.subscribe(() => { void alertsController.refreshFromServer() })
+    const unsubBudget = budgetRef?.subscribe(() => { void alertsController.refreshFromServer() })
+    const unsubExcluded = excludedProvidersRef?.subscribe(() => { void alertsController.refreshFromServer() })
+    return () => {
+      unsubPricing?.()
+      unsubBudget?.()
+      unsubExcluded?.()
+      if (budgetScrollTimer !== undefined) {
+        clearTimeout(budgetScrollTimer)
+        budgetScrollTimer = undefined
+      }
+      alertsController.dispose()
+    }
+  }, 'token-usage: proactive alerts controller')
+
+  ctx.effect(() => ctx.slots.inject('shell.overlay', () => {
+    const disposeDockFallback = ctx.slots.register({
+      name: 'shell.overlay',
+      id: 'token-usage-dock-fallback',
+      locale: NS,
+      inject: () => ({ dockController }),
+    }, DockFallbackNoticeToast)
+    const disposeAlerts = ctx.slots.register({
+      name: 'shell.overlay',
+      id: 'token-usage-proactive-alerts',
+      locale: NS,
+      inject: () => ({ controller: alertsController }),
+    }, ProactiveAlertHost)
+    return () => {
+      disposeDockFallback()
+      disposeAlerts()
+    }
+  }), 'token-usage: shell overlay')
 
   // The composer-dock usage pill: one entry of the
   // `conversation.composer.dock` slot list (`order: 10`, after the
@@ -672,10 +817,10 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   // provider, before any request is sent. The service attaches through an
   // OPTIONAL inject — a shell without it falls back to the host's own
   // resolution (last request's provider, else the default selection).
-  const modelDirectory: { service: ModelSelectionSource | undefined } = { service: undefined }
   ctx.inject(['modelDirectories'], (modelCtx) => {
     modelCtx.effect(() => {
       modelDirectory.service = (modelCtx as unknown as { modelDirectories?: ModelSelectionSource }).modelDirectories
+      alertsController.onModelDirectoryReady()
       return () => { modelDirectory.service = undefined }
     }, 'token-usage: model directory seam')
   })

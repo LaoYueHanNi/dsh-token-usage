@@ -1,0 +1,649 @@
+/**
+ * Client-side proactive light-reminder controller:
+ * - Coordinates cycle idempotency & "Mute today" persistence in `localStorage`.
+ * - Reuses `/token-usage/stats` payloads already fetched by CostPill / UsageView
+ *   and fetches lightweight `fields=alerts` snapshots only on startup, session /
+ *   model switches, live config edits, or session churn when needed.
+ * - Schedules at most one local wall-clock timeout only when peak-priced models
+ *   are active (zero idle timers for flat-rate users).
+ * - Routes alerts exclusively between foreground in-app Toast (`max 2`, `5.5s`
+ *   auto-dismiss, pause on hover) and background Web `Notification` API
+ *   (`document.hidden === true` & opt-in enabled), degrading gracefully if
+ *   unavailable or denied.
+ *
+ * @module token-usage/client/proactive-alerts-controller
+ */
+
+import {
+  AlertsLedgerStore,
+  evaluateBudgetAlerts,
+  evaluatePeakAlerts,
+  nextPeakAlertWakeMs,
+  type ProactiveAlertCandidate,
+  type ProactiveAlertCategory,
+} from '../alerts.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, BudgetSnapshot, ResolvedAlertsConfig, StatsPayload } from '../wire.ts'
+import { fetchStats, subscribeStatsPayload } from './stats-client.ts'
+import type { FormattedProactiveAlert } from './proactive-alert-copy.ts'
+
+/** Default Toast visibility duration before auto-dismiss (ms). */
+export const PROACTIVE_TOAST_DURATION_MS = 5_500
+
+/** Maximum simultaneously displayed in-app proactive alert toasts. */
+export const MAX_VISIBLE_PROACTIVE_TOASTS = 2
+
+/** Maximum timer slice when waiting for a distant peak transition (ms). */
+const MAX_WAKE_SLICE_MS = 300_000
+/** Coarse timer slice while peak alerts are muted for the rest of today (ms). */
+const MAX_MUTED_WAKE_SLICE_MS = 3_600_000
+const MIN_WAKE_DELAY_MS = 50
+const SESSION_CHURN_DEBOUNCE_MS = 350
+const STALE_FOCUS_REFRESH_MS = 10 * 60_000
+
+function alertPriorityRank(alert: ProactiveAlertCandidate): number {
+  if (alert.kind === 'budget-crossed') {
+    if (alert.blocked) return 4
+    if (alert.level === 'exceeded') return 3
+    return 2
+  }
+  return alert.kind === 'peak-upcoming' ? 2 : 1
+}
+
+function nextLocalMidnightMs(nowMs: number): number {
+  const dt = new Date(nowMs)
+  return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + 1, 0, 0, 0, 0).getTime()
+}
+
+/** Minimal Web `Notification` constructor contract for safe testing & degradation. */
+export interface NotificationConstructorLike {
+  readonly permission?: NotificationPermission
+  new (title: string, options?: NotificationOptions): {
+    onclick?: ((this: Notification, ev: Event) => unknown) | null
+    close?: () => void
+  }
+}
+
+/** One active in-app Toast item displayed in the bottom-right portal stack. */
+export interface ActiveProactiveToast {
+  readonly uid: number
+  readonly alert: ProactiveAlertCandidate
+  readonly durationMs: number
+  readonly paused: boolean
+}
+
+interface InternalToast {
+  uid: number
+  alert: ProactiveAlertCandidate
+  durationMs: number
+  remainingMs: number
+  startedAtMs: number
+  paused: boolean
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+
+export interface ProactiveAlertsControllerOptions {
+  getConfig: () => ResolvedAlertsConfig
+  subscribeConfig?: ((listener: () => void) => () => void) | undefined
+  getActiveSessionId?: (() => string | undefined) | undefined
+  getModelSelection?: ((sessionId: string) => { provider?: string | undefined; model?: string | undefined } | undefined) | undefined
+  subscribeSessionChanges?: ((listener: () => void) => () => void) | undefined
+  subscribeModelSelection?: ((sessionId: string, listener: () => void) => () => void) | undefined
+  onOpenBudgetSettings?: (() => void) | undefined
+  formatAlert: (alert: ProactiveAlertCandidate) => FormattedProactiveAlert
+  now?: (() => number) | undefined
+  ledger?: AlertsLedgerStore | undefined
+  fetchAlerts?: ((options: { root?: string; model?: string; provider?: string; signal: AbortSignal }) => Promise<AlertsStatsPayload>) | undefined
+  getNotificationConstructor?: (() => NotificationConstructorLike | undefined) | undefined
+  isDocumentHidden?: (() => boolean) | undefined
+}
+
+/**
+ * Stateful coordinator managing foreground Toast stack, background OS
+ * notification dispatch, peak clock scheduling, and clean Cordis teardown.
+ */
+export class ProactiveAlertsController {
+  private readonly ledger: AlertsLedgerStore
+  private readonly now: () => number
+  private readonly fetchAlerts: (options: {
+    root?: string
+    model?: string
+    provider?: string
+    signal: AbortSignal
+  }) => Promise<AlertsStatsPayload>
+  private readonly getNotificationConstructor: () => NotificationConstructorLike | undefined
+  private readonly isDocumentHidden: () => boolean
+
+  private readonly toastListeners = new Set<() => void>()
+  private readonly activeToasts: InternalToast[] = []
+  private toastsSnapshot: readonly ActiveProactiveToast[] = []
+  private nextUid = 0
+
+  private latestBudget: BudgetSnapshot | undefined
+  private latestSchedules: ActivePeakSchedule[] = []
+  private readonly knownProviderNames = new Map<string, string>()
+  private lastStatsSettledAt = 0
+
+  private wakeTimer: ReturnType<typeof setTimeout> | undefined
+  private churnTimer: ReturnType<typeof setTimeout> | undefined
+  private inflightAbort: AbortController | undefined
+
+  private started = false
+  private disposed = false
+  private stopDisposers: Array<() => void> = []
+  private modelUnsub: (() => void) | undefined
+  private watchedModelSessionId: string | undefined
+  private lastSelectionKey = ''
+  private pendingSelectionRefresh = false
+  private readonly ingestedFromSubscription = new WeakSet<object>()
+
+  constructor(private readonly options: ProactiveAlertsControllerOptions) {
+    this.ledger = options.ledger ?? new AlertsLedgerStore()
+    this.now = options.now ?? (() => Date.now())
+    this.fetchAlerts = options.fetchAlerts ?? (opts => fetchStats({
+      intent: 'alerts',
+      ...(opts.root !== undefined ? { root: opts.root } : {}),
+      ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.provider !== undefined ? { provider: opts.provider } : {}),
+    }, { signal: opts.signal }))
+    this.getNotificationConstructor = options.getNotificationConstructor ?? (() => {
+      if (typeof window === 'undefined') return undefined
+      const raw = (window as unknown as { Notification?: unknown }).Notification
+      return typeof raw === 'function' ? (raw as NotificationConstructorLike) : undefined
+    })
+    this.isDocumentHidden = options.isDocumentHidden ?? (() =>
+      typeof document !== 'undefined' && document.hidden === true)
+  }
+
+  /** Current immutable snapshot of active visible Toast items (for `useSyncExternalStore`). */
+  getToastsSnapshot = (): readonly ActiveProactiveToast[] => this.toastsSnapshot
+
+  /** Subscribe to visible Toast stack updates. */
+  subscribeToasts = (listener: () => void): (() => void) => {
+    this.toastListeners.add(listener)
+    return () => { this.toastListeners.delete(listener) }
+  }
+
+  /** Begin background monitoring, listeners, and initial state fetch (idempotent). */
+  start(): void {
+    if (this.disposed || this.started) return
+    this.started = true
+
+    const onConfigChange = (): void => { this.handleConfigChanged() }
+    const unsubConfig = this.options.subscribeConfig?.(onConfigChange)
+    if (unsubConfig !== undefined) this.stopDisposers.push(unsubConfig)
+
+    const unsubStats = subscribeStatsPayload(payload => {
+      this.ingestedFromSubscription.add(payload)
+      this.ingestStatsPayload(payload)
+    })
+    this.stopDisposers.push(unsubStats)
+
+    const onSessionListChange = (): void => { this.handleSessionOrSelectionEvent() }
+    const unsubSessions = this.options.subscribeSessionChanges?.(onSessionListChange)
+    if (unsubSessions !== undefined) this.stopDisposers.push(unsubSessions)
+    this.bindActiveSessionModelWatch()
+
+    if (typeof document !== 'undefined') {
+      const onVisibility = (): void => {
+        if (!this.isDocumentHidden()) {
+          this.evaluateNow()
+          this.scheduleNextWake()
+          const config = this.options.getConfig()
+          if (config.enabled && (this.now() - this.lastStatsSettledAt) >= STALE_FOCUS_REFRESH_MS) {
+            void this.refreshFromServer()
+          }
+        }
+      }
+      document.addEventListener('visibilitychange', onVisibility)
+      this.stopDisposers.push(() => { document.removeEventListener('visibilitychange', onVisibility) })
+    }
+
+    if (typeof window !== 'undefined') {
+      const onFocus = (): void => {
+        this.evaluateNow()
+        this.scheduleNextWake()
+      }
+      const onPricingOrBudgetChanged = (): void => { void this.refreshFromServer() }
+      const onAlertsConfigChanged = (): void => { this.handleConfigChanged() }
+      window.addEventListener('focus', onFocus)
+      window.addEventListener('token-usage:pricing-table-changed', onPricingOrBudgetChanged)
+      window.addEventListener('token-usage:excluded-cost-providers-changed', onPricingOrBudgetChanged)
+      window.addEventListener('token-usage:alerts-config-changed', onAlertsConfigChanged)
+      this.stopDisposers.push(() => {
+        window.removeEventListener('focus', onFocus)
+        window.removeEventListener('token-usage:pricing-table-changed', onPricingOrBudgetChanged)
+        window.removeEventListener('token-usage:excluded-cost-providers-changed', onPricingOrBudgetChanged)
+        window.removeEventListener('token-usage:alerts-config-changed', onAlertsConfigChanged)
+      })
+    }
+
+    this.lastSelectionKey = this.currentSelectionKey()
+    this.scheduleNextWake()
+    if (this.options.getConfig().enabled) {
+      void this.refreshFromServer()
+    }
+  }
+
+  /** Rebind the active session's model directory listener when host `modelDirectories` attaches lazily. */
+  onModelDirectoryReady(): void {
+    if (this.disposed) return
+    this.modelUnsub?.()
+    this.modelUnsub = undefined
+    this.watchedModelSessionId = undefined
+    if (!this.started) return
+    this.bindActiveSessionModelWatch()
+    const nextKey = this.currentSelectionKey()
+    if (nextKey !== this.lastSelectionKey) {
+      this.lastSelectionKey = nextKey
+      void this.refreshFromServer()
+    }
+  }
+
+  /** Pause monitoring and release DOM/network timers cleanly. */
+  stop(): void {
+    if (!this.started) return
+    this.started = false
+    this.clearWakeTimer()
+    this.clearChurnTimer()
+    this.abortInflight()
+    this.modelUnsub?.()
+    this.modelUnsub = undefined
+    this.watchedModelSessionId = undefined
+    this.pendingSelectionRefresh = false
+    while (this.stopDisposers.length > 0) {
+      try {
+        this.stopDisposers.pop()?.()
+      } catch {
+        // Guard listener teardown errors.
+      }
+    }
+  }
+
+  /** Permanently dispose controller, active timers, and visible toasts. */
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.stop()
+    this.clearAllToasts()
+    this.toastListeners.clear()
+  }
+
+  /** Manually feed a snapshot (used directly by tests and live stats hooks). */
+  ingestStatsPayload(payload: StatsPayload): void {
+    if (this.disposed) return
+    this.lastStatsSettledAt = this.now()
+    if ('providerNames' in payload && payload.providerNames !== undefined) {
+      for (const [key, label] of Object.entries(payload.providerNames)) {
+        if (typeof label === 'string' && label !== '') this.knownProviderNames.set(key, label)
+      }
+    }
+    if ('budget' in payload && payload.budget !== undefined) {
+      for (const item of payload.budget.providers ?? []) {
+        if (item.displayName !== undefined && item.displayName !== '') {
+          this.knownProviderNames.set(item.provider, item.displayName)
+        }
+      }
+    }
+    if (payload.scope === 'alerts') {
+      this.latestBudget = payload.budget
+      this.latestSchedules = [...payload.peakSchedules]
+    } else if ((payload.scope === 'whole' && 'byDay' in payload) || payload.scope === 'session') {
+      this.latestBudget = payload.budget
+      if (payload.scope === 'session' && payload.peakSchedule !== undefined) {
+        this.upsertSchedule(payload.peakSchedule)
+      }
+    }
+    this.evaluateNow()
+    this.scheduleNextWake()
+  }
+
+  /** Fetch the latest `fields=alerts` state from the host and evaluate immediately. */
+  async refreshFromServer(): Promise<void> {
+    if (this.disposed || !this.options.getConfig().enabled) return
+    if (typeof fetch !== 'function' && this.options.fetchAlerts === undefined) return
+    this.abortInflight()
+    const controller = new AbortController()
+    this.inflightAbort = controller
+    const root = this.options.getActiveSessionId?.()
+    const selection = root !== undefined && root !== '' ? this.options.getModelSelection?.(root) : undefined
+    try {
+      const payload = await this.fetchAlerts({
+        ...(root !== undefined && root !== '' ? { root } : {}),
+        ...(selection?.model !== undefined && selection.model !== '' ? { model: selection.model } : {}),
+        ...(selection?.provider !== undefined && selection.provider !== '' ? { provider: selection.provider } : {}),
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted || this.disposed) return
+      if (!this.ingestedFromSubscription.has(payload)) {
+        this.ingestStatsPayload(payload)
+      }
+    } catch {
+      // Transient fetch failures leave the prior state intact silently.
+    } finally {
+      if (this.inflightAbort === controller) this.inflightAbort = undefined
+    }
+  }
+
+  /** Evaluate cached peak schedules and budget state at `this.now()`. */
+  evaluateNow(): void {
+    if (this.disposed) return
+    const nowMs = this.now()
+    const config = this.options.getConfig()
+    if (!config.enabled) return
+
+    const peakAlerts = evaluatePeakAlerts(this.latestSchedules, nowMs, config)
+    const rawBudgetAlerts = evaluateBudgetAlerts(this.latestBudget, config)
+    const budgetAlerts = rawBudgetAlerts.map((alert) => {
+      if (alert.scope !== 'provider' || alert.provider === undefined || alert.providerDisplayName !== undefined) {
+        return alert
+      }
+      const cached = this.knownProviderNames.get(alert.provider)
+      return cached !== undefined ? { ...alert, providerDisplayName: cached } : alert
+    })
+    const batchDispatchedUids = new Set<number>()
+    for (const candidate of [...budgetAlerts, ...peakAlerts]) {
+      this.dispatchCandidate(candidate, nowMs, config, batchDispatchedUids)
+    }
+  }
+
+  /** Dismiss one visible Toast by uid. */
+  dismissToast(uid: number): void {
+    const idx = this.activeToasts.findIndex(item => item.uid === uid)
+    if (idx < 0) return
+    const [removed] = this.activeToasts.splice(idx, 1)
+    if (removed?.timer !== undefined) clearTimeout(removed.timer)
+    this.publishToasts()
+  }
+
+  /** Pause the auto-dismiss countdown while pointer/focus rests on a Toast. */
+  pauseToast(uid: number): void {
+    const item = this.activeToasts.find(entry => entry.uid === uid)
+    if (item === undefined || item.paused) return
+    if (item.timer !== undefined) {
+      clearTimeout(item.timer)
+      item.timer = undefined
+    }
+    const elapsed = Math.max(0, this.now() - item.startedAtMs)
+    item.remainingMs = Math.max(0, item.remainingMs - elapsed)
+    item.paused = true
+    this.publishToasts()
+  }
+
+  /** Resume the auto-dismiss countdown when pointer/focus leaves a Toast. */
+  resumeToast(uid: number): void {
+    const item = this.activeToasts.find(entry => entry.uid === uid)
+    if (item === undefined || !item.paused || this.disposed) return
+    item.paused = false
+    item.startedAtMs = this.now()
+    if (item.remainingMs <= 0) {
+      this.dismissToast(uid)
+      return
+    }
+    item.timer = setTimeout(() => { this.dismissToast(uid) }, item.remainingMs)
+    this.publishToasts()
+  }
+
+  /** Mute one alert category for the current local calendar day and dismiss matching active toasts. */
+  muteToday(category: ProactiveAlertCategory, uid?: number): void {
+    const nowMs = this.now()
+    this.ledger.muteToday(category, nowMs)
+    if (uid !== undefined) this.dismissToast(uid)
+    for (let i = this.activeToasts.length - 1; i >= 0; i -= 1) {
+      if (this.activeToasts[i]!.alert.category === category) {
+        this.dismissToast(this.activeToasts[i]!.uid)
+      }
+    }
+    if (category === 'peak') {
+      this.scheduleNextWake()
+    }
+  }
+
+  /** Execute the lightweight action link on a Toast (budget adjustment) and dismiss it. */
+  triggerToastAction(uid: number): void {
+    const item = this.activeToasts.find(entry => entry.uid === uid)
+    if (item === undefined) return
+    if (item.alert.kind === 'budget-crossed' && item.alert.action === 'open-budget-settings') {
+      this.options.onOpenBudgetSettings?.()
+    }
+    this.dismissToast(uid)
+  }
+
+  private handleConfigChanged(): void {
+    if (this.disposed) return
+    const config = this.options.getConfig()
+    if (!config.enabled) {
+      this.clearWakeTimer()
+      this.clearAllToasts()
+      return
+    }
+    if (!config.inAppToast) {
+      this.clearAllToasts()
+    }
+    this.evaluateNow()
+    this.scheduleNextWake()
+    if (this.started && this.latestBudget === undefined && this.latestSchedules.length === 0) {
+      void this.refreshFromServer()
+    }
+  }
+
+  private handleSessionOrSelectionEvent(): void {
+    if (this.disposed || !this.started) return
+    this.bindActiveSessionModelWatch()
+    const nextKey = this.currentSelectionKey()
+    if (nextKey !== this.lastSelectionKey) {
+      this.pendingSelectionRefresh = true
+      this.lastSelectionKey = nextKey
+    }
+    if (!this.options.getConfig().enabled) return
+
+    this.clearChurnTimer()
+    this.churnTimer = setTimeout(() => {
+      this.churnTimer = undefined
+      if (this.disposed || !this.started) return
+      const selectionChanged = this.pendingSelectionRefresh
+      this.pendingSelectionRefresh = false
+      // Skip duplicate fetch if CostPill/UsageView just settled fresh stats cleanly.
+      if (!selectionChanged && (this.now() - this.lastStatsSettledAt) < 600) return
+      void this.refreshFromServer()
+    }, SESSION_CHURN_DEBOUNCE_MS)
+  }
+
+  private bindActiveSessionModelWatch(): void {
+    const activeId = this.options.getActiveSessionId?.()
+    if (activeId === this.watchedModelSessionId) return
+    this.modelUnsub?.()
+    this.modelUnsub = undefined
+    this.watchedModelSessionId = activeId
+    if (activeId !== undefined && activeId !== '') {
+      this.modelUnsub = this.options.subscribeModelSelection?.(activeId, () => {
+        this.handleSessionOrSelectionEvent()
+      })
+    }
+  }
+
+  private currentSelectionKey(): string {
+    const activeId = this.options.getActiveSessionId?.() ?? ''
+    const sel = activeId !== '' ? this.options.getModelSelection?.(activeId) : undefined
+    return `${activeId}\t${sel?.provider ?? ''}\t${sel?.model ?? ''}`
+  }
+
+  private upsertSchedule(schedule: ActivePeakSchedule): void {
+    const idx = this.latestSchedules.findIndex(item => item.model === schedule.model)
+    if (idx >= 0) {
+      this.latestSchedules[idx] = schedule
+    } else {
+      this.latestSchedules.push(schedule)
+    }
+  }
+
+  private dispatchCandidate(
+    candidate: ProactiveAlertCandidate,
+    nowMs: number,
+    config: ResolvedAlertsConfig,
+    batchDispatchedUids: Set<number>,
+  ): void {
+    if (candidate.category === 'peak' && !config.peak.enabled) return
+    if (candidate.category === 'budget' && !config.budget.enabled) return
+    if (this.ledger.isMutedToday(candidate.category, nowMs)) return
+    if (this.ledger.hasDeduped(candidate.dedupeKey, nowMs)) return
+
+    const hidden = this.isDocumentHidden()
+    const useOs = hidden && config.osNotification
+    const useToast = !hidden && config.inAppToast
+    if (!useOs && !useToast) return
+
+    if (useOs) {
+      const delivered = this.dispatchOsNotification(candidate)
+      if (delivered) {
+        this.ledger.markDeduped(candidate.dedupeKey, candidate.cycleKey, nowMs)
+      }
+      return
+    }
+
+    const uid = this.tryEnqueueToast(candidate, nowMs, batchDispatchedUids)
+    if (uid !== undefined) {
+      this.ledger.markDeduped(candidate.dedupeKey, candidate.cycleKey, nowMs)
+    }
+  }
+
+  private dispatchOsNotification(candidate: ProactiveAlertCandidate): boolean {
+    const NotificationCtor = this.getNotificationConstructor()
+    if (NotificationCtor === undefined || NotificationCtor.permission !== 'granted') {
+      return false
+    }
+    const copy = this.options.formatAlert(candidate)
+    try {
+      const notif = new NotificationCtor(copy.title, {
+        body: copy.meta,
+        tag: candidate.dedupeKey,
+      })
+      notif.onclick = () => {
+        try {
+          if (typeof window !== 'undefined' && typeof window.focus === 'function') {
+            window.focus()
+          }
+        } catch {
+          // Focus invocation can be blocked by sandboxed hosts.
+        }
+        if (candidate.kind === 'budget-crossed' && candidate.action === 'open-budget-settings') {
+          this.options.onOpenBudgetSettings?.()
+        }
+        try {
+          notif.close?.()
+        } catch {
+          // Ignore close failures on stale notifications.
+        }
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private tryEnqueueToast(
+    candidate: ProactiveAlertCandidate,
+    nowMs: number,
+    batchDispatchedUids: Set<number>,
+  ): number | undefined {
+    const incomingRank = alertPriorityRank(candidate)
+    while (this.activeToasts.length >= MAX_VISIBLE_PROACTIVE_TOASTS) {
+      let evictIndex = -1
+      let evictRank = Number.POSITIVE_INFINITY
+      for (let i = 0; i < this.activeToasts.length; i += 1) {
+        const entry = this.activeToasts[i]!
+        if (batchDispatchedUids.has(entry.uid)) continue
+        const rank = alertPriorityRank(entry.alert)
+        if (rank <= incomingRank && rank < evictRank) {
+          evictRank = rank
+          evictIndex = i
+        }
+      }
+      if (evictIndex < 0) return undefined
+      const [evicted] = this.activeToasts.splice(evictIndex, 1)
+      if (evicted?.timer !== undefined) clearTimeout(evicted.timer)
+    }
+    const uid = ++this.nextUid
+    const item: InternalToast = {
+      uid,
+      alert: candidate,
+      durationMs: PROACTIVE_TOAST_DURATION_MS,
+      remainingMs: PROACTIVE_TOAST_DURATION_MS,
+      startedAtMs: nowMs,
+      paused: false,
+      timer: setTimeout(() => { this.dismissToast(uid) }, PROACTIVE_TOAST_DURATION_MS),
+    }
+    this.activeToasts.push(item)
+    batchDispatchedUids.add(uid)
+    this.publishToasts()
+    return uid
+  }
+
+  private clearAllToasts(): void {
+    if (this.activeToasts.length === 0) return
+    while (this.activeToasts.length > 0) {
+      const item = this.activeToasts.pop()
+      if (item?.timer !== undefined) clearTimeout(item.timer)
+    }
+    this.publishToasts()
+  }
+
+  private publishToasts(): void {
+    this.toastsSnapshot = this.activeToasts.map(item => ({
+      uid: item.uid,
+      alert: item.alert,
+      durationMs: item.durationMs,
+      paused: item.paused,
+    }))
+    for (const listener of [...this.toastListeners]) {
+      try {
+        listener()
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  }
+
+  private scheduleNextWake(): void {
+    this.clearWakeTimer()
+    if (this.disposed || !this.started) return
+    const config = this.options.getConfig()
+    if (!config.enabled || !config.peak.enabled || this.latestSchedules.length === 0) return
+
+    const nowMs = this.now()
+    const mutedToday = this.ledger.isMutedToday('peak', nowMs)
+    const searchFromMs = mutedToday ? nextLocalMidnightMs(nowMs) : nowMs
+    const deduped = this.ledger.dedupedKeySet(nowMs)
+    const wakeAtMs = nextPeakAlertWakeMs(this.latestSchedules, searchFromMs, config, deduped)
+    if (wakeAtMs === null) return
+
+    const maxSliceMs = mutedToday ? MAX_MUTED_WAKE_SLICE_MS : MAX_WAKE_SLICE_MS
+    const delayMs = Math.max(MIN_WAKE_DELAY_MS, Math.min(wakeAtMs - nowMs, maxSliceMs))
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = undefined
+      if (this.disposed || !this.started) return
+      this.evaluateNow()
+      this.scheduleNextWake()
+    }, delayMs)
+  }
+
+  private clearWakeTimer(): void {
+    if (this.wakeTimer !== undefined) {
+      clearTimeout(this.wakeTimer)
+      this.wakeTimer = undefined
+    }
+  }
+
+  private clearChurnTimer(): void {
+    if (this.churnTimer !== undefined) {
+      clearTimeout(this.churnTimer)
+      this.churnTimer = undefined
+    }
+  }
+
+  private abortInflight(): void {
+    if (this.inflightAbort !== undefined) {
+      this.inflightAbort.abort()
+      this.inflightAbort = undefined
+    }
+  }
+}

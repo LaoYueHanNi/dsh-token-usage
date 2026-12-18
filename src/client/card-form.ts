@@ -23,13 +23,29 @@ import {
   type ProviderLimitConflict,
 } from '../budget.ts'
 import {
+  alertsConfigEquals,
+  resolveAlertsConfig,
+  serializeAlertsConfig,
+} from '../alerts.ts'
+import {
   BUDGET_WARN_RATIO_DEFAULT, BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
-  DIR_GUARD_PATH, MIGRATION_PATH, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
+  DEFAULT_ALERTS_CONFIG, DIR_GUARD_PATH, MIGRATION_PATH, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   excludedCostProvidersEqual, excludedCostProvidersExactEqual, normalizeExcludedCostProviders,
-  type BudgetAmountByCurrency, type BudgetConfig, type BudgetPeriodKind,
-  type DirectoryGuardView, type DisplayCurrency, type ProviderBudgetConfig,
+  type AlertsConfig, type BudgetAmountByCurrency, type BudgetConfig, type BudgetPeriodKind,
+  type DirectoryGuardView, type DisplayCurrency, type PeakAlertLeadMinutes, type ProviderBudgetConfig,
+  type ResolvedAlertsConfig,
 } from '../wire.ts'
 import { excludedCostProvidersChanged, pricingTableChanged } from './pricing-associations.ts'
+
+/** Window event emitted when proactive-alert settings commit cleanly through CardForm. */
+export const ALERTS_CONFIG_CHANGED_EVENT = 'token-usage:alerts-config-changed'
+
+/** Notify mounted proactive-alert monitors that persisted alert settings changed. */
+export function alertsConfigChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(ALERTS_CONFIG_CHANGED_EVENT))
+  }
+}
 
 /**
  * Minimal snapshot contract of a configuration form (the host's
@@ -136,6 +152,7 @@ export interface SectionValue {
   requestPoolLimit?: number
   budget?: BudgetConfig
   excludedCostProviders?: string[]
+  alerts?: AlertsConfig
 }
 
 type ExcludedProviderWrite =
@@ -721,6 +738,10 @@ export interface CardState {
   excludedCostProviders: string[]
   /** Whether the user layer carries an explicit `excludedCostProviders` entry. */
   excludedCostProvidersOverridden: boolean
+  /** Effective + staged proactive light-reminder configuration. */
+  alerts: ResolvedAlertsConfig
+  /** Whether the user layer holds (or a save will leave) an explicit `alerts` override. */
+  alertsOverridden: boolean
   /** Whether saving each field would leave a user-layer entry. */
   overridden: Record<CardField, boolean>
   /** Whether the form holds an edit that a save would write. */
@@ -738,6 +759,17 @@ export interface CardState {
   refusal: SaveRefusal | undefined
   /** Migration progress while the Host relocates the data directory. */
   migration: MigrationView | undefined
+}
+
+/** Partial draft patch for proactive-alert controls inside TokenUsageCard. */
+export interface AlertsDraftPatch {
+  enabled?: boolean
+  inAppToast?: boolean
+  osNotification?: boolean
+  peakEnabled?: boolean
+  peakLeadMinutes?: PeakAlertLeadMinutes
+  peakNotifyOffPeak?: boolean
+  budgetEnabled?: boolean
 }
 
 /** The form actions the card's slot entry injects. */
@@ -766,6 +798,8 @@ export interface CardActions {
   editBudgetWarnPct: (text: string) => void
   /** Stage the over-budget pause toggle; commits only on save. */
   editBudgetHardBlock: (value: boolean) => void
+  /** Stage proactive light-reminder preferences; commits only on save. */
+  editAlerts: (patch: AlertsDraftPatch) => void
   /** Commit the full excluded-cost provider list from the secondary management dialog. */
   saveExcludedCostProviders: (nextList: readonly string[]) => Promise<boolean>
   /** Commit the full per-provider spending budget map from the secondary dialog. */
@@ -811,6 +845,8 @@ export class CardForm {
   private draftPoolLimit: string | undefined
   /** Staged budget fields tracked independently across CNY and USD. */
   private budgetDrafts: BudgetDrafts = {}
+  /** Staged proactive-alert edits; undefined while untouched. */
+  private alertsDraft: AlertsDraftPatch | undefined
   private saving = false
   private failed = false
   private refusal: SaveRefusal | undefined
@@ -920,6 +956,12 @@ export class CardForm {
         this.refusal = undefined
         this.publish()
       },
+      editAlerts: (patch) => {
+        this.alertsDraft = { ...this.alertsDraft, ...patch }
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
       saveExcludedCostProviders: (nextList) => saveExcludedCostProviders(this.target, nextList),
       saveProviderBudgets: (nextProviders) => saveProviderBudgets(this.target, nextProviders),
       saveBudget: (nextBudget) => saveBudget(this.target, nextBudget),
@@ -941,6 +983,7 @@ export class CardForm {
           && this.draftAgentTool === undefined
           && this.draftPoolLimit === undefined
           && Object.keys(this.budgetDrafts).length === 0
+          && this.alertsDraft === undefined
           && !this.failed) return
         this.drafts = {}
         this.draftPinned = undefined
@@ -952,6 +995,7 @@ export class CardForm {
         this.draftAgentTool = undefined
         this.draftPoolLimit = undefined
         this.budgetDrafts = {}
+        this.alertsDraft = undefined
         this.failed = false
         this.refusal = undefined
         this.publish()
@@ -1038,6 +1082,7 @@ export class CardForm {
     const poolChanged = this.draftPoolLimit !== undefined && this.draftPoolLimit.trim() !== poolEffective
     const poolEdit = poolChanged ? parseRequestPoolLimitInput(this.draftPoolLimit!) : undefined
     const budgetState = this.evaluateBudgetDrafts()
+    const alertsEval = this.evaluateAlertsDraft()
     if ((edited.length === 0
         && pinEdit === undefined
         && sectionEdit === undefined
@@ -1046,7 +1091,8 @@ export class CardForm {
         && nextImageCompression === undefined
         && agentToolAction === undefined
         && poolEdit === undefined
-        && !budgetState.dirty)
+        && !budgetState.dirty
+        && !alertsEval.dirty)
       || this.saving) return
     if (poolEdit?.kind === 'invalid' || budgetState.anyInvalid) {
       this.failed = true
@@ -1096,6 +1142,15 @@ export class CardForm {
         if (nextBudget === undefined) await this.target.unset('budget')
         else await this.target.set('budget', nextBudget)
       }
+      const nextAlerts = alertsEval.dirty
+        ? (!this.hasInheritedNonDefaultAlerts() && alertsConfigEquals(alertsEval.staged, DEFAULT_ALERTS_CONFIG)
+          ? undefined
+          : serializeAlertsConfig(alertsEval.staged))
+        : undefined
+      if (alertsEval.dirty) {
+        if (nextAlerts === undefined) await this.target.unset('alerts')
+        else await this.target.set('alerts', nextAlerts)
+      }
       // Read back: the Host's validators own the constraints no schema
       // expresses, so acceptance is judged from the stored layers.
       for (const [field, text] of intended) {
@@ -1136,6 +1191,13 @@ export class CardForm {
           landed = false
         }
       }
+      if (alertsEval.dirty) {
+        if (nextAlerts === undefined
+          ? this.stored('alerts')
+          : !alertsConfigEquals(this.storedValue('alerts'), nextAlerts)) {
+          landed = false
+        }
+      }
     } catch (_settingsWriteFailure) {
       landed = false
     }
@@ -1157,12 +1219,16 @@ export class CardForm {
       this.draftAgentTool = undefined
       if (poolChanged) this.draftPoolLimit = undefined
       if (budgetState.dirty) this.budgetDrafts = {}
+      if (alertsEval.dirty) this.alertsDraft = undefined
     }
     this.saving = false
     this.failed = !landed
     if (landed && intended.some(([field]) => field === 'path')) void this.pollMigration()
     if (landed && (budgetState.dirty || intended.some(([field]) => field === 'pricingRegion' || field === 'path'))) {
       pricingTableChanged()
+    }
+    if (landed && alertsEval.dirty) {
+      alertsConfigChanged()
     }
     this.publish()
   }
@@ -1371,6 +1437,53 @@ export class CardForm {
 
   private effectiveExcludedCostProviders(): string[] {
     return normalizeExcludedCostProviders(this.snapshot().value?.excludedCostProviders)
+  }
+
+  private baseAlertsConfig(): AlertsConfig | undefined {
+    const raw = (this.snapshot() as { base?: SectionValue }).base?.alerts
+    return isPlainRecord(raw) ? (raw as AlertsConfig) : undefined
+  }
+
+  private hasInheritedNonDefaultAlerts(): boolean {
+    const baseAlerts = this.baseAlertsConfig()
+    if (baseAlerts !== undefined) {
+      return !alertsConfigEquals(baseAlerts, DEFAULT_ALERTS_CONFIG)
+    }
+    const snap = this.snapshot()
+    if (!Object.hasOwn(snap, 'base') && !this.stored('alerts') && snap.value?.alerts !== undefined) {
+      return !alertsConfigEquals(snap.value.alerts, DEFAULT_ALERTS_CONFIG)
+    }
+    return false
+  }
+
+  private evaluateAlertsDraft(): {
+    effective: ResolvedAlertsConfig
+    staged: ResolvedAlertsConfig
+    dirty: boolean
+    overridden: boolean
+  } {
+    const effective = resolveAlertsConfig(this.snapshot().value?.alerts)
+    const draft = this.alertsDraft
+    const staged: ResolvedAlertsConfig = draft === undefined
+      ? effective
+      : {
+          enabled: draft.enabled ?? effective.enabled,
+          inAppToast: draft.inAppToast ?? effective.inAppToast,
+          osNotification: draft.osNotification ?? effective.osNotification,
+          peak: {
+            enabled: draft.peakEnabled ?? effective.peak.enabled,
+            leadMinutes: draft.peakLeadMinutes ?? effective.peak.leadMinutes,
+            notifyOffPeak: draft.peakNotifyOffPeak ?? effective.peak.notifyOffPeak,
+          },
+          budget: {
+            enabled: draft.budgetEnabled ?? effective.budget.enabled,
+          },
+        }
+    const dirty = !alertsConfigEquals(staged, effective)
+    const overridden = dirty
+      ? (this.hasInheritedNonDefaultAlerts() || !alertsConfigEquals(staged, DEFAULT_ALERTS_CONFIG))
+      : this.stored('alerts')
+    return { effective, staged, dirty, overridden }
   }
 
   private evaluateBudgetDrafts(): {
@@ -1603,6 +1716,7 @@ export class CardForm {
       : this.stored('budget')
     const excludedCostProviders = this.effectiveExcludedCostProviders()
     const excludedCostProvidersOverridden = this.stored('excludedCostProviders')
+    const alertsEval = this.evaluateAlertsDraft()
     const effBudget = this.effectiveBudgetConfig()
     const providerBudgets = sanitizeProviderBudgets(effBudget?.providers) ?? {}
     const budgetState: BudgetFormState = {
@@ -1651,6 +1765,8 @@ export class CardForm {
       budget: budgetState,
       excludedCostProviders,
       excludedCostProvidersOverridden,
+      alerts: alertsEval.staged,
+      alertsOverridden: alertsEval.overridden,
       overridden,
       dirty: textDirty
         || (this.draftPinned !== undefined && this.draftPinned !== pinnedEffective)
@@ -1661,7 +1777,8 @@ export class CardForm {
         || (contextHealthSubcomponentAvailable && this.draftImageCompressionPreset !== undefined && this.draftImageCompressionPreset !== imageCompressionPresetEffective)
         || (this.draftAgentTool !== undefined && this.draftAgentTool !== agentToolEffective)
         || poolDirty
-        || budgetEval.dirty,
+        || budgetEval.dirty
+        || alertsEval.dirty,
       textDirty,
       saving: this.saving,
       failed: this.failed,

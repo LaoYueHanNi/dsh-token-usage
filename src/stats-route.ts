@@ -16,7 +16,7 @@ import { readPricingContext } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
 import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildSessionRows, buildSubagentRoster, filterSummary, requestSeriesSplitOf, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
 import type { RateResolver } from './stats.ts'
-import { createMetaStoreReader, isValidDayRange, loadCostedStats } from './stats-query.ts'
+import { createMetaStoreReader, isValidDayRange, loadAlertsStatsBase, loadCostedStats } from './stats-query.ts'
 import { buildSessionRequestDetails } from './session-request-details.ts'
 import type { LiveSnapshot } from './request-observe.ts'
 import { readSyncState } from './sync-state.ts'
@@ -31,7 +31,7 @@ import {
 } from './context-health/advisory-log.ts'
 import type { SessionMeta } from './session-meta.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -66,6 +66,8 @@ interface RawFilter {
   from: string | undefined
   to: string | undefined
   model: string | undefined
+  /** Optional provider route hint accompanying `model` on `fields=alerts` requests. */
+  provider: string | undefined
   /** Selected project bucket key (directory tail after worktree folding, or
    * `UNTITLED_PROJECT_KEY` for sessions without a recorded `cwd`). */
   project: string | undefined
@@ -78,6 +80,9 @@ interface RawFilter {
   childGroups: readonly ChildGroup[]
   fields: StatsFields
 }
+
+/** Recent activity lookback window (7 days) when scanning for peak-scheduled models. */
+const RECENT_PEAK_MODEL_WINDOW_MS = 7 * 86_400_000
 
 /** Read the filter query parameters off the request URL. */
 function readFilters(req: IncomingMessage): RawFilter {
@@ -92,12 +97,15 @@ function readFilters(req: IncomingMessage): RawFilter {
     from: pick('from'),
     to: pick('to'),
     model: pick('model'),
+    provider: pick('provider'),
     project: pick('project'),
     root: scopeRule?.root,
     scope: scopeRule?.scope ?? 'self',
     sessionIds: decodeSessionScope(params),
     childGroups: decodeChildGroups(params),
-    fields: fields === 'chip' || fields === 'session' || fields === 'providers' ? fields : 'full',
+    fields: fields === 'chip' || fields === 'session' || fields === 'providers' || fields === 'alerts'
+      ? fields
+      : 'full',
   }
 }
 
@@ -653,7 +661,93 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const logger = options.logger ?? consoleLogger
         const excludedCostProviders = options.excludedCostProviders?.()
         const isProvidersOnly = filter.fields === 'providers'
+        const isAlertsOnly = filter.fields === 'alerts'
         const asOf = Date.now()
+        if (isAlertsOnly) {
+          const { context, whole, allRecords, scoped } = await loadAlertsStatsBase({
+            dataDir,
+            isCurrentDir: () => dir() === dataDir,
+            metaStoreOf,
+            ...(filter.root !== undefined ? { root: filter.root } : {}),
+            scope: 'self',
+            includeChildren: false,
+            sessionIds: filter.sessionIds,
+            childGroups: [],
+            needAllRecords: true,
+            ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+            nowMs: asOf,
+            logger,
+          })
+          const currency = options.currency?.() ?? 'CNY'
+          const budgetCfg = options.budgetConfig?.()
+          const providerNames = budgetCfg?.providers !== undefined && options.providerNames !== undefined
+            ? await options.providerNames().catch(() => undefined)
+            : undefined
+          const budget = evaluateGlobalBudget(
+            whole,
+            context,
+            budgetCfg,
+            currency,
+            asOf,
+            excludedCostProviders,
+            providerNames,
+          )
+          const peakSchedules: ActivePeakSchedule[] = []
+          if (context.available) {
+            const seenModelIds = new Set<string>()
+            const considerModel = (rawModel: string): void => {
+              if (rawModel === '') return
+              const rules = context.ratesForModel(rawModel)
+              if (rules === undefined) return
+              const modelId = context.resolveModel(rawModel).modelId ?? rawModel
+              if (seenModelIds.has(modelId)) return
+              seenModelIds.add(modelId)
+              const schedule = activePeakScheduleOf(modelId, rules, asOf)
+              if (schedule !== undefined) peakSchedules.push(schedule)
+            }
+            if (filter.model !== undefined && !isProviderCostExcluded(filter.provider, excludedCostProviders)) {
+              considerModel(filter.model)
+            }
+            if (scoped !== undefined) {
+              let fallback = ''
+              for (let i = scoped.length - 1; i >= 0; i -= 1) {
+                const rec = scoped[i]!
+                if (rec.kind === 'web' || rec.kind === 'failure' || rec.failureCode !== undefined) continue
+                if (isProviderCostExcluded(rec.provider, excludedCostProviders)) continue
+                const model = effectiveModelOf(rec)
+                if (model === '') continue
+                if (rec.kind !== 'aux') {
+                  considerModel(model)
+                  fallback = ''
+                  break
+                }
+                if (fallback === '') fallback = model
+              }
+              if (fallback !== '') considerModel(fallback)
+            }
+            if (allRecords !== undefined) {
+              const cutoffMs = asOf - RECENT_PEAK_MODEL_WINDOW_MS
+              for (let i = allRecords.length - 1; i >= 0; i -= 1) {
+                const rec = allRecords[i]!
+                if (rec.time < cutoffMs) continue
+                if (rec.kind === 'aux' || rec.kind === 'web' || rec.kind === 'failure' || rec.failureCode !== undefined) continue
+                if (isProviderCostExcluded(rec.provider, excludedCostProviders)) continue
+                considerModel(effectiveModelOf(rec))
+              }
+            }
+          }
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          })
+          res.end(JSON.stringify({
+            scope: 'alerts' as const,
+            asOf,
+            ...(budget !== undefined ? { budget } : {}),
+            peakSchedules,
+          } satisfies AlertsStatsPayload))
+          return
+        }
         const loaded = await loadCostedStats({
           dataDir,
           isCurrentDir: () => dir() === dataDir,

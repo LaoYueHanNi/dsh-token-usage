@@ -136,8 +136,9 @@ export interface PricingSyncResult {
 /** How much of the stats payload a consumer asked for. `full` is the
  * settings page's whole CostedSummary; `session` is the usage tab; `chip`
  * is the header strip (totals only); `providers` is the lightweight whole-ledger
- * provider list for settings. */
-export type StatsFields = 'chip' | 'session' | 'full' | 'providers'
+ * provider list for settings; `alerts` is the lightweight budget + peak-schedule
+ * snapshot for proactive reminders. */
+export type StatsFields = 'chip' | 'session' | 'full' | 'providers' | 'alerts'
 
 /**
  * How a session-scoped read describes its range. `self` is the root session
@@ -242,6 +243,8 @@ export function encodeStatsQuery(options: {
   sessionIds?: readonly string[]
   childGroups?: readonly (readonly string[])[]
   fields?: StatsFields
+  model?: string
+  provider?: string
 }): string {
   const parts: string[] = []
   if (options.root !== undefined && options.root !== '') {
@@ -257,6 +260,12 @@ export function encodeStatsQuery(options: {
   }
   if (options.fields !== undefined && options.fields !== 'full') {
     parts.push(`fields=${options.fields}`)
+  }
+  if (options.model !== undefined && options.model !== '') {
+    parts.push(`model=${encodeURIComponent(options.model)}`)
+  }
+  if (options.provider !== undefined && options.provider !== '') {
+    parts.push(`provider=${encodeURIComponent(options.provider)}`)
   }
   return parts.length === 0 ? '' : `?${parts.join('&')}`
 }
@@ -760,11 +769,23 @@ export function localDayKey(epochSeconds: number, tzOffsetHours: number = SLOT_T
 }
 
 /** Whether a daily peak slot applies on a calendar date (`offDays` > `workDays` > `daysOfWeek`). */
-function slotAppliesOnDay(slot: DailySlot, dayKey: string, weekday: number): boolean {
+export function slotAppliesOnDay(slot: DailySlot, dayKey: string, weekday: number): boolean {
   if (slot.offDays !== undefined && slot.offDays.length > 0 && slot.offDays.includes(dayKey)) return false
   if (slot.workDays !== undefined && slot.workDays.length > 0 && slot.workDays.includes(dayKey)) return true
   const days = slot.daysOfWeek
   return days === undefined || days.length === 0 || days.includes(weekday)
+}
+
+/** Whether any slot in `slots` applies on the UTC+offset calendar day containing `epochSeconds`. */
+export function scheduleAppliesOnEpochDay(
+  slots: readonly DailySlot[],
+  epochSeconds: number,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+): boolean {
+  if (slots.length === 0) return false
+  const dayKey = localDayKey(epochSeconds, tzOffsetHours)
+  const weekday = localWeekday(epochSeconds, tzOffsetHours)
+  return slots.some(slot => slotAppliesOnDay(slot, dayKey, weekday))
 }
 
 /**
@@ -1489,6 +1510,66 @@ export interface BudgetSnapshot {
   providers?: readonly ProviderBudgetStatus[]
 }
 
+/** Supported advance notice options (minutes) before a peak window opens. */
+export const PEAK_ALERT_LEAD_OPTIONS = [5, 10, 15] as const
+
+/** Advance notice lead time (minutes) before entering peak pricing. */
+export type PeakAlertLeadMinutes = typeof PEAK_ALERT_LEAD_OPTIONS[number]
+
+/** Default advance notice lead time (minutes) before entering peak pricing. */
+export const PEAK_ALERT_LEAD_DEFAULT: PeakAlertLeadMinutes = 10
+
+/** DeepSeek peak/off-peak transition reminder settings. */
+export interface PeakAlertConfig {
+  enabled?: boolean
+  leadMinutes?: PeakAlertLeadMinutes
+  notifyOffPeak?: boolean
+}
+
+/** Spending budget threshold crossing reminder settings. */
+export interface BudgetAlertConfig {
+  enabled?: boolean
+}
+
+/** User-configurable proactive light-reminder settings. */
+export interface AlertsConfig {
+  enabled?: boolean
+  inAppToast?: boolean
+  osNotification?: boolean
+  peak?: PeakAlertConfig
+  budget?: BudgetAlertConfig
+}
+
+/** Fully resolved proactive alert settings with all defaults applied. */
+export interface ResolvedAlertsConfig {
+  enabled: boolean
+  inAppToast: boolean
+  osNotification: boolean
+  peak: {
+    enabled: boolean
+    leadMinutes: PeakAlertLeadMinutes
+    notifyOffPeak: boolean
+  }
+  budget: {
+    enabled: boolean
+  }
+}
+
+/** Default resolved proactive alert configuration (non-intrusive by default). */
+export const DEFAULT_ALERTS_CONFIG: ResolvedAlertsConfig = {
+  enabled: true,
+  inAppToast: true,
+  osNotification: false,
+  peak: {
+    enabled: true,
+    leadMinutes: PEAK_ALERT_LEAD_DEFAULT,
+    notifyOffPeak: true,
+  },
+  budget: {
+    enabled: true,
+  },
+}
+
 /**
  * The display currency a mirror region implies: `overseas` (GitHub) shows
  * USD, `domestic` (Gitee) and the unset default show CNY. Only the region
@@ -1724,10 +1805,20 @@ export type SessionFullStatsPayload = CostedSummaryWire & {
   budget?: BudgetSnapshot
 }
 
+/** Lightweight alerts-state payload (`fields=alerts`): wall-clock timestamp,
+ * current global/provider budget snapshot, and active/recent peak schedules. */
+export interface AlertsStatsPayload {
+  scope: 'alerts'
+  asOf: number
+  budget?: BudgetSnapshot
+  peakSchedules: readonly ActivePeakSchedule[]
+}
+
 /** Exact union of every response shape served at {@link STATS_PATH}. */
 export type StatsPayload =
   | WholeStatsPayload
   | ProvidersStatsPayload
+  | AlertsStatsPayload
   | SessionChipStatsPayload
   | SessionDetailStatsPayload
   | SessionFullStatsPayload

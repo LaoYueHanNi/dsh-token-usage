@@ -73,13 +73,15 @@ import type {
 } from './context-health/contract.ts'
 import type { UsageRecord } from './usage-record.ts'
 import { hasAnyHardBlockEnabled, validateBudgetConfig } from './budget.ts'
+import { validateAlertsConfig } from './alerts.ts'
 import { BudgetGuard, createBudgetExceededError } from './budget-guard.ts'
 import {
   BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
+  PEAK_ALERT_LEAD_OPTIONS,
   REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN, currencyOfRegion,
   excludedCostProviderSet, excludedCostProvidersEqual, normalizeExcludedCostProviders,
   resolveRequestPoolLimit,
-  type BudgetConfig, type ContextHealthConfig, type ContextHealthRollupSummary, type CostState, type DirectoryGuardView, type DisplayCurrency, type FullSyncView,
+  type AlertsConfig, type BudgetConfig, type ContextHealthConfig, type ContextHealthRollupSummary, type CostState, type DirectoryGuardView, type DisplayCurrency, type FullSyncView,
 } from './wire.ts'
 
 /**
@@ -163,6 +165,10 @@ export interface Config {
    * calculations (e.g. flat-rate coding-plan subscriptions). Volatile so
    * settings toggles apply live without a reload. */
   excludedCostProviders?: Volatile<string[] | undefined> | string[]
+  /** Proactive light-reminder preferences (DeepSeek peak/off-peak transitions
+   * and spending budget threshold crossings). Volatile so settings saves apply
+   * live without a reload. */
+  alerts?: Volatile<AlertsConfig | undefined> | AlertsConfig
 }
 
 /** Composition knobs of the quota feature (cordis.yml level). */
@@ -239,6 +245,19 @@ export const Config: z<any> = z.object({
   }).volatile(),
   agentToolEnabled: z.boolean().volatile(),
   excludedCostProviders: z.array(z.string()).volatile(),
+  alerts: z.object({
+    enabled: z.boolean(),
+    inAppToast: z.boolean(),
+    osNotification: z.boolean(),
+    peak: z.object({
+      enabled: z.boolean(),
+      leadMinutes: z.union(PEAK_ALERT_LEAD_OPTIONS.map(v => z.const(v))),
+      notifyOffPeak: z.boolean(),
+    }),
+    budget: z.object({
+      enabled: z.boolean(),
+    }),
+  }).volatile(),
 })
 
 /** Reject stale or misspelled config keys before defaults can hide them. */
@@ -254,7 +273,8 @@ export function validateConfig(config: Config): void {
     && key !== 'contextHealth'
     && key !== 'budget'
     && key !== 'agentToolEnabled'
-    && key !== 'excludedCostProviders')
+    && key !== 'excludedCostProviders'
+    && key !== 'alerts')
   if (unknown !== undefined) {
     throw new Error(`TokenUsageConfig: unknown key "${unknown}"`)
   }
@@ -382,6 +402,7 @@ export function validateConfig(config: Config): void {
     }
   }
   validateBudgetConfig(readVolatile(config.budget))
+  validateAlertsConfig(readVolatile(config.alerts))
   const excludedCostProviders = readVolatile(config.excludedCostProviders)
   if (excludedCostProviders !== undefined) {
     if (!Array.isArray(excludedCostProviders)
