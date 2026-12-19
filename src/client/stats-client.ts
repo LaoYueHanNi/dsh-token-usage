@@ -209,6 +209,25 @@ function decodeOptionalArray<T>(value: unknown): T[] | null | undefined {
   return Array.isArray(value) ? (value as T[]) : null
 }
 
+function isToolAttributionItemShape(value: unknown): boolean {
+  if (!isPlainObject(value)) return false
+  const buckets = value['sizeBuckets']
+  return typeof value['toolName'] === 'string'
+    && value['toolName'] !== ''
+    && (value['sourceKind'] === 'mcp' || value['sourceKind'] === 'builtin' || value['sourceKind'] === 'plugin')
+    && typeof value['sourceId'] === 'string'
+    && isFiniteNumber(value['calls'])
+    && value['calls'] >= 0
+    && isFiniteNumber(value['totalOutTokens'])
+    && value['totalOutTokens'] >= 0
+    && isFiniteNumber(value['rereadTokens'])
+    && value['rereadTokens'] >= 0
+    && (value['rereadCost'] === null || (isFiniteNumber(value['rereadCost']) && value['rereadCost'] >= 0))
+    && Array.isArray(buckets)
+    && buckets.length === 4
+    && buckets.every(v => isFiniteNumber(v) && v >= 0)
+}
+
 function isToolAttributionShape(value: unknown): boolean {
   if (!isPlainObject(value)) return false
   return isFiniteNumber(value['totalCalls'])
@@ -219,6 +238,7 @@ function isToolAttributionShape(value: unknown): boolean {
     && value['rereadTokens'] >= 0
     && (value['rereadCost'] === null || (isFiniteNumber(value['rereadCost']) && value['rereadCost'] >= 0))
     && Array.isArray(value['items'])
+    && value['items'].every(isToolAttributionItemShape)
 }
 
 function sanitizeSessionToolAttribution(raw: unknown): SessionToolAttributionSnapshot | undefined {

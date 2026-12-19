@@ -1855,6 +1855,10 @@ export function buildGlobalContextHealthOverview(
      * Used to distinguish pre-scan unreadable logs (`lastTime <= syncedAt`) from
      * newer sessions recorded after a scan or while Beta was disabled (`lastTime > syncedAt`). */
     contextHealthSyncedAt?: number
+    /** Optional inclusive local `YYYY-MM-DD` start bound for per-day tool attribution filtering. */
+    from?: string
+    /** Optional inclusive local `YYYY-MM-DD` end bound for per-day tool attribution filtering. */
+    to?: string
   },
 ): GlobalContextHealthOverview {
   const totalSessions = allSessionRows.length
@@ -2035,6 +2039,8 @@ export function buildGlobalContextHealthOverview(
   const toolAttribution = buildGlobalToolAttributionOverview(allSessionRows, {
     displayCurrency: options.displayCurrency,
     usdExchangeRate: options.usdExchangeRate,
+    ...(options.from !== undefined ? { from: options.from } : {}),
+    ...(options.to !== undefined ? { to: options.to } : {}),
   })
   return {
     totalSessions,

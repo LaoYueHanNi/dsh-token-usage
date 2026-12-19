@@ -1842,6 +1842,11 @@
  * `.roiRow` (mounted inside RequestPool's table) queries the nearest ancestor
  * container (`UsageView` `.root`) so it stays aligned with the 480px card-row
  * breakpoint in `UsageView.module.css`. */
+.toolsSectionWrap {
+  scroll-margin-top: 16px;
+  scroll-margin-bottom: calc(var(--dsh-composer-height, 152px) + 32px);
+}
+
 @container (max-width: 820px) {
   .kpiGrid,
   .axesGrid,

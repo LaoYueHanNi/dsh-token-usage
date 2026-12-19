@@ -74,7 +74,7 @@ export function formatHealthAmount(
   options?: { signed?: boolean; preciseSmall?: boolean },
 ): string {
   if (amount === null || currency === null || !Number.isFinite(amount)) return '—'
-  const sym = currency === 'USD' ? '$' : '¥'
+  const sym = currency === 'USD' ? '$' : '￥'
   const abs = Math.abs(amount)
   const digits = options?.preciseSmall === true && abs > 0 && abs < 0.1 ? 3 : 2
   const sign = amount < 0 ? '−' : options?.signed === true && amount > 0 ? '+' : ''
@@ -781,6 +781,20 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
   const userToggledStaleRef = useRef(false)
   const userToggledBreakdownRef = useRef(false)
   const highlightTimerRef = useRef<number | null>(null)
+  const toolsPanelRef = useRef<HTMLDivElement | null>(null)
+  const pendingToolsScrollRef = useRef(false)
+
+  useEffect(() => {
+    if (!toolsOpen || !pendingToolsScrollRef.current) return
+    pendingToolsScrollRef.current = false
+    const frame = window.requestAnimationFrame(() => {
+      const el = toolsPanelRef.current
+      if (el !== null && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+    })
+    return () => { window.cancelAnimationFrame(frame) }
+  }, [toolsOpen])
 
   const clearHighlightTimer = useCallback(() => {
     if (highlightTimerRef.current !== null) {
@@ -1118,7 +1132,13 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
               className={styles['toggleBtn']}
               aria-expanded={toolsOpen}
               data-context-health-tools-toggle
-              onClick={() => setToolsOpen(prev => !prev)}
+              onClick={() => {
+                setToolsOpen(prev => {
+                  const next = !prev
+                  if (next) pendingToolsScrollRef.current = true
+                  return next
+                })
+              }}
             >
               <span>{t('contextHealth.toggle.tools', { count: String(snapshot.toolAttribution.totalCalls) })}</span>
               <span aria-hidden="true">{toolsOpen ? '▴' : '▾'}</span>
@@ -1472,18 +1492,20 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
 
       {/* 5. Expandable per-session Tool / MCP context re-read token ranking */}
       {toolsOpen && snapshot.toolAttribution !== undefined && (
-        <ToolAttributionPanel
-          variant="session"
-          resetKey={snapshot.sessionId}
-          currency={currency}
-          items={snapshot.toolAttribution.items}
-          rereadTokens={snapshot.toolAttribution.rereadTokens}
-          {...(snapshot.toolAttribution.schemaTokensBySource !== undefined
-            ? { schemaTokensBySource: snapshot.toolAttribution.schemaTokensBySource }
-            : {})}
-          {...(onInspectCall !== undefined ? { onInspectCall } : {})}
-          t={t}
-        />
+        <div ref={toolsPanelRef} className={styles['toolsSectionWrap']}>
+          <ToolAttributionPanel
+            variant="session"
+            resetKey={snapshot.sessionId}
+            currency={currency}
+            items={snapshot.toolAttribution.items}
+            rereadTokens={snapshot.toolAttribution.rereadTokens}
+            {...(snapshot.toolAttribution.schemaTokensBySource !== undefined
+              ? { schemaTokensBySource: snapshot.toolAttribution.schemaTokensBySource }
+              : {})}
+            {...(onInspectCall !== undefined ? { onInspectCall } : {})}
+            t={t}
+          />
+        </div>
       )}
 
       {/* Footer action advice */}

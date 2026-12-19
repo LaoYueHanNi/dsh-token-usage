@@ -346,6 +346,12 @@ describe('Tool / MCP Token Attribution Client UI', () => {
     expect(section).toBeTruthy()
     expect(within(section).getByText('工具 / MCP 重读量排行')).toBeTruthy()
     expect(section.querySelector('[data-tool-attr-total]')?.textContent).toBe('1.9M tok')
+    // Hovering the `?` help badge explains how re-read tokens are computed.
+    const helpBadge = section.querySelector('[data-tool-attr-help]') as HTMLElement
+    expect(helpBadge).toBeTruthy()
+    fireEvent.mouseEnter(helpBadge)
+    expect(document.body.textContent).toContain('输出体积 × 滞留步数')
+    fireEvent.mouseLeave(helpBadge)
 
     // Sorted by rereadTokens descending: mcp__github__search_issues (960K) > read_file (820K) > plugin_lint_check (120K)
     const rows = Array.from(section.querySelectorAll('[data-tool-attr-row]'))
@@ -358,23 +364,25 @@ describe('Tool / MCP Token Attribution Client UI', () => {
     expect(rows[1]?.textContent).toContain('820K tok')
     expect(rows[2]?.textContent).toContain('120K tok')
 
-    // Main card stays minimal before clicking: no open dialog, KPI cards, or monetary noise.
-    expect(section.querySelector('[data-tool-attr-dialog]')).toBeNull()
+    // Main card stays minimal before clicking: no open popover, KPI cards, or monetary noise.
+    expect(document.querySelector('[data-tool-attr-dialog]')).toBeNull()
     expect(section.textContent).not.toContain('￥')
 
-    // Click #1 tool to open deep-dive dialog with single-call peak re-read & clickable top session
+    // Click #1 tool to open anchored detail popover with single-call peak re-read & clickable top session
     fireEvent.click(rows[0]!)
-    const dialog = section.querySelector('[data-tool-attr-dialog]') as HTMLElement
+    const dialog = document.querySelector('[data-tool-attr-dialog]') as HTMLElement
     expect(dialog).toBeTruthy()
     expect(dialog.querySelector('[data-tool-metric="peak-reread"]')?.textContent).toContain('480K tok')
     expect(dialog.querySelector('[data-tool-metric="peak-reread"]')?.textContent).toContain('24K × 20 步')
-    expect(dialog.querySelector('[data-tool-metric="amp"]')?.textContent).toContain('最长 24 步')
+    expect(dialog.querySelector('[data-tool-metric="amp"]')?.textContent).toContain('×11.4（最长滞留 24 步）')
+    expect(dialog.querySelector('[data-tool-metric="amp"]')?.textContent).not.toContain('均')
+    expect(dialog.querySelector('[data-tool-attr-buckets]')).toBeTruthy()
 
     const topSession = dialog.querySelector('[data-tool-attr-session="sess-alpha"]') as HTMLElement
     expect(topSession.textContent).toContain('单次最高 480K')
     fireEvent.click(within(topSession).getByRole('button', { name: '打开' }))
     expect(onSessionOpen).toHaveBeenCalledWith('sess-alpha')
-    expect(section.querySelector('[data-tool-attr-dialog]')).toBeNull()
+    expect(document.querySelector('[data-tool-attr-dialog]')).toBeNull()
 
     // Switch grouping to "按来源"
     fireEvent.click(section.querySelector('[data-tool-attr-group="source"]')!)
@@ -387,10 +395,145 @@ describe('Tool / MCP Token Attribution Client UI', () => {
     expect(sourceRows[0]?.textContent).toContain('MCP · github')
     expect(sourceRows[0]?.textContent).toContain('960K tok')
 
-    // Source filter `MCP` narrows to MCP entries only
+    // Source filter `MCP` narrows to MCP entries only and keeps header total aligned with filtered share denominator
     fireEvent.click(section.querySelector('[data-tool-attr-filter="mcp"]')!)
     expect(section.querySelector('[data-tool-attr-row="src:builtin"]')).toBeNull()
     expect(section.querySelector('[data-tool-attr-row="src:mcp:github"]')).toBeTruthy()
+    expect(section.querySelector('[data-tool-attr-total]')?.textContent).toBe('960K tok')
+  })
+
+  it('auto-recovers source filter when data narrows to a single source and displays pruned/prior-call modal details cleanly', () => {
+    const { container, rerender } = render(
+      <GlobalContextHealthPanel
+        overview={GLOBAL_OVERVIEW_SAMPLE}
+        t={tZh}
+      />,
+    )
+    const section = container.querySelector('[data-global-tool-attribution-section]') as HTMLElement
+    // Select MCP filter first
+    fireEvent.click(section.querySelector('[data-tool-attr-filter="mcp"]')!)
+    expect(section.querySelectorAll('[data-tool-attr-row]')).toHaveLength(1)
+
+    // Switch time range to a dataset that only has a builtin tool (with pruned peak & prior-day carry-over re-read)
+    const narrowedOverview: GlobalContextHealthOverview = {
+      ...GLOBAL_OVERVIEW_SAMPLE,
+      toolAttribution: {
+        ...GLOBAL_OVERVIEW_SAMPLE.toolAttribution!,
+        totalCalls: 0,
+        totalOutTokens: 0,
+        rereadTokens: 42_000,
+        items: [{
+          toolName: 'read_file',
+          sourceKind: 'builtin',
+          sourceId: 'builtin',
+          sourceName: 'builtin',
+          calls: 0,
+          totalOutTokens: 0,
+          avgOutTokens: 0,
+          peakOutTokens: 0,
+          retainedTurnsSum: 4,
+          avgRetainedTurns: 0,
+          peakRetainedTurns: 4,
+          rereadTokens: 42_000,
+          peakRereadTokens: 42_000,
+          peakRereadOutTokens: 20_000,
+          peakRereadTurns: 4,
+          rereadCost: null,
+          sizeBuckets: [0, 0, 0, 0],
+        }],
+      },
+    }
+    rerender(<GlobalContextHealthPanel overview={narrowedOverview} t={tZh} />)
+
+    // Filter chips are hidden for single-source data, yet rows render cleanly instead of deadlocking on empty state.
+    expect(section.querySelector('[data-tool-attr-filter]')).toBeNull()
+    const narrowedRows = section.querySelectorAll('[data-tool-attr-row]')
+    expect(narrowedRows).toHaveLength(1)
+    expect(narrowedRows[0]?.getAttribute('data-tool-attr-row')).toBe('tool:read_file')
+
+    // Open popover: pruned peak shows pruned subtitle, prior-call re-read hides empty 0-bucket section and uses clear origin copy.
+    fireEvent.click(narrowedRows[0]!)
+    const dialog = document.querySelector('[data-tool-attr-dialog]') as HTMLElement
+    expect(dialog.querySelector('[data-tool-metric="peak-reread"]')?.textContent).toContain('含剪枝')
+    expect(dialog.querySelector('[data-tool-metric="prior-source"]')?.textContent).toContain('历史留存（当期无新调用）')
+    expect(dialog.querySelector('[data-tool-metric="amp"]')?.textContent).toContain('最长 4 步')
+    expect(dialog.querySelector('[data-tool-attr-buckets]')).toBeNull()
+    // Clicking the active row again toggles the popover closed.
+    fireEvent.click(narrowedRows[0]!)
+    expect(document.querySelector('[data-tool-attr-dialog]')).toBeNull()
+
+    // Mixed prior carry-over + fresh calls in window: avoids nonsensical `avg > max` or inflated multiplier.
+    const mixedOverview: GlobalContextHealthOverview = {
+      ...GLOBAL_OVERVIEW_SAMPLE,
+      toolAttribution: {
+        ...GLOBAL_OVERVIEW_SAMPLE.toolAttribution!,
+        totalCalls: 7,
+        totalOutTokens: 1_800,
+        rereadTokens: 94_000,
+        items: [{
+          toolName: 'bash',
+          sourceKind: 'builtin',
+          sourceId: 'builtin',
+          sourceName: 'builtin',
+          calls: 7,
+          totalOutTokens: 1_800,
+          avgOutTokens: 251,
+          peakOutTokens: 480,
+          retainedTurnsSum: 348,
+          avgRetainedTurns: 49.7,
+          peakRetainedTurns: 11,
+          rereadTokens: 94_000,
+          peakRereadTokens: 21_000,
+          peakRereadOutTokens: 1_900,
+          peakRereadTurns: 11,
+          rereadCost: 0.005,
+          sizeBuckets: [7, 0, 0, 0],
+        }],
+      },
+    }
+    rerender(<GlobalContextHealthPanel overview={mixedOverview} t={tZh} />)
+    fireEvent.click(section.querySelector('[data-tool-attr-row="tool:bash"]')!)
+    const mixedDialog = document.querySelector('[data-tool-attr-dialog]') as HTMLElement
+    const mixedAmpText = mixedDialog.querySelector('[data-tool-metric="amp"]')?.textContent ?? ''
+    expect(mixedAmpText).toContain('最长 11 步（含历史留存重读）')
+    expect(mixedAmpText).not.toContain('49.7')
+    expect(mixedAmpText).not.toContain('×5')
+
+    // Single call omits redundant average/max wrappers.
+    const singleCallOverview: GlobalContextHealthOverview = {
+      ...GLOBAL_OVERVIEW_SAMPLE,
+      toolAttribution: {
+        ...GLOBAL_OVERVIEW_SAMPLE.toolAttribution!,
+        totalCalls: 1,
+        totalOutTokens: 2_000,
+        rereadTokens: 82_000,
+        items: [{
+          toolName: 'read',
+          sourceKind: 'builtin',
+          sourceId: 'builtin',
+          sourceName: 'builtin',
+          calls: 1,
+          totalOutTokens: 2_000,
+          avgOutTokens: 2_000,
+          peakOutTokens: 2_000,
+          retainedTurnsSum: 41,
+          avgRetainedTurns: 41,
+          peakRetainedTurns: 41,
+          rereadTokens: 82_000,
+          peakRereadTokens: 82_000,
+          peakRereadOutTokens: 2_000,
+          peakRereadTurns: 41,
+          rereadCost: null,
+          sizeBuckets: [0, 1, 0, 0],
+        }],
+      },
+    }
+    rerender(<GlobalContextHealthPanel overview={singleCallOverview} t={tZh} />)
+    fireEvent.click(section.querySelector('[data-tool-attr-row="tool:read"]')!)
+    const singleDialog = document.querySelector('[data-tool-attr-dialog]') as HTMLElement
+    expect(singleDialog.querySelector('[data-tool-metric="output-total"]')?.textContent).toContain('1 次 · 2K')
+    expect(singleDialog.querySelector('[data-tool-metric="amp"]')?.textContent).toContain('×41（滞留 41 步）')
+    expect(singleDialog.querySelector('[data-tool-metric="amp"]')?.textContent).not.toContain('均')
   })
 
   it('omits the global section for legacy overviews lacking toolAttribution and supports show-all folding for long lists', () => {
@@ -463,6 +606,10 @@ describe('Tool / MCP Token Attribution Client UI', () => {
     expect(toolsToggle.getAttribute('aria-expanded')).toBe('false')
     expect(toolsToggle.textContent).toContain('工具消耗 (9)')
 
+    // Card monetary figures use unified fullwidth `￥` (matching popover and global panels).
+    expect(container.textContent).toContain('￥0.24')
+    expect(container.textContent).not.toContain('¥')
+
     // Expand and verify re-read token ranking order (176K > 48K) + on-demand modal call inspection
     const onInspectCall = vi.fn()
     rerender(
@@ -487,14 +634,15 @@ describe('Tool / MCP Token Attribution Client UI', () => {
     expect(sessionRows[0]?.textContent).toContain('176K tok')
     expect(sessionRows[1]?.textContent).toContain('48K tok')
 
-    // Click row to open modal and inspect turn #4
+    // Click row to open anchored popover and inspect turn #4
     fireEvent.click(sessionRows[0]!)
-    const sessionDialog = panel.querySelector('[data-tool-attr-dialog]') as HTMLElement
+    const sessionDialog = document.querySelector('[data-tool-attr-dialog]') as HTMLElement
     expect(sessionDialog).toBeTruthy()
     expect(sessionDialog.querySelector('[data-tool-metric="peak-reread"]')?.textContent).toContain('120K tok')
     expect(within(sessionDialog).getByText('第 4 轮')).toBeTruthy()
     fireEvent.click(within(sessionDialog).getByRole('button', { name: '定位' }))
     expect(onInspectCall).toHaveBeenCalledWith('call-gh-4', 19)
+    expect(document.querySelector('[data-tool-attr-dialog]')).toBeNull()
 
     // Verify English locale renders cleanly with zero untranslated zh text.
     rerender(

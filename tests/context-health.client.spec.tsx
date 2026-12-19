@@ -359,7 +359,7 @@ describe('UsageView — Step 1 single-session context health UI', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
 
     // Addition #2: Compaction row ROI badge omits "0 faults" noise and expands plain-language details in place.
-    const roiBtn = screen.getByRole('button', { name: /减负 142K · 净省 ¥1\.84/ })
+    const roiBtn = screen.getByRole('button', { name: /减负 142K · 净省 ￥1\.84/ })
     expect(roiBtn.textContent).not.toContain('缺页')
     expect(screen.queryByText(/省钱明细/)).toBeNull()
     fireEvent.click(roiBtn)

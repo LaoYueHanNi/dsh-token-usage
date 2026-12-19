@@ -1481,7 +1481,7 @@ export function GlobalContextHealthPanel({
         />
       )}
       </div>
-      {overview?.toolAttribution !== undefined && (!compact || overview.toolAttribution.totalCalls > 0) && (
+      {overview?.toolAttribution !== undefined && (!compact || overview.toolAttribution.totalCalls > 0 || overview.toolAttribution.rereadTokens > 0) && (
         <div className={styles['detailGrid']} data-global-tool-attribution-row>
           <section
             className={`${surface['surface']} ${styles['card']}`}

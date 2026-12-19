@@ -24,6 +24,7 @@ import { projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets, sequenceSeries } from './trend-bucket.ts'
 import { evaluateGlobalBudget } from './budget-summary.ts'
 import { computeActivityInsights } from './activity-insights.ts'
+import { toPersistedToolAttribution } from './tool-attribution.ts'
 import {
   attachAdvisoriesToRequestDetails,
   attachAdvisoriesToRequestPoints,
@@ -821,13 +822,74 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             healthEnabled,
           )
           : undefined
-        const sessionRows: readonly SessionUsageRow[] | undefined = allSessionRows?.slice(0, SESSION_ROW_LIMIT)
+        // Inline lazy upgrade: when a date-bounded whole-scope query encounters
+        // legacy persisted `toolAttribution` entries lacking `day`/`byDay`,
+        // recompute up to 20 active rows on the fly so Today/7d views immediately
+        // isolate per-day re-reads and backfill `sessions.json` in the background.
+        let effectiveAllSessionRows: readonly SessionUsageRow[] | undefined = allSessionRows
+        if (
+          healthEnabled
+          && options.contextHealth !== undefined
+          && allSessionRows !== undefined
+          && allRecords !== undefined
+          && (filter.from !== undefined || filter.to !== undefined)
+        ) {
+          const MAX_INLINE_DAY_SLICE_BACKFILL = 20
+          const staleIds = new Set<string>()
+          for (const row of allSessionRows) {
+            const ta = row.contextHealth?.toolAttribution
+            if (ta !== undefined && ta.day === undefined && ta.byDay === undefined) {
+              staleIds.add(row.sessionId)
+              if (staleIds.size >= MAX_INLINE_DAY_SLICE_BACKFILL) break
+            }
+          }
+          if (staleIds.size > 0) {
+            const recordsBySession = new Map<string, UsageRecord[]>()
+            for (const rec of allRecords) {
+              if (!staleIds.has(rec.sessionId)) continue
+              let list = recordsBySession.get(rec.sessionId)
+              if (list === undefined) {
+                list = []
+                recordsBySession.set(rec.sessionId, list)
+              }
+              list.push(rec)
+            }
+            const refreshedBySession = new Map<string, NonNullable<ReturnType<typeof toPersistedToolAttribution>>>()
+            for (const sid of staleIds) {
+              const snap = await options.contextHealth({
+                sessionId: sid,
+                records: recordsBySession.get(sid) ?? [],
+                pricing: context,
+                currency,
+                costState: summary.costState,
+              }).catch(() => undefined)
+              const persisted = toPersistedToolAttribution(snap?.toolAttribution)
+              if (persisted !== undefined) {
+                refreshedBySession.set(sid, persisted)
+              }
+            }
+            if (refreshedBySession.size > 0) {
+              effectiveAllSessionRows = allSessionRows.map((row) => {
+                const updatedTa = refreshedBySession.get(row.sessionId)
+                if (updatedTa === undefined || row.contextHealth === undefined) return row
+                return {
+                  ...row,
+                  contextHealth: {
+                    ...row.contextHealth,
+                    toolAttribution: updatedTa,
+                  },
+                }
+              })
+            }
+          }
+        }
+        const sessionRows: readonly SessionUsageRow[] | undefined = effectiveAllSessionRows?.slice(0, SESSION_ROW_LIMIT)
         const syncState = healthEnabled && scoped === undefined
           ? await readSyncState(dataDir, logger)
           : null
         const contextHealthSyncedAt = syncState?.contextHealthSyncedAt
         const contextHealthSynced = contextHealthSyncedAt !== undefined
-        const globalAdvisoryOverview = healthEnabled && allSessionRows !== undefined && options.globalAdvisoryOverview !== undefined
+        const globalAdvisoryOverview = healthEnabled && effectiveAllSessionRows !== undefined && options.globalAdvisoryOverview !== undefined
           ? await options.globalAdvisoryOverview({
             ...(filter.from !== undefined ? { from: filter.from } : {}),
             ...(filter.to !== undefined ? { to: filter.to } : {}),
@@ -839,14 +901,16 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return undefined
           })
           : undefined
-        const contextHealthOverview = healthEnabled && allSessionRows !== undefined
+        const contextHealthOverview = healthEnabled && effectiveAllSessionRows !== undefined
           ? {
-            ...buildGlobalContextHealthOverview(allSessionRows, {
+            ...buildGlobalContextHealthOverview(effectiveAllSessionRows, {
               displayCurrency: currency,
               usdExchangeRate,
               canonical,
               contextHealthSynced,
               ...(contextHealthSyncedAt !== undefined ? { contextHealthSyncedAt } : {}),
+              ...(filter.from !== undefined ? { from: filter.from } : {}),
+              ...(filter.to !== undefined ? { to: filter.to } : {}),
             }),
             ...(globalAdvisoryOverview !== undefined ? { advisories: globalAdvisoryOverview } : {}),
           }

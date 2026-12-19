@@ -2169,6 +2169,9 @@ export const TOOL_ATTRIBUTION_BUCKET_LIMITS = [2_000, 8_000, 20_000] as const
 /** Upper bound of distinct tools persisted per session inside {@link PersistedSessionToolAttribution.tools}. */
 export const MAX_PERSISTED_TOOL_ATTRIBUTIONS = 30
 
+/** Upper bound of distinct local calendar days persisted inside {@link PersistedSessionToolAttribution.byDay}. */
+export const MAX_PERSISTED_TOOL_ATTRIBUTION_DAYS = 90
+
 /** Upper bound of high-cost calls or associated sessions kept per tool/source attribution entry. */
 export const MAX_TOOL_ATTRIBUTION_TOP_REFS = 3
 
@@ -2262,8 +2265,12 @@ export interface SessionToolAttributionSnapshot {
   rereadCost: number | null
   /** Static schema token totals indexed by canonical `sourceId` (includes enabled unused tools of an MCP server). */
   schemaTokensBySource?: Readonly<Record<string, number>>
-  /** Per-tool attribution items ordered by re-read cost then re-read tokens descending. */
+  /** Per-tool attribution items ordered by re-read tokens descending. */
   items: readonly ToolAttributionItem[]
+  /** Single local calendar day (`YYYY-MM-DD`) when all recorded calls and re-reads fall on one day. */
+  day?: string
+  /** Per-day attribution slices indexed by local `YYYY-MM-DD`; populated only when a session spans multiple days. */
+  byDay?: Readonly<Record<string, PersistedSessionToolAttributionDay>>
 }
 
 /** Compact per-tool scalar attribution persisted in `sessions.json` / `rollup.json` (zero arguments, paths, or output text). */
@@ -2287,6 +2294,15 @@ export interface PersistedToolAttributionEntry {
   sizeBuckets: ToolAttributionSizeBuckets
 }
 
+/** One local calendar day's compact tool/MCP attribution slice for multi-day sessions. */
+export interface PersistedSessionToolAttributionDay {
+  totalCalls: number
+  totalOutTokens: number
+  rereadTokens: number
+  rereadCost: number | null
+  tools: readonly PersistedToolAttributionEntry[]
+}
+
 /** Compact session-level sanitized tool/MCP attribution summary persisted alongside health rollup scalars. */
 export interface PersistedSessionToolAttribution {
   totalCalls: number
@@ -2295,6 +2311,10 @@ export interface PersistedSessionToolAttribution {
   rereadCost: number | null
   schemaTokensBySource?: Readonly<Record<string, number>>
   tools: readonly PersistedToolAttributionEntry[]
+  /** Single local calendar day (`YYYY-MM-DD`) when all recorded calls and re-reads fall on one day. */
+  day?: string
+  /** Per-day attribution slices indexed by local `YYYY-MM-DD`; populated only when a session spans multiple days. */
+  byDay?: Readonly<Record<string, PersistedSessionToolAttributionDay>>
 }
 
 /** Cross-session sanitized tool/MCP consumption ranking served inside {@link GlobalContextHealthOverview}. */

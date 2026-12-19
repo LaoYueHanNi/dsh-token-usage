@@ -65,6 +65,7 @@ import { effectiveModelOf, IMPORTED_CHAT_EXPORT_PROVIDER, type UsageRecord } fro
 import {
   buildSessionToolAttribution,
   buildToolSourceMeta,
+  localDayKeyOfMs,
   samePersistedToolAttribution,
   sanitizeToolCallId,
   type ExtractedToolAttributionFacts,
@@ -370,6 +371,7 @@ export function extractSessionContextFacts(
     toolName: string
     turnNumber: number
     seq: number
+    time?: number
     callId?: string
     rawOutTokens: number
     spans: MutableSpan[]
@@ -617,6 +619,7 @@ export function extractSessionContextFacts(
           toolName,
           turnNumber,
           seq: anchorSeq,
+          ...(typeof event.time === 'number' && Number.isFinite(event.time) ? { time: event.time } : {}),
           ...(callId !== undefined ? { callId } : {}),
           rawOutTokens,
           spans: [{
@@ -714,6 +717,7 @@ export function extractSessionContextFacts(
     toolName: tracked.toolName,
     turnNumber: tracked.turnNumber,
     seq: tracked.seq,
+    ...(tracked.time !== undefined ? { time: tracked.time } : {}),
     ...(tracked.callId !== undefined ? { callId: tracked.callId } : {}),
     rawOutTokens: tracked.rawOutTokens,
     spans: tracked.spans,
@@ -1987,6 +1991,7 @@ export class ContextHealthService {
     // Build main turns, compaction costs, failed retry cost, and total session cost.
     const mainTurns: ContextHealthTurnSample[] = []
     const recordRatesByRequestId = new Map<string, ContextHealthUnitRates | null>()
+    const recordTimeByRequestId = new Map<string, number>()
     const compactionRecordCosts = new Map<string, { cost: number | null; cacheReadPerM: number | null; outputTokens?: number }>()
     let sessionTotalCost = 0
     let failedRetryCost = 0
@@ -2038,6 +2043,9 @@ export class ContextHealthService {
         || facts.postRewriteRequestIds.has(record.requestId)
         || pendingFallbackCompaction
       recordRatesByRequestId.set(record.requestId, rates)
+      if (Number.isFinite(record.time)) {
+        recordTimeByRequestId.set(record.requestId, record.time)
+      }
       mainTurns.push({
         time: record.time,
         promptTokens,
@@ -2162,10 +2170,27 @@ export class ContextHealthService {
       return (stepRates ?? activeRates)?.cacheReadPerM ?? null
     }
 
+    const fallbackDay = lastMainRecord !== undefined && Number.isFinite(lastMainRecord.time)
+      ? localDayKeyOfMs(lastMainRecord.time)
+      : undefined
+
+    const resolveStepDay = (step: RawToolAttributionStepFact): string | undefined => {
+      if (step.messageId !== undefined) {
+        const recTime = recordTimeByRequestId.get(step.messageId)
+        if (recTime !== undefined) return localDayKeyOfMs(recTime)
+      }
+      if (step.time !== undefined && Number.isFinite(step.time)) {
+        return localDayKeyOfMs(step.time)
+      }
+      return fallbackDay
+    }
+
     const toolAttribution = buildSessionToolAttribution({
       facts: facts.toolAttribution,
       pricingReliable,
       resolveStepCacheReadPerM,
+      resolveStepDay,
+      ...(fallbackDay !== undefined ? { fallbackDay } : {}),
       toolsBreakdown: alignedBreakdown.fixed.tools,
       ...(hostProj.nodeTokensBySeq !== undefined ? { nodeTokensBySeq: hostProj.nodeTokensBySeq } : {}),
     })

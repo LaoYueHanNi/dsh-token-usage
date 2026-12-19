@@ -13,6 +13,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   DisplayCurrency,
@@ -23,6 +24,8 @@ import type {
   ToolDefGroupKind,
 } from '../wire.ts'
 import { formatTokens } from './format.ts'
+import { HoverHint } from './HoverHint.tsx'
+import { useFloatingOverlay } from './use-floating-overlay.ts'
 import shared from './PricingDialog.module.css'
 import styles from './ToolAttributionPanel.module.css'
 
@@ -31,6 +34,10 @@ export type ToolAttributionGroupBy = 'tool' | 'source'
 
 /** Source origin filter chip. */
 export type ToolAttributionSourceFilter = 'all' | ToolDefGroupKind
+
+interface RankedCallRef extends ToolAttributionCallRef {
+  readonly toolName?: string
+}
 
 interface RankedRereadRow {
   readonly key: string
@@ -50,7 +57,7 @@ interface RankedRereadRow {
   readonly avgRetainedTurns: number
   readonly peakRetainedTurns?: number
   readonly sizeBuckets: ToolAttributionSizeBuckets
-  readonly topCalls?: readonly ToolAttributionCallRef[]
+  readonly topCalls?: readonly RankedCallRef[]
   readonly topSessions?: readonly ToolAttributionSessionRef[]
 }
 
@@ -61,7 +68,7 @@ const SESSION_DEFAULT_LIMIT = 8
 
 function formatCostAmount(amount: number | null, currency: DisplayCurrency | null, preciseSmall: boolean): string | null {
   if (amount === null || currency === null || !Number.isFinite(amount)) return null
-  const symbol = currency === 'USD' ? '$' : preciseSmall ? '¥' : '￥'
+  const symbol = currency === 'USD' ? '$' : '￥'
   const abs = Math.abs(amount)
   if (!preciseSmall && abs > 0 && abs < 0.005) return `<${symbol}0.01`
   const digits = preciseSmall && abs > 0 && abs < 0.1 ? 3 : 2
@@ -126,7 +133,7 @@ function foldItemsBySource(
     retainedTurnsSum: number
     peakRetainedTurns?: number
     buckets: [number, number, number, number]
-    callsList: ToolAttributionCallRef[]
+    callsList: RankedCallRef[]
     sessionMap: Map<string, {
       sessionId: string
       title?: string
@@ -173,8 +180,16 @@ function foldItemsBySource(
       || (item.peakRereadTokens === acc.peakRereadTokens && (item.peakRereadOutTokens ?? 0) > (acc.peakRereadOutTokens ?? 0))
     )) {
       acc.peakRereadTokens = item.peakRereadTokens
-      if (item.peakRereadOutTokens !== undefined) acc.peakRereadOutTokens = item.peakRereadOutTokens
-      if (item.peakRereadTurns !== undefined) acc.peakRereadTurns = item.peakRereadTurns
+      if (item.peakRereadOutTokens !== undefined) {
+        acc.peakRereadOutTokens = item.peakRereadOutTokens
+      } else {
+        delete acc.peakRereadOutTokens
+      }
+      if (item.peakRereadTurns !== undefined) {
+        acc.peakRereadTurns = item.peakRereadTurns
+      } else {
+        delete acc.peakRereadTurns
+      }
     }
     acc.totalOutTokens += item.totalOutTokens
     if (item.peakOutTokens > acc.peakOutTokens) acc.peakOutTokens = item.peakOutTokens
@@ -186,7 +201,11 @@ function foldItemsBySource(
     acc.buckets[1] += item.sizeBuckets[1]
     acc.buckets[2] += item.sizeBuckets[2]
     acc.buckets[3] += item.sizeBuckets[3]
-    if (item.topCalls !== undefined) acc.callsList.push(...item.topCalls)
+    if (item.topCalls !== undefined) {
+      for (const call of item.topCalls) {
+        acc.callsList.push({ ...call, toolName: item.toolName })
+      }
+    }
     if (item.topSessions !== undefined) {
       for (const ref of item.topSessions) {
         const prev = acc.sessionMap.get(ref.sessionId)
@@ -277,8 +296,39 @@ function sortByRereadTokens(rows: readonly RankedRereadRow[]): RankedRereadRow[]
   })
 }
 
-function ToolDetailDialog({
+const MIX_SEG_CLASSES = [
+  styles['mixSeg0'] ?? '',
+  styles['mixSeg1'] ?? '',
+  styles['mixSeg2'] ?? '',
+  styles['mixSeg3'] ?? '',
+] as const
+
+/** Uniform reference height (px) so sibling rows flip monotonically instead of alternating by per-row card height. */
+const UNIFORM_POPOVER_FLIP_HEIGHT = 320
+
+function resolveComposerClearance(anchorEl: HTMLElement, variant: 'global' | 'session'): number {
+  if (variant !== 'session' || typeof window === 'undefined') return 0
+  const overlayHost = anchorEl.closest('[data-conversation-composer-overlay]')
+  if (overlayHost === null || overlayHost.getAttribute('data-dock-mode') === 'rail') return 0
+  const raw = window.getComputedStyle(overlayHost).getPropertyValue('--dsh-composer-height').trim()
+  const parsed = Number.parseFloat(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 152
+}
+
+function resolveUniformPopoverSide(anchorEl: HTMLElement | null, variant: 'global' | 'session'): 'top' | 'bottom' {
+  if (anchorEl === null || typeof window === 'undefined') return 'bottom'
+  const rect = anchorEl.getBoundingClientRect()
+  const vh = window.innerHeight || 768
+  const bottomOcclusion = resolveComposerClearance(anchorEl, variant)
+  const spaceAbove = rect.top - 18
+  const spaceBelow = vh - bottomOcclusion - rect.bottom - 18
+  if (spaceBelow >= UNIFORM_POPOVER_FLIP_HEIGHT || spaceBelow >= spaceAbove) return 'bottom'
+  return 'top'
+}
+
+function ToolDetailPopover({
   row,
+  anchorEl,
   variant,
   currency,
   sessionListed,
@@ -288,6 +338,7 @@ function ToolDetailDialog({
   t,
 }: {
   row: RankedRereadRow
+  anchorEl: HTMLElement | null
   variant: 'global' | 'session'
   currency: DisplayCurrency | null
   sessionListed?: ((id: string) => boolean) | undefined
@@ -296,27 +347,27 @@ function ToolDetailDialog({
   onClose: () => void
   t: TranslateNS<'token-usage'>
 }): ReactNode {
-  const dialogRef = useRef<HTMLDialogElement>(null)
-  const backdropPress = useRef(false)
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const preferredSide = resolveUniformPopoverSide(anchorEl, variant)
 
-  useEffect(() => {
-    const dialog = dialogRef.current
-    if (dialog === null) return
-    if (typeof dialog.showModal === 'function') {
-      if (!dialog.open) dialog.showModal()
-    } else {
-      dialog.setAttribute('open', '')
-    }
-  }, [])
-
-  const closeDialog = (): void => {
-    const dialog = dialogRef.current
-    if (dialog !== null && typeof dialog.close === 'function' && dialog.open) {
-      dialog.close()
-    } else {
-      onClose()
-    }
-  }
+  const overlay = useFloatingOverlay({
+    open: true,
+    anchor: anchorEl,
+    panelRef: popoverRef,
+    preferredSide,
+    align: 'start',
+    gap: 6,
+    margin: 12,
+    estimatedWidth: 352,
+    estimatedHeight: 280,
+    constrainHeight: true,
+    maxHeightCap: 440,
+    onOutsideScroll: 'reposition',
+    dismissOnOutsidePointer: true,
+    restoreFocusOnDismiss: true,
+    onDismiss: onClose,
+    layoutDeps: [row, preferredSide],
+  })
 
   const preciseSmall = variant === 'session'
   const costText = formatCostAmount(row.rereadCost, currency, preciseSmall)
@@ -324,30 +375,67 @@ function ToolDetailDialog({
   const peakReread = row.peakRereadTokens ?? topCallFallback?.rereadTokens
   const peakRereadOut = row.peakRereadOutTokens ?? (row.peakRereadTokens === undefined ? topCallFallback?.outTokens : undefined)
   const peakRereadTurns = row.peakRereadTurns ?? (row.peakRereadTokens === undefined ? topCallFallback?.retainedTurns : undefined)
-  const ampRatio = row.totalOutTokens > 0 && row.rereadTokens > 0
-    ? formatOneDecimal(row.rereadTokens / row.totalOutTokens)
-    : '0'
-  const maxBucket = Math.max(1, ...row.sizeBuckets)
+  const isPriorCarryOver = row.calls === 0 && row.rereadTokens > 0
+  // When a date-filtered window includes re-reads of prior-day tool results alongside fresh calls,
+  // `retainedTurnsSum / calls` and `rereadTokens / totalOutTokens` mix denominators across cohorts.
+  const hasMixedPriorCarryOver = !isPriorCarryOver
+    && row.calls > 0
+    && row.peakRetainedTurns !== undefined
+    && row.peakRetainedTurns > 0
+    && (
+      row.avgRetainedTurns > row.peakRetainedTurns + 0.05
+      || (row.totalOutTokens > 0 && row.rereadTokens > row.totalOutTokens * row.peakRetainedTurns * 1.05)
+    )
+  const ampRatio = !hasMixedPriorCarryOver && row.totalOutTokens > 0 && row.rereadTokens > 0
+    ? `×${formatOneDecimal(row.rereadTokens / row.totalOutTokens)}`
+    : null
+  const singleTurns = row.peakRetainedTurns ?? row.avgRetainedTurns
+  const ampDisplay = hasMixedPriorCarryOver && row.peakRetainedTurns !== undefined
+    ? t('toolAttr.modal.mixedRetentionValue', { max: String(row.peakRetainedTurns) })
+    : row.calls === 1
+      ? ampRatio !== null
+        ? singleTurns > 0
+          ? t('toolAttr.modal.ampWithSingleTurns', { ratio: ampRatio, turns: formatOneDecimal(singleTurns) })
+          : ampRatio
+        : singleTurns > 0
+          ? t('toolAttr.modal.ampSubSingle', { turns: formatOneDecimal(singleTurns) })
+          : '—'
+      : ampRatio !== null
+        ? row.peakRetainedTurns !== undefined && row.peakRetainedTurns > 0
+          ? t('toolAttr.modal.ampWithMaxTurns', { ratio: ampRatio, max: String(row.peakRetainedTurns) })
+          : ampRatio
+        : row.peakRetainedTurns !== undefined && row.peakRetainedTurns > 0
+          ? t('toolAttr.modal.ampSubMaxOnly', { max: String(row.peakRetainedTurns) })
+          : '—'
+  const peakRereadWasPruned = peakReread !== undefined
+    && peakRereadOut !== undefined
+    && peakRereadTurns !== undefined
+    && peakRereadTurns > 0
+    && peakRereadOut > 0
+    && peakReread < peakRereadOut * peakRereadTurns * 0.9
+  const bucketTotal = row.sizeBuckets[0] + row.sizeBuckets[1] + row.sizeBuckets[2] + row.sizeBuckets[3]
   const canOpenSession = (sessionId: string): boolean =>
     onSessionOpen !== undefined && (sessionListed === undefined || sessionListed(sessionId))
 
-  return (
-    <dialog
-      ref={dialogRef}
-      className={`${shared['dialog']} ${styles['detailDialog']}`}
+  const popover = (
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-modal="false"
       aria-label={row.displayName}
+      className={styles['detailPopover']}
+      data-source-kind={row.sourceKind}
       data-tool-attr-dialog
-      onClose={event => { if (event.target === dialogRef.current) onClose() }}
-      onMouseDown={event => { backdropPress.current = event.target === dialogRef.current }}
-      onClick={event => {
-        if (event.target === dialogRef.current && backdropPress.current) closeDialog()
+      style={{
+        left: `${overlay.left}px`,
+        top: `${overlay.top}px`,
+        ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
       }}
-      onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
     >
-      <div className={shared['dialogHead']}>
+      <div className={styles['popoverHead']}>
         <div className={styles['dialogTitleWrap']}>
           <span className={`${styles['sourceDot']} ${sourceDotClassOf(row.sourceKind)}`} aria-hidden="true" />
-          <span className={shared['dialogTitle']} title={row.displayName}>{row.displayName}</span>
+          <span className={styles['popoverTitle']} title={row.displayName}>{row.displayName}</span>
           {row.sourceLabel !== row.displayName && (
             <span className={styles['dialogSourceTag']}>{row.sourceLabel}</span>
           )}
@@ -356,96 +444,120 @@ function ToolDetailDialog({
           type="button"
           className={shared['dialogClose']}
           aria-label={t('toolAttr.modal.close')}
-          onClick={closeDialog}
+          onClick={overlay.dismissWithFocus}
         >
           ✕
         </button>
       </div>
 
       <div className={styles['detailBody']}>
-        <div className={styles['metricsGrid']}>
-          <div className={styles['metricBox']} data-tool-metric="reread-total">
+        <div className={styles['heroStrip']}>
+          <div className={styles['heroCol']} data-tool-metric="reread-total">
             <span className={styles['metricLabel']}>{t('toolAttr.modal.rereadTotal')}</span>
-            <strong className={styles['metricVal']}>{formatTokens(row.rereadTokens)} tok</strong>
-            {costText !== null && <span className={styles['metricSub']}>{costText}</span>}
+            <div className={styles['metricValRow']}>
+              <strong className={styles['metricVal']}>{formatTokens(row.rereadTokens)} tok</strong>
+              {costText !== null && <span className={styles['metricSub']}>{costText}</span>}
+            </div>
           </div>
 
-          <div className={`${styles['metricBox']} ${styles['metricBoxAccent']}`} data-tool-metric="peak-reread">
+          <div className={`${styles['heroCol']} ${styles['heroColPeak']}`} data-tool-metric="peak-reread">
             <span className={styles['metricLabel']}>{t('toolAttr.modal.peakReread')}</span>
-            <strong className={styles['metricVal']}>
+            <strong className={peakReread !== undefined ? `${styles['metricVal']} ${styles['metricValPeak']}` : styles['metricVal']}>
               {peakReread !== undefined ? `${formatTokens(peakReread)} tok` : '—'}
             </strong>
             {peakReread !== undefined && peakRereadOut !== undefined && peakRereadTurns !== undefined && peakRereadTurns > 0 && (
               <span className={styles['metricSub']}>
-                {t('toolAttr.modal.peakRereadSub', {
+                {t(peakRereadWasPruned ? 'toolAttr.modal.peakRereadSubPruned' : 'toolAttr.modal.peakRereadSub', {
                   out: formatTokens(peakRereadOut),
                   turns: String(peakRereadTurns),
                 })}
               </span>
             )}
           </div>
+        </div>
 
-          <div className={styles['metricBox']} data-tool-metric="output-total">
-            <span className={styles['metricLabel']}>{t('toolAttr.modal.outputTotal')}</span>
-            <strong className={styles['metricVal']}>{formatTokens(row.totalOutTokens)} tok</strong>
-            <span className={styles['metricSub']}>
-              {t('toolAttr.modal.outputSub', {
-                calls: row.calls.toLocaleString(),
-                avg: formatTokens(row.avgOutTokens),
-              })}
-            </span>
-          </div>
-
-          <div className={styles['metricBox']} data-tool-metric="peak-output">
-            <span className={styles['metricLabel']}>{t('toolAttr.modal.peakOutput')}</span>
-            <strong className={styles['metricVal']}>{formatTokens(row.peakOutTokens)} tok</strong>
-          </div>
-
-          <div className={styles['metricBox']} data-tool-metric="amp">
-            <span className={styles['metricLabel']}>{t('toolAttr.modal.amp')}</span>
-            <strong className={styles['metricVal']}>×{ampRatio}</strong>
-            <span className={styles['metricSub']}>
-              {row.peakRetainedTurns !== undefined
-                ? t('toolAttr.modal.ampSub', {
-                    avg: formatOneDecimal(row.avgRetainedTurns),
-                    max: String(row.peakRetainedTurns),
-                  })
-                : t('toolAttr.modal.ampSubNoMax', {
-                    avg: formatOneDecimal(row.avgRetainedTurns),
-                  })}
-            </span>
-          </div>
+        <dl className={styles['kvList']}>
+          {isPriorCarryOver
+            ? (
+              <>
+                <div className={styles['kvRow']} data-tool-metric="prior-source">
+                  <dt className={styles['kvLabel']}>{t('toolAttr.modal.priorSourceLabel')}</dt>
+                  <dd className={`${styles['kvValue']} ${styles['kvMuted']}`}>{t('toolAttr.modal.priorSourceValue')}</dd>
+                </div>
+                {row.peakRetainedTurns !== undefined && row.peakRetainedTurns > 0 && (
+                  <div className={styles['kvRow']} data-tool-metric="amp">
+                    <dt className={styles['kvLabel']}>{t('toolAttr.modal.priorRetentionLabel')}</dt>
+                    <dd className={styles['kvValue']}>
+                      {t('toolAttr.modal.priorRetentionValue', { max: String(row.peakRetainedTurns) })}
+                    </dd>
+                  </div>
+                )}
+              </>
+            )
+            : (
+              <>
+                <div className={styles['kvRow']} data-tool-metric="output-total">
+                  <dt className={styles['kvLabel']}>{t('toolAttr.modal.outputTotal')}</dt>
+                  <dd className={styles['kvValue']}>
+                    {row.calls === 1
+                      ? t('toolAttr.modal.outputSummarySingle', { total: formatTokens(row.totalOutTokens) })
+                      : t('toolAttr.modal.outputSummary', {
+                          total: formatTokens(row.totalOutTokens),
+                          calls: row.calls.toLocaleString(),
+                          avg: formatTokens(row.avgOutTokens),
+                          peak: formatTokens(row.peakOutTokens),
+                        })}
+                  </dd>
+                </div>
+                <div className={styles['kvRow']} data-tool-metric="amp">
+                  <dt className={styles['kvLabel']}>
+                    {t(hasMixedPriorCarryOver ? 'toolAttr.modal.priorRetentionLabel' : 'toolAttr.modal.amp')}
+                  </dt>
+                  <dd className={styles['kvValue']}>{ampDisplay}</dd>
+                </div>
+              </>
+            )}
 
           {row.schemaTokens !== undefined && row.schemaTokens > 0 && (
-            <div className={styles['metricBox']} data-tool-metric="schema">
-              <span className={styles['metricLabel']}>{t('toolAttr.modal.schema')}</span>
-              <strong className={styles['metricVal']}>~{formatTokens(row.schemaTokens)} tok</strong>
+            <div className={styles['kvRow']} data-tool-metric="schema">
+              <dt className={styles['kvLabel']}>{t('toolAttr.modal.schema')}</dt>
+              <dd className={`${styles['kvValue']} ${styles['kvMuted']}`}>~{formatTokens(row.schemaTokens)} tok</dd>
             </div>
           )}
-        </div>
+        </dl>
 
-        <div className={styles['detailSection']}>
-          <span className={styles['detailSectionTitle']}>{t('toolAttr.modal.bucketsTitle')}</span>
-          <div className={styles['histGrid']}>
-            {row.sizeBuckets.map((count, idx) => {
-              const heightPct = count > 0 ? Math.max(18, Math.round((count / maxBucket) * 100)) : 8
-              return (
-                <div key={idx} className={styles['histCell']} data-size-bucket={String(idx)}>
-                  <div className={styles['histBarWrap']} aria-hidden="true">
-                    <div
-                      className={idx === 3 && count > 0 ? `${styles['histBar']} ${styles['histBarSpike']}` : styles['histBar']}
-                      style={{ height: `${String(heightPct)}%`, opacity: count > 0 ? 1 : 0.2 }}
-                    />
-                  </div>
-                  <span className={styles['histLabel']}>{BUCKET_LABELS[idx]}</span>
-                  <span className={styles['histCount']}>
+        {bucketTotal > 0 && (
+          <div className={styles['detailSection']} data-tool-attr-buckets>
+            <span className={styles['detailSectionTitle']}>{t('toolAttr.modal.bucketsTitle')}</span>
+            <div className={styles['mixBar']} aria-hidden="true">
+              {row.sizeBuckets.map((count, idx) => {
+                if (count <= 0) return null
+                const pct = (count / bucketTotal) * 100
+                return (
+                  <div
+                    key={idx}
+                    className={`${styles['mixSeg']} ${MIX_SEG_CLASSES[idx]}`}
+                    style={{ width: `${pct.toFixed(2)}%` }}
+                  />
+                )
+              })}
+            </div>
+            <div className={styles['mixLegend']}>
+              {row.sizeBuckets.map((count, idx) => (
+                <span
+                  key={idx}
+                  className={count > 0 ? styles['mixItem'] : `${styles['mixItem']} ${styles['mixItemZero']}`}
+                  data-size-bucket={String(idx)}
+                >
+                  <span>{BUCKET_LABELS[idx]}</span>
+                  <span className={idx === 3 && count > 0 ? `${styles['mixItemCount']} ${styles['mixItemSpike']}` : styles['mixItemCount']}>
                     {t('toolAttr.modal.bucketCount', { count: String(count) })}
                   </span>
-                </div>
-              )
-            })}
+                </span>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         {variant === 'global' && row.topSessions !== undefined && row.topSessions.length > 0 && (
           <div className={styles['detailSection']} data-tool-attr-top-sessions>
@@ -458,18 +570,19 @@ function ToolDetailDialog({
                   ? ref.title
                   : shortSessionId(ref.sessionId)
                 const openable = canOpenSession(ref.sessionId)
+                const hasPeak = ref.peakRereadTokens !== undefined && ref.peakRereadTokens > 0
+                const metaText = ref.calls === 0
+                  ? (hasPeak
+                      ? t('toolAttr.modal.sessionMetaPriorPeak', { peak: formatTokens(ref.peakRereadTokens!) })
+                      : t('toolAttr.modal.sessionMetaPrior'))
+                  : (hasPeak
+                      ? t('toolAttr.modal.sessionMetaPeak', { calls: String(ref.calls), peak: formatTokens(ref.peakRereadTokens!) })
+                      : t('toolAttr.modal.sessionMeta', { calls: String(ref.calls) }))
                 return (
                   <div key={ref.sessionId} className={styles['refRow']} data-tool-attr-session={ref.sessionId}>
                     <div className={styles['refMain']}>
                       <span className={styles['refTitle']} title={displayTitle}>{displayTitle}</span>
-                      <span className={styles['refMeta']}>
-                        {ref.peakRereadTokens !== undefined && ref.peakRereadTokens > 0
-                          ? t('toolAttr.modal.sessionMetaPeak', {
-                              calls: String(ref.calls),
-                              peak: formatTokens(ref.peakRereadTokens),
-                            })
-                          : t('toolAttr.modal.sessionMeta', { calls: String(ref.calls) })}
-                      </span>
+                      <span className={styles['refMeta']}>{metaText}</span>
                     </div>
                     <div className={styles['refRight']}>
                       <span className={styles['refVal']}>{formatTokens(ref.rereadTokens)} tok</span>
@@ -478,8 +591,8 @@ function ToolDetailDialog({
                           type="button"
                           className={styles['refActionBtn']}
                           onClick={() => {
+                            onClose()
                             onSessionOpen?.(ref.sessionId)
-                            closeDialog()
                           }}
                         >
                           {t('toolAttr.modal.openSession')}
@@ -509,7 +622,9 @@ function ToolDetailDialog({
                   >
                     <div className={styles['refMain']}>
                       <span className={styles['refTitle']}>
-                        {t('toolAttr.modal.turnLabel', { turn: String(call.turnNumber) })}
+                        {call.toolName !== undefined && call.toolName !== row.displayName
+                          ? t('toolAttr.modal.turnLabelWithTool', { turn: String(call.turnNumber), tool: call.toolName })
+                          : t('toolAttr.modal.turnLabel', { turn: String(call.turnNumber) })}
                       </span>
                       <span className={styles['refMeta']}>
                         {t('toolAttr.modal.callMeta', {
@@ -525,8 +640,8 @@ function ToolDetailDialog({
                           type="button"
                           className={styles['refActionBtn']}
                           onClick={() => {
+                            onClose()
                             onInspectCall(call.callId!, call.seq)
-                            closeDialog()
                           }}
                         >
                           {t('toolAttr.modal.inspectCall')}
@@ -540,8 +655,10 @@ function ToolDetailDialog({
           </div>
         )}
       </div>
-    </dialog>
+    </div>
   )
+
+  return overlay.portalTarget !== null ? createPortal(popover, overlay.portalTarget) : popover
 }
 
 /** Props for {@link ToolAttributionPanel}. */
@@ -581,12 +698,12 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
   const [groupBy, setGroupBy] = useState<ToolAttributionGroupBy>('tool')
   const [sourceFilter, setSourceFilter] = useState<ToolAttributionSourceFilter>('all')
   const [expanded, setExpanded] = useState(false)
-  const [activeKey, setActiveKey] = useState<string | null>(null)
+  const [activeDetail, setActiveDetail] = useState<{ key: string; anchor: HTMLElement | null } | null>(null)
 
   useEffect(() => {
     setSourceFilter('all')
     setExpanded(false)
-    setActiveKey(null)
+    setActiveDetail(null)
   }, [resetKey])
 
   const toolRows = useMemo<readonly RankedRereadRow[]>(() => items.map((item) => ({
@@ -623,16 +740,26 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
     return kinds
   }, [activeCollection])
 
+  const effectiveSourceFilter: ToolAttributionSourceFilter =
+    sourceFilter !== 'all' && !availableKinds.has(sourceFilter) ? 'all' : sourceFilter
+
+  useEffect(() => {
+    if (sourceFilter !== 'all' && !availableKinds.has(sourceFilter)) {
+      setSourceFilter('all')
+      setExpanded(false)
+    }
+  }, [availableKinds, sourceFilter])
+
   const visibleRows = useMemo(() => {
-    const filtered = sourceFilter === 'all'
+    const filtered = effectiveSourceFilter === 'all'
       ? activeCollection
-      : activeCollection.filter(row => row.sourceKind === sourceFilter)
+      : activeCollection.filter(row => row.sourceKind === effectiveSourceFilter)
     return sortByRereadTokens(filtered)
-  }, [activeCollection, sourceFilter])
+  }, [activeCollection, effectiveSourceFilter])
 
   const activeRow = useMemo(() => (
-    activeKey !== null ? activeCollection.find(r => r.key === activeKey) ?? null : null
-  ), [activeCollection, activeKey])
+    activeDetail !== null ? activeCollection.find(r => r.key === activeDetail.key) ?? null : null
+  ), [activeCollection, activeDetail])
 
   const defaultLimit = variant === 'session' ? SESSION_DEFAULT_LIMIT : GLOBAL_DEFAULT_LIMIT
   const renderedRows = expanded ? visibleRows : visibleRows.slice(0, defaultLimit)
@@ -642,6 +769,7 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
     () => visibleRows.reduce((sum, row) => sum + row.rereadTokens, 0),
     [visibleRows],
   )
+  const headerTotalTokens = effectiveSourceFilter === 'all' ? rereadTokens : totalDisplayedTokens
   const shareDenominator = totalDisplayedTokens > 0 ? totalDisplayedTokens : rereadTokens
   const maxRereadTokens = visibleRows[0]?.rereadTokens ?? 1
 
@@ -652,9 +780,20 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
       <div className={styles['head']}>
         <div className={styles['titleGroup']}>
           <span className={styles['title']}>{t('toolAttr.title')}</span>
+          <HoverHint label={t('toolAttr.helpTip')} side="top" align="start" maxWidth={380}>
+            <span
+              className={styles['helpBadge']}
+              tabIndex={0}
+              role="note"
+              aria-label={t('toolAttr.helpLabel')}
+              data-tool-attr-help
+            >
+              ?
+            </span>
+          </HoverHint>
           {items.length > 0 && (
             <span className={styles['totalBadge']} data-tool-attr-total>
-              {formatTokens(rereadTokens)} tok
+              {formatTokens(headerTotalTokens)} tok
             </span>
           )}
         </div>
@@ -668,7 +807,7 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
               data-tool-attr-group="tool"
               onClick={() => {
                 setGroupBy('tool')
-                setActiveKey(null)
+                setActiveDetail(null)
               }}
             >
               {t('toolAttr.group.tool')}
@@ -680,7 +819,7 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
               data-tool-attr-group="source"
               onClick={() => {
                 setGroupBy('source')
-                setActiveKey(null)
+                setActiveDetail(null)
               }}
             >
               {t('toolAttr.group.source')}
@@ -703,8 +842,8 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
                     <button
                       key={filterKey}
                       type="button"
-                      className={sourceFilter === filterKey ? `${styles['chipBtn']} ${styles['chipBtnActive']}` : styles['chipBtn']}
-                      aria-pressed={sourceFilter === filterKey}
+                      className={effectiveSourceFilter === filterKey ? `${styles['chipBtn']} ${styles['chipBtnActive']}` : styles['chipBtn']}
+                      aria-pressed={effectiveSourceFilter === filterKey}
                       data-tool-attr-filter={filterKey}
                       onClick={() => {
                         setSourceFilter(filterKey)
@@ -734,15 +873,21 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
                         ? Math.round((row.rereadTokens / shareDenominator) * 100)
                         : 0
 
+                      const isActive = activeDetail?.key === row.key
+
                       return (
                         <button
                           key={row.key}
                           type="button"
                           role="listitem"
-                          className={styles['rowBtn']}
+                          className={isActive ? `${styles['rowBtn']} ${styles['rowBtnActive']}` : styles['rowBtn']}
                           aria-haspopup="dialog"
+                          aria-expanded={isActive}
                           data-tool-attr-row={row.key}
-                          onClick={() => setActiveKey(row.key)}
+                          onClick={(event) => {
+                            const target = event.currentTarget
+                            setActiveDetail(curr => (curr?.key === row.key ? null : { key: row.key, anchor: target }))
+                          }}
                         >
                           <div className={styles['rowLine']}>
                             <div className={styles['rowLeft']}>
@@ -789,14 +934,15 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
         )}
 
       {activeRow !== null && (
-        <ToolDetailDialog
+        <ToolDetailPopover
           row={activeRow}
+          anchorEl={activeDetail?.anchor ?? null}
           variant={variant}
           currency={currency}
           sessionListed={sessionListed}
           onSessionOpen={onSessionOpen}
           onInspectCall={onInspectCall}
-          onClose={() => setActiveKey(null)}
+          onClose={() => setActiveDetail(null)}
           t={t}
         />
       )}

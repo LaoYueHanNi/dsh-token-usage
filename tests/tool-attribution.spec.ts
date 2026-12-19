@@ -638,4 +638,260 @@ describe('Tool / MCP Token Attribution', () => {
     expect(onWholeRes.captured.body).not.toContain('secret_cmd')
     expect(onWholeRes.captured.body).not.toContain('SECRET_STDOUT')
   })
+
+  it('slices multi-day sessions by local day so filtering Today excludes prior-day history while keeping today re-reads', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, PRICING_CCSA_FILE), JSON.stringify(PRICING_FIXTURE))
+    await writeRollup(dir, { upto: '2026-01-01', aggregateFormat: ROLLUP_AGGREGATE_FORMAT, ...summarizeRecords([]) })
+    const meta = new SessionMetaStore(dir)
+
+    // Construct local noon timestamps on two consecutive days so dayKey matches in every timezone.
+    const day1Start = new Date(2026, 2, 10, 12, 0, 0).getTime()
+    const day2Start = new Date(2026, 2, 11, 12, 0, 0).getTime()
+
+    const events: SessionEventLike[] = [
+      { seq: 0, type: 'user/message', time: day1Start, surfaceOp: 'append', data: { content: 'day1 work' } },
+      { seq: 1, type: 'assistant/message', time: day1Start + 1_000, surfaceOp: 'append', data: { message: { id: 'd1-m0', source: { model: 'deepseek-chat' } }, usage: { inputTokens: 1_000, outputTokens: 50 } } },
+      // Tool A: called on Day 1, compacted away on Day 1 -> must NOT appear when filtering Day 2!
+      { seq: 2, type: 'tool/call', time: day1Start + 1_100, data: { callId: 'c-day1-only', name: 'mcp__old__history_tool' } },
+      { seq: 3, type: 'tool/result', time: day1Start + 1_200, surfaceOp: 'append', data: { callId: 'c-day1-only', name: 'mcp__old__history_tool', content: 'H'.repeat(16_000) } },
+      { seq: 4, type: 'assistant/message', time: day1Start + 2_000, surfaceOp: 'append', data: { message: { id: 'd1-m1', source: { model: 'deepseek-chat' } }, usage: { inputTokens: 5_000, outputTokens: 50 } } },
+      // Compaction on Day 1 removes seq 1..4 (including Tool A).
+      { seq: 5, type: 'compaction/summary', time: day1Start + 2_500, data: { shadowedTokenCount: 4_000 } },
+      { seq: 6, type: 'user/message', time: day1Start + 2_600, surfaceOp: { startSeq: 1, endSeq: 4 }, data: { content: 'summary' } },
+      { seq: 7, type: 'compaction/end', time: day1Start + 2_700, data: {} },
+      // Tool B: called on Day 1 after compaction, stays on surface into Day 2 (1 step Day 1 + 2 steps Day 2).
+      { seq: 8, type: 'tool/call', time: day1Start + 3_000, data: { callId: 'c-carry', name: 'read_file' } },
+      { seq: 9, type: 'tool/result', time: day1Start + 3_100, surfaceOp: 'append', data: { callId: 'c-carry', name: 'read_file', content: 'C'.repeat(8_000) } },
+      { seq: 10, type: 'assistant/message', time: day1Start + 4_000, surfaceOp: 'append', data: { message: { id: 'd1-m2', source: { model: 'deepseek-chat' } }, usage: { inputTokens: 3_000, outputTokens: 50 } } },
+      // Day 2: user follows up in the same session, triggering 2 steps (carrying Tool B) + 1 fresh Tool C call.
+      { seq: 11, type: 'user/message', time: day2Start, surfaceOp: 'append', data: { content: 'day2 follow up' } },
+      { seq: 12, type: 'assistant/message', time: day2Start + 1_000, surfaceOp: 'append', data: { message: { id: 'd2-m0', source: { model: 'deepseek-chat' } }, usage: { inputTokens: 3_500, outputTokens: 50 } } },
+      { seq: 13, type: 'tool/call', time: day2Start + 1_100, data: { callId: 'c-day2-new', name: 'grep' } },
+      { seq: 14, type: 'tool/result', time: day2Start + 1_200, surfaceOp: 'append', data: { callId: 'c-day2-new', name: 'grep', content: 'G'.repeat(4_000) } },
+      { seq: 15, type: 'assistant/message', time: day2Start + 2_000, surfaceOp: 'append', data: { message: { id: 'd2-m1', source: { model: 'deepseek-chat' } }, usage: { inputTokens: 4_500, outputTokens: 50 } } },
+    ]
+
+    const records: UsageRecord[] = [
+      { requestId: 'd1-m0', time: day1Start + 1_000, sessionId: 'sess-multiday', model: 'deepseek-chat', provider: 'deepseek', usage: { inputTokens: 1_000, outputTokens: 50 } },
+      { requestId: 'd1-m1', time: day1Start + 2_000, sessionId: 'sess-multiday', model: 'deepseek-chat', provider: 'deepseek', usage: { inputTokens: 5_000, outputTokens: 50 } },
+      { requestId: 'd1-m2', time: day1Start + 4_000, sessionId: 'sess-multiday', model: 'deepseek-chat', provider: 'deepseek', usage: { inputTokens: 3_000, outputTokens: 50 } },
+      { requestId: 'd2-m0', time: day2Start + 1_000, sessionId: 'sess-multiday', model: 'deepseek-chat', provider: 'deepseek', usage: { inputTokens: 3_500, outputTokens: 50 } },
+      { requestId: 'd2-m1', time: day2Start + 2_000, sessionId: 'sess-multiday', model: 'deepseek-chat', provider: 'deepseek', usage: { inputTokens: 4_500, outputTokens: 50 } },
+    ]
+    await writeFile(join(dir, 'usage-2026-03-10.jsonl'), records.slice(0, 3).map(r => JSON.stringify(r)).join('\n') + '\n')
+    await writeFile(join(dir, 'usage-2026-03-11.jsonl'), records.slice(3).map(r => JSON.stringify(r)).join('\n') + '\n')
+
+    const session = makeFakeSession('sess-multiday', events)
+    const service = makeService(dir, meta, [session], 'CNY')
+    const snap = await service.onSessionSettled(session, records)
+
+    // Multi-day session persists `byDay` slices for 2026-03-10 and 2026-03-11 (no single `day` tag).
+    expect(snap?.toolAttribution?.day).toBeUndefined()
+    expect(Object.keys(snap?.toolAttribution?.byDay ?? {})).toEqual(['2026-03-10', '2026-03-11'])
+
+    const route = createStatsRoute(() => dir, { contextHealthEnabled: () => true })
+    // Filter strictly to Day 2 ("Today"): Tool A must be completely excluded; Tool B has 0 calls & 2 today re-read steps; Tool C has 1 call & 1 step.
+    const day2Res = fakeResponse()
+    await route.handler(fakeRequest(`${STATS_PATH}?from=2026-03-11&to=2026-03-11`), day2Res.res)
+    const day2Whole = decodeWholeStats(JSON.parse(day2Res.captured.body))
+    const day2Attr = day2Whole.contextHealthOverview?.toolAttribution
+    expect(day2Attr).toBeDefined()
+    expect(day2Attr!.totalCalls).toBe(1) // Only `grep` was newly called on Day 2
+    expect(day2Attr!.items.map(i => i.toolName)).not.toContain('mcp__old__history_tool')
+    const carryRead = day2Attr!.items.find(i => i.toolName === 'read_file')
+    const day2Grep = day2Attr!.items.find(i => i.toolName === 'grep')
+    expect(carryRead?.calls).toBe(0)
+    expect(carryRead?.retainedTurnsSum).toBe(2)
+    expect(carryRead?.rereadTokens).toBeGreaterThan(0)
+    expect(day2Grep?.calls).toBe(1)
+    expect(day2Grep?.retainedTurnsSum).toBe(1)
+
+    // Filter across both days: all 3 tools are included with lossless totals.
+    const allRes = fakeResponse()
+    await route.handler(fakeRequest(`${STATS_PATH}?from=2026-03-10&to=2026-03-11`), allRes.res)
+    const allWhole = decodeWholeStats(JSON.parse(allRes.captured.body))
+    expect(allWhole.contextHealthOverview?.toolAttribution?.totalCalls).toBe(3)
+    expect(allWhole.contextHealthOverview?.toolAttribution?.items.map(i => i.toolName)).toContain('mcp__old__history_tool')
+
+    // Legacy cache upgrade: strip `byDay` from sessions.json to simulate a pre-fix persisted cache,
+    // then query Day 2 directly without opening the session or running manual rescan.
+    const existingMeta = await meta.read()
+    const currentCh = existingMeta['sess-multiday']!.contextHealth!
+    const { byDay: _droppedByDay, ...legacyTa } = currentCh.toolAttribution!
+    await meta.upsert('sess-multiday', {
+      contextHealth: {
+        ...currentCh,
+        toolAttribution: legacyTa,
+      },
+    })
+    const autoUpgradeRoute = createStatsRoute(() => dir, {
+      contextHealthEnabled: () => true,
+      contextHealth: (req) => service.getSnapshot(req),
+    })
+    const upgradedRes = fakeResponse()
+    await autoUpgradeRoute.handler(fakeRequest(`${STATS_PATH}?from=2026-03-11&to=2026-03-11`), upgradedRes.res)
+    const upgradedAttr = decodeWholeStats(JSON.parse(upgradedRes.captured.body)).contextHealthOverview?.toolAttribution
+    expect(upgradedAttr?.totalCalls).toBe(1)
+    expect(upgradedAttr?.items.map(i => i.toolName)).not.toContain('mcp__old__history_tool')
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const rehydratedMeta = await meta.read()
+    expect(Object.keys(rehydratedMeta['sess-multiday']?.contextHealth?.toolAttribution?.byDay ?? {})).toEqual(['2026-03-10', '2026-03-11'])
+  })
+
+  it('ranks by rereadTokens ahead of pricing, sums fallback schemaTokensBySource across tools, and avoids stale peak sub-fields', () => {
+    const baseHealth = {
+      version: 1 as const,
+      peakContextTokens: 40_000,
+      avoidableWaste: 0.1,
+      prefixRetention: 0.8,
+      staleDragCost: 0.05,
+      effectivePressure: 0.4,
+      healthLevel: 'ok' as const,
+    }
+    const rows: SessionUsageRow[] = [
+      {
+        sessionId: 's-unpriced-heavy',
+        title: 'Unpriced Heavy Session',
+        totals: { requests: 4, inputTokens: 10_000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        cost: 0,
+        firstTime: 100,
+        lastTime: 200,
+        contextHealth: {
+          ...baseHealth,
+          currency: null,
+          pricingReliable: false,
+          toolAttribution: {
+            totalCalls: 2,
+            totalOutTokens: 40_000,
+            rereadTokens: 400_000,
+            rereadCost: null,
+            day: '2026-03-11',
+            tools: [
+              {
+                toolName: 'mcp__heavy__dump',
+                sourceKind: 'mcp',
+                sourceId: 'mcp:heavy',
+                sourceName: 'MCP · heavy',
+                serverName: 'heavy',
+                calls: 1,
+                schemaTokens: 1_100,
+                totalOutTokens: 30_000,
+                peakOutTokens: 30_000,
+                retainedTurnsSum: 10,
+                rereadTokens: 300_000,
+                peakRereadTokens: 300_000,
+                rereadCost: null,
+                sizeBuckets: [0, 0, 0, 1],
+              },
+              {
+                toolName: 'mcp__heavy__list',
+                sourceKind: 'mcp',
+                sourceId: 'mcp:heavy',
+                sourceName: 'MCP · heavy',
+                serverName: 'heavy',
+                calls: 1,
+                schemaTokens: 900,
+                totalOutTokens: 10_000,
+                peakOutTokens: 10_000,
+                retainedTurnsSum: 10,
+                rereadTokens: 100_000,
+                peakRereadTokens: 100_000,
+                rereadCost: null,
+                sizeBuckets: [0, 0, 1, 0],
+              },
+            ],
+          },
+        },
+      },
+      {
+        sessionId: 's-priced-light',
+        title: 'Priced Light Session',
+        totals: { requests: 2, inputTokens: 2_000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        cost: 0.2,
+        firstTime: 100,
+        lastTime: 150,
+        contextHealth: {
+          ...baseHealth,
+          currency: 'CNY',
+          pricingReliable: true,
+          toolAttribution: {
+            totalCalls: 2,
+            totalOutTokens: 4_000,
+            rereadTokens: 12_000,
+            rereadCost: 0.05,
+            day: '2026-03-11',
+            tools: [
+              {
+                toolName: 'mcp__heavy__dump',
+                sourceKind: 'mcp',
+                sourceId: 'mcp:heavy',
+                sourceName: 'MCP · heavy',
+                serverName: 'heavy',
+                calls: 1,
+                totalOutTokens: 2_000,
+                peakOutTokens: 2_000,
+                retainedTurnsSum: 5,
+                rereadTokens: 10_000,
+                peakRereadTokens: 10_000,
+                peakRereadOutTokens: 2_000,
+                peakRereadTurns: 5,
+                rereadCost: 0.04,
+                sizeBuckets: [0, 1, 0, 0],
+              },
+              {
+                toolName: 'read_file',
+                sourceKind: 'builtin',
+                sourceId: 'builtin',
+                sourceName: 'builtin',
+                calls: 1,
+                totalOutTokens: 2_000,
+                peakOutTokens: 2_000,
+                retainedTurnsSum: 1,
+                rereadTokens: 2_000,
+                rereadCost: 0.01,
+                sizeBuckets: [0, 1, 0, 0],
+              },
+            ],
+          },
+        },
+      },
+    ]
+
+    const overview = buildGlobalToolAttributionOverview(rows, {
+      displayCurrency: 'CNY',
+      usdExchangeRate: 7.2,
+      from: '2026-03-11',
+      to: '2026-03-11',
+    })
+    expect(overview).toBeDefined()
+    // Ordered strictly by rereadTokens descending (310K > 100K > 2K), never demoting unpriced heavy tools.
+    expect(overview!.items.map(i => i.toolName)).toEqual([
+      'mcp__heavy__dump',
+      'mcp__heavy__list',
+      'read_file',
+    ])
+    // Top sessions also ordered by rereadTokens descending (300K unpriced ahead of 10K priced).
+    expect(overview!.items[0]?.topSessions?.map(s => s.sessionId)).toEqual([
+      's-unpriced-heavy',
+      's-priced-light',
+    ])
+    // Higher peak (300K without peakRereadOutTokens/Turns) clears stale sub-fields from the smaller 10K peak.
+    expect(overview!.items[0]?.peakRereadTokens).toBe(300_000)
+    expect(overview!.items[0]?.peakRereadOutTokens).toBeUndefined()
+    expect(overview!.items[0]?.peakRereadTurns).toBeUndefined()
+    // Fallback schemaTokensBySource sums all tools in `mcp:heavy` (1_100 + 900 = 2_000), not just the first tool.
+    expect(overview!.schemaTokensBySource?.['mcp:heavy']).toBe(2_000)
+
+    // Filtering out the single day `2026-03-11` excludes both sessions cleanly.
+    const emptyDay = buildGlobalToolAttributionOverview(rows, {
+      displayCurrency: 'CNY',
+      usdExchangeRate: 7.2,
+      from: '2026-03-12',
+      to: '2026-03-12',
+    })
+    expect(emptyDay?.items).toEqual([])
+    expect(emptyDay?.totalCalls).toBe(0)
+    expect(emptyDay?.rereadTokens).toBe(0)
+  })
 })
