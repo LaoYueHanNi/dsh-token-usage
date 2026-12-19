@@ -45,6 +45,7 @@ import {
   hasDailySlots,
   isExportKind,
   isProviderCostExcluded,
+  resolveProviderCostMultiplier,
   type DisplayCurrency,
   type ExportKind,
   type ExportLang,
@@ -62,6 +63,8 @@ export interface ExportRouteOptions {
   providerNames?: () => Promise<Readonly<Record<string, string>>>
   /** Reads the set of provider route keys excluded from cost billing per request. */
   excludedCostProviders?: () => ReadonlySet<string>
+  /** Reads the custom billing multipliers per provider route key. */
+  providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Diagnostic sink; defaults to console. */
   logger?: LoggerLike
 }
@@ -141,6 +144,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
       try {
         const dataDir = dir()
         const excludedCostProviders = options.excludedCostProviders?.()
+        const providerCostMultipliers = options.providerCostMultipliers?.()
         const loaded = await loadCostedStats({
           dataDir,
           isCurrentDir: () => dir() === dataDir,
@@ -152,6 +156,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
           ...(project !== undefined ? { project } : {}),
           needAllRecords: kind === 'records',
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+          ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
           logger,
         })
         const { meta, context, summary } = loaded
@@ -227,13 +232,14 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
                     isPeak = resolved.key.slot >= 0
                   }
                   if (!costExcluded) {
+                    const multiplier = resolveProviderCostMultiplier(rec.provider, excludedCostProviders, providerCostMultipliers)
                     costRmb = costOf({
                       requests: 1,
                       inputTokens,
                       outputTokens: rec.usage.outputTokens,
                       cacheReadTokens,
                       cacheWriteTokens,
-                    }, resolved.prices)
+                    }, resolved.prices) * multiplier
                   }
                 }
                 if (costExcluded && rec.usage !== undefined) {

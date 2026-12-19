@@ -61,6 +61,8 @@ export interface DashboardCardsProps {
   providerRows: readonly CostedProviderRow[]
   /** Route key → display name for the provider rows. */
   providerNames: Readonly<Record<string, string>> | undefined
+  /** Active non-1 custom billing multipliers keyed by provider route key. */
+  providerCostMultipliers?: Readonly<Record<string, number>> | undefined
   /** Active provider filter value ('' = all providers). */
   selectedProvider?: string | undefined
   /** Toggle page-wide provider filter from a provider row. */
@@ -119,6 +121,7 @@ export function DashboardCards({
   onModelPerfToggle,
   providerRows,
   providerNames,
+  providerCostMultipliers,
   selectedProvider,
   onToggleProvider,
   modelResolutions,
@@ -305,6 +308,7 @@ export function DashboardCards({
           kind="provider"
           providerRows={providerRows}
           providerNames={providerNames}
+          providerCostMultipliers={providerCostMultipliers}
           selectedProvider={selectedProvider}
           onToggleProvider={onToggleProvider}
           sort={providerSort}

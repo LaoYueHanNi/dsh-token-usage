@@ -764,4 +764,31 @@ describe('UsageRows provider filter & inline quick search', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(1)
     expect(screen.getByText('proj-5')).toBeTruthy()
   })
+
+  it('renders multiplier badge and list-price tooltip on discounted provider rows only', () => {
+    const providers: CostedProviderRow[] = [
+      { provider: 'relay-half', totals: totals(100, 10), cost: 5 },
+      { provider: 'excluded-sub', totals: totals(80, 10), cost: 0, costExcluded: true, excludedCost: 4 },
+      { provider: 'official', totals: totals(60, 10), cost: 2 },
+    ]
+    render(
+      <UsageRows
+        kind="provider"
+        providerRows={providers}
+        providerNames={{ 'relay-half': 'Relay Half', official: 'Official' }}
+        providerCostMultipliers={{ 'relay-half': 0.5, 'excluded-sub': 0.3, official: 1 }}
+        costState="ready"
+        view={VIEW}
+        t={t}
+      />,
+    )
+
+    const badge = document.querySelector('[data-multiplier-badge="0.5"]') as HTMLElement
+    expect(badge).not.toBeNull()
+    expect(badge.textContent).toBe('×0.5')
+    expect(badge.getAttribute('title')).toContain('0.5×')
+    expect(badge.getAttribute('title')).toContain('10')
+    expect(document.querySelector('[data-multiplier-badge="0.3"]')).toBeNull()
+    expect(document.querySelector('[data-multiplier-badge="1"]')).toBeNull()
+  })
 })

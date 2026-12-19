@@ -32,6 +32,8 @@ export interface AnnualReportRouteOptions {
   admission?: RouteAdmission
   /** Reads the set of provider route keys excluded from cost billing per request. */
   excludedCostProviders?: () => ReadonlySet<string>
+  /** Reads the custom billing multipliers per provider route key. */
+  providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Clock provider for default year & YTD calculations; defaults to `() => new Date()`. */
   now?: () => Date
   /** Diagnostic sink; defaults to console. */
@@ -102,6 +104,7 @@ async function loadAnnualReport(
   const excludedCostProviders = query.includeExcluded
     ? undefined
     : options.excludedCostProviders?.()
+  const providerCostMultipliers = options.providerCostMultipliers?.()
   const loaded = await loadCostedStats({
     dataDir,
     isCurrentDir: () => dir() === dataDir,
@@ -110,6 +113,7 @@ async function loadAnnualReport(
     to: `${String(query.year)}-12-31`,
     needAllRecords: true,
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+    ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     nowMs: now.getTime(),
     logger,
   })
@@ -121,6 +125,7 @@ async function loadAnnualReport(
     currency: options.currency?.() ?? 'CNY',
     costState: loaded.summary.costState,
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+    ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     privacy: query.privacy,
     now,
   })

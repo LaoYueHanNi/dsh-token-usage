@@ -60,6 +60,8 @@ export interface TokenUsageToolOptions {
   budgetConfig?: () => BudgetConfig | undefined
   /** Reads the set of provider route keys excluded from cost billing. */
   excludedCostProviders?: () => ReadonlySet<string>
+  /** Reads the custom billing multipliers per provider route key. */
+  providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Whether single-session context health reporting is enabled. */
   contextHealthEnabled?: () => boolean
   /** Single-session runtime context health snapshot provider. */
@@ -498,6 +500,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
 
       const dataDir = options.dir()
       const excludedCostProviders = options.excludedCostProviders?.()
+      const providerCostMultipliers = options.providerCostMultipliers?.()
       const loaded = await loadCostedStats({
         dataDir,
         isCurrentDir: () => options.dir() === dataDir,
@@ -506,6 +509,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         ...(to !== undefined ? { to } : {}),
         ...(targetSessionId !== undefined ? { root: targetSessionId, scope: 'subtree' as const } : {}),
         ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+        ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
         nowMs,
         logger,
         signal: exec.signal,
@@ -532,6 +536,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         nowMs,
         excludedCostProviders,
         providerNames,
+        providerCostMultipliers,
       )
 
       const healthSnapshot = effectiveScope === 'current_session'

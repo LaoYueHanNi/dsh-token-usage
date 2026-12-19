@@ -38,6 +38,8 @@ export interface BudgetGuardDeps {
   currency: () => DisplayCurrency
   /** Reads the active set of provider route keys excluded from billing. */
   excludedCostProviders?: () => ReadonlySet<string>
+  /** Reads the active map of custom provider billing multipliers. */
+  providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Reads the route key → display name mapping for friendly block messages. */
   providerNames?: () => Promise<Readonly<Record<string, string>>>
   /** Diagnostic sink; defaults to console. */
@@ -191,6 +193,7 @@ export class BudgetGuard {
 
     const dataDir = this.deps.dir()
     const excludedCostProviders = this.deps.excludedCostProviders?.()
+    const providerCostMultipliers = this.deps.providerCostMultipliers?.()
     const [context, providerNames] = await Promise.all([
       readPricingContext(dataDir, this.logger),
       this.deps.providerNames !== undefined
@@ -204,7 +207,7 @@ export class BudgetGuard {
         this.deps.dir() === dataDir
         && (await readPricingContext(dataDir, this.logger)).fingerprint === context.fingerprint,
     })
-    return evaluateGlobalBudget(whole, context, config, currency, nowMs, excludedCostProviders, providerNames)
+    return evaluateGlobalBudget(whole, context, config, currency, nowMs, excludedCostProviders, providerNames, providerCostMultipliers)
   }
 
   /**

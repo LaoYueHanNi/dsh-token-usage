@@ -31,11 +31,13 @@ import {
   BUDGET_WARN_RATIO_DEFAULT, BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
   DEFAULT_ALERTS_CONFIG, DIR_GUARD_PATH, MIGRATION_PATH, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   excludedCostProvidersEqual, excludedCostProvidersExactEqual, normalizeExcludedCostProviders,
+  isValidProviderCostMultiplier, normalizeProviderCostMultipliers,
+  providerCostMultipliersEqual, providerCostMultipliersExactEqual,
   type AlertsConfig, type BudgetAmountByCurrency, type BudgetConfig, type BudgetPeriodKind,
   type DirectoryGuardView, type DisplayCurrency, type PeakAlertLeadMinutes, type ProviderBudgetConfig,
   type ResolvedAlertsConfig,
 } from '../wire.ts'
-import { excludedCostProvidersChanged, pricingTableChanged } from './pricing-associations.ts'
+import { excludedCostProvidersChanged, pricingTableChanged, providerCostMultipliersChanged } from './pricing-associations.ts'
 
 /** Window event emitted when proactive-alert settings commit cleanly through CardForm. */
 export const ALERTS_CONFIG_CHANGED_EVENT = 'token-usage:alerts-config-changed'
@@ -152,6 +154,7 @@ export interface SectionValue {
   requestPoolLimit?: number
   budget?: BudgetConfig
   excludedCostProviders?: string[]
+  providerCostMultipliers?: Record<string, number>
   alerts?: AlertsConfig
 }
 
@@ -192,6 +195,128 @@ function verifyExcludedProviderWrite(
 }
 
 const excludedProviderWriteQueues = new WeakMap<CardFormTarget<SectionValue>, Promise<void>>()
+
+type ProviderCostMultipliersWrite =
+  | { action: 'set'; value: Record<string, number> }
+  | { action: 'unset' }
+
+function hasInheritedProviderCostMultipliers(snapshot: CardFormTargetSnapshot<SectionValue>): boolean {
+  const rawBase = snapshot.base
+  if (isPlainRecord(rawBase)) {
+    return Object.keys(normalizeProviderCostMultipliers(rawBase['providerCostMultipliers'] as Readonly<Record<string, number>> | undefined)).length > 0
+  }
+  return !Object.hasOwn(snapshot, 'base')
+}
+
+function resolveProviderCostMultipliersWrite(
+  snapshot: CardFormTargetSnapshot<SectionValue>,
+  nextMap: Readonly<Record<string, number>>,
+): ProviderCostMultipliersWrite {
+  const normalized = normalizeProviderCostMultipliers(nextMap)
+  if (Object.keys(normalized).length > 0) return { action: 'set', value: normalized }
+  return hasInheritedProviderCostMultipliers(snapshot)
+    ? { action: 'set', value: {} }
+    : { action: 'unset' }
+}
+
+function verifyProviderCostMultipliersWrite(
+  snapshot: CardFormTargetSnapshot<SectionValue>,
+  write: ProviderCostMultipliersWrite,
+  expected: Readonly<Record<string, number>>,
+): boolean {
+  if (snapshot.status !== 'ready' || snapshot.value === undefined) return false
+  if (!providerCostMultipliersEqual(snapshot.value.providerCostMultipliers, expected)) return false
+  const userLayer = isPlainRecord(snapshot.user) ? snapshot.user : undefined
+  const hasKey = userLayer !== undefined && Object.hasOwn(userLayer, 'providerCostMultipliers')
+  if (write.action === 'unset') return !hasKey
+  return hasKey && providerCostMultipliersExactEqual(userLayer?.['providerCostMultipliers'], write.value)
+}
+
+function hasInvalidMultiplierEntry(raw: Readonly<Record<string, number>>): boolean {
+  for (const [key, value] of Object.entries(raw)) {
+    if (key.trim() === '' || !isValidProviderCostMultiplier(value)) return true
+  }
+  return false
+}
+
+/** Replace the entire custom provider cost multiplier map in the shared write queue. */
+export function saveProviderCostMultipliers(
+  target: CardFormTarget<SectionValue>,
+  nextMultipliers: Readonly<Record<string, number>>,
+): Promise<boolean> {
+  if (hasInvalidMultiplierEntry(nextMultipliers)) return Promise.resolve(false)
+  const normalizedNext = normalizeProviderCostMultipliers(nextMultipliers)
+  const tail = excludedProviderWriteQueues.get(target) ?? Promise.resolve()
+  const result = tail.then(async () => {
+    try {
+      const snapshot = target.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable || snapshot.value === undefined) return false
+      const current = normalizeProviderCostMultipliers(snapshot.value.providerCostMultipliers)
+      if (providerCostMultipliersEqual(current, normalizedNext)) return true
+      const write = resolveProviderCostMultipliersWrite(snapshot, normalizedNext)
+      const ok = write.action === 'set'
+        ? await target.set('providerCostMultipliers', write.value)
+        : await target.unset('providerCostMultipliers')
+      if (ok === false || !verifyProviderCostMultipliersWrite(target.getSnapshot(), write, normalizedNext)) return false
+    } catch {
+      return false
+    }
+    providerCostMultipliersChanged()
+    return true
+  })
+  excludedProviderWriteQueues.set(target, result.then(() => undefined, () => undefined))
+  return result
+}
+
+/**
+ * Atomically queue updates to both `excludedCostProviders` and
+ * `providerCostMultipliers` from the provider management dialog.
+ */
+export function saveProviderCostSettings(
+  target: CardFormTarget<SectionValue>,
+  nextExcluded: readonly string[],
+  nextMultipliers: Readonly<Record<string, number>>,
+): Promise<boolean> {
+  if (hasInvalidMultiplierEntry(nextMultipliers)) return Promise.resolve(false)
+  const normalizedExcluded = normalizeExcludedCostProviders(nextExcluded)
+  const normalizedMultipliers = normalizeProviderCostMultipliers(nextMultipliers)
+  const tail = excludedProviderWriteQueues.get(target) ?? Promise.resolve()
+  const result = tail.then(async () => {
+    let excludedChanged = false
+    let multipliersChanged = false
+    try {
+      const snapshot = target.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable || snapshot.value === undefined) return false
+      const curExcluded = normalizeExcludedCostProviders(snapshot.value.excludedCostProviders)
+      const curMultipliers = normalizeProviderCostMultipliers(snapshot.value.providerCostMultipliers)
+      excludedChanged = !excludedCostProvidersEqual(curExcluded, normalizedExcluded)
+      multipliersChanged = !providerCostMultipliersEqual(curMultipliers, normalizedMultipliers)
+      if (!excludedChanged && !multipliersChanged) return true
+
+      if (excludedChanged) {
+        const exWrite = resolveExcludedProviderWrite(snapshot, normalizedExcluded)
+        const ok = exWrite.action === 'set'
+          ? await target.set('excludedCostProviders', exWrite.value)
+          : await target.unset('excludedCostProviders')
+        if (ok === false || !verifyExcludedProviderWrite(target.getSnapshot(), exWrite, normalizedExcluded)) return false
+      }
+      if (multipliersChanged) {
+        const mulWrite = resolveProviderCostMultipliersWrite(target.getSnapshot(), normalizedMultipliers)
+        const ok = mulWrite.action === 'set'
+          ? await target.set('providerCostMultipliers', mulWrite.value)
+          : await target.unset('providerCostMultipliers')
+        if (ok === false || !verifyProviderCostMultipliersWrite(target.getSnapshot(), mulWrite, normalizedMultipliers)) return false
+      }
+    } catch {
+      return false
+    }
+    if (excludedChanged) excludedCostProvidersChanged()
+    if (multipliersChanged) providerCostMultipliersChanged()
+    return true
+  })
+  excludedProviderWriteQueues.set(target, result.then(() => undefined, () => undefined))
+  return result
+}
 
 function hasInheritedNonDefaultAlerts(snapshot: CardFormTargetSnapshot<SectionValue>): boolean {
   const rawBase = (snapshot as { base?: SectionValue }).base?.alerts
@@ -800,6 +925,10 @@ export interface CardState {
   excludedCostProviders: string[]
   /** Whether the user layer carries an explicit `excludedCostProviders` entry. */
   excludedCostProvidersOverridden: boolean
+  /** Normalized non-1 custom billing multipliers keyed by provider route key. */
+  providerCostMultipliers: Record<string, number>
+  /** Whether the user layer carries an explicit `providerCostMultipliers` entry. */
+  providerCostMultipliersOverridden: boolean
   /** Effective + staged proactive light-reminder configuration. */
   alerts: ResolvedAlertsConfig
   /** Whether the user layer holds (or a save will leave) an explicit `alerts` override. */
@@ -867,6 +996,13 @@ export interface CardActions {
   saveAlerts: (nextAlerts: AlertsConfig | ResolvedAlertsConfig) => Promise<boolean>
   /** Commit the full excluded-cost provider list from the secondary management dialog. */
   saveExcludedCostProviders: (nextList: readonly string[]) => Promise<boolean>
+  /** Commit the custom provider billing multiplier map from the secondary management dialog. */
+  saveProviderCostMultipliers: (nextMultipliers: Readonly<Record<string, number>>) => Promise<boolean>
+  /** Commit both excluded providers and custom multipliers together from the dialog. */
+  saveProviderCostSettings: (
+    nextExcluded: readonly string[],
+    nextMultipliers: Readonly<Record<string, number>>,
+  ) => Promise<boolean>
   /** Commit the full per-provider spending budget map from the secondary dialog. */
   saveProviderBudgets: (nextProviders: Readonly<Record<string, ProviderBudgetConfig>>) => Promise<boolean>
   /** Commit the complete spending budget (global + per-provider) from the budget dialog. */
@@ -1038,6 +1174,9 @@ export class CardForm {
         return ok
       },
       saveExcludedCostProviders: (nextList) => saveExcludedCostProviders(this.target, nextList),
+      saveProviderCostMultipliers: (nextMultipliers) => saveProviderCostMultipliers(this.target, nextMultipliers),
+      saveProviderCostSettings: (nextExcluded, nextMultipliers) =>
+        saveProviderCostSettings(this.target, nextExcluded, nextMultipliers),
       saveProviderBudgets: (nextProviders) => saveProviderBudgets(this.target, nextProviders),
       saveBudget: (nextBudget) => saveBudget(this.target, nextBudget),
       clearField: (field) => {
@@ -1514,6 +1653,10 @@ export class CardForm {
     return normalizeExcludedCostProviders(this.snapshot().value?.excludedCostProviders)
   }
 
+  private effectiveProviderCostMultipliers(): Record<string, number> {
+    return normalizeProviderCostMultipliers(this.snapshot().value?.providerCostMultipliers)
+  }
+
   private hasInheritedNonDefaultAlerts(): boolean {
     return hasInheritedNonDefaultAlerts(this.snapshot())
   }
@@ -1781,6 +1924,8 @@ export class CardForm {
       : this.stored('budget')
     const excludedCostProviders = this.effectiveExcludedCostProviders()
     const excludedCostProvidersOverridden = this.stored('excludedCostProviders')
+    const providerCostMultipliers = this.effectiveProviderCostMultipliers()
+    const providerCostMultipliersOverridden = this.stored('providerCostMultipliers')
     const alertsEval = this.evaluateAlertsDraft()
     const effBudget = this.effectiveBudgetConfig()
     const providerBudgets = sanitizeProviderBudgets(effBudget?.providers) ?? {}
@@ -1830,6 +1975,8 @@ export class CardForm {
       budget: budgetState,
       excludedCostProviders,
       excludedCostProvidersOverridden,
+      providerCostMultipliers,
+      providerCostMultipliersOverridden,
       alerts: alertsEval.staged,
       alertsOverridden: alertsEval.overridden,
       overridden,

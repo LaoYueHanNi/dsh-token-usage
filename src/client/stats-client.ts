@@ -18,6 +18,7 @@ import {
   DEFAULT_USD_EXCHANGE_RATE,
   STATS_PATH,
   encodeStatsQuery,
+  serializeProviderCostMultipliers,
   type ActivePeakSchedule,
   type ActivityInsights,
   type AlertsStatsPayload,
@@ -165,6 +166,11 @@ function decodeProviderNamesMap(value: unknown): Readonly<Record<string, string>
     if (typeof label === 'string' && label !== '') names[key] = label
   }
   return names
+}
+
+function decodeProviderCostMultipliers(value: unknown): Readonly<Record<string, number>> | undefined {
+  if (!isPlainObject(value)) return undefined
+  return serializeProviderCostMultipliers(value as Readonly<Record<string, number>>)
 }
 
 function isCostedModelRow(value: unknown): value is CostedModelRow {
@@ -507,6 +513,7 @@ export function decodeSessionDetailStats(value: unknown): SessionDetailStatsPayl
     throw invalidResponse('session', 'invalid providerNames')
   }
   const providerNames = decodeProviderNamesMap(raw['providerNames'])
+  const providerCostMultipliers = decodeProviderCostMultipliers(raw['providerCostMultipliers'])
   const auxSummary = decodeOptionalObject<SessionAuxSummary>(raw['auxSummary'])
   if (auxSummary === null) throw invalidResponse('session', 'invalid auxSummary')
   const timing = decodeOptionalObject<ChildTiming>(raw['timing'])
@@ -542,6 +549,7 @@ export function decodeSessionDetailStats(value: unknown): SessionDetailStatsPayl
     ...(bucketCosts !== undefined ? { bucketCosts } : {}),
     ...(peakBreakdown !== undefined ? { peakBreakdown } : {}),
     ...(providerNames !== undefined ? { providerNames } : {}),
+    ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     ...(requestSequence !== undefined ? { requestSequence } : {}),
     ...(mainRequestSeries !== undefined ? { mainRequestSeries } : {}),
     ...(mainRequestSequence !== undefined ? { mainRequestSequence } : {}),
@@ -624,6 +632,7 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     throw invalidResponse('whole', 'invalid providerNames')
   }
   const providerNames = decodeProviderNamesMap(value['providerNames'])
+  const providerCostMultipliers = decodeProviderCostMultipliers(value['providerCostMultipliers'])
   const availableProviders = value['availableProviders'] === undefined
     ? undefined
     : decodeCheckedArray(value['availableProviders'], isAvailableProviderOption, false)
@@ -684,6 +693,7 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
       ? { pricingUnavailableReason: value['pricingUnavailableReason'] as PricingUnavailableReason }
       : {}),
     ...(providerNames !== undefined ? { providerNames } : {}),
+    ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     ...(availableProviders !== undefined ? { availableProviders } : {}),
     ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
     ...(budget !== undefined ? { budget } : {}),

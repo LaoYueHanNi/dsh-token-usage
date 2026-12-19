@@ -15,6 +15,7 @@ import {
   applyAnnualReportPrivacy,
   DEFAULT_USD_EXCHANGE_RATE,
   isProviderCostExcluded,
+  resolveProviderCostMultiplier,
   type AnnualComputeTitleId,
   type AnnualDurationPeakDay,
   type AnnualHeatmapDay,
@@ -44,6 +45,7 @@ export interface ComputeAnnualReportInput {
   currency: DisplayCurrency
   costState: CostState
   excludedCostProviders?: ReadonlySet<string>
+  providerCostMultipliers?: ReadonlyMap<string, number>
   privacy?: Partial<AnnualReportPrivacy>
   /** 当前本地时间（用于判断 isYtd 以及 `to` 日期），默认 `new Date()` */
   now?: Date
@@ -392,7 +394,7 @@ function mostActiveDayOfSwarm(dayTokens: ReadonlyMap<string, number>): string {
  * records, session metadata, and pricing context.
  */
 export function computeAnnualReport(input: ComputeAnnualReportInput): AnnualReportPayload {
-  const { year, records, meta, pricing, currency, costState, excludedCostProviders } = input
+  const { year, records, meta, pricing, currency, costState, excludedCostProviders, providerCostMultipliers } = input
   const now = input.now ?? new Date()
   const yearStr = String(year).padStart(4, '0')
   const from = `${yearStr}-01-01`
@@ -584,6 +586,7 @@ export function computeAnnualReport(input: ComputeAnnualReportInput): AnnualRepo
 
     const excluded = isProviderCostExcluded(rec.provider, excludedCostProviders)
     if (excluded) excludedRequests += 1
+    const multiplier = resolveProviderCostMultiplier(rec.provider, excludedCostProviders, providerCostMultipliers)
 
     let recRefCost = 0
     let recBilledCost = 0
@@ -599,7 +602,7 @@ export function computeAnnualReport(input: ComputeAnnualReportInput): AnnualRepo
         }
         const resolved = resolveRate(rules, rec.time, contextSize)
         recRefCost = costOf(recTotals, resolved.prices)
-        recBilledCost = excluded ? 0 : recRefCost
+        recBilledCost = excluded ? 0 : recRefCost * multiplier
 
         if (
           cacheReadTokens > 0
@@ -609,7 +612,7 @@ export function computeAnnualReport(input: ComputeAnnualReportInput): AnnualRepo
           const cacheSaved =
             (cacheReadTokens * (resolved.prices.inputPerMillion - resolved.prices.cacheReadPerMillion)) / 1_000_000
           refCacheSaved += cacheSaved
-          if (!excluded) billedCacheSaved += cacheSaved
+          if (!excluded) billedCacheSaved += cacheSaved * multiplier
         }
 
         const slots = resolveNodeSlots(rules, rec.time, contextSize)
@@ -620,7 +623,7 @@ export function computeAnnualReport(input: ComputeAnnualReportInput): AnnualRepo
             const peakCost = maxPeakSlotCost(recTotals, slots)
             const offPeakSaved = Math.max(0, peakCost - recRefCost)
             refOffPeakSaved += offPeakSaved
-            if (!excluded) billedOffPeakSaved += offPeakSaved
+            if (!excluded) billedOffPeakSaved += offPeakSaved * multiplier
           }
         }
       }

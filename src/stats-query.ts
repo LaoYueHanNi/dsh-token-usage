@@ -180,6 +180,7 @@ export interface LoadCostedStatsOptions {
   childGroups?: readonly ChildGroup[]
   needAllRecords?: boolean
   excludedCostProviders?: ReadonlySet<string>
+  providerCostMultipliers?: ReadonlyMap<string, number>
   /** Anchor wall-clock timestamp so rollup day boundary matches caller's budget/date evaluation. */
   nowMs?: number
   logger?: LoggerLike
@@ -368,6 +369,7 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
     canonical,
     context,
     options.excludedCostProviders,
+    options.providerCostMultipliers,
   )
 
   return {

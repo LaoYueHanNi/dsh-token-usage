@@ -27,7 +27,7 @@ import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, ModelResolution, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
-import { hasReliableContextLoss, MIN_PERF_SAMPLES, MISSING_PROVIDER_KEY, sortSessionRowsByLoss } from '../wire.ts'
+import { formatCostMultiplier, hasReliableContextLoss, MIN_PERF_SAMPLES, MISSING_PROVIDER_KEY, sortSessionRowsByLoss } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { ExcludedCostValue } from './ExcludedCostText.tsx'
 import { dayKeyOf, totalTokens } from './day.ts'
@@ -260,6 +260,8 @@ export interface UsageRowsProps {
   /** Provider rows only: the route-key → display-name registry; a key
    * without an entry falls back to the key itself. */
   providerNames?: Readonly<Record<string, string>> | undefined
+  /** Provider rows only: active non-1 custom billing multipliers keyed by route key. */
+  providerCostMultipliers?: Readonly<Record<string, number>> | undefined
   /** Provider rows only: active provider filter value ('' = all providers). */
   selectedProvider?: string | undefined
   /** Provider rows only: Ctrl+click or row action button toggles provider filter. */
@@ -315,6 +317,7 @@ export function UsageRows({
   sessionRows,
   providerRows,
   providerNames,
+  providerCostMultipliers,
   selectedProvider,
   onToggleProvider,
   modelResolutions,
@@ -815,6 +818,14 @@ export function UsageRows({
               const isPending = pendingProviders.has(provider.provider)
               const effectiveExcludedCost = provider.excludedCost ?? (costExcluded && provider.cost > 0 ? provider.cost : undefined)
               const effectiveDisplayCost = costExcluded ? 0 : (provider.cost > 0 ? provider.cost : (provider.excludedCost ?? 0))
+              const rawMultiplier = !unattributed ? providerCostMultipliers?.[provider.provider] : undefined
+              const activeMultiplier = !costExcluded
+                && typeof rawMultiplier === 'number'
+                && Number.isFinite(rawMultiplier)
+                && rawMultiplier > 0
+                && Math.abs(rawMultiplier - 1) >= 1e-9
+                ? rawMultiplier
+                : undefined
               const rowClassName = [
                 styles['row'],
                 hasExtras ? styles['rowWithSwitch'] : '',
@@ -880,6 +891,20 @@ export function UsageRows({
                             </button>
                           )
                           : <span className={styles['nameText']}>{displayName}</span>}
+                      {activeMultiplier !== undefined
+                        ? (
+                          <span
+                            className={styles['multiplierBadge']}
+                            data-multiplier-badge={formatCostMultiplier(activeMultiplier)}
+                            title={t('providerCost.multiplierTooltip', {
+                              multiplier: formatCostMultiplier(activeMultiplier),
+                              originalCost: costText(effectiveDisplayCost / activeMultiplier),
+                            })}
+                          >
+                            ×{formatCostMultiplier(activeMultiplier)}
+                          </span>
+                        )
+                        : null}
                     </span>
                   </span>
                   <span className={styles['track']}>

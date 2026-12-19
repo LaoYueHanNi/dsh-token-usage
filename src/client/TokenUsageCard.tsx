@@ -26,7 +26,7 @@ import {
   FULL_SYNC_PATH, PRICING_SYNC_PATH, REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   type FullSyncView, type PricingSyncResult,
 } from '../wire.ts'
-import { ExcludedProvidersDialog } from './ExcludedProvidersDialog.tsx'
+import { ExcludedProvidersDialog, formatProviderCostSummary } from './ExcludedProvidersDialog.tsx'
 import { HoverHint } from './HoverHint.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
 import { ProactiveAlertsDialog, summarizeAlerts } from './ProactiveAlertsDialog.tsx'
@@ -570,9 +570,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
               </div>
               <div className={css.excludedSummaryRow}>
                 <span className={css.excludedSummaryText}>
-                  {state.excludedCostProviders.length > 0
-                    ? t('card.excludedProviders.summaryExcluded', { count: String(state.excludedCostProviders.length) })
-                    : t('card.excludedProviders.summaryAll')}
+                  {formatProviderCostSummary(state.excludedCostProviders, state.providerCostMultipliers, t)}
                 </span>
                 <button
                   type="button"
@@ -588,9 +586,15 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
               ? (
                 <ExcludedProvidersDialog
                   excludedCostProviders={state.excludedCostProviders}
+                  providerCostMultipliers={state.providerCostMultipliers}
                   locked={lockInput}
                   readOnly={!state.writable}
                   onSave={nextList => props.saveExcludedCostProviders?.(nextList) ?? Promise.resolve(false)}
+                  onSaveAll={(nextExcluded, nextMultipliers) => (
+                    props.saveProviderCostSettings?.(nextExcluded, nextMultipliers)
+                      ?? props.saveExcludedCostProviders?.(nextExcluded)
+                      ?? Promise.resolve(false)
+                  )}
                   onClose={() => { setProvidersDialogOpen(false) }}
                   t={t}
                 />

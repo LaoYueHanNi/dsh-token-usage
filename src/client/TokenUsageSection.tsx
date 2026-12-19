@@ -1083,6 +1083,7 @@ export function TokenUsageSection({
                   onModelPerfToggle={setModelPerfView}
                   providerRows={state.value.byProvider ?? []}
                   providerNames={state.value.providerNames}
+                  providerCostMultipliers={state.value.providerCostMultipliers}
                   selectedProvider={filters.provider}
                   onToggleProvider={handleToggleProvider}
                   providerSort={providerSort}
@@ -1161,6 +1162,7 @@ export function TokenUsageSection({
                           sessionRows={state.value.sessionRows ?? []}
                           providerRows={state.value.byProvider ?? []}
                           providerNames={state.value.providerNames}
+                          providerCostMultipliers={state.value.providerCostMultipliers}
                           selectedProvider={filters.provider}
                           onToggleProvider={handleToggleProvider}
                           modelResolutions={state.value.modelResolutions}

@@ -283,6 +283,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+.multiplierBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--dsw-alias-brand-primary, var(--dsw-alias-label-secondary));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, var(--dsw-alias-label-primary)) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary, var(--dsw-alias-label-primary)) 26%, transparent);
+}
+
 /* The relative-token bar: 3px rail, the tallest rendered row = 100%. */
 .track {
   flex: 1;

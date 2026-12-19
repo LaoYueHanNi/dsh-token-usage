@@ -16,7 +16,7 @@ import { buildLineageIndex, type SessionMetaEntry } from './stats.ts'
 import { sessionProjectName } from './stats-query.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import {
-  isProviderCostExcluded,
+  resolveProviderCostMultiplier,
   type BillShareDailyPoint,
   type BillShareModelRow,
   type BillShareSummary,
@@ -47,6 +47,8 @@ export interface ComputeBillShareInput {
   previousCost: number | null
   /** Provider route keys excluded from saved-cost estimates; defaults to none. */
   excludedCostProviders?: ReadonlySet<string>
+  /** Custom billing multipliers keyed by provider route key. */
+  providerCostMultipliers?: ReadonlyMap<string, number>
   /** Clock for `generatedAt`; defaults to the current time. */
   now?: Date
 }
@@ -191,12 +193,12 @@ export function computeBillShare(input: ComputeBillShareInput): BillShareSummary
       cacheWriteTokens,
     }
     const resolved = resolveRate(rules, record.time, contextTokens)
-    const excluded = isProviderCostExcluded(record.provider, input.excludedCostProviders)
+    const multiplier = resolveProviderCostMultiplier(record.provider, input.excludedCostProviders, input.providerCostMultipliers)
 
     const inputPrice = resolved.prices.inputPerMillion
     const cacheReadPrice = resolved.prices.cacheReadPerMillion
     if (cacheReadTokens > 0 && cacheReadPrice !== undefined && inputPrice > cacheReadPrice) {
-      if (!excluded) cacheSavedCost += (cacheReadTokens * (inputPrice - cacheReadPrice)) / 1_000_000
+      if (multiplier > 0) cacheSavedCost += ((cacheReadTokens * (inputPrice - cacheReadPrice)) / 1_000_000) * multiplier
     }
 
     const slots = resolveNodeSlots(rules, record.time, contextTokens)
@@ -206,7 +208,7 @@ export function computeBillShare(input: ComputeBillShareInput): BillShareSummary
         offPeakRequests += 1
         const peakCost = maxPeakSlotCost(totals, slots)
         const saved = Math.max(0, peakCost - costOf(totals, resolved.prices))
-        if (!excluded) offPeakSavedCost += saved
+        if (multiplier > 0) offPeakSavedCost += saved * multiplier
       }
     }
   }

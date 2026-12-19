@@ -31,6 +31,8 @@ export interface BillShareRouteOptions {
   admission?: RouteAdmission
   /** Reads the provider route keys excluded from cost billing per request. */
   excludedCostProviders?: () => ReadonlySet<string>
+  /** Reads the custom billing multipliers per provider route key. */
+  providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Clock for the previous-range window and `generatedAt`; defaults to now. */
   now?: () => Date
   /** Diagnostic sink; defaults to console. */
@@ -100,11 +102,13 @@ async function loadBillShare(
   const excludedCostProviders = query.includeExcluded
     ? undefined
     : options.excludedCostProviders?.()
+  const providerCostMultipliers = options.providerCostMultipliers?.()
   const shared = {
     dataDir,
     isCurrentDir: () => dir() === dataDir,
     metaStoreOf,
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+    ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     nowMs: now.getTime(),
     logger,
   }
@@ -142,6 +146,7 @@ async function loadBillShare(
     pricing: loaded.context,
     previousCost: hasUsage(previousLoaded.summary) ? previousLoaded.summary.totalCost : null,
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+    ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     now,
   })
 }

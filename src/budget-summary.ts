@@ -17,6 +17,7 @@ export function evaluateGlobalBudget(
   nowMs: number,
   excludedCostProviders?: ReadonlySet<string>,
   providerNames?: Readonly<Record<string, string>>,
+  providerCostMultipliers?: ReadonlyMap<string, number>,
 ): BudgetSnapshot | undefined {
   if (!hasAnyConfiguredBudget(config, currency)) return undefined
 
@@ -32,6 +33,7 @@ export function evaluateGlobalBudget(
     canonical,
     context,
     excludedCostProviders,
+    providerCostMultipliers,
   )
 
   const providerKeys = configuredBudgetProviders(config, currency)
@@ -63,6 +65,7 @@ export function evaluateGlobalBudget(
       canonical,
       context,
       excludedCostProviders,
+      providerCostMultipliers,
     )
     providerDailyCostRmb = new Map<string, number>()
     for (const row of daySummary.byProvider) {

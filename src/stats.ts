@@ -11,7 +11,7 @@
  * @module token-usage/stats
  */
 
-import { canonicalName, costBucketsOf, costOf, ratesForKey, resolveRate } from './pricing.ts'
+import { canonicalName, costBucketsOf, ratesForKey, resolveRate } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
 import { modelKey } from './model-resolution.ts'
 import { unlink } from 'node:fs/promises'
@@ -66,7 +66,7 @@ import type {
   UsageWebRow,
   WebSearchSummary,
 } from './wire.ts'
-import { isProviderCostExcluded, MISSING_PROVIDER_KEY, UNPRICED_KEY } from './wire.ts'
+import { isProviderCostExcluded, MISSING_PROVIDER_KEY, resolveProviderCostMultiplier, UNPRICED_KEY } from './wire.ts'
 import { mergeAuxDetails } from './trend-bucket.ts'
 
 /** Bounded recent window length: only the newest records cross the wire. */
@@ -704,6 +704,7 @@ export function requestSeriesSplitOf(
   canonical?: ReadonlyMap<string, string>,
   pricing?: PricingContext,
   excludedCostProviders?: ReadonlySet<string>,
+  providerCostMultipliers?: ReadonlyMap<string, number>,
 ): SplitRequestSeries {
   const kept = filterRecordsByRange(records, undefined, dayRangeFilter(from, to, model, canonical))
     // Web searches are tool invocations, not conversation requests: their
@@ -736,6 +737,7 @@ export function requestSeriesSplitOf(
     let costBuckets: BucketCosts | undefined
     let isPeak = false
     const costExcluded = isProviderCostExcluded(record.provider, excludedCostProviders)
+    const multiplier = resolveProviderCostMultiplier(record.provider, excludedCostProviders, providerCostMultipliers)
     if (pricing !== undefined && pricing.available) {
       if (costExcluded) {
         cost = 0
@@ -746,13 +748,13 @@ export function requestSeriesSplitOf(
           const contextTokens = inputTokens + cacheReadTokens + cacheWriteTokens
           const resolved = resolveRate(rules, record.time, contextTokens)
           isPeak = resolved.key.slot >= 0
-          costBuckets = costBucketsOf({
+          costBuckets = scaleBucketCosts(costBucketsOf({
             requests: 1,
             inputTokens,
             outputTokens,
             cacheReadTokens,
             cacheWriteTokens,
-          }, resolved.prices)
+          }, resolved.prices), multiplier)
           cost = costBuckets.inputCost + costBuckets.outputCost + costBuckets.cacheReadCost + costBuckets.cacheWriteCost
         } else {
           cost = 0
@@ -851,8 +853,9 @@ export function requestSeriesOf(
   canonical?: ReadonlyMap<string, string>,
   pricing?: PricingContext,
   excludedCostProviders?: ReadonlySet<string>,
+  providerCostMultipliers?: ReadonlyMap<string, number>,
 ): RequestPoint[] {
-  return requestSeriesSplitOf(records, from, to, model, canonical, pricing, excludedCostProviders).all
+  return requestSeriesSplitOf(records, from, to, model, canonical, pricing, excludedCostProviders, providerCostMultipliers).all
 }
 
 /**
@@ -1131,6 +1134,16 @@ function addBucketCosts(target: BucketCosts, source: BucketCosts): void {
   target.cacheWriteCost += source.cacheWriteCost
 }
 
+function scaleBucketCosts(buckets: BucketCosts, multiplier: number): BucketCosts {
+  if (multiplier === 1) return buckets
+  return {
+    inputCost: buckets.inputCost * multiplier,
+    outputCost: buckets.outputCost * multiplier,
+    cacheReadCost: buckets.cacheReadCost * multiplier,
+    cacheWriteCost: buckets.cacheWriteCost * multiplier,
+  }
+}
+
 function totalBucketCost(buckets: BucketCosts): number {
   return buckets.inputCost + buckets.outputCost + buckets.cacheReadCost + buckets.cacheWriteCost
 }
@@ -1160,6 +1173,7 @@ export function attachCosts(
   canonical: ReadonlyMap<string, string> = new Map(),
   context?: PricingContext,
   excludedCostProviders?: ReadonlySet<string>,
+  providerCostMultipliers?: ReadonlyMap<string, number>,
 ): CostedSummary {
   const requestedCostState = summary.costState
     ?? (context?.available === false ? 'pricing-unavailable' : 'ready')
@@ -1208,7 +1222,8 @@ export function attachCosts(
     }
     if (canonicalModelKey !== '') billedModelKeys.add(canonicalModelKey)
     if (rules === undefined) continue
-    const rowBuckets = costBucketsOf(row.totals, ratesForKey(rules, row.rate))
+    const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
+    const rowBuckets = scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier)
     const cost = totalBucketCost(rowBuckets)
     addBucketCosts(bucketCosts, rowBuckets)
     costs.set(row.model, (costs.get(row.model) ?? 0) + cost)
@@ -1223,7 +1238,7 @@ export function attachCosts(
       dayPeakCosts.set(row.day, (dayPeakCosts.get(row.day) ?? 0) + cost)
       peakRequests += row.totals.requests
       peakTokens += row.totals.inputTokens + row.totals.outputTokens + row.totals.cacheReadTokens + row.totals.cacheWriteTokens
-      const offPeakRowCost = costOf(row.totals, ratesForKey(rules, { ...row.rate, slot: -1 }))
+      const offPeakRowCost = totalBucketCost(scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, { ...row.rate, slot: -1 })), multiplier))
       offPeakSaving += Math.max(0, cost - offPeakRowCost)
     } else {
       offPeakCost += cost
@@ -1241,9 +1256,10 @@ export function attachCosts(
       return { ...row, cost: 0 }
     }
     const rules = rulesOf(row.model)
+    const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
     return {
       ...row,
-      cost: rules === undefined ? 0 : costOf(row.totals, ratesForKey(rules, row.rate)),
+      cost: rules === undefined ? 0 : totalBucketCost(scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier)),
     }
   })
   // The auxiliary layer: the same rate identity pricing as the model rows,
@@ -1264,7 +1280,8 @@ export function attachCosts(
     addTotals(auxTotals, row.totals)
     const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
     const rules = excluded ? undefined : rulesOf(row.model)
-    const cost = rules === undefined ? 0 : costOf(row.totals, ratesForKey(rules, row.rate))
+    const multiplier = excluded ? 0 : resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
+    const cost = rules === undefined ? 0 : totalBucketCost(scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier))
     auxTotalCost += cost
     const kindCell = auxByKind.get(row.auxKind)
       ?? { totals: emptyTotals(), cost: 0, byModel: new Map() }
@@ -1407,7 +1424,8 @@ export function attachCosts(
       if (isProviderCostExcluded(row.provider, excludedCostProviders)) continue
       const rules = rulesOf(row.model)
       if (rules === undefined) continue
-      const buckets = costBucketsOf(row.totals, ratesForKey(rules, row.rate))
+      const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
+      const buckets = scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier)
       addBucketCosts(cell.buckets, buckets)
       if (row.rate.slot >= 0) cell.peakCost += totalBucketCost(buckets)
     }

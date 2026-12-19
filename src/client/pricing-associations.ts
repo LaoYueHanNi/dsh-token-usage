@@ -5,6 +5,7 @@ import { clearUsageViewCache } from './usage-view-cache.ts'
 const CHANGED_EVENT = 'token-usage:pricing-associations-changed'
 const TABLE_CHANGED_EVENT = 'token-usage:pricing-table-changed'
 const EXCLUDED_COST_PROVIDERS_CHANGED_EVENT = 'token-usage:excluded-cost-providers-changed'
+const PROVIDER_COST_MULTIPLIERS_CHANGED_EVENT = 'token-usage:provider-cost-multipliers-changed'
 let pricingRevision = 0
 
 export function getPricingRevision(): number { return pricingRevision }
@@ -21,6 +22,7 @@ function publishPricingChange(event: string): void {
 export function pricingAssociationsChanged(): void { publishPricingChange(CHANGED_EVENT) }
 export function pricingTableChanged(): void { publishPricingChange(TABLE_CHANGED_EVENT) }
 export function excludedCostProvidersChanged(): void { publishPricingChange(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT) }
+export function providerCostMultipliersChanged(): void { publishPricingChange(PROVIDER_COST_MULTIPLIERS_CHANGED_EVENT) }
 
 export function usePricingAssociationRefresh(refresh: () => void): void {
   const latest = useRef(refresh)
@@ -30,10 +32,12 @@ export function usePricingAssociationRefresh(refresh: () => void): void {
     window.addEventListener(CHANGED_EVENT, changed)
     window.addEventListener(TABLE_CHANGED_EVENT, changed)
     window.addEventListener(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT, changed)
+    window.addEventListener(PROVIDER_COST_MULTIPLIERS_CHANGED_EVENT, changed)
     return () => {
       window.removeEventListener(CHANGED_EVENT, changed)
       window.removeEventListener(TABLE_CHANGED_EVENT, changed)
       window.removeEventListener(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT, changed)
+      window.removeEventListener(PROVIDER_COST_MULTIPLIERS_CHANGED_EVENT, changed)
     }
   }, [])
 }

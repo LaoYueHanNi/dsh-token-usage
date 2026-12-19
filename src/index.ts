@@ -80,6 +80,8 @@ import {
   PEAK_ALERT_LEAD_OPTIONS,
   REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN, currencyOfRegion,
   excludedCostProviderSet, excludedCostProvidersEqual, normalizeExcludedCostProviders,
+  normalizeProviderCostMultipliers, providerCostMultiplierMap, providerCostMultipliersEqual,
+  validateProviderCostMultipliers,
   resolveRequestPoolLimit,
   type AlertsConfig, type BudgetConfig, type ContextHealthConfig, type ContextHealthRollupSummary, type CostState, type DirectoryGuardView, type DisplayCurrency, type FullSyncView,
 } from './wire.ts'
@@ -165,6 +167,9 @@ export interface Config {
    * calculations (e.g. flat-rate coding-plan subscriptions). Volatile so
    * settings toggles apply live without a reload. */
   excludedCostProviders?: Volatile<string[] | undefined> | string[]
+  /** Custom billing multipliers keyed by provider route key (e.g. `0.5` for a
+   * 50% discount). Volatile so updates apply live without a reload. */
+  providerCostMultipliers?: Volatile<Record<string, number> | undefined> | Record<string, number>
   /** Proactive light-reminder preferences (DeepSeek peak/off-peak transitions
    * and spending budget threshold crossings). Volatile so settings saves apply
    * live without a reload. */
@@ -245,6 +250,7 @@ export const Config: z<any> = z.object({
   }).volatile(),
   agentToolEnabled: z.boolean().volatile(),
   excludedCostProviders: z.array(z.string()).volatile(),
+  providerCostMultipliers: z.dict(z.number()).volatile(),
   alerts: z.object({
     enabled: z.boolean(),
     inAppToast: z.boolean(),
@@ -277,6 +283,7 @@ export function validateConfig(config: Config): void {
     && key !== 'budget'
     && key !== 'agentToolEnabled'
     && key !== 'excludedCostProviders'
+    && key !== 'providerCostMultipliers'
     && key !== 'alerts')
   if (unknown !== undefined) {
     throw new Error(`TokenUsageConfig: unknown key "${unknown}"`)
@@ -413,6 +420,7 @@ export function validateConfig(config: Config): void {
       throw new Error('TokenUsageConfig: "excludedCostProviders" must be an array of non-empty strings')
     }
   }
+  validateProviderCostMultipliers(readVolatile(config.providerCostMultipliers))
 }
 
 /**
@@ -1178,11 +1186,15 @@ export function apply(ctx: Context, config: Config = {}) {
   const readExcludedCostProviders = (): readonly string[] | undefined => readVolatile(currentConfig().excludedCostProviders)
   const effectiveExcludedCostProviders = (): ReadonlySet<string> => excludedCostProviderSet(readExcludedCostProviders())
   let lastExcludedProviders = normalizeExcludedCostProviders(readExcludedCostProviders())
+  const readProviderCostMultipliers = (): Readonly<Record<string, number>> | undefined => readVolatile(currentConfig().providerCostMultipliers)
+  const effectiveProviderCostMultipliers = (): ReadonlyMap<string, number> => providerCostMultiplierMap(readProviderCostMultipliers())
+  let lastProviderCostMultipliers = normalizeProviderCostMultipliers(readProviderCostMultipliers())
   const budgetGuard = new BudgetGuard({
     dir: currentDir,
     config: () => readVolatile(currentConfig().budget),
     currency: () => currencyOfRegion(effectiveInput().pricingRegion),
     excludedCostProviders: effectiveExcludedCostProviders,
+    providerCostMultipliers: effectiveProviderCostMultipliers,
     providerNames: () => current?.names.read() ?? Promise.resolve({}),
     logger,
   })
@@ -1765,6 +1777,7 @@ export function apply(ctx: Context, config: Config = {}) {
           globalImageCompressionOverview: options => contextHealthProvider?.getGlobalImageCompressionOverview?.(options) ?? Promise.resolve(undefined),
           budgetConfig: () => readVolatile(currentConfig().budget),
           excludedCostProviders: effectiveExcludedCostProviders,
+          providerCostMultipliers: effectiveProviderCostMultipliers,
         }),
       ), 'token-usage: stats route')
       webCtx.effect(() => webCtx.webServer.register(
@@ -1804,6 +1817,7 @@ export function apply(ctx: Context, config: Config = {}) {
           currency: () => currencyOfRegion(effectiveInput().pricingRegion),
           providerNames: () => current?.names.read() ?? Promise.resolve({}),
           excludedCostProviders: effectiveExcludedCostProviders,
+          providerCostMultipliers: effectiveProviderCostMultipliers,
           logger,
         }),
       ), 'token-usage: export route')
@@ -1812,6 +1826,7 @@ export function apply(ctx: Context, config: Config = {}) {
           admission,
           currency: () => currencyOfRegion(effectiveInput().pricingRegion),
           excludedCostProviders: effectiveExcludedCostProviders,
+          providerCostMultipliers: effectiveProviderCostMultipliers,
           logger,
         }),
       ), 'token-usage: annual report route')
@@ -1819,6 +1834,7 @@ export function apply(ctx: Context, config: Config = {}) {
         createBillShareRoute(currentDir, {
           admission,
           excludedCostProviders: effectiveExcludedCostProviders,
+          providerCostMultipliers: effectiveProviderCostMultipliers,
           logger,
         }),
       ), 'token-usage: bill share route')
@@ -1837,6 +1853,7 @@ export function apply(ctx: Context, config: Config = {}) {
       providerNames: () => current?.names.read() ?? Promise.resolve({}),
       budgetConfig: () => readVolatile(currentConfig().budget),
       excludedCostProviders: effectiveExcludedCostProviders,
+      providerCostMultipliers: effectiveProviderCostMultipliers,
       contextHealthEnabled: isContextHealthEnabled,
       contextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),
       logger,
@@ -1885,6 +1902,14 @@ export function apply(ctx: Context, config: Config = {}) {
     if (!excludedCostProvidersEqual(lastExcludedProviders, nextExcludedRaw)) {
       lastExcludedProviders = normalizeExcludedCostProviders(nextExcludedRaw)
       budgetGuard.clear()
+    }
+    const nextMultipliersRaw = readProviderCostMultipliers()
+    if (!providerCostMultipliersEqual(lastProviderCostMultipliers, nextMultipliersRaw)) {
+      lastProviderCostMultipliers = normalizeProviderCostMultipliers(nextMultipliersRaw)
+      budgetGuard.clear()
+      if (current !== undefined) {
+        void invalidateSummary(current.dir).catch(error => logger.error('[token-usage] cannot invalidate rollup:', error))
+      }
     }
     if (!hasAnyHardBlockEnabled(
       readVolatile(currentConfig().budget),

@@ -15,8 +15,14 @@ import type { ReactNode } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import {
+  PROVIDER_COST_MULTIPLIER_MAX,
+  PROVIDER_COST_MULTIPLIER_MIN,
+  PROVIDER_COST_MULTIPLIER_PRESETS,
   excludedCostProvidersEqual,
+  formatCostMultiplier,
   normalizeExcludedCostProviders,
+  normalizeProviderCostMultipliers,
+  providerCostMultipliersEqual,
 } from '../wire.ts'
 import { localizedProviderLabel } from './format.ts'
 import { fetchStats } from './stats-client.ts'
@@ -26,15 +32,59 @@ import css from './ExcludedProvidersDialog.module.css'
 /** Threshold above which a filter input appears inside the provider dialog. */
 const SEARCH_THRESHOLD = 6
 
+const MULTIPLIER_EPS = 1e-9
+
+type ParsedMultiplier =
+  | { kind: 'value'; value: number }
+  | { kind: 'invalid' }
+
+function parseMultiplierInput(raw: string): ParsedMultiplier {
+  const trimmed = raw.trim()
+  if (trimmed === '') return { kind: 'value', value: 1 }
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) return { kind: 'invalid' }
+  const value = Number(trimmed)
+  if (!Number.isFinite(value) || value < PROVIDER_COST_MULTIPLIER_MIN || value > PROVIDER_COST_MULTIPLIER_MAX) {
+    return { kind: 'invalid' }
+  }
+  return { kind: 'value', value }
+}
+
+/** Shared summary copy for the settings card and dialog footer. */
+export function formatProviderCostSummary(
+  excludedCostProviders: readonly string[],
+  providerCostMultipliers: Readonly<Record<string, number>> | undefined,
+  t: TranslateNS<'token-usage'>,
+): string {
+  const excludedSet = new Set(excludedCostProviders)
+  const excludedCount = excludedCostProviders.length
+  const normalizedMultipliers = normalizeProviderCostMultipliers(providerCostMultipliers)
+  const multiplierCount = Object.keys(normalizedMultipliers).filter(key => !excludedSet.has(key)).length
+  if (multiplierCount === 0) {
+    return excludedCount > 0
+      ? t('card.excludedProviders.summaryExcluded', { count: String(excludedCount) })
+      : t('card.excludedProviders.summaryAll')
+  }
+  return excludedCount > 0
+    ? t('card.excludedProviders.summaryExcludedAndMultipliers', {
+      excluded: String(excludedCount),
+      multipliers: String(multiplierCount),
+    })
+    : t('card.excludedProviders.summaryMultipliers', { count: String(multiplierCount) })
+}
+
 export interface ExcludedProvidersDialogProps {
   /** Currently effective excluded provider route keys from the settings store. */
   excludedCostProviders: readonly string[]
+  /** Currently effective non-1 custom billing multipliers keyed by route key. */
+  providerCostMultipliers?: Readonly<Record<string, number>> | undefined
   /** Whether edits are locked (read-only host document or active migration). */
   locked: boolean
   /** Whether the settings document is read-only (shows an explanatory note). */
   readOnly: boolean
   /** Commit the full excluded provider list to the settings store. */
   onSave: (nextList: readonly string[]) => Promise<boolean>
+  /** Optional combined save callback persisting exclusions and multipliers together. */
+  onSaveAll?: ((nextExcluded: readonly string[], nextMultipliers: Readonly<Record<string, number>>) => Promise<boolean>) | undefined
   /** Called once the native `<dialog>` closes. */
   onClose: () => void
   /** Localized translator for the `token-usage` namespace. */
@@ -53,9 +103,11 @@ interface LedgerProvidersState {
  */
 export function ExcludedProvidersDialog({
   excludedCostProviders,
+  providerCostMultipliers,
   locked,
   readOnly,
   onSave,
+  onSaveAll,
   onClose,
   t,
 }: ExcludedProvidersDialogProps): ReactNode {
@@ -73,7 +125,12 @@ export function ExcludedProvidersDialog({
     () => normalizeExcludedCostProviders(excludedCostProviders),
     [excludedCostProviders],
   )
+  const effectiveMultipliers = useMemo(
+    () => normalizeProviderCostMultipliers(providerCostMultipliers),
+    [providerCostMultipliers],
+  )
   const [draft, setDraft] = useState<string[] | undefined>(undefined)
+  const [multiplierDrafts, setMultiplierDrafts] = useState<Readonly<Record<string, string>>>({})
   const [retainedOrphans, setRetainedOrphans] = useState<readonly string[]>([])
   const [query, setQuery] = useState('')
   const [saving, setSaving] = useState(false)
@@ -122,8 +179,35 @@ export function ExcludedProvidersDialog({
   }, [])
 
   const currentExcluded = draft ?? effective
-  const dirty = draft !== undefined && !excludedCostProvidersEqual(draft, effective)
   const excludedSet = useMemo(() => new Set(currentExcluded), [currentExcluded])
+  const excludedDirty = draft !== undefined && !excludedCostProvidersEqual(draft, effective)
+
+  const multiplierEvaluation = useMemo(() => {
+    const nextMap: Record<string, number> = { ...effectiveMultipliers }
+    const invalidKeys = new Set<string>()
+    for (const [key, rawText] of Object.entries(multiplierDrafts)) {
+      if (excludedSet.has(key)) continue
+      const parsed = parseMultiplierInput(rawText)
+      if (parsed.kind === 'invalid') {
+        invalidKeys.add(key)
+        continue
+      }
+      if (Math.abs(parsed.value - 1) < MULTIPLIER_EPS) {
+        delete nextMap[key]
+      } else {
+        nextMap[key] = parsed.value
+      }
+    }
+    const normalizedNext = normalizeProviderCostMultipliers(nextMap)
+    return {
+      nextMultipliers: normalizedNext,
+      invalidKeys,
+      hasInvalid: invalidKeys.size > 0,
+      dirty: !providerCostMultipliersEqual(normalizedNext, effectiveMultipliers),
+    }
+  }, [effectiveMultipliers, multiplierDrafts, excludedSet])
+
+  const dirty = excludedDirty || multiplierEvaluation.dirty
   const ledgerSet = useMemo(() => new Set(ledger.keys), [ledger.keys])
 
   const unionKeys = useMemo(() => {
@@ -134,6 +218,9 @@ export function ExcludedProvidersDialog({
     for (const key of effective) {
       if (key !== '' && !keys.includes(key)) keys.push(key)
     }
+    for (const key of Object.keys(effectiveMultipliers)) {
+      if (key !== '' && !keys.includes(key)) keys.push(key)
+    }
     for (const key of currentExcluded) {
       if (key !== '' && !keys.includes(key)) keys.push(key)
     }
@@ -141,7 +228,7 @@ export function ExcludedProvidersDialog({
       if (key !== '' && !keys.includes(key)) keys.push(key)
     }
     return keys
-  }, [ledger.keys, effective, currentExcluded, retainedOrphans])
+  }, [ledger.keys, effective, effectiveMultipliers, currentExcluded, retainedOrphans])
 
   const showSearch = unionKeys.length >= SEARCH_THRESHOLD
   const normalizedQuery = query.trim().toLowerCase()
@@ -168,13 +255,24 @@ export function ExcludedProvidersDialog({
     setSaveFailed(false)
   }
 
+  const setProviderMultiplierText = (providerKey: string, text: string, noHistory: boolean): void => {
+    if (locked || savingRef.current) return
+    if (noHistory && text.trim() === '1') {
+      setRetainedOrphans(prev => (prev.includes(providerKey) ? prev : [...prev, providerKey]))
+    }
+    setMultiplierDrafts(prev => ({ ...prev, [providerKey]: text }))
+    setSaveFailed(false)
+  }
+
   const handleSave = async (): Promise<void> => {
-    if (locked || !dirty || savingRef.current) return
+    if (locked || !dirty || multiplierEvaluation.hasInvalid || savingRef.current) return
     savingRef.current = true
     setSaving(true)
     setSaveFailed(false)
     try {
-      const ok = await onSave(currentExcluded)
+      const ok = onSaveAll !== undefined
+        ? await onSaveAll(currentExcluded, multiplierEvaluation.nextMultipliers)
+        : await onSave(currentExcluded)
       if (!mounted.current) return
       if (ok) {
         savingRef.current = false
@@ -264,6 +362,15 @@ export function ExcludedProvidersDialog({
                     const displayName = localizedProviderLabel(providerKey, ledger.names[providerKey], t)
                     const included = !excludedSet.has(providerKey)
                     const noHistory = ledger.status === 'loaded' && !ledgerSet.has(providerKey)
+                    const rawMultiplierText = Object.hasOwn(multiplierDrafts, providerKey)
+                      ? multiplierDrafts[providerKey]!
+                      : effectiveMultipliers[providerKey] !== undefined
+                        ? formatCostMultiplier(effectiveMultipliers[providerKey]!)
+                        : ''
+                    const parsedMultiplier = parseMultiplierInput(rawMultiplierText)
+                    const isMultiplierInvalid = included && parsedMultiplier.kind === 'invalid'
+                    const effectiveInputMultiplier = parsedMultiplier.kind === 'value' ? parsedMultiplier.value : undefined
+                    const multiplierDisabled = locked || saving || !included
                     return (
                       <div
                         key={providerKey}
@@ -271,41 +378,100 @@ export function ExcludedProvidersDialog({
                         role="listitem"
                         data-provider-key={providerKey}
                       >
-                        <span className={css.providerIdentity}>
-                          <span className={css.providerName} title={providerKey}>{displayName}</span>
-                          {displayName !== providerKey
-                            ? <span className={css.providerKeyTag}>{providerKey}</span>
-                            : null}
-                          {!included
-                            ? (
-                              <span className={css.excludedBadge} data-excluded-badge="true">
-                                {t('providerCost.excludedBadge')}
-                              </span>
-                            )
-                            : null}
-                          {noHistory
-                            ? (
-                              <span
-                                className={css.noHistoryBadge}
-                                title={t('card.excludedProviders.noHistoryHint')}
-                              >
-                                {t('card.excludedProviders.noHistory')}
-                              </span>
-                            )
-                            : null}
-                        </span>
-                        <label className={included ? `${css.providerSwitch} ${css.providerSwitchOn}` : css.providerSwitch}>
-                          <Switch
-                            className={css.compactSwitch}
-                            checked={included}
-                            label={t('providerCost.toggleAria', { provider: displayName })}
-                            disabled={locked || saving}
-                            onChange={nextInclude => { toggleProvider(providerKey, nextInclude, noHistory) }}
-                          />
-                          <span className={css.providerSwitchLabel} aria-hidden="true">
-                            {t('providerCost.toggleLabel')}
+                        <div className={css.providerTop}>
+                          <span className={css.providerIdentity}>
+                            <span className={css.providerName} title={providerKey}>{displayName}</span>
+                            {displayName !== providerKey
+                              ? <span className={css.providerKeyTag}>{providerKey}</span>
+                              : null}
+                            {!included
+                              ? (
+                                <span className={css.excludedBadge} data-excluded-badge="true">
+                                  {t('providerCost.excludedBadge')}
+                                </span>
+                              )
+                              : null}
+                            {noHistory
+                              ? (
+                                <span
+                                  className={css.noHistoryBadge}
+                                  title={t('card.excludedProviders.noHistoryHint')}
+                                >
+                                  {t('card.excludedProviders.noHistory')}
+                                </span>
+                              )
+                              : null}
                           </span>
-                        </label>
+                          <label className={included ? `${css.providerSwitch} ${css.providerSwitchOn}` : css.providerSwitch}>
+                            <Switch
+                              className={css.compactSwitch}
+                              checked={included}
+                              label={t('providerCost.toggleAria', { provider: displayName })}
+                              disabled={locked || saving}
+                              onChange={nextInclude => { toggleProvider(providerKey, nextInclude, noHistory) }}
+                            />
+                            <span className={css.providerSwitchLabel} aria-hidden="true">
+                              {t('providerCost.toggleLabel')}
+                            </span>
+                          </label>
+                        </div>
+                        <div className={multiplierDisabled ? `${css.multiplierRow} ${css.multiplierRowDisabled}` : css.multiplierRow}>
+                          <span className={css.multiplierLabel}>{t('card.excludedProviders.multiplierLabel')}</span>
+                          <div className={css.presetGroup} role="group" aria-label={t('card.excludedProviders.multiplierAria', { provider: displayName })}>
+                            {PROVIDER_COST_MULTIPLIER_PRESETS.map(preset => {
+                              const active = included && effectiveInputMultiplier !== undefined && Math.abs(effectiveInputMultiplier - preset) < MULTIPLIER_EPS
+                              const label = `${formatCostMultiplier(preset)}×`
+                              return (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  className={active ? `${css.presetBtn} ${css.presetBtnActive}` : css.presetBtn}
+                                  aria-pressed={active}
+                                  aria-label={t('card.excludedProviders.multiplierPresetAria', {
+                                    provider: displayName,
+                                    multiplier: formatCostMultiplier(preset),
+                                  })}
+                                  disabled={multiplierDisabled}
+                                  onClick={() => {
+                                    setProviderMultiplierText(providerKey, preset === 1 ? '' : String(preset), noHistory)
+                                  }}
+                                >
+                                  {label}
+                                </button>
+                              )
+                            })}
+                          </div>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="any"
+                            min={PROVIDER_COST_MULTIPLIER_MIN}
+                            max={PROVIDER_COST_MULTIPLIER_MAX}
+                            placeholder="1"
+                            className={isMultiplierInvalid ? `${css.multiplierInput} ${css.multiplierInputInvalid}` : css.multiplierInput}
+                            aria-label={t('card.excludedProviders.multiplierAria', { provider: displayName })}
+                            aria-invalid={isMultiplierInvalid || undefined}
+                            data-multiplier-input={providerKey}
+                            value={rawMultiplierText}
+                            disabled={multiplierDisabled}
+                            onChange={event => {
+                              setProviderMultiplierText(providerKey, event.target.value, noHistory)
+                            }}
+                          />
+                          {!included
+                            ? <span className={css.multiplierExcludedHint}>{t('card.excludedProviders.multiplierExcludedHint')}</span>
+                            : null}
+                        </div>
+                        {isMultiplierInvalid
+                          ? (
+                            <p className={css.multiplierError} role="alert">
+                              {t('card.excludedProviders.multiplierInvalid', {
+                                min: String(PROVIDER_COST_MULTIPLIER_MIN),
+                                max: String(PROVIDER_COST_MULTIPLIER_MAX),
+                              })}
+                            </p>
+                          )
+                          : null}
                       </div>
                     )
                   })}
@@ -323,9 +489,7 @@ export function ExcludedProvidersDialog({
           ? <p className={css.error} role="alert">{t('card.excludedProviders.saveFailed')}</p>
           : (
             <span className={css.footerSummary}>
-              {currentExcluded.length > 0
-                ? t('card.excludedProviders.summaryExcluded', { count: String(currentExcluded.length) })
-                : t('card.excludedProviders.summaryAll')}
+              {formatProviderCostSummary(currentExcluded, multiplierEvaluation.nextMultipliers, t)}
             </span>
           )}
         {locked
@@ -347,7 +511,7 @@ export function ExcludedProvidersDialog({
               <button
                 type="button"
                 className={css.saveBtn}
-                disabled={!dirty || saving}
+                disabled={!dirty || multiplierEvaluation.hasInvalid || saving}
                 onClick={() => { void handleSave() }}
               >
                 {t(saving ? 'card.excludedProviders.saving' : 'card.excludedProviders.save')}

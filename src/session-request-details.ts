@@ -22,7 +22,7 @@ import { effectiveModelOf, type AuxKind, type UsageRecord } from './usage-record
 import type { CompactionAttributionItem } from './compaction-attribution.ts'
 import { assessRequestCache, routeExclusionsOf, settledSpeedOf } from './request-details.ts'
 import type { LiveAttempt } from './request-observe.ts'
-import { isProviderCostExcluded, peakMultiplierOf, resolveRequestPoolLimit, type ConversationStatus, type RequestDetailView, type SessionRequestDetails } from './wire.ts'
+import { isProviderCostExcluded, peakMultiplierOf, resolveProviderCostMultiplier, resolveRequestPoolLimit, type ConversationStatus, type RequestDetailView, type SessionRequestDetails } from './wire.ts'
 
 /** How per-record pricing reaches the builder: the route's own resolver
  * (request-time pricing, context tiers, currency stay the server's job). */
@@ -37,6 +37,8 @@ export interface RequestPricing {
   ready: boolean
   /** Optional set of provider route keys excluded from cost billing. */
   excludedCostProviders?: ReadonlySet<string>
+  /** Optional custom billing multipliers keyed by provider route key. */
+  providerCostMultipliers?: ReadonlyMap<string, number>
 }
 
 /** The sort identity every merged row carries. */
@@ -210,6 +212,7 @@ function priceOf(attempt: MergedAttempt, pricing: RequestPricing): {
     return { pricingStatus: 'unknown' }
   }
   const excluded = isProviderCostExcluded(attempt.provider, pricing.excludedCostProviders)
+  const multiplier = resolveProviderCostMultiplier(attempt.provider, pricing.excludedCostProviders, pricing.providerCostMultipliers)
   if (!pricing.ready || rules === undefined) {
     return excluded ? { pricingStatus: 'excluded' } : { pricingStatus: 'unpriced' }
   }
@@ -248,7 +251,7 @@ function priceOf(attempt: MergedAttempt, pricing: RequestPricing): {
     ? peakMultiplierOf(prices, ratesForKey(rules, { ...rateKey, slot: -1 }))
     : undefined
   return {
-    cost: computedCost,
+    cost: multiplier === 1 ? computedCost : computedCost * multiplier,
     ...(isPeak ? { peak: true as const } : {}),
     ...(peakMultiplier !== undefined ? { peakMultiplier } : {}),
     pricingStatus: 'priced',

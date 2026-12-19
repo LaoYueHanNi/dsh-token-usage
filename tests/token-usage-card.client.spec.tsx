@@ -371,6 +371,8 @@ describe('TokenUsageCard', () => {
       editBudgetWarnPct: actions.editBudgetWarnPct,
       editBudgetHardBlock: actions.editBudgetHardBlock,
       saveExcludedCostProviders: actions.saveExcludedCostProviders,
+      saveProviderCostMultipliers: actions.saveProviderCostMultipliers,
+      saveProviderCostSettings: actions.saveProviderCostSettings,
       saveProviderBudgets: actions.saveProviderBudgets,
       saveBudget: actions.saveBudget,
       clearField: actions.clearField,
@@ -1243,5 +1245,84 @@ describe('TokenUsageCard', () => {
     })
     expect(pendingDialog.querySelector('[data-provider-budget-region-pending="true"]')?.textContent).toContain('USD')
     expect(pendingDialog.querySelector('[data-provider-budget-readonly="true"]')).toBeNull()
+  })
+
+  it('supports custom provider cost multipliers in ExcludedProvidersDialog with presets, validation, and exclusion precedence', async () => {
+    const statsProvidersUrl = STATS_PATH + encodeStatsQuery({ fields: 'providers' })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === statsProvidersUrl) {
+        return Response.json({
+          scope: 'whole',
+          byProvider: [
+            { provider: 'relay', totals: { requests: 2, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
+            { provider: 'official', totals: { requests: 1, inputTokens: 50, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0.5 },
+          ],
+          providerNames: { relay: 'Relay API', official: 'Official API' },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const scope = new FakeScope(ready({
+      value: {
+        excludedCostProviders: ['official'],
+        providerCostMultipliers: { relay: 0.8 },
+      },
+      user: {
+        excludedCostProviders: ['official'],
+        providerCostMultipliers: { relay: 0.8 },
+      },
+    }))
+    render(<TokenUsageCard {...propsOf(scope, async () => null, tWithVars)} view="page" />)
+
+    const section = document.querySelector('[data-excluded-providers-section="true"]') as HTMLElement
+    expect(within(section).getByText('已设 1 家供应商不计入费用，1 家自定义倍率')).toBeTruthy()
+
+    fireEvent.click(within(section).getByRole('button', { name: '管理供应商' }))
+    const dialog = document.querySelector('[data-excluded-providers-dialog="true"]') as HTMLDialogElement
+    await waitFor(() => {
+      expect(within(dialog).getByText('Relay API')).toBeTruthy()
+    })
+
+    // Excluded provider disables multiplier controls and shows precedence hint.
+    const officialInput = dialog.querySelector('[data-multiplier-input="official"]') as HTMLInputElement
+    expect(officialInput.disabled).toBe(true)
+    expect(within(dialog).getByText(t('card.excludedProviders.multiplierExcludedHint'))).toBeTruthy()
+
+    // Invalid input shows alert and disables Save.
+    const relayInput = dialog.querySelector('[data-multiplier-input="relay"]') as HTMLInputElement
+    expect(relayInput.value).toBe('0.8')
+    const saveBtn = within(dialog).getByRole('button', { name: '保存' }) as HTMLButtonElement
+    fireEvent.change(relayInput, { target: { value: '0' } })
+    expect(within(dialog).getByRole('alert').textContent).toContain('0.001')
+    expect(saveBtn.disabled).toBe(true)
+
+    // Clicking preset 0.5× updates value and enables Save; saving persists 0.5.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Relay API：设为 0.5× 倍率' }))
+    expect(relayInput.value).toBe('0.5')
+    expect(saveBtn.disabled).toBe(false)
+    fireEvent.click(saveBtn)
+    await waitFor(() => {
+      expect(scope.set).toHaveBeenCalledWith('providerCostMultipliers', { relay: 0.5 })
+    })
+    await waitFor(() => {
+      expect(document.querySelector('[data-excluded-providers-dialog="true"]')).toBeNull()
+    })
+
+    // Re-open, click 1× preset -> omits redundant 1 and unsets user override.
+    fireEvent.click(within(section).getByRole('button', { name: '管理供应商' }))
+    const dialog2 = document.querySelector('[data-excluded-providers-dialog="true"]') as HTMLDialogElement
+    await waitFor(() => {
+      expect(within(dialog2).getByText('Relay API')).toBeTruthy()
+    })
+    fireEvent.click(within(dialog2).getByRole('button', { name: 'Relay API：设为 1× 倍率' }))
+    fireEvent.click(within(dialog2).getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(scope.unset).toHaveBeenCalledWith('providerCostMultipliers')
+    })
+    // Summary reverts to exact legacy wording when no custom multiplier remains.
+    await waitFor(() => {
+      expect(within(section).getByText('已设 1 家供应商不计入费用')).toBeTruthy()
+    })
   })
 })

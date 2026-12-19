@@ -40,7 +40,7 @@ import {
   evaluateCacheCollapseAlert,
   resolveAlertsConfig,
 } from './alerts.ts'
-import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, STATS_PATH } from './wire.ts'
+import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, serializeProviderCostMultipliers, STATS_PATH } from './wire.ts'
 import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
@@ -254,6 +254,8 @@ export interface StatsRouteOptions {
   budgetConfig?: () => BudgetConfig | undefined
   /** Reads the set of provider route keys excluded from cost billing per request. */
   excludedCostProviders?: () => ReadonlySet<string>
+  /** Reads the map of custom billing multipliers per provider route key. */
+  providerCostMultipliers?: () => ReadonlyMap<string, number>
 }
 
 /** Live progress of a data-directory relocation; undefined when none runs. */
@@ -492,6 +494,7 @@ function childBreakdown(
   costState: CostedSummary['costState'],
   fallback: TokenSummary,
   excludedCostProviders?: ReadonlySet<string>,
+  providerCostMultipliers?: ReadonlyMap<string, number>,
 ): Record<string, ChildUsageSummary> {
   const rows: Record<string, ChildUsageSummary> = {}
   const groups = filter.childGroups
@@ -531,6 +534,7 @@ function childBreakdown(
       canonical,
       context,
       excludedCostProviders,
+      providerCostMultipliers,
     )
     rows[group.id] = {
       total: summary.total,
@@ -561,13 +565,14 @@ function slimSessionPayload(input: {
   timing: ChildTiming | undefined
   requestDetails: SessionRequestDetails | undefined
   providerNames: Readonly<Record<string, string>> | undefined
+  providerCostMultipliers: Readonly<Record<string, number>> | undefined
   subagents: SubagentRoster | undefined
   contextHealth: SessionContextHealthSnapshot | undefined
   peakSchedule: ActivePeakSchedule | undefined
   activeProvider: string | undefined
   budget: BudgetSnapshot | undefined
 }): SessionChipStatsPayload | SessionDetailStatsPayload | SessionFullStatsPayload {
-  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, subagents, contextHealth, peakSchedule, activeProvider, budget } = input
+  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, providerCostMultipliers, subagents, contextHealth, peakSchedule, activeProvider, budget } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
@@ -612,6 +617,7 @@ function slimSessionPayload(input: {
     currency,
     usdExchangeRate,
     ...(providerNames !== undefined ? { providerNames } : {}),
+    ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     ...children !== undefined ? { children } : {},
     ...timing !== undefined ? { timing } : {},
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
@@ -628,6 +634,7 @@ function slimSessionPayload(input: {
     byDay: summary.byDay,
     byProvider: summary.byProvider,
     ...(providerNames !== undefined ? { providerNames } : {}),
+    ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     requestSeries,
     ...(requestSequence !== undefined ? { requestSequence } : {}),
     ...(mainRequestSeries !== undefined ? { mainRequestSeries } : {}),
@@ -682,6 +689,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const dataDir = dir()
         const logger = options.logger ?? consoleLogger
         const excludedCostProviders = options.excludedCostProviders?.()
+        const providerCostMultipliers = options.providerCostMultipliers?.()
+        const serializedMultipliers = serializeProviderCostMultipliers(providerCostMultipliers)
         const isProvidersOnly = filter.fields === 'providers'
         const isAlertsOnly = filter.fields === 'alerts'
         const asOf = Date.now()
@@ -713,6 +722,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             asOf,
             excludedCostProviders,
             providerNames,
+            providerCostMultipliers,
           )
           const peakSchedules: ActivePeakSchedule[] = []
           if (context.available) {
@@ -825,6 +835,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           childGroups: isProvidersOnly ? [] : filter.childGroups,
           needAllRecords: !isProvidersOnly && filter.root === undefined && filter.sessionIds.length === 0,
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+          ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
           nowMs: asOf,
           logger,
         })
@@ -993,7 +1004,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // every aggregate once more on the wire.
         const { bySession: _cells, ...summaryRest } = summary
         const children = allRecords !== undefined && filter.childGroups.length > 0
-          ? childBreakdown(allRecords, filter, dataDir, resolve, pricing, canonical, context, summary.costState, whole, excludedCostProviders)
+          ? childBreakdown(allRecords, filter, dataDir, resolve, pricing, canonical, context, summary.costState, whole, excludedCostProviders, providerCostMultipliers)
           : undefined
         // The live request pool (fields=session only): merge the scoped
         // persisted records with the observer's runtime state — scope filter
@@ -1009,6 +1020,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           asOf,
           excludedCostProviders,
           providerNames,
+          providerCostMultipliers,
         )
         const sessionAdvisories = healthEnabled
           && scoped !== undefined
@@ -1029,6 +1041,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
               modelIdOf: name => context.resolveModel(name).modelId ?? name,
               ready: summary.costState === 'ready',
               ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+              ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
             },
             asOf,
             liveCapability: liveObserver?.capability ?? 'settled-only',
@@ -1083,7 +1096,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           })
           : ([] as readonly ImageCompressionLogRecord[])
         const rawSplitSeries = scoped !== undefined && filter.fields !== 'chip'
-          ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, summary.costState === 'ready' ? context : undefined, excludedCostProviders)
+          ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, summary.costState === 'ready' ? context : undefined, excludedCostProviders, providerCostMultipliers)
           : undefined
         const withAdvisories = rawSplitSeries !== undefined && sessionAdvisories.length > 0
           ? {
@@ -1178,6 +1191,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             timing,
             requestDetails,
             providerNames,
+            providerCostMultipliers: serializedMultipliers,
             subagents,
             contextHealth,
             peakSchedule,
@@ -1193,6 +1207,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             currency,
             usdExchangeRate,
             ...(providerNames !== undefined ? { providerNames } : {}),
+            ...(serializedMultipliers !== undefined ? { providerCostMultipliers: serializedMultipliers } : {}),
             ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
             ...(budget !== undefined ? { budget } : {}),
             ...(activity !== undefined ? { activity } : {}),

@@ -89,6 +89,161 @@ export function excludedCostProvidersExactEqual(a: unknown, b: unknown): boolean
   return excludedCostProvidersEqual(a, b)
 }
 
+/** Inclusive minimum value allowed for a custom provider cost multiplier. */
+export const PROVIDER_COST_MULTIPLIER_MIN = 0.001
+
+/** Inclusive maximum value allowed for a custom provider cost multiplier. */
+export const PROVIDER_COST_MULTIPLIER_MAX = 100
+
+/** Floating-point tolerance when treating a multiplier as equivalent to `1` or equal to another. */
+const PROVIDER_COST_MULTIPLIER_EPS = 1e-9
+
+/** Quick preset multipliers offered in the provider cost settings dialog. */
+export const PROVIDER_COST_MULTIPLIER_PRESETS = [0.3, 0.5, 0.8, 1] as const
+
+/** Return true when `value` is a finite number inside `[0.001, 100]`. */
+export function isValidProviderCostMultiplier(value: unknown): value is number {
+  return typeof value === 'number'
+    && Number.isFinite(value)
+    && value >= PROVIDER_COST_MULTIPLIER_MIN
+    && value <= PROVIDER_COST_MULTIPLIER_MAX
+}
+
+/**
+ * Validate a raw `providerCostMultipliers` config field. Rejects non-objects,
+ * blank/whitespace-only keys, non-numbers, `NaN`/`Infinity`, and values outside
+ * `[0.001, 100]`.
+ */
+export function validateProviderCostMultipliers(raw: unknown): void {
+  if (raw === undefined) return
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('TokenUsageConfig: "providerCostMultipliers" must be an object mapping provider route keys to numbers')
+  }
+  for (const [rawKey, value] of Object.entries(raw)) {
+    const key = rawKey.trim()
+    if (key === '') {
+      throw new Error('TokenUsageConfig: "providerCostMultipliers" keys must be non-empty strings')
+    }
+    if (!isValidProviderCostMultiplier(value)) {
+      throw new Error(
+        `TokenUsageConfig: "providerCostMultipliers[${rawKey}]" must be a finite number within ${String(PROVIDER_COST_MULTIPLIER_MIN)}–${String(PROVIDER_COST_MULTIPLIER_MAX)}`,
+      )
+    }
+  }
+}
+
+/**
+ * Normalize a provider-cost multiplier record: trim keys, drop blank/invalid
+ * entries, omit redundant `1` entries (`|v - 1| < 1e-9`), and sort keys stably.
+ */
+export function normalizeProviderCostMultipliers(
+  raw?: Readonly<Record<string, number>> | undefined,
+): Record<string, number> {
+  if (raw === undefined || typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+  const deduped = new Map<string, number>()
+  for (const [rawKey, value] of Object.entries(raw)) {
+    const key = rawKey.trim()
+    if (key === '' || !isValidProviderCostMultiplier(value)) continue
+    if (Math.abs(value - 1) < PROVIDER_COST_MULTIPLIER_EPS) {
+      deduped.delete(key)
+      continue
+    }
+    deduped.set(key, value)
+  }
+  const sortedKeys = [...deduped.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const out: Record<string, number> = {}
+  for (const key of sortedKeys) {
+    out[key] = deduped.get(key)!
+  }
+  return out
+}
+
+/** Build a read-only lookup map from a raw `providerCostMultipliers` object. */
+export function providerCostMultiplierMap(
+  raw?: Readonly<Record<string, number>> | undefined,
+): ReadonlyMap<string, number> {
+  const normalized = normalizeProviderCostMultipliers(raw)
+  return new Map(Object.entries(normalized))
+}
+
+/**
+ * Serialize a multiplier map or record to a sorted plain object, returning
+ * `undefined` when empty so wire payloads stay lean when unused.
+ */
+export function serializeProviderCostMultipliers(
+  source?: ReadonlyMap<string, number> | Readonly<Record<string, number>> | undefined,
+): Record<string, number> | undefined {
+  if (source === undefined) return undefined
+  const entries = source instanceof Map ? [...source.entries()] : Object.entries(source)
+  const raw: Record<string, number> = {}
+  for (const [k, v] of entries) raw[k] = v
+  const normalized = normalizeProviderCostMultipliers(raw)
+  return Object.keys(normalized).length > 0 ? normalized : undefined
+}
+
+/**
+ * Compare two `providerCostMultipliers` values by their effective normalized
+ * maps (omitting redundant `1` entries, sorting keys). Treats `undefined` and
+ * `{}` as equivalent.
+ */
+export function providerCostMultipliersEqual(a: unknown, b: unknown): boolean {
+  const na = normalizeProviderCostMultipliers(a as Readonly<Record<string, number>> | undefined)
+  const nb = normalizeProviderCostMultipliers(b as Readonly<Record<string, number>> | undefined)
+  const ka = Object.keys(na)
+  const kb = Object.keys(nb)
+  if (ka.length !== kb.length) return false
+  for (let i = 0; i < ka.length; i += 1) {
+    const key = ka[i]!
+    if (key !== kb[i]) return false
+    if (Math.abs(na[key]! - nb[key]!) >= PROVIDER_COST_MULTIPLIER_EPS) return false
+  }
+  return true
+}
+
+/**
+ * Strict comparison for persistence read-after-write verification:
+ * `undefined` matches only `undefined`, and every entry must be valid.
+ */
+export function providerCostMultipliersExactEqual(a: unknown, b: unknown): boolean {
+  if (a === undefined || b === undefined) return a === b
+  if (typeof a !== 'object' || a === null || Array.isArray(a)) return false
+  if (typeof b !== 'object' || b === null || Array.isArray(b)) return false
+  for (const [k, v] of Object.entries(a)) {
+    if (k.trim() === '' || !isValidProviderCostMultiplier(v)) return false
+  }
+  for (const [k, v] of Object.entries(b)) {
+    if (k.trim() === '' || !isValidProviderCostMultiplier(v)) return false
+  }
+  return providerCostMultipliersEqual(a, b)
+}
+
+/**
+ * Resolve the effective billing multiplier for one provider route key.
+ * Exclusion always takes precedence (`0`), then a valid custom multiplier,
+ * otherwise `1`.
+ */
+export function resolveProviderCostMultiplier(
+  provider: string | undefined,
+  excluded: ReadonlySet<string> | undefined,
+  multipliers: ReadonlyMap<string, number> | undefined,
+): number {
+  if (isProviderCostExcluded(provider, excluded)) return 0
+  if (provider === undefined || provider === '' || multipliers === undefined || multipliers.size === 0) {
+    return 1
+  }
+  const value = multipliers.get(provider)
+  if (value !== undefined && isValidProviderCostMultiplier(value)) {
+    return value
+  }
+  return 1
+}
+
+/** Format a cost multiplier without trailing zeroes (e.g. `0.5`, `1.25`, `0.333`). */
+export function formatCostMultiplier(value: number): string {
+  if (!Number.isFinite(value)) return '1'
+  return Number(value.toFixed(3)).toString()
+}
+
 /** The stats endpoint path, served by the host half's webServer route. */
 export const STATS_PATH = '/token-usage/stats'
 
@@ -1750,6 +1905,8 @@ export type WholeStatsPayload = CostedSummaryWire & {
   /** Route key → latest display name for the provider dimension; absent
    * when the host has no registry seam (the client falls back to keys). */
   providerNames?: Readonly<Record<string, string>>
+  /** Active non-1 custom billing multipliers keyed by provider route key. */
+  providerCostMultipliers?: Readonly<Record<string, number>>
   /** Global context health aggregation computed over every root session in
    * the active filter window before `sessionRows` top-N truncation. */
   contextHealthOverview?: GlobalContextHealthOverview
@@ -1807,6 +1964,8 @@ export interface SessionDetailStatsPayload extends SessionChipStatsPayload {
   byDay: UsageDayRow[]
   byProvider: CostedProviderRow[]
   providerNames?: Readonly<Record<string, string>>
+  /** Active non-1 custom billing multipliers keyed by provider route key. */
+  providerCostMultipliers?: Readonly<Record<string, number>>
   /** Pre-bucketed (≤ 60 points) per-request series for the usage tab chart. */
   requestSeries: readonly RequestPoint[]
   /** Request-sequence series (bounded to ≤ 160 bars) in invocation order. */
@@ -1842,6 +2001,8 @@ export type SessionFullStatsPayload = CostedSummaryWire & {
   usdExchangeRate: number
   /** Route key → latest display name for the provider dimension. */
   providerNames?: Readonly<Record<string, string>>
+  /** Active non-1 custom billing multipliers keyed by provider route key. */
+  providerCostMultipliers?: Readonly<Record<string, number>>
   /** Direct-child breakdown keyed by child id. */
   children?: Readonly<Record<string, ChildUsageSummary>>
   /** Scope-wide timing buckets aggregated over scoped records. */
