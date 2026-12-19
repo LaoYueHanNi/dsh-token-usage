@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { localizedProviderLabel } from '../src/client/format.ts'
@@ -7,7 +8,129 @@ import { exportProviderCsv } from '../src/csv-export.ts'
 import { providerLabel } from '../src/provider-label.ts'
 import { resolveQuotaCredentials } from '../src/quota/credentials.ts'
 
-describe('DSH 0.3.0-rc.1 compatibility: deepseekAuth, provider labels, and pi-ai 1.9 image tokens', () => {
+interface ParsedSemver {
+  major: number
+  minor: number
+  patch: number
+  prerelease: Array<string | number>
+}
+
+function parseSemver(raw: string): ParsedSemver {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(raw.trim())
+  if (!match) throw new Error(`Invalid semver: ${raw}`)
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4]
+      ? match[4].split('.').map(part => (/^\d+$/.test(part) ? Number(part) : part))
+      : [],
+  }
+}
+
+function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
+  if (a.major !== b.major) return a.major - b.major
+  if (a.minor !== b.minor) return a.minor - b.minor
+  if (a.patch !== b.patch) return a.patch - b.patch
+  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0
+  if (a.prerelease.length === 0) return 1
+  if (b.prerelease.length === 0) return -1
+  const len = Math.max(a.prerelease.length, b.prerelease.length)
+  for (let i = 0; i < len; i++) {
+    const left = a.prerelease[i]
+    const right = b.prerelease[i]
+    if (left === undefined) return -1
+    if (right === undefined) return 1
+    if (left === right) continue
+    if (typeof left === 'number' && typeof right === 'number') return left - right
+    if (typeof left === 'number') return -1
+    if (typeof right === 'number') return 1
+    return left < right ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * Plain node-semver range matcher (includePrerelease: false):
+ * a prerelease candidate satisfies a comparator set only if every comparator
+ * holds AND at least one comparator in that set carries a prerelease tag with
+ * the same [major, minor, patch] tuple.
+ */
+function satisfiesPlainSemver(version: string, range: string): boolean {
+  const target = parseSemver(version)
+  return range.split('||').some(branch => {
+    const comparators = branch.trim().split(/\s+/).filter(Boolean).map(token => {
+      const m = /^(>=|<=|>|<|=)?(.+)$/.exec(token)
+      if (!m) throw new Error(`Unsupported comparator: ${token}`)
+      return { op: m[1] ?? '=', ver: parseSemver(m[2]) }
+    })
+    if (comparators.length === 0) return false
+    const allMatch = comparators.every(({ op, ver }) => {
+      const cmp = compareSemver(target, ver)
+      if (op === '>=') return cmp >= 0
+      if (op === '<=') return cmp <= 0
+      if (op === '>') return cmp > 0
+      if (op === '<') return cmp < 0
+      return cmp === 0
+    })
+    if (!allMatch) return false
+    if (target.prerelease.length === 0) return true
+    return comparators.some(({ ver }) => (
+      ver.prerelease.length > 0
+      && ver.major === target.major
+      && ver.minor === target.minor
+      && ver.patch === target.patch
+    ))
+  })
+}
+
+describe('DSH 0.3.0-rc.4 compatibility: peerDependencies semver matrix, deepseekAuth, provider labels, and pi-ai 1.9 image tokens', () => {
+  it('accepts all supported 0.2.x and 0.3.x prerelease and stable host versions under plain semver', () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+      peerDependencies: Record<string, string>
+      devDependencies: Record<string, string>
+    }
+    const peerNames = [
+      '@deepseek-ai/dsh-credentials',
+      '@deepseek-ai/dsh-llm',
+      '@deepseek-ai/dsh-settings',
+      '@deepseek-ai/dsh-tools',
+    ]
+    const allowed = [
+      '0.2.1-rc.3',
+      '0.2.1',
+      '0.2.2-rc.1',
+      '0.2.2-rc.5',
+      '0.2.2',
+      '0.2.3-alpha.4',
+      '0.2.3',
+      '0.3.0-alpha.1',
+      '0.3.0-rc.1',
+      '0.3.0-rc.2',
+      '0.3.0-rc.3',
+      '0.3.0-rc.4',
+      '0.3.0',
+      '0.3.1',
+    ]
+    const rejected = ['0.2.1-rc.2', '0.2.0', '0.4.0-alpha.1', '0.4.0']
+
+    for (const name of peerNames) {
+      const range = pkg.peerDependencies[name]
+      expect(range).toBeDefined()
+      for (const ver of allowed) {
+        expect(satisfiesPlainSemver(ver, range), `${name} should allow ${ver}`).toBe(true)
+      }
+      for (const ver of rejected) {
+        expect(satisfiesPlainSemver(ver, range), `${name} should reject ${ver}`).toBe(false)
+      }
+    }
+
+    for (const [name, ver] of Object.entries(pkg.devDependencies)) {
+      if (name.startsWith('@deepseek-ai/dsh-')) {
+        expect(ver, `${name} devDependency should track 0.3.0-rc.4`).toBe('0.3.0-rc.4')
+      }
+    }
+  })
   it('prefers ctx.deepseekAuth api-key authorization for deepseek-official and falls back cleanly when absent', async () => {
     const resolveCredential = vi.fn(async () => 'sk-fallback')
     const authorized = await resolveQuotaCredentials({
