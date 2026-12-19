@@ -15,7 +15,9 @@
  */
 
 import {
+  ALERTS_LEDGER_STORAGE_KEY,
   AlertsLedgerStore,
+  CACHE_COLLAPSE_WINDOW,
   evaluateBudgetAlerts,
   evaluateCacheCollapseAlert,
   evaluatePeakAlerts,
@@ -24,9 +26,35 @@ import {
   type ProactiveAlertCandidate,
   type ProactiveAlertCategory,
 } from '../alerts.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, BudgetSnapshot, ResolvedAlertsConfig, StatsPayload } from '../wire.ts'
+import {
+  SLOT_TZ_OFFSET_HOURS,
+  type ActivePeakSchedule,
+  type AlertsStatsPayload,
+  type BudgetSnapshot,
+  type ContextAnomalySignal,
+  type ResolvedAlertsConfig,
+  type StatsPayload,
+} from '../wire.ts'
 import { fetchStats, subscribeStatsPayload } from './stats-client.ts'
 import type { FormattedProactiveAlert } from './proactive-alert-copy.ts'
+
+/** Custom window event fired by `ProactiveAlertsDialog` to preview a test alert without mutating the ledger. */
+export const ALERTS_TEST_TRIGGER_EVENT = 'token-usage:alerts-test-trigger'
+
+/** Custom window event fired when "Mute today" entries are updated inside the current tab. */
+export const ALERTS_MUTE_CHANGED_EVENT = 'token-usage:alerts-mute-changed'
+
+/** Outcome filled synchronously onto {@link ALERTS_TEST_TRIGGER_EVENT}'s `detail`. */
+export interface AlertsTestTriggerResult {
+  inAppSent: boolean
+  osSent: boolean
+}
+
+/** Detail payload carried by {@link ALERTS_TEST_TRIGGER_EVENT}. */
+export interface AlertsTestTriggerDetail {
+  osNotification?: boolean
+  result?: AlertsTestTriggerResult
+}
 
 /** Default Toast visibility duration before auto-dismiss (ms). */
 export const PROACTIVE_TOAST_DURATION_MS = 5_500
@@ -52,9 +80,27 @@ function alertPriorityRank(alert: ProactiveAlertCandidate): number {
   return alert.kind === 'peak-upcoming' ? 2 : 1
 }
 
-function nextLocalMidnightMs(nowMs: number): number {
-  const dt = new Date(nowMs)
-  return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + 1, 0, 0, 0, 0).getTime()
+function nextUtcOffsetMidnightMs(nowMs: number, tzOffsetHours: number): number {
+  const offsetMs = tzOffsetHours * 3_600_000
+  const nextDay = Math.floor((nowMs + offsetMs) / 86_400_000) + 1
+  return nextDay * 86_400_000 - offsetMs
+}
+
+function signalToCacheCollapseCandidate(signal: ContextAnomalySignal): CacheCollapseAlertCandidate {
+  return {
+    kind: 'cache-collapse',
+    dedupeKey: signal.dedupeKey,
+    cycleKey: signal.cycleKey,
+    category: 'context',
+    severity: 'warning',
+    sessionId: signal.sessionId,
+    consecutiveTurns: signal.consecutiveTurns,
+    avgHitRatePct: signal.avgHitRatePct,
+    baselineHitRatePct: signal.baselineHitRatePct,
+    promptTokens: signal.promptTokens,
+    model: signal.model,
+    action: 'open-context-health',
+  }
 }
 
 /** Minimal Web `Notification` constructor contract for safe testing & degradation. */
@@ -72,6 +118,8 @@ export interface ActiveProactiveToast {
   readonly alert: ProactiveAlertCandidate
   readonly durationMs: number
   readonly paused: boolean
+  readonly isTest?: true
+  readonly customCopy?: FormattedProactiveAlert
 }
 
 interface InternalToast {
@@ -81,6 +129,8 @@ interface InternalToast {
   remainingMs: number
   startedAtMs: number
   paused: boolean
+  isTest?: true
+  customCopy?: FormattedProactiveAlert
   timer: ReturnType<typeof setTimeout> | undefined
 }
 
@@ -94,6 +144,7 @@ export interface ProactiveAlertsControllerOptions {
   onOpenBudgetSettings?: (() => void) | undefined
   onOpenContextHealth?: ((sessionId: string) => void) | undefined
   formatAlert: (alert: ProactiveAlertCandidate) => FormattedProactiveAlert
+  formatTestAlert?: (() => FormattedProactiveAlert) | undefined
   now?: (() => number) | undefined
   ledger?: AlertsLedgerStore | undefined
   fetchAlerts?: ((options: { root?: string; model?: string; provider?: string; signal: AbortSignal }) => Promise<AlertsStatsPayload>) | undefined
@@ -126,6 +177,7 @@ export class ProactiveAlertsController {
   private latestSchedules: ActivePeakSchedule[] = []
   private latestContextAnomaly: CacheCollapseAlertCandidate | undefined
   private readonly knownProviderNames = new Map<string, string>()
+  private readonly lastChipRequestsBySession = new Map<string, number>()
   private lastStatsSettledAt = 0
 
   private wakeTimer: ReturnType<typeof setTimeout> | undefined
@@ -210,15 +262,41 @@ export class ProactiveAlertsController {
       }
       const onPricingOrBudgetChanged = (): void => { void this.refreshFromServer() }
       const onAlertsConfigChanged = (): void => { this.handleConfigChanged() }
+      const onStorage = (event: StorageEvent): void => {
+        if (event.key !== ALERTS_LEDGER_STORAGE_KEY && event.key !== null) return
+        this.ledger.reloadFromStorage(event.key === null || event.newValue === null)
+        const nowMs = this.now()
+        this.clearToastsWhere(toast => toast.isTest !== true && this.ledger.isMutedToday(toast.alert.category, nowMs))
+        this.scheduleNextWake()
+      }
+      const onMuteChanged = (): void => {
+        this.ledger.reloadFromStorage()
+        const nowMs = this.now()
+        this.clearToastsWhere(toast => toast.isTest !== true && this.ledger.isMutedToday(toast.alert.category, nowMs))
+        this.scheduleNextWake()
+      }
+      const onTestTrigger = (event: Event): void => {
+        const detail = (event as CustomEvent<AlertsTestTriggerDetail>).detail
+        const result = this.sendTestAlert(detail?.osNotification)
+        if (detail !== undefined && typeof detail === 'object') {
+          detail.result = result
+        }
+      }
       window.addEventListener('focus', onFocus)
+      window.addEventListener('storage', onStorage)
       window.addEventListener('token-usage:pricing-table-changed', onPricingOrBudgetChanged)
       window.addEventListener('token-usage:excluded-cost-providers-changed', onPricingOrBudgetChanged)
       window.addEventListener('token-usage:alerts-config-changed', onAlertsConfigChanged)
+      window.addEventListener(ALERTS_MUTE_CHANGED_EVENT, onMuteChanged)
+      window.addEventListener(ALERTS_TEST_TRIGGER_EVENT, onTestTrigger)
       this.stopDisposers.push(() => {
         window.removeEventListener('focus', onFocus)
+        window.removeEventListener('storage', onStorage)
         window.removeEventListener('token-usage:pricing-table-changed', onPricingOrBudgetChanged)
         window.removeEventListener('token-usage:excluded-cost-providers-changed', onPricingOrBudgetChanged)
         window.removeEventListener('token-usage:alerts-config-changed', onAlertsConfigChanged)
+        window.removeEventListener(ALERTS_MUTE_CHANGED_EVENT, onMuteChanged)
+        window.removeEventListener(ALERTS_TEST_TRIGGER_EVENT, onTestTrigger)
       })
     }
 
@@ -274,9 +352,10 @@ export class ProactiveAlertsController {
   }
 
   /** Manually feed a snapshot (used directly by tests and live stats hooks). */
-  ingestStatsPayload(payload: StatsPayload): void {
+  ingestStatsPayload(payload: StatsPayload, options?: { requestedRoot?: string }): void {
     if (this.disposed) return
     this.lastStatsSettledAt = this.now()
+    let shouldRefreshForChipAnomaly = false
     if ('providerNames' in payload && payload.providerNames !== undefined) {
       for (const [key, label] of Object.entries(payload.providerNames)) {
         if (typeof label === 'string' && label !== '') this.knownProviderNames.set(key, label)
@@ -292,6 +371,14 @@ export class ProactiveAlertsController {
     if (payload.scope === 'alerts') {
       this.latestBudget = payload.budget
       this.latestSchedules = [...payload.peakSchedules]
+      if (payload.contextAnomaly !== undefined) {
+        this.latestContextAnomaly = signalToCacheCollapseCandidate(payload.contextAnomaly)
+      } else if (
+        options?.requestedRoot !== undefined
+        && this.latestContextAnomaly?.sessionId === options.requestedRoot
+      ) {
+        this.latestContextAnomaly = undefined
+      }
     } else if ((payload.scope === 'whole' && 'byDay' in payload) || payload.scope === 'session') {
       this.latestBudget = payload.budget
       if (payload.scope === 'session') {
@@ -308,11 +395,32 @@ export class ProactiveAlertsController {
             nowMs: this.now(),
             config: this.options.getConfig(),
           })
+        } else if (sessionId !== undefined && sessionId !== '' && 'total' in payload) {
+          // On conversation views where the Usage tab is closed, CostPill still
+          // polls `fields=chip`; refresh lightweight `fields=alerts?root=<sid>`
+          // once when the active session completes a new request.
+          const prevRequests = this.lastChipRequestsBySession.get(sessionId)
+          const nextRequests = payload.total.requests
+          this.lastChipRequestsBySession.set(sessionId, nextRequests)
+          if (
+            this.started
+            && prevRequests !== undefined
+            && nextRequests > prevRequests
+            && nextRequests >= CACHE_COLLAPSE_WINDOW + 1
+            && this.options.getConfig().enabled
+            && this.options.getConfig().contextAnomaly.enabled
+            && sessionId === this.options.getActiveSessionId?.()
+          ) {
+            shouldRefreshForChipAnomaly = true
+          }
         }
       }
     }
     this.evaluateNow()
     this.scheduleNextWake()
+    if (shouldRefreshForChipAnomaly) {
+      void this.refreshFromServer()
+    }
   }
 
   /** Fetch the latest `fields=alerts` state from the host and evaluate immediately. */
@@ -323,17 +431,27 @@ export class ProactiveAlertsController {
     const controller = new AbortController()
     this.inflightAbort = controller
     const root = this.options.getActiveSessionId?.()
-    const selection = root !== undefined && root !== '' ? this.options.getModelSelection?.(root) : undefined
+    const normalizedRoot = root !== undefined && root !== '' ? root : undefined
+    const selection = normalizedRoot !== undefined ? this.options.getModelSelection?.(normalizedRoot) : undefined
     try {
       const payload = await this.fetchAlerts({
-        ...(root !== undefined && root !== '' ? { root } : {}),
+        ...(normalizedRoot !== undefined ? { root: normalizedRoot } : {}),
         ...(selection?.model !== undefined && selection.model !== '' ? { model: selection.model } : {}),
         ...(selection?.provider !== undefined && selection.provider !== '' ? { provider: selection.provider } : {}),
         signal: controller.signal,
       })
       if (controller.signal.aborted || this.disposed) return
       if (!this.ingestedFromSubscription.has(payload)) {
-        this.ingestStatsPayload(payload)
+        this.ingestStatsPayload(payload, {
+          ...(normalizedRoot !== undefined ? { requestedRoot: normalizedRoot } : {}),
+        })
+      } else if (
+        payload.scope === 'alerts'
+        && payload.contextAnomaly === undefined
+        && normalizedRoot !== undefined
+        && this.latestContextAnomaly?.sessionId === normalizedRoot
+      ) {
+        this.latestContextAnomaly = undefined
       }
     } catch {
       // Transient fetch failures leave the prior state intact silently.
@@ -402,29 +520,83 @@ export class ProactiveAlertsController {
     this.publishToasts()
   }
 
-  /** Mute one alert category for the current local calendar day and dismiss matching active toasts. */
+  /** Mute one alert category for its calendar day (`UTC+8` for `peak`, local for others) and dismiss matching active toasts. */
   muteToday(category: ProactiveAlertCategory, uid?: number): void {
     const nowMs = this.now()
     this.ledger.muteToday(category, nowMs)
     if (uid !== undefined) this.dismissToast(uid)
-    for (let i = this.activeToasts.length - 1; i >= 0; i -= 1) {
-      if (this.activeToasts[i]!.alert.category === category) {
-        this.dismissToast(this.activeToasts[i]!.uid)
-      }
-    }
+    this.clearToastsWhere(toast => toast.isTest !== true && toast.alert.category === category)
     if (category === 'peak') {
       this.scheduleNextWake()
     }
   }
 
-  /** Execute the lightweight action link on a Toast (budget adjustment) and dismiss it. */
+  /** Emit a preview Toast (and optional OS Notification) without touching the dedupe/mute ledger. */
+  sendTestAlert(osNotificationOverride?: boolean): AlertsTestTriggerResult {
+    if (this.disposed) return { inAppSent: false, osSent: false }
+    const nowMs = this.now()
+    const sampleAlert: ProactiveAlertCandidate = {
+      kind: 'offpeak-start',
+      dedupeKey: `test:${String(nowMs)}:${String(this.nextUid + 1)}`,
+      cycleKey: '1970-01-01',
+      category: 'peak',
+      severity: 'success',
+      brandKey: 'deepseek',
+      brandLabel: 'DeepSeek',
+      offPeakStartMinute: 12 * 60,
+      offPeakEndMinute: null,
+      transitionAtMs: nowMs,
+    }
+    const copy = this.options.formatTestAlert?.() ?? this.options.formatAlert(sampleAlert)
+    const uid = this.tryEnqueueToast(sampleAlert, nowMs, new Set(), {
+      isTest: true,
+      customCopy: copy,
+    })
+    const inAppSent = uid !== undefined
+
+    let osSent = false
+    const wantOs = osNotificationOverride ?? this.options.getConfig().osNotification
+    if (wantOs) {
+      const NotificationCtor = this.getNotificationConstructor()
+      if (NotificationCtor !== undefined && NotificationCtor.permission === 'granted') {
+        try {
+          const notif = new NotificationCtor(copy.title, {
+            body: copy.meta,
+            tag: 'dsh-token-usage:test-alert',
+          })
+          notif.onclick = () => {
+            try {
+              if (typeof window !== 'undefined' && typeof window.focus === 'function') {
+                window.focus()
+              }
+            } catch {
+              // Focus invocation can be blocked by sandboxed hosts.
+            }
+            try {
+              notif.close?.()
+            } catch {
+              // Ignore close failures on stale notifications.
+            }
+          }
+          osSent = true
+        } catch {
+          osSent = false
+        }
+      }
+    }
+    return { inAppSent, osSent }
+  }
+
+  /** Execute the lightweight action link on a Toast and dismiss it. */
   triggerToastAction(uid: number): void {
     const item = this.activeToasts.find(entry => entry.uid === uid)
     if (item === undefined) return
-    if (item.alert.kind === 'budget-crossed' && item.alert.action === 'open-budget-settings') {
-      this.options.onOpenBudgetSettings?.()
-    } else if (item.alert.kind === 'cache-collapse' && item.alert.action === 'open-context-health') {
-      this.options.onOpenContextHealth?.(item.alert.sessionId)
+    if (item.isTest !== true) {
+      if (item.alert.kind === 'budget-crossed' && item.alert.action === 'open-budget-settings') {
+        this.options.onOpenBudgetSettings?.()
+      } else if (item.alert.kind === 'cache-collapse' && item.alert.action === 'open-context-health') {
+        this.options.onOpenContextHealth?.(item.alert.sessionId)
+      }
     }
     this.dismissToast(uid)
   }
@@ -439,6 +611,17 @@ export class ProactiveAlertsController {
     }
     if (!config.inAppToast) {
       this.clearAllToasts()
+    } else {
+      this.clearToastsWhere((toast) => {
+        if (toast.isTest === true) return false
+        if (toast.alert.category === 'peak' && !config.peak.enabled) return true
+        if (toast.alert.category === 'budget' && !config.budget.enabled) return true
+        if (toast.alert.category === 'context' && !config.contextAnomaly.enabled) return true
+        return false
+      })
+    }
+    if (!config.contextAnomaly.enabled) {
+      this.latestContextAnomaly = undefined
     }
     this.evaluateNow()
     this.scheduleNextWake()
@@ -515,6 +698,11 @@ export class ProactiveAlertsController {
     if (!useOs && !useToast) return
 
     if (useOs) {
+      // Re-verify shared localStorage immediately before dispatching an OS
+      // notification so sibling tabs do not pop duplicate system banners.
+      this.ledger.syncFromStorage()
+      if (this.ledger.isMutedToday(candidate.category, nowMs)) return
+      if (this.ledger.hasDeduped(candidate.dedupeKey, nowMs)) return
       const delivered = this.dispatchOsNotification(candidate)
       if (delivered) {
         this.ledger.markDeduped(candidate.dedupeKey, candidate.cycleKey, nowMs)
@@ -568,18 +756,21 @@ export class ProactiveAlertsController {
     candidate: ProactiveAlertCandidate,
     nowMs: number,
     batchDispatchedUids: Set<number>,
+    meta?: { isTest?: true; customCopy?: FormattedProactiveAlert },
   ): number | undefined {
+    const isTest = meta?.isTest === true
     const incomingRank = alertPriorityRank(candidate)
     while (this.activeToasts.length >= MAX_VISIBLE_PROACTIVE_TOASTS) {
       let evictIndex = -1
       let evictRank = Number.POSITIVE_INFINITY
       for (let i = 0; i < this.activeToasts.length; i += 1) {
         const entry = this.activeToasts[i]!
-        if (batchDispatchedUids.has(entry.uid)) continue
+        if (!isTest && batchDispatchedUids.has(entry.uid)) continue
         const rank = alertPriorityRank(entry.alert)
-        if (rank <= incomingRank && rank < evictRank) {
+        if (isTest || (rank <= incomingRank && rank < evictRank)) {
           evictRank = rank
           evictIndex = i
+          if (isTest) break
         }
       }
       if (evictIndex < 0) return undefined
@@ -594,12 +785,26 @@ export class ProactiveAlertsController {
       remainingMs: PROACTIVE_TOAST_DURATION_MS,
       startedAtMs: nowMs,
       paused: false,
+      ...(isTest ? { isTest: true as const } : {}),
+      ...(meta?.customCopy !== undefined ? { customCopy: meta.customCopy } : {}),
       timer: setTimeout(() => { this.dismissToast(uid) }, PROACTIVE_TOAST_DURATION_MS),
     }
     this.activeToasts.push(item)
     batchDispatchedUids.add(uid)
     this.publishToasts()
     return uid
+  }
+
+  private clearToastsWhere(predicate: (toast: InternalToast) => boolean): void {
+    let removedAny = false
+    for (let i = this.activeToasts.length - 1; i >= 0; i -= 1) {
+      if (predicate(this.activeToasts[i]!)) {
+        const [removed] = this.activeToasts.splice(i, 1)
+        if (removed?.timer !== undefined) clearTimeout(removed.timer)
+        removedAny = true
+      }
+    }
+    if (removedAny) this.publishToasts()
   }
 
   private clearAllToasts(): void {
@@ -617,6 +822,8 @@ export class ProactiveAlertsController {
       alert: item.alert,
       durationMs: item.durationMs,
       paused: item.paused,
+      ...(item.isTest === true ? { isTest: true as const } : {}),
+      ...(item.customCopy !== undefined ? { customCopy: item.customCopy } : {}),
     }))
     for (const listener of [...this.toastListeners]) {
       try {
@@ -635,7 +842,7 @@ export class ProactiveAlertsController {
 
     const nowMs = this.now()
     const mutedToday = this.ledger.isMutedToday('peak', nowMs)
-    const searchFromMs = mutedToday ? nextLocalMidnightMs(nowMs) : nowMs
+    const searchFromMs = mutedToday ? nextUtcOffsetMidnightMs(nowMs, SLOT_TZ_OFFSET_HOURS) : nowMs
     const deduped = this.ledger.dedupedKeySet(nowMs)
     const wakeAtMs = nextPeakAlertWakeMs(this.latestSchedules, searchFromMs, config, deduped)
     if (wakeAtMs === null) return

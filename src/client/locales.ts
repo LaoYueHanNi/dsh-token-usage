@@ -1384,6 +1384,8 @@ export const zh = {
   'alerts.toast.cacheCollapse': '连续 {turns} 轮前缀缓存命中率偏低（{rate}%）',
   'alerts.toast.cacheCollapseMetaBaseline': '{model} · {baseline}% → {rate}%',
   'alerts.toast.cacheCollapseMetaLow': '{model} · 持续 {rate}%',
+  'alerts.test.title': '测试提醒 · 消息提醒已就绪',
+  'alerts.test.meta': '仅用于预览样式，不影响去重或静音状态',
   'card.alerts.title': '消息提醒',
   'card.alerts.hint': '在峰谷切换前、预算越线及前缀缓存异常时发送提醒，同周期去重、支持今日静音，不写入额外文件',
   'card.alerts.manage': '管理提醒',
@@ -1417,6 +1419,17 @@ export const zh = {
   'card.alerts.budget.enabled.hint': '联动全局与按供应商日/月预算，首次跨过预警线与首次达上限或触发硬熔断时各提醒一次',
   'card.alerts.contextAnomaly.enabled.label': '上下文缓存异常提醒',
   'card.alerts.contextAnomaly.enabled.hint': '同一模型无压缩且上下文 ≥ 16k 时，若连续 3 轮前缀缓存命中率骤降或持续低于 15% 则提醒（自动排除切模型、压缩与首次压图）',
+  'card.alerts.test.button': '发送测试提醒',
+  'card.alerts.test.sentInApp': '已发送应用内测试提醒',
+  'card.alerts.test.sentOs': '已发送系统测试通知',
+  'card.alerts.test.sentBoth': '已发送应用内与系统通知',
+  'card.alerts.test.unavailable': '当前界面未挂载提醒服务',
+  'card.alerts.mutedBanner': '今日已静音：{categories}',
+  'card.alerts.mutedSeparator': '、',
+  'card.alerts.unmuteAll': '一键恢复提醒',
+  'card.alerts.category.peak': '峰谷切换',
+  'card.alerts.category.budget': '消费预算',
+  'card.alerts.category.context': '上下文缓存',
 } as const
 
 /** English dictionary (same key set). */
@@ -2791,6 +2804,8 @@ export const en: Record<TokenUsageKey, string> = {
   'alerts.toast.cacheCollapse': 'Prefix cache hit rate low for {turns} turns ({rate}%)',
   'alerts.toast.cacheCollapseMetaBaseline': '{model} · {baseline}% → {rate}%',
   'alerts.toast.cacheCollapseMetaLow': '{model} · steady {rate}%',
+  'alerts.test.title': 'Test reminder · Alerts are ready',
+  'alerts.test.meta': 'Preview only — dedupe and mute state unchanged',
   'card.alerts.title': 'Reminders',
   'card.alerts.hint': 'Reminders for peak/off-peak switches, budget crossings, and cache-hit anomalies; deduped per cycle and stored only in browser localStorage',
   'card.alerts.manage': 'Manage reminders',
@@ -2824,6 +2839,17 @@ export const en: Record<TokenUsageKey, string> = {
   'card.alerts.budget.enabled.hint': 'Tracks global and per-provider daily/monthly caps, alerting once on warning threshold and once on limit reached / hard block',
   'card.alerts.contextAnomaly.enabled.label': 'Context cache anomaly reminders',
   'card.alerts.contextAnomaly.enabled.hint': 'Alerts once when the same model at ≥ 16k prompt tokens drops sharply or stays ≤ 15% cache hit rate for 3 consecutive turns (ignores model switches, compactions, and first-time image compressions)',
+  'card.alerts.test.button': 'Send test reminder',
+  'card.alerts.test.sentInApp': 'In-app test reminder sent',
+  'card.alerts.test.sentOs': 'OS test notification sent',
+  'card.alerts.test.sentBoth': 'In-app and OS test sent',
+  'card.alerts.test.unavailable': 'Alert host is not mounted',
+  'card.alerts.mutedBanner': 'Muted today: {categories}',
+  'card.alerts.mutedSeparator': ', ',
+  'card.alerts.unmuteAll': 'Unmute all',
+  'card.alerts.category.peak': 'Peak / off-peak',
+  'card.alerts.category.budget': 'Budget',
+  'card.alerts.category.context': 'Context cache',
 
 }
 

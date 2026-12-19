@@ -96,21 +96,48 @@ export function ProactiveAlertToastStack({
   }, [onPause, onResume])
 
   useLayoutEffect(() => {
-    if (toasts.length === 0 || typeof window === 'undefined') return
+    if (toasts.length === 0 || typeof window === 'undefined' || typeof document === 'undefined') return
+    let observedComposer: HTMLElement | null = null
     const update = (): void => {
       const measuredWidth = stackRef.current?.getBoundingClientRect().width ?? 0
       const next = computeBottomClearancePx(measuredWidth)
       setBottomPx(prev => (prev === next ? prev : next))
     }
-    update()
-    window.addEventListener('resize', update)
-    const composer = document.querySelector<HTMLElement>('[data-composer-card], [data-composer-dock]')
-    const ro = typeof ResizeObserver === 'function' && composer !== null
-      ? new ResizeObserver(update)
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : undefined
+    const rebindComposer = (): void => {
+      const next = document.querySelector<HTMLElement>('[data-composer-card], [data-composer-dock]')
+      if (next === observedComposer) return
+      ro?.disconnect()
+      observedComposer = next
+      if (next !== null) ro?.observe(next)
+    }
+    const refresh = (): void => {
+      rebindComposer()
+      update()
+    }
+    refresh()
+    window.addEventListener('resize', refresh)
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    // Route/session switches may swap `[data-composer-card]` nodes; rebind the
+    // ResizeObserver only while at least one toast is actively displayed.
+    const mo = typeof MutationObserver === 'function' && document.body !== null
+      ? new MutationObserver(() => {
+        const current = document.querySelector<HTMLElement>('[data-composer-card], [data-composer-dock]')
+        if (current !== observedComposer || (observedComposer !== null && !observedComposer.isConnected)) {
+          refresh()
+        }
+      })
       : undefined
-    if (ro !== undefined && composer !== null) ro.observe(composer)
+    if (mo !== undefined && document.body !== null) {
+      mo.observe(document.body, { childList: true, subtree: true })
+    }
     return () => {
-      window.removeEventListener('resize', update)
+      window.removeEventListener('resize', refresh)
+      document.removeEventListener('visibilitychange', onVisibility)
+      mo?.disconnect()
       ro?.disconnect()
     }
   }, [toasts.length])
@@ -129,8 +156,9 @@ export function ProactiveAlertToastStack({
       aria-label={t('alerts.toast.regionAria')}
     >
       {toasts.map((item) => {
-        const copy = formatProactiveAlertCopy(item.alert, t)
+        const copy = item.customCopy ?? formatProactiveAlertCopy(item.alert, t)
         const role = item.alert.severity === 'error' ? 'alert' : 'status'
+        const isTest = item.isTest === true
         return (
           <div
             key={item.uid}
@@ -138,6 +166,7 @@ export function ProactiveAlertToastStack({
             data-proactive-alert-toast="true"
             data-severity={item.alert.severity}
             data-category={item.alert.category}
+            data-test-toast={isTest ? 'true' : undefined}
             data-paused={item.paused ? 'true' : undefined}
             role={role}
             onMouseEnter={() => { setHoldState(item.uid, 'hover', true) }}
@@ -168,7 +197,7 @@ export function ProactiveAlertToastStack({
               <div className={styles['bottomRow']}>
                 <span className={styles['meta']}>{copy.meta}</span>
                 <div className={styles['actions']}>
-                  {copy.actionLabel !== undefined
+                  {!isTest && copy.actionLabel !== undefined
                     ? (
                       <button
                         type="button"
@@ -180,14 +209,18 @@ export function ProactiveAlertToastStack({
                       </button>
                     )
                     : null}
-                  <button
-                    type="button"
-                    className={styles['muteBtn']}
-                    data-alert-mute="true"
-                    onClick={() => { onMuteToday(item) }}
-                  >
-                    {t('alerts.toast.muteToday')}
-                  </button>
+                  {!isTest
+                    ? (
+                      <button
+                        type="button"
+                        className={styles['muteBtn']}
+                        data-alert-mute="true"
+                        onClick={() => { onMuteToday(item) }}
+                      >
+                        {t('alerts.toast.muteToday')}
+                      </button>
+                    )
+                    : null}
                 </div>
               </div>
             </div>

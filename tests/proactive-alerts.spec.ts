@@ -18,6 +18,7 @@ import {
   evaluateBudgetAlerts,
   evaluateCacheCollapseAlert,
   evaluatePeakAlerts,
+  muteDayKeyFor,
   nextPeakAlertWakeMs,
   OFFPEAK_ENTRY_GRACE_MS,
   resolveAlertsConfig,
@@ -455,7 +456,10 @@ describe('/token-usage/stats?fields=alerts route', () => {
     tempDirs.push(dir)
 
     const nowMs = Date.now()
-    const recentMs = nowMs - 2 * 3_600_000
+    const nowDate = new Date(nowMs)
+    const startOfTodayLocalMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime()
+    // Keep `recentMs` strictly inside today's local calendar day so tests run at 00:00-01:59 stay green.
+    const recentMs = Math.max(nowMs - 2 * 3_600_000, startOfTodayLocalMs + 1_000)
     const staleMs = nowMs - 14 * 86_400_000
     const { day: recentDay } = localDayAndMonthKeys(recentMs)
     const { day: staleDay } = localDayAndMonthKeys(staleMs)
@@ -711,5 +715,83 @@ describe('context cache-collapse anomaly alert', () => {
     expect(() => validateAlertsConfig({ contextAnomaly: { enabled: false } })).not.toThrow()
     expect(() => validateAlertsConfig({ contextAnomaly: { bad: true } })).toThrow(/unknown alerts\.contextAnomaly key/)
     expect(() => validateAlertsConfig({ contextAnomaly: { enabled: 'yes' } })).toThrow(/boolean/)
+  })
+
+  it('returns contextAnomaly signal on fields=alerts?root=<sid> and omits it when root is absent', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-alerts-anomaly-'))
+    tempDirs.push(dir)
+
+    const nowMs = Date.now()
+    const nowDate = new Date(nowMs)
+    const startOfTodayLocalMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime()
+    const baseMs = Math.max(nowMs - 10 * 60_000, startOfTodayLocalMs + 1_000)
+    const { day } = localDayAndMonthKeys(baseMs)
+
+    await writeFile(join(dir, `usage-${day}.jsonl`), [
+      { requestId: 'r1', sessionId: 'sess-anom', time: baseMs, model: 'claude-sonnet-4', inputTokens: 4_000, cacheReadTokens: 16_000, outputTokens: 200 },
+      { requestId: 'r2', sessionId: 'sess-anom', time: baseMs + 1_000, model: 'claude-sonnet-4', inputTokens: 4_000, cacheReadTokens: 16_000, outputTokens: 200 },
+      { requestId: 'r3', sessionId: 'sess-anom', time: baseMs + 2_000, model: 'claude-sonnet-4', inputTokens: 18_000, cacheReadTokens: 2_000, outputTokens: 200 },
+      { requestId: 'r4', sessionId: 'sess-anom', time: baseMs + 3_000, model: 'claude-sonnet-4', inputTokens: 19_000, cacheReadTokens: 1_000, outputTokens: 200 },
+      { requestId: 'r5', sessionId: 'sess-anom', time: baseMs + 4_000, model: 'claude-sonnet-4', inputTokens: 20_000, cacheReadTokens: 0, outputTokens: 200 },
+    ].map(r => JSON.stringify({
+      requestId: r.requestId,
+      sessionId: r.sessionId,
+      time: r.time,
+      model: r.model,
+      provider: 'anthropic',
+      usage: { inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: 0 },
+    })).join('\n') + '\n')
+
+    const route = createStatsRoute(() => dir)
+
+    const withRoot = fakeRes()
+    await route.handler(fakeReq(STATS_PATH + encodeStatsQuery({ root: 'sess-anom', fields: 'alerts' })), withRoot.res)
+    const rootOut = withRoot.read()
+    expect(rootOut.status).toBe(200)
+    expect((rootOut.body as { contextAnomaly?: Record<string, unknown> }).contextAnomaly).toMatchObject({
+      sessionId: 'sess-anom',
+      consecutiveTurns: 3,
+      avgHitRatePct: 5,
+      baselineHitRatePct: 80,
+      model: 'claude-sonnet-4',
+    })
+
+    const noRoot = fakeRes()
+    await route.handler(fakeReq(STATS_PATH + encodeStatsQuery({ fields: 'alerts' })), noRoot.res)
+    const noRootOut = noRoot.read()
+    expect(noRootOut.status).toBe(200)
+    expect((noRootOut.body as { contextAnomaly?: unknown }).contextAnomaly).toBeUndefined()
+  })
+
+  it('supports listMutedToday/unmuteToday/clearMutedToday and aligns peak mute day key to UTC+8', () => {
+    const shared = new MemoryStorage()
+    const store = new AlertsLedgerStore(shared)
+    const bjLate = bjEpochMs(2026, 12, 18, 23, 55) // 2026-12-18 in UTC+8
+    const bjNext = bjEpochMs(2026, 12, 19, 0, 5)   // 2026-12-19 in UTC+8
+
+    expect(muteDayKeyFor('peak', bjLate, 8)).toBe('2026-12-18')
+    expect(muteDayKeyFor('peak', bjNext, 8)).toBe('2026-12-19')
+
+    store.muteToday('peak', bjLate, 8)
+    store.muteToday('budget', bjLate, 8)
+    expect(store.isMutedToday('peak', bjLate, 8)).toBe(true)
+    expect(store.listMutedToday(bjLate, 8)).toEqual(['peak', 'budget'])
+
+    // unmuteToday persists immediately and sibling store observes it
+    const sibling = new AlertsLedgerStore(shared)
+    sibling.unmuteToday('peak', bjLate, 8)
+    expect(store.listMutedToday(bjLate, 8)).toEqual(['budget'])
+
+    // clearMutedToday clears all remaining categories
+    store.muteToday('context', bjLate, 8)
+    expect(store.listMutedToday(bjLate, 8)).toEqual(['budget', 'context'])
+    store.clearMutedToday(bjLate, 8)
+    expect(store.listMutedToday(bjLate, 8)).toEqual([])
+    expect(sibling.listMutedToday(bjLate, 8)).toEqual([])
+
+    // Crossing UTC+8 midnight clears peak mute automatically
+    store.muteToday('peak', bjLate, 8)
+    expect(store.isMutedToday('peak', bjNext, 8)).toBe(false)
+    expect(store.listMutedToday(bjNext, 8)).toEqual([])
   })
 })

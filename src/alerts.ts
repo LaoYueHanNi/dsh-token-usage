@@ -765,6 +765,18 @@ function activeCycleKeysAt(nowMs: number, tzOffsetHours: number): {
   return { localDay: day, localMonth: month, slotDay }
 }
 
+/** Return the calendar day key governing "Mute today" for one alert category:
+ * `peak` aligns with the peak evaluator's UTC+8 calendar day, while `budget`
+ * and `context` follow the user's local calendar day. */
+export function muteDayKeyFor(
+  category: ProactiveAlertCategory,
+  nowMs: number,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+): string {
+  const keys = activeCycleKeysAt(nowMs, tzOffsetHours)
+  return category === 'peak' ? keys.slotDay : keys.localDay
+}
+
 /**
  * Local-storage backed + in-memory idempotency ledger storing cycle dedupe
  * entries and per-category "Mute today" flags with automatic cross-day cleanup.
@@ -790,7 +802,7 @@ export class AlertsLedgerStore {
   }
 
   /** Merge latest persisted keys from shared `localStorage` so sibling tabs stay coordinated. */
-  private syncFromStorage(): void {
+  syncFromStorage(): void {
     const persisted = this.readFromStorage()
     if (persisted === undefined) return
     for (const [key, cycleKey] of Object.entries(persisted.deduped)) {
@@ -807,6 +819,36 @@ export class AlertsLedgerStore {
         this.ledger.muted[cat] = persistedDay
       }
     }
+  }
+
+  /** Re-sync ledger from shared `localStorage` after a `storage` event or
+   * explicit unmute action: merges `deduped` monotonically while replacing
+   * `muted` verbatim so cross-tab unmute/clear operations propagate. */
+  reloadFromStorage(cleared: boolean = false): void {
+    if (cleared) {
+      this.ledger = emptyLedger()
+      return
+    }
+    const persisted = this.readFromStorage()
+    if (persisted === undefined) {
+      if (this.storage !== undefined) {
+        try {
+          if (this.storage.getItem(ALERTS_LEDGER_STORAGE_KEY) === null) {
+            this.ledger = emptyLedger()
+          }
+        } catch {
+          // Keep existing in-memory ledger when storage read fails.
+        }
+      }
+      return
+    }
+    for (const [key, cycleKey] of Object.entries(persisted.deduped)) {
+      const existing = this.ledger.deduped[key]
+      if (existing === undefined || cycleKey > existing) {
+        this.ledger.deduped[key] = cycleKey
+      }
+    }
+    this.ledger.muted = { ...persisted.muted }
   }
 
   private writeToStorage(): void {
@@ -829,7 +871,8 @@ export class AlertsLedgerStore {
 
     for (const cat of PROACTIVE_ALERT_CATEGORIES) {
       const mutedDay = this.ledger.muted[cat]
-      if (mutedDay !== undefined && mutedDay !== localDay) {
+      const expectedDay = cat === 'peak' ? slotDay : localDay
+      if (mutedDay !== undefined && mutedDay !== expectedDay) {
         delete this.ledger.muted[cat]
         changed = true
       }
@@ -869,19 +912,63 @@ export class AlertsLedgerStore {
     return new Set(Object.keys(this.ledger.deduped))
   }
 
-  isMutedToday(category: ProactiveAlertCategory, nowMs: number): boolean {
+  isMutedToday(
+    category: ProactiveAlertCategory,
+    nowMs: number,
+    tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+  ): boolean {
     this.syncFromStorage()
-    this.prune(nowMs)
-    const { localDay } = activeCycleKeysAt(nowMs, SLOT_TZ_OFFSET_HOURS)
-    return this.ledger.muted[category] === localDay
+    this.prune(nowMs, tzOffsetHours)
+    return this.ledger.muted[category] === muteDayKeyFor(category, nowMs, tzOffsetHours)
   }
 
-  muteToday(category: ProactiveAlertCategory, nowMs: number): void {
+  muteToday(
+    category: ProactiveAlertCategory,
+    nowMs: number,
+    tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+  ): void {
     this.syncFromStorage()
-    this.prune(nowMs)
-    const { localDay } = activeCycleKeysAt(nowMs, SLOT_TZ_OFFSET_HOURS)
-    if (this.ledger.muted[category] === localDay) return
-    this.ledger.muted[category] = localDay
+    this.prune(nowMs, tzOffsetHours)
+    const dayKey = muteDayKeyFor(category, nowMs, tzOffsetHours)
+    if (this.ledger.muted[category] === dayKey) return
+    this.ledger.muted[category] = dayKey
+    this.writeToStorage()
+  }
+
+  /** Return all categories actively muted for their respective calendar day (`UTC+8` for `peak`, local for `budget`/`context`). */
+  listMutedToday(
+    nowMs: number = Date.now(),
+    tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+  ): ProactiveAlertCategory[] {
+    this.reloadFromStorage()
+    this.prune(nowMs, tzOffsetHours)
+    return PROACTIVE_ALERT_CATEGORIES.filter(
+      cat => this.ledger.muted[cat] === muteDayKeyFor(cat, nowMs, tzOffsetHours),
+    )
+  }
+
+  /** Remove "Mute today" suppression for one alert category and persist immediately. */
+  unmuteToday(
+    category: ProactiveAlertCategory,
+    nowMs: number = Date.now(),
+    tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+  ): void {
+    this.reloadFromStorage()
+    this.prune(nowMs, tzOffsetHours)
+    if (this.ledger.muted[category] === undefined) return
+    delete this.ledger.muted[category]
+    this.writeToStorage()
+  }
+
+  /** Clear all active "Mute today" flags and persist immediately. */
+  clearMutedToday(
+    nowMs: number = Date.now(),
+    tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+  ): void {
+    this.reloadFromStorage()
+    this.prune(nowMs, tzOffsetHours)
+    if (Object.keys(this.ledger.muted).length === 0) return
+    this.ledger.muted = {}
     this.writeToStorage()
   }
 

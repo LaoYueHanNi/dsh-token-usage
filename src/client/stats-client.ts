@@ -30,6 +30,7 @@ import {
   type BudgetSnapshot,
   type ChildTiming,
   type ChildUsageSummary,
+  type ContextAnomalySignal,
   type CostState,
   type CostedModelRow,
   type CostedProviderRow,
@@ -332,9 +333,21 @@ export function decodeProvidersStats(value: unknown): ProvidersStatsPayload {
   }
 }
 
+function isContextAnomalySignal(value: unknown): value is ContextAnomalySignal {
+  if (!isPlainObject(value)) return false
+  return typeof value['dedupeKey'] === 'string' && value['dedupeKey'] !== ''
+    && typeof value['cycleKey'] === 'string' && value['cycleKey'] !== ''
+    && typeof value['sessionId'] === 'string' && value['sessionId'] !== ''
+    && typeof value['model'] === 'string' && value['model'] !== ''
+    && isFiniteNumber(value['consecutiveTurns']) && value['consecutiveTurns'] >= 1
+    && isFiniteNumber(value['avgHitRatePct'])
+    && (value['baselineHitRatePct'] === null || isFiniteNumber(value['baselineHitRatePct']))
+    && isFiniteNumber(value['promptTokens'])
+}
+
 /**
  * Decode a `fields=alerts` payload from `unknown`. Validates `asOf`, optional
- * `budget`, and active/recent peak-pricing schedules.
+ * `budget`, active/recent peak-pricing schedules, and optional `contextAnomaly`.
  */
 export function decodeAlertsStats(value: unknown): AlertsStatsPayload {
   if (!isPlainObject(value)) throw invalidResponse('alerts', 'body must be an object')
@@ -359,11 +372,19 @@ export function decodeAlertsStats(value: unknown): AlertsStatsPayload {
       peakSchedules.push(item as unknown as ActivePeakSchedule)
     }
   }
+  let contextAnomaly: ContextAnomalySignal | undefined
+  if (value['contextAnomaly'] !== undefined) {
+    if (!isContextAnomalySignal(value['contextAnomaly'])) {
+      throw invalidResponse('alerts', 'invalid contextAnomaly')
+    }
+    contextAnomaly = value['contextAnomaly']
+  }
   return {
     scope: 'alerts',
     asOf,
     ...(budget !== undefined ? { budget } : {}),
     peakSchedules,
+    ...(contextAnomaly !== undefined ? { contextAnomaly } : {}),
   }
 }
 

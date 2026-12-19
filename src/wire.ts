@@ -1838,13 +1838,28 @@ export type SessionFullStatsPayload = CostedSummaryWire & {
   budget?: BudgetSnapshot
 }
 
+/** Lightweight cache-collapse anomaly signal carried by `fields=alerts` when
+ * the caller supplies an active `root` session id. */
+export interface ContextAnomalySignal {
+  dedupeKey: string
+  cycleKey: string
+  sessionId: string
+  consecutiveTurns: number
+  avgHitRatePct: number
+  baselineHitRatePct: number | null
+  promptTokens: number
+  model: string
+}
+
 /** Lightweight alerts-state payload (`fields=alerts`): wall-clock timestamp,
- * current global/provider budget snapshot, and active/recent peak schedules. */
+ * current global/provider budget snapshot, active/recent peak schedules, and
+ * optional active-session cache-collapse signal. */
 export interface AlertsStatsPayload {
   scope: 'alerts'
   asOf: number
   budget?: BudgetSnapshot
   peakSchedules: readonly ActivePeakSchedule[]
+  contextAnomaly?: ContextAnomalySignal
 }
 
 /** Exact union of every response shape served at {@link STATS_PATH}. */

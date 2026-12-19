@@ -27,12 +27,16 @@ import * as client from '../src/client/index.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { formatProactiveAlertCopy } from '../src/client/proactive-alert-copy.ts'
 import {
+  ALERTS_MUTE_CHANGED_EVENT,
   ProactiveAlertsController,
   PROACTIVE_TOAST_DURATION_MS,
   type NotificationConstructorLike,
 } from '../src/client/proactive-alerts-controller.ts'
 import { ProactiveAlertHost, ProactiveAlertToastStack } from '../src/client/ProactiveAlertToast.tsx'
+import { ProactiveAlertsDialog } from '../src/client/ProactiveAlertsDialog.tsx'
+import { decodeAlertsStats } from '../src/client/stats-client.ts'
 import { TokenUsageCard } from '../src/client/TokenUsageCard.tsx'
+import { loadUiPrefs, updateUiPrefs } from '../src/client/ui-prefs.ts'
 import type { ActivePeakSchedule, AlertsStatsPayload, BudgetSnapshot } from '../src/wire.ts'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
@@ -849,5 +853,422 @@ describe('TokenUsageCard alerts section & Cordis client teardown', () => {
       expect(overlayEntry!.dispose).toHaveBeenCalled()
       expect(alertsListeners.size).toBe(0)
     })
+  })
+})
+
+describe('v0.5.4 proactive alerts closed-loop enhancements', () => {
+  it('sends preview test alerts (in-app + optional OS) from dialog without polluting ledger', () => {
+    const now = bjEpochMs(2026, 12, 18, 10, 0)
+    const osInstances: Array<{ title: string; options: NotificationOptions | undefined }> = []
+    class FakeNotif {
+      static readonly permission: NotificationPermission = 'granted'
+      onclick: ((this: Notification, ev: Event) => unknown) | null = null
+      close = vi.fn()
+      constructor(title: string, options?: NotificationOptions) {
+        osInstances.push({ title, options })
+      }
+    }
+
+    const origShowModal = HTMLDialogElement.prototype.showModal
+    const origClose = HTMLDialogElement.prototype.close
+    const origNotif = (window as unknown as { Notification?: unknown }).Notification
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.open = true }
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      this.open = false
+      this.dispatchEvent(new Event('close'))
+    }
+    ;(window as unknown as { Notification?: unknown }).Notification = FakeNotif
+
+    const controller = new ProactiveAlertsController({
+      getConfig: () => resolveAlertsConfig({ osNotification: true }),
+      formatAlert: alert => formatProactiveAlertCopy(alert, tZh),
+      formatTestAlert: () => ({ title: tZh('alerts.test.title'), meta: tZh('alerts.test.meta') }),
+      now: () => now,
+      getNotificationConstructor: () => FakeNotif,
+      fetchAlerts: async () => ({ scope: 'alerts', asOf: now, peakSchedules: [] }),
+    })
+
+    try {
+      render(
+        <>
+          <ProactiveAlertHost controller={controller} t={tZh} />
+          <ProactiveAlertsDialog
+            alerts={resolveAlertsConfig({ osNotification: true })}
+            locked
+            readOnly
+            onSave={async () => true}
+            onClose={() => {}}
+            t={tZh}
+          />
+        </>,
+      )
+
+      const testBtn = document.querySelector<HTMLButtonElement>('[data-alerts-test-btn="true"]')!
+      expect(testBtn).not.toBeNull()
+      // Even in readOnly/locked mode users can preview reminders safely
+      expect(testBtn.disabled).toBe(false)
+
+      fireEvent.click(testBtn)
+
+      expect(document.body.querySelector('[data-test-toast="true"]')?.textContent).toContain(tZh('alerts.test.title'))
+      // Preview toast hides Mute today so it cannot mutate ledger state
+      expect(document.body.querySelector('[data-test-toast="true"] [data-alert-mute="true"]')).toBeNull()
+      expect(osInstances).toHaveLength(1)
+      expect(document.querySelector('[data-alerts-test-feedback="true"]')?.textContent).toBe(tZh('card.alerts.test.sentBoth'))
+      expect(window.localStorage.getItem(ALERTS_LEDGER_STORAGE_KEY)).toBeNull()
+    } finally {
+      controller.dispose()
+      HTMLDialogElement.prototype.showModal = origShowModal
+      HTMLDialogElement.prototype.close = origClose
+      ;(window as unknown as { Notification?: unknown }).Notification = origNotif
+    }
+  })
+
+  it('displays today muted categories in dialog and clears all via one-click unmute', () => {
+    const ledger = new AlertsLedgerStore(window.localStorage)
+    const now = Date.now()
+    ledger.muteToday('peak', now)
+    ledger.muteToday('budget', now)
+
+    const onMuteChanged = vi.fn()
+    window.addEventListener(ALERTS_MUTE_CHANGED_EVENT, onMuteChanged)
+    const origShowModal = HTMLDialogElement.prototype.showModal
+    const origClose = HTMLDialogElement.prototype.close
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.open = true }
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      this.open = false
+      this.dispatchEvent(new Event('close'))
+    }
+
+    try {
+      render(
+        <ProactiveAlertsDialog
+          alerts={resolveAlertsConfig(undefined)}
+          locked={false}
+          readOnly={false}
+          onSave={async () => true}
+          onClose={() => {}}
+          t={tZh}
+        />,
+      )
+
+      const banner = document.querySelector('[data-alerts-muted-banner="true"]')!
+      expect(banner).not.toBeNull()
+      expect(banner.textContent).toContain('峰谷切换')
+      expect(banner.textContent).toContain('消费预算')
+
+      fireEvent.click(banner.querySelector<HTMLButtonElement>('[data-alerts-unmute-all="true"]')!)
+      expect(document.querySelector('[data-alerts-muted-banner="true"]')).toBeNull()
+      expect(onMuteChanged).toHaveBeenCalledTimes(1)
+      expect(new AlertsLedgerStore(window.localStorage).listMutedToday(now)).toEqual([])
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal
+      HTMLDialogElement.prototype.close = origClose
+      window.removeEventListener(ALERTS_MUTE_CHANGED_EVENT, onMuteChanged)
+    }
+  })
+
+  it('clears only the disabled category toast on single-rule toggle off', () => {
+    const now = bjEpochMs(2026, 12, 18, 8, 50)
+    let config = resolveAlertsConfig(undefined)
+    let configListener: (() => void) | undefined
+
+    const controller = new ProactiveAlertsController({
+      getConfig: () => config,
+      subscribeConfig: (cb) => { configListener = cb; return () => { configListener = undefined } },
+      formatAlert: alert => formatProactiveAlertCopy(alert, tZh),
+      now: () => now,
+      fetchAlerts: async () => ({ scope: 'alerts', asOf: now, peakSchedules: [] }),
+    })
+
+    controller.start()
+    controller.ingestStatsPayload({
+      scope: 'alerts',
+      asOf: now,
+      peakSchedules: [deepSeekSchedule()],
+      budget: budgetPayload(),
+    })
+    expect(controller.getToastsSnapshot().map(item => item.alert.category).sort()).toEqual(['budget', 'peak'])
+
+    // Disable only `peak` -> peak toast vanishes immediately, budget toast remains
+    config = resolveAlertsConfig({ peak: { enabled: false } })
+    configListener?.()
+    expect(controller.getToastsSnapshot().map(item => item.alert.category)).toEqual(['budget'])
+
+    controller.dispose()
+  })
+
+  it('detects contextAnomaly from fields=alerts in background, refreshes on chip request growth, and passes sessionId on action', async () => {
+    const now = bjEpochMs(2026, 12, 18, 10, 0)
+    const onOpenContextHealth = vi.fn()
+    const fetchAlerts = vi.fn(async () => ({
+      scope: 'alerts' as const,
+      asOf: now,
+      peakSchedules: [],
+      contextAnomaly: {
+        dedupeKey: 'context:cache-collapse:sess-bg:3000',
+        cycleKey: '2026-12-18',
+        sessionId: 'sess-bg',
+        consecutiveTurns: 3,
+        avgHitRatePct: 8,
+        baselineHitRatePct: 82,
+        promptTokens: 20_000,
+        model: 'claude-sonnet-4',
+      },
+    }))
+
+    const decoded = decodeAlertsStats(await fetchAlerts())
+    expect(decoded.contextAnomaly?.sessionId).toBe('sess-bg')
+    expect(() => decodeAlertsStats({ scope: 'alerts', asOf: now, peakSchedules: [], contextAnomaly: { bad: true } })).toThrow(/contextAnomaly/)
+
+    const controller = new ProactiveAlertsController({
+      getConfig: () => resolveAlertsConfig(undefined),
+      getActiveSessionId: () => 'sess-bg',
+      formatAlert: alert => formatProactiveAlertCopy(alert, tZh),
+      onOpenContextHealth,
+      now: () => now,
+      fetchAlerts,
+    })
+
+    controller.start()
+    await waitFor(() => {
+      expect(controller.getToastsSnapshot()).toHaveLength(1)
+    })
+    const toast = controller.getToastsSnapshot()[0]!
+    expect(toast.alert.kind).toBe('cache-collapse')
+    controller.triggerToastAction(toast.uid)
+    expect(onOpenContextHealth).toHaveBeenCalledWith('sess-bg')
+
+    // Chip growth triggers a fresh lightweight fields=alerts check on the active session
+    const callsBefore = fetchAlerts.mock.calls.length
+    controller.ingestStatsPayload({
+      scope: 'session',
+      sessionIds: ['sess-bg'],
+      total: { requests: 4, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      totalCost: 0,
+      unpricedModels: [],
+      costState: 'ready',
+      currency: 'USD',
+      usdExchangeRate: 7,
+    })
+    controller.ingestStatsPayload({
+      scope: 'session',
+      sessionIds: ['sess-bg'],
+      total: { requests: 5, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      totalCost: 0,
+      unpricedModels: [],
+      costState: 'ready',
+      currency: 'USD',
+      usdExchangeRate: 7,
+    })
+    await waitFor(() => {
+      expect(fetchAlerts.mock.calls.length).toBeGreaterThan(callsBefore)
+    })
+    controller.dispose()
+  })
+
+  it('rebinds ResizeObserver via MutationObserver when composer DOM node is replaced', async () => {
+    const prevInnerWidth = window.innerWidth
+    const prevInnerHeight = window.innerHeight
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 844 })
+
+    const makeComposer = (top: number): HTMLDivElement => {
+      const el = document.createElement('div')
+      el.setAttribute('data-composer-card', '')
+      el.getBoundingClientRect = () => ({
+        left: 8, right: 382, top, bottom: 836, width: 374, height: 836 - top, x: 8, y: top, toJSON: () => ({}),
+      })
+      return el
+    }
+
+    const first = makeComposer(720)
+    document.body.appendChild(first)
+
+    try {
+      render(
+        <ProactiveAlertToastStack
+          toasts={[{
+            uid: 1,
+            durationMs: 5500,
+            paused: false,
+            alert: {
+              kind: 'peak-upcoming',
+              dedupeKey: 'k-rebind',
+              cycleKey: '2026-12-18',
+              category: 'peak',
+              severity: 'warning',
+              brandKey: 'deepseek',
+              brandLabel: 'DeepSeek',
+              multiplier: 2,
+              leadMinutes: 10,
+              remainingMinutes: 10,
+              windowStartMinute: 540,
+              windowEndMinute: 720,
+              transitionAtMs: 0,
+            },
+          }]}
+          onClose={() => {}}
+          onMuteToday={() => {}}
+          onAction={() => {}}
+          onPause={() => {}}
+          onResume={() => {}}
+          t={tZh}
+        />,
+      )
+      const stack = document.body.querySelector<HTMLElement>('[data-proactive-alert-stack="true"]')!
+      expect(stack.style.bottom).toBe('136px') // 844 - 720 + 12
+
+      // Swap composer DOM node with a taller one -> MutationObserver triggers rebind & clearance recompute
+      const second = makeComposer(660)
+      first.replaceWith(second)
+      await waitFor(() => {
+        expect(stack.style.bottom).toBe('196px') // 844 - 660 + 12
+      })
+      second.remove()
+    } finally {
+      first.remove()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevInnerWidth })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: prevInnerHeight })
+    }
+  })
+
+  it('syncs cross-tab storage mute events and re-checks localStorage before sending OS notifications', () => {
+    const now = bjEpochMs(2026, 12, 18, 8, 50)
+    const osInstances: string[] = []
+    class FakeNotif {
+      static readonly permission: NotificationPermission = 'granted'
+      onclick: ((this: Notification, ev: Event) => unknown) | null = null
+      close = vi.fn()
+      constructor(title: string) { osInstances.push(title) }
+    }
+
+    const controller = new ProactiveAlertsController({
+      getConfig: () => resolveAlertsConfig({ osNotification: true }),
+      formatAlert: alert => formatProactiveAlertCopy(alert, tZh),
+      now: () => now,
+      isDocumentHidden: () => true,
+      getNotificationConstructor: () => FakeNotif,
+      fetchAlerts: async () => ({ scope: 'alerts', asOf: now, peakSchedules: [] }),
+    })
+    controller.start()
+
+    // Another tab already persisted the dedupe key before this tab dispatches OS notification
+    const siblingLedger = new AlertsLedgerStore(window.localStorage)
+    siblingLedger.markDeduped('peak:upcoming:deepseek:2026-12-18:09:00:x2', '2026-12-18', now)
+    controller.ingestStatsPayload({ scope: 'alerts', asOf: now, peakSchedules: [deepSeekSchedule()] })
+    expect(osInstances).toHaveLength(0)
+
+    // Cross-tab storage event clears matching foreground toast when sibling mutes category
+    controller.dispose()
+
+    const fgCtrl = new ProactiveAlertsController({
+      getConfig: () => resolveAlertsConfig(undefined),
+      formatAlert: alert => formatProactiveAlertCopy(alert, tZh),
+      now: () => now,
+      isDocumentHidden: () => false,
+      fetchAlerts: async () => ({ scope: 'alerts', asOf: now, peakSchedules: [] }),
+    })
+    fgCtrl.start()
+    fgCtrl.ingestStatsPayload({ scope: 'alerts', asOf: now, peakSchedules: [], budget: budgetPayload() })
+    expect(fgCtrl.getToastsSnapshot()).toHaveLength(1)
+
+    const otherTab = new AlertsLedgerStore(window.localStorage)
+    otherTab.muteToday('budget', now)
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: ALERTS_LEDGER_STORAGE_KEY,
+      newValue: window.localStorage.getItem(ALERTS_LEDGER_STORAGE_KEY),
+    }))
+    expect(fgCtrl.getToastsSnapshot()).toHaveLength(0)
+    fgCtrl.dispose()
+  })
+
+  it('routes onOpenContextHealth to target session when different, or context overview tab otherwise', async () => {
+    const openSession = vi.fn()
+    const selectPanel = vi.fn()
+    class MockSlots extends Service {
+      readonly entries: Array<{ name: string; id?: string; inject?: () => Record<string, unknown>; dispose: ReturnType<typeof vi.fn> }> = []
+      constructor(ctx: Context) { super(ctx, 'slots') }
+      inject(_name: string, cb: () => (() => void)) {
+        const dispose = cb()
+        this.ctx.effect(() => dispose)
+        return () => { dispose?.() }
+      }
+      register(decl: { name: string; id?: string; inject?: () => Record<string, unknown> }) {
+        const dispose = vi.fn()
+        this.entries.push({ ...decl, dispose })
+        return dispose
+      }
+    }
+    class MockSimple extends Service {
+      constructor(ctx: Context, name: string, methods: Record<string, unknown> = {}) {
+        super(ctx, name)
+        Object.assign(this, methods)
+      }
+    }
+
+    updateUiPrefs({ pageView: 'usage' })
+    const ctx = new Context()
+    const slots = new MockSlots(ctx)
+    new MockSimple(ctx, 'locale', { register: () => () => {}, bind: () => (k: string) => k })
+    new MockSimple(ctx, 'sessions', {
+      list: { getSnapshot: () => ({ current: 'sess-current', byId: { 'sess-current': { id: 'sess-current' }, 'sess-other': { id: 'sess-other' } } }) },
+    })
+    new MockSimple(ctx, 'uiWorkspace', { openSession, pickDirectory: async () => null })
+    new MockSimple(ctx, 'layout', { selectPanel })
+    new MockSimple(ctx, 'connection')
+    new MockSimple(ctx, 'remote')
+    new MockSimple(ctx, 'workspaces', { list: { getSnapshot: () => ({ phase: 'ready', items: [{ sessionIds: ['sess-current', 'sess-other'] }] }) } })
+
+    await ctx.plugin(client as never, {
+      alerts: { get: () => ({ enabled: true }), subscribe: () => () => {} },
+      contextHealthEnabled: { get: () => true, subscribe: () => () => {} },
+    })
+
+    const overlayEntry = slots.entries.find(e => e.name === 'shell.overlay' && e.id === 'token-usage-proactive-alerts')!
+    const injected = overlayEntry.inject!() as { controller: ProactiveAlertsController }
+    const ctrl = injected.controller
+
+    // Different listed session -> jump straight to that session & return to conversation
+    ctrl.ingestStatsPayload({
+      scope: 'alerts',
+      asOf: Date.now(),
+      peakSchedules: [],
+      contextAnomaly: {
+        dedupeKey: 'k-other',
+        cycleKey: '2026-12-18',
+        sessionId: 'sess-other',
+        consecutiveTurns: 3,
+        avgHitRatePct: 5,
+        baselineHitRatePct: 80,
+        promptTokens: 20_000,
+        model: 'claude-sonnet-4',
+      },
+    })
+    ctrl.triggerToastAction(ctrl.getToastsSnapshot()[0]!.uid)
+    expect(openSession).toHaveBeenCalledWith('sess-other')
+    expect(selectPanel).toHaveBeenCalledWith(null)
+
+    // Current session -> open global dashboard on context health tab
+    ctrl.ingestStatsPayload({
+      scope: 'alerts',
+      asOf: Date.now(),
+      peakSchedules: [],
+      contextAnomaly: {
+        dedupeKey: 'k-current',
+        cycleKey: '2026-12-18',
+        sessionId: 'sess-current',
+        consecutiveTurns: 3,
+        avgHitRatePct: 5,
+        baselineHitRatePct: 80,
+        promptTokens: 20_000,
+        model: 'claude-sonnet-4',
+      },
+    })
+    ctrl.triggerToastAction(ctrl.getToastsSnapshot()[0]!.uid)
+    expect(selectPanel).toHaveBeenCalledWith('token-usage')
+    expect(loadUiPrefs().pageView).toBe('context')
+
+    ctx.registry.delete(client as never)
   })
 })

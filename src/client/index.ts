@@ -143,6 +143,7 @@ import {
 } from './UsageRailView.tsx'
 import { UsageView } from './UsageView.tsx'
 import { USAGE_RAIL_TAB_ID, UsageDockController } from './usage-dock.ts'
+import { updateUiPrefs } from './ui-prefs.ts'
 import { en, NS, zh } from './locales.ts'
 
 /**
@@ -687,6 +688,49 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   }
 
   const modelDirectory: { service: ModelSelectionSource | undefined } = { service: undefined }
+  let contextHealthNavTimer: ReturnType<typeof setTimeout> | undefined
+  const openContextHealth = (targetSessionId: string): void => {
+    const activeId = getActiveSessionId()
+    if (targetSessionId !== '' && targetSessionId !== activeId && sessionListed(targetSessionId)) {
+      const result = openSession(targetSessionId)
+      if (result.ok) {
+        selectMainPanel(null)
+        return
+      }
+    }
+    const wantContextTab = readContextHealthEnabled()
+    if (wantContextTab) {
+      updateUiPrefs({ pageView: 'context' })
+    }
+    selectMainPanel(USAGE_PANEL_ID)
+    if (!wantContextTab || typeof document === 'undefined') return
+    if (contextHealthNavTimer !== undefined) {
+      clearTimeout(contextHealthNavTimer)
+      contextHealthNavTimer = undefined
+    }
+    const expectedLabel = t('page.view.context')
+    const tablistLabel = t('page.viewSwitch.label')
+    let attempts = 0
+    const MAX_ATTEMPTS = 20
+    const trySelectContextTab = (): void => {
+      contextHealthNavTimer = undefined
+      const tabs = document.querySelectorAll<HTMLButtonElement>(
+        `[role="tablist"][aria-label="${tablistLabel}"] [role="tab"]`,
+      )
+      for (const tab of tabs) {
+        if (tab.textContent?.trim() === expectedLabel) {
+          if (tab.getAttribute('aria-selected') !== 'true') tab.click()
+          return
+        }
+      }
+      attempts += 1
+      if (attempts < MAX_ATTEMPTS) {
+        contextHealthNavTimer = setTimeout(trySelectContextTab, 80)
+      }
+    }
+    contextHealthNavTimer = setTimeout(trySelectContextTab, 40)
+  }
+
   const alertsController = new ProactiveAlertsController({
     getConfig: () => resolveAlertsConfig(
       alertsRef !== undefined ? alertsRef.get() : activeTarget.getSnapshot().value?.alerts,
@@ -725,8 +769,12 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       }
     },
     onOpenBudgetSettings: openBudgetSettings,
-    onOpenContextHealth: () => selectMainPanel(USAGE_PANEL_ID),
+    onOpenContextHealth: openContextHealth,
     formatAlert: alert => formatProactiveAlertCopy(alert, t),
+    formatTestAlert: () => ({
+      title: t('alerts.test.title'),
+      meta: t('alerts.test.meta'),
+    }),
   })
 
   ctx.effect(() => {
@@ -740,6 +788,10 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       if (budgetScrollTimer !== undefined) {
         clearTimeout(budgetScrollTimer)
         budgetScrollTimer = undefined
+      }
+      if (contextHealthNavTimer !== undefined) {
+        clearTimeout(contextHealthNavTimer)
+        contextHealthNavTimer = undefined
       }
       alertsController.dispose()
     }

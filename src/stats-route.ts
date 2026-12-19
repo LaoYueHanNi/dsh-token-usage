@@ -35,8 +35,13 @@ import {
   type ImageCompressionLogRecord,
 } from './context-health/image-compression-log.ts'
 import type { SessionMeta } from './session-meta.ts'
+import {
+  CACHE_COLLAPSE_WINDOW,
+  evaluateCacheCollapseAlert,
+  resolveAlertsConfig,
+} from './alerts.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -750,6 +755,44 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
               }
             }
           }
+          let contextAnomaly: ContextAnomalySignal | undefined
+          if (filter.root !== undefined && scoped !== undefined && scoped.length >= CACHE_COLLAPSE_WINDOW + 1) {
+            const rawMain = requestSeriesSplitOf(
+              scoped,
+              undefined,
+              undefined,
+              undefined,
+              context.canonical,
+              undefined,
+              excludedCostProviders,
+            ).main
+            if (rawMain.length >= CACHE_COLLAPSE_WINDOW + 1) {
+              let mainPoints = rawMain
+              if (options.sessionImageCompressions !== undefined) {
+                const compressions = await options.sessionImageCompressions([filter.root]).catch(() => [])
+                if (compressions.length > 0) {
+                  mainPoints = attachImageCompressionsToRequestPoints(rawMain, compressions)
+                }
+              }
+              const candidate = evaluateCacheCollapseAlert(mainPoints, {
+                sessionId: filter.root,
+                nowMs: asOf,
+                config: resolveAlertsConfig(undefined),
+              })
+              if (candidate !== undefined) {
+                contextAnomaly = {
+                  dedupeKey: candidate.dedupeKey,
+                  cycleKey: candidate.cycleKey,
+                  sessionId: candidate.sessionId,
+                  consecutiveTurns: candidate.consecutiveTurns,
+                  avgHitRatePct: candidate.avgHitRatePct,
+                  baselineHitRatePct: candidate.baselineHitRatePct,
+                  promptTokens: candidate.promptTokens,
+                  model: candidate.model,
+                }
+              }
+            }
+          }
           res.writeHead(200, {
             'content-type': 'application/json; charset=utf-8',
             'cache-control': 'no-store',
@@ -759,6 +802,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             asOf,
             ...(budget !== undefined ? { budget } : {}),
             peakSchedules,
+            ...(contextAnomaly !== undefined ? { contextAnomaly } : {}),
           } satisfies AlertsStatsPayload))
           return
         }

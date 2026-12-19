@@ -15,7 +15,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { alertsConfigEquals } from '../alerts.ts'
+import {
+  ALERTS_LEDGER_STORAGE_KEY,
+  AlertsLedgerStore,
+  alertsConfigEquals,
+  type ProactiveAlertCategory,
+} from '../alerts.ts'
 import {
   PEAK_ALERT_LEAD_OPTIONS,
   type PeakAlertLeadMinutes,
@@ -23,6 +28,11 @@ import {
 } from '../wire.ts'
 import { HoverHint } from './HoverHint.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
+import {
+  ALERTS_MUTE_CHANGED_EVENT,
+  ALERTS_TEST_TRIGGER_EVENT,
+  type AlertsTestTriggerDetail,
+} from './proactive-alerts-controller.ts'
 import shared from './PricingDialog.module.css'
 import css from './ProactiveAlertsDialog.module.css'
 
@@ -119,6 +129,22 @@ export interface ProactiveAlertsDialogProps {
   t: TranslateNS<'token-usage'>
 }
 
+const TEST_FEEDBACK_DURATION_MS = 3_500
+
+function categoryLabelKey(category: ProactiveAlertCategory):
+  | 'card.alerts.category.peak'
+  | 'card.alerts.category.budget'
+  | 'card.alerts.category.context' {
+  switch (category) {
+    case 'peak':
+      return 'card.alerts.category.peak'
+    case 'budget':
+      return 'card.alerts.category.budget'
+    case 'context':
+      return 'card.alerts.category.context'
+  }
+}
+
 /**
  * Secondary `<dialog>` grouping the master toggle, delivery channels, and
  * extensible per-reminder rule cards.
@@ -135,6 +161,11 @@ export function ProactiveAlertsDialog({
   const backdropPress = useRef(false)
   const mounted = useRef(true)
   const savingRef = useRef(false)
+  const testFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const ledgerRef = useRef<AlertsLedgerStore | null>(null)
+  if (ledgerRef.current === null) {
+    ledgerRef.current = new AlertsLedgerStore()
+  }
   const opener = useRef<HTMLElement | null>(
     typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -145,6 +176,10 @@ export function ProactiveAlertsDialog({
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
     () => readNotificationPermission(),
   )
+  const [mutedCategories, setMutedCategories] = useState<ProactiveAlertCategory[]>(
+    () => ledgerRef.current?.listMutedToday() ?? [],
+  )
+  const [testFeedback, setTestFeedback] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
 
@@ -152,8 +187,24 @@ export function ProactiveAlertsDialog({
     mounted.current = true
     const dialog = dialogRef.current
     if (dialog !== null && !dialog.open) dialog.showModal()
+    setMutedCategories(ledgerRef.current?.listMutedToday() ?? [])
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key !== ALERTS_LEDGER_STORAGE_KEY && event.key !== null) return
+      ledgerRef.current?.reloadFromStorage(event.key === null || event.newValue === null)
+      setMutedCategories(ledgerRef.current?.listMutedToday() ?? [])
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', onStorage)
+    }
     return () => {
       mounted.current = false
+      if (testFeedbackTimerRef.current !== undefined) {
+        clearTimeout(testFeedbackTimerRef.current)
+        testFeedbackTimerRef.current = undefined
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('storage', onStorage)
+      }
       if (opener.current?.isConnected) opener.current.focus()
     }
   }, [])
@@ -215,6 +266,61 @@ export function ProactiveAlertsDialog({
     }
   }
 
+  const handleUnmuteAll = (): void => {
+    ledgerRef.current?.clearMutedToday()
+    setMutedCategories([])
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(ALERTS_MUTE_CHANGED_EVENT))
+    }
+  }
+
+  const handleSendTest = (): void => {
+    if (savingRef.current || typeof window === 'undefined') return
+    const detail: AlertsTestTriggerDetail = {
+      osNotification: draft.osNotification,
+      result: { inAppSent: false, osSent: false },
+    }
+    window.dispatchEvent(new CustomEvent(ALERTS_TEST_TRIGGER_EVENT, { detail }))
+    const inAppSent = detail.result?.inAppSent === true
+    let osSent = detail.result?.osSent === true
+    // If no host controller answered (e.g. isolated dialog preview), fall back to
+    // firing an OS test notification directly when permitted.
+    if (!inAppSent && !osSent && draft.osNotification) {
+      const NotifCtor = (window as unknown as {
+        Notification?: {
+          permission?: NotificationPermission
+          new (title: string, options?: NotificationOptions): { close?: () => void }
+        }
+      }).Notification
+      if (typeof NotifCtor === 'function' && NotifCtor.permission === 'granted') {
+        try {
+          new NotifCtor(t('alerts.test.title'), {
+            body: t('alerts.test.meta'),
+            tag: 'dsh-token-usage:test-alert',
+          })
+          osSent = true
+        } catch {
+          osSent = false
+        }
+      }
+    }
+    const nextMessage = inAppSent && osSent
+      ? t('card.alerts.test.sentBoth')
+      : inAppSent
+        ? t('card.alerts.test.sentInApp')
+        : osSent
+          ? t('card.alerts.test.sentOs')
+          : t('card.alerts.test.unavailable')
+    setTestFeedback(nextMessage)
+    if (testFeedbackTimerRef.current !== undefined) {
+      clearTimeout(testFeedbackTimerRef.current)
+    }
+    testFeedbackTimerRef.current = setTimeout(() => {
+      testFeedbackTimerRef.current = undefined
+      if (mounted.current) setTestFeedback(null)
+    }, TEST_FEEDBACK_DURATION_MS)
+  }
+
   const closeDialog = (): void => {
     if (savingRef.current) return
     dialogRef.current?.close()
@@ -255,6 +361,27 @@ export function ProactiveAlertsDialog({
       {readOnly ? <p className={css.note} role="status">{t('card.readOnly')}</p> : null}
 
       <div className={css.sections}>
+        {mutedCategories.length > 0
+          ? (
+            <div className={css.mutedBanner} role="status" data-alerts-muted-banner="true">
+              <span className={css.mutedText}>
+                {t('card.alerts.mutedBanner', {
+                  categories: mutedCategories.map(cat => t(categoryLabelKey(cat))).join(t('card.alerts.mutedSeparator')),
+                })}
+              </span>
+              <button
+                type="button"
+                className={css.unmuteBtn}
+                data-alerts-unmute-all="true"
+                disabled={saving}
+                onClick={handleUnmuteAll}
+              >
+                {t('card.alerts.unmuteAll')}
+              </button>
+            </div>
+          )
+          : null}
+
         <div className={css.masterRow}>
           <span className={css.itemTitle}>{t('card.alerts.enabled.label')}</span>
           <label className={css.switchWrap}>
@@ -309,6 +436,20 @@ export function ProactiveAlertsDialog({
           {noChannel
             ? <p className={css.statusHint} role="status">{t('card.alerts.noChannelWarning')}</p>
             : null}
+          <div className={css.testRow}>
+            <button
+              type="button"
+              className={css.testBtn}
+              data-alerts-test-btn="true"
+              disabled={saving}
+              onClick={handleSendTest}
+            >
+              {t('card.alerts.test.button')}
+            </button>
+            {testFeedback !== null
+              ? <span className={css.testFeedback} role="status" data-alerts-test-feedback="true">{testFeedback}</span>
+              : null}
+          </div>
         </section>
 
         <section className={draft.enabled ? css.group : `${css.group} ${css.groupDisabled}`}>
