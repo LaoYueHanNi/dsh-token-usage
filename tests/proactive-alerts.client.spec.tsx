@@ -13,7 +13,7 @@
  *   settings UI & Cordis `apply()` cleanup with zero leaks
  */
 import { useSyncExternalStore } from 'react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -39,6 +39,21 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconChevronDownOutlineMedium: (props: { className?: string }) => <span className={props.className} />,
   IconGaugeOutlineRegular: () => null,
   StateDot: () => null,
+  Switch: ({ checked, onChange, label, disabled }: {
+    checked: boolean
+    onChange: (next: boolean) => void
+    label: string
+    disabled?: boolean
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => { onChange(!checked) }}
+    />
+  ),
   Toast: () => null,
   Tooltip: ({ children }: { children: React.ReactNode }) => children,
 }))
@@ -638,7 +653,7 @@ describe('ProactiveAlertToast & controller lifecycle', () => {
 })
 
 describe('TokenUsageCard alerts section & Cordis client teardown', () => {
-  it('renders compact alerts controls with HoverHint & MenuSelect, stages edits, saves live, and unsets on revert', async () => {
+  it('renders a compact alerts summary row opening a secondary dialog that saves immediately and unsets on revert', async () => {
     let snapshot: CardFormTargetSnapshot<SectionValue> = {
       status: 'ready',
       writable: true,
@@ -682,6 +697,14 @@ describe('TokenUsageCard alerts section & Cordis client teardown', () => {
     const onAlertsChanged = vi.fn()
     window.addEventListener('token-usage:alerts-config-changed', onAlertsChanged)
 
+    const origShowModal = HTMLDialogElement.prototype.showModal
+    const origClose = HTMLDialogElement.prototype.close
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.open = true }
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      this.open = false
+      this.dispatchEvent(new Event('close'))
+    }
+
     try {
       function CardHarness(): React.ReactNode {
         const snap = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
@@ -699,22 +722,33 @@ describe('TokenUsageCard alerts section & Cordis client teardown', () => {
 
       const section = document.querySelector('[data-alerts-section="true"]')!
       expect(section).not.toBeNull()
-      // HoverHint '?' badge present
-      expect(section.querySelectorAll('[role="note"]').length).toBeGreaterThanOrEqual(3)
+      // Outer card collapses to a single summary row with a HoverHint '?' badge
+      expect(section.querySelectorAll('[role="note"]').length).toBe(1)
+      expect(document.querySelector('[data-alerts-summary="true"]')!.textContent).toContain('已开启 3/3 项 · 应用内提示')
+      expect(document.querySelector('[data-alerts-dialog="true"]')).toBeNull()
 
-      const osToggle = screen.getByLabelText(tZh('card.alerts.osNotification.label')) as HTMLInputElement
-      expect(osToggle.checked).toBe(false)
+      // Open secondary management dialog
+      fireEvent.click(document.querySelector('[data-alerts-manage]')!)
+      const dialog = document.querySelector('[data-alerts-dialog="true"]')!
+      expect(dialog).not.toBeNull()
+      // Verbose explanations live inside hover '?' badges rather than inline paragraphs
+      expect(dialog.querySelectorAll('[role="note"]').length).toBe(5)
+      expect(dialog.textContent).not.toContain(tZh('card.alerts.hint'))
+
+      const osToggle = within(dialog as HTMLElement).getByRole('switch', { name: tZh('card.alerts.osNotification.label') })
+      expect(osToggle.getAttribute('aria-checked')).toBe('false')
       fireEvent.click(osToggle)
       // jsdom has no Notification API -> surfaces unsupported status hint cleanly
-      expect(section.textContent).toContain(tZh('card.alerts.osNotification.unsupported'))
+      expect(dialog.textContent).toContain(tZh('card.alerts.osNotification.unsupported'))
 
       // MenuSelect for lead minutes defaults to 10 分钟 and switches to 15 分钟
-      const leadTrigger = screen.getByLabelText(tZh('card.alerts.peak.lead.label'))
+      const leadTrigger = within(dialog as HTMLElement).getByLabelText(tZh('card.alerts.peak.lead.label'))
       expect(leadTrigger.textContent).toBe('10 分钟')
       fireEvent.click(leadTrigger)
-      fireEvent.click(screen.getByRole('option', { name: '15 分钟' }))
+      fireEvent.click(within(dialog as HTMLElement).getByRole('option', { name: '15 分钟' }))
 
-      fireEvent.click(screen.getByRole('button', { name: tZh('card.save') }))
+      // Save inside the dialog persists immediately without requiring outer card Save
+      fireEvent.click(within(dialog as HTMLElement).getByRole('button', { name: tZh('card.alerts.save') }))
       await waitFor(() => {
         expect(set).toHaveBeenCalledWith('alerts', {
           enabled: true,
@@ -725,17 +759,34 @@ describe('TokenUsageCard alerts section & Cordis client teardown', () => {
           contextAnomaly: { enabled: true },
         })
       })
+      await waitFor(() => {
+        expect(document.querySelector('[data-alerts-dialog="true"]')).toBeNull()
+      })
       expect(onAlertsChanged).toHaveBeenCalledTimes(1)
+      expect(document.querySelector('[data-alerts-summary="true"]')!.textContent).toContain('已开启 3/3 项 · 应用内提示 · 系统通知')
 
-      // Revert both back to defaults and save -> calls unset('alerts') cleanly
-      fireEvent.click(screen.getByLabelText(tZh('card.alerts.osNotification.label')))
-      fireEvent.click(screen.getByLabelText(tZh('card.alerts.peak.lead.label')))
-      fireEvent.click(screen.getByRole('option', { name: '10 分钟' }))
-      fireEvent.click(screen.getByRole('button', { name: tZh('card.save') }))
+      // Re-open, toggle one rule off and cancel -> leaves saved config untouched
+      fireEvent.click(document.querySelector('[data-alerts-manage]')!)
+      const dialogCancel = document.querySelector('[data-alerts-dialog="true"]') as HTMLElement
+      fireEvent.click(within(dialogCancel).getByRole('switch', { name: tZh('card.alerts.budget.enabled.label') }))
+      fireEvent.click(within(dialogCancel).getByRole('button', { name: tZh('card.alerts.cancel') }))
+      expect(document.querySelector('[data-alerts-dialog="true"]')).toBeNull()
+      expect(set).toHaveBeenCalledTimes(1)
+
+      // Re-open, revert both back to defaults and save -> calls unset('alerts') cleanly
+      fireEvent.click(document.querySelector('[data-alerts-manage]')!)
+      const dialogRevert = document.querySelector('[data-alerts-dialog="true"]') as HTMLElement
+      fireEvent.click(within(dialogRevert).getByRole('switch', { name: tZh('card.alerts.osNotification.label') }))
+      fireEvent.click(within(dialogRevert).getByLabelText(tZh('card.alerts.peak.lead.label')))
+      fireEvent.click(within(dialogRevert).getByRole('option', { name: '10 分钟' }))
+      fireEvent.click(within(dialogRevert).getByRole('button', { name: tZh('card.alerts.save') }))
       await waitFor(() => {
         expect(unset).toHaveBeenCalledWith('alerts')
       })
+      expect(document.querySelector('[data-alerts-summary="true"]')!.textContent).toContain('已开启 3/3 项 · 应用内提示')
     } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal
+      HTMLDialogElement.prototype.close = origClose
       window.removeEventListener('token-usage:alerts-config-changed', onAlertsChanged)
     }
   })

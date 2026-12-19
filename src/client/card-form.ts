@@ -193,6 +193,68 @@ function verifyExcludedProviderWrite(
 
 const excludedProviderWriteQueues = new WeakMap<CardFormTarget<SectionValue>, Promise<void>>()
 
+function hasInheritedNonDefaultAlerts(snapshot: CardFormTargetSnapshot<SectionValue>): boolean {
+  const rawBase = (snapshot as { base?: SectionValue }).base?.alerts
+  const baseAlerts = isPlainRecord(rawBase) ? (rawBase as AlertsConfig) : undefined
+  if (baseAlerts !== undefined) {
+    return !alertsConfigEquals(baseAlerts, DEFAULT_ALERTS_CONFIG)
+  }
+  const userLayer = isPlainRecord(snapshot.user) ? snapshot.user : undefined
+  const hasUserKey = userLayer !== undefined && Object.hasOwn(userLayer, 'alerts')
+  if (!Object.hasOwn(snapshot, 'base') && !hasUserKey && snapshot.value?.alerts !== undefined) {
+    return !alertsConfigEquals(snapshot.value.alerts, DEFAULT_ALERTS_CONFIG)
+  }
+  return false
+}
+
+const alertsWriteQueues = new WeakMap<CardFormTarget<SectionValue>, Promise<void>>()
+
+/**
+ * Persist proactive light-reminder settings immediately through a serialized
+ * write queue. Clears the user override with `unset('alerts')` when reverting
+ * to defaults without a non-default inherited base layer.
+ */
+export function saveAlerts(
+  target: CardFormTarget<SectionValue>,
+  nextInput: AlertsConfig | ResolvedAlertsConfig,
+): Promise<boolean> {
+  const tail = alertsWriteQueues.get(target) ?? Promise.resolve()
+  const result = tail.then(async () => {
+    try {
+      const snapshot = target.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable || snapshot.value === undefined) return false
+      const resolved = resolveAlertsConfig(nextInput)
+      const shouldUnset = !hasInheritedNonDefaultAlerts(snapshot)
+        && alertsConfigEquals(resolved, DEFAULT_ALERTS_CONFIG)
+      const nextSerialized = shouldUnset ? undefined : serializeAlertsConfig(resolved)
+      const userLayer = isPlainRecord(snapshot.user) ? snapshot.user : undefined
+      const hasUserKey = userLayer !== undefined && Object.hasOwn(userLayer, 'alerts')
+      if (shouldUnset && !hasUserKey) return true
+      if (!shouldUnset && hasUserKey && alertsConfigEquals(userLayer?.['alerts'], nextSerialized)) return true
+
+      const ok = shouldUnset
+        ? await target.unset('alerts')
+        : await target.set('alerts', nextSerialized)
+      if (ok === false) return false
+
+      const after = target.getSnapshot()
+      if (after.status !== 'ready') return false
+      const afterUser = isPlainRecord(after.user) ? after.user : undefined
+      const afterHasKey = afterUser !== undefined && Object.hasOwn(afterUser, 'alerts')
+      const verified = shouldUnset
+        ? !afterHasKey
+        : (afterHasKey && alertsConfigEquals(afterUser?.['alerts'], nextSerialized))
+      if (!verified) return false
+    } catch {
+      return false
+    }
+    alertsConfigChanged()
+    return true
+  })
+  alertsWriteQueues.set(target, result.then(() => undefined, () => undefined))
+  return result
+}
+
 function queueExcludedProviderWrite(
   target: CardFormTarget<SectionValue>,
   update: (current: readonly string[]) => readonly string[],
@@ -801,6 +863,8 @@ export interface CardActions {
   editBudgetHardBlock: (value: boolean) => void
   /** Stage proactive light-reminder preferences; commits only on save. */
   editAlerts: (patch: AlertsDraftPatch) => void
+  /** Commit proactive light-reminder preferences immediately from the secondary dialog. */
+  saveAlerts: (nextAlerts: AlertsConfig | ResolvedAlertsConfig) => Promise<boolean>
   /** Commit the full excluded-cost provider list from the secondary management dialog. */
   saveExcludedCostProviders: (nextList: readonly string[]) => Promise<boolean>
   /** Commit the full per-provider spending budget map from the secondary dialog. */
@@ -962,6 +1026,16 @@ export class CardForm {
         this.failed = false
         this.refusal = undefined
         this.publish()
+      },
+      saveAlerts: async (nextAlerts) => {
+        const ok = await saveAlerts(this.target, nextAlerts)
+        if (ok) {
+          this.alertsDraft = undefined
+          this.failed = false
+          this.refusal = undefined
+          this.publish()
+        }
+        return ok
       },
       saveExcludedCostProviders: (nextList) => saveExcludedCostProviders(this.target, nextList),
       saveProviderBudgets: (nextProviders) => saveProviderBudgets(this.target, nextProviders),
@@ -1440,21 +1514,8 @@ export class CardForm {
     return normalizeExcludedCostProviders(this.snapshot().value?.excludedCostProviders)
   }
 
-  private baseAlertsConfig(): AlertsConfig | undefined {
-    const raw = (this.snapshot() as { base?: SectionValue }).base?.alerts
-    return isPlainRecord(raw) ? (raw as AlertsConfig) : undefined
-  }
-
   private hasInheritedNonDefaultAlerts(): boolean {
-    const baseAlerts = this.baseAlertsConfig()
-    if (baseAlerts !== undefined) {
-      return !alertsConfigEquals(baseAlerts, DEFAULT_ALERTS_CONFIG)
-    }
-    const snap = this.snapshot()
-    if (!Object.hasOwn(snap, 'base') && !this.stored('alerts') && snap.value?.alerts !== undefined) {
-      return !alertsConfigEquals(snap.value.alerts, DEFAULT_ALERTS_CONFIG)
-    }
-    return false
+    return hasInheritedNonDefaultAlerts(this.snapshot())
   }
 
   private evaluateAlertsDraft(): {
