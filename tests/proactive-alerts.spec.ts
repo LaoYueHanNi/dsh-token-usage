@@ -648,11 +648,13 @@ describe('context cache-collapse anomaly alert', () => {
     expect(alert2?.dedupeKey).toBe(alert1?.dedupeKey)
 
     const store = new AlertsLedgerStore(new MemoryStorage())
-    const now = bjEpochMs(2026, 12, 19, 10, 0)
-    expect(store.isMutedToday('context', now)).toBe(false)
-    store.muteToday('context', now)
-    expect(store.isMutedToday('context', now)).toBe(true)
-    expect(store.isMutedToday('context', bjEpochMs(2026, 12, 20, 0, 1))).toBe(false)
+    // muteToday keys off the local calendar day, so use local timestamps to stay timezone-agnostic in CI.
+    const localDay = new Date(2026, 11, 19, 10, 0).getTime()
+    const nextLocalDay = new Date(2026, 11, 20, 0, 1).getTime()
+    expect(store.isMutedToday('context', localDay)).toBe(false)
+    store.muteToday('context', localDay)
+    expect(store.isMutedToday('context', localDay)).toBe(true)
+    expect(store.isMutedToday('context', nextLocalDay)).toBe(false)
   })
 
   it('ignores expected invalidations (model switch, compaction, image compression, tiny context, cold start)', () => {
