@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { ImageCompressionLog } from '../src/context-health/image-compression-log.ts'
+import {
+  attachImageCompressionsToRequestPoints,
+  buildGlobalImageCompressionOverview,
+  ImageCompressionLog,
+  type ImageCompressionLogRecord,
+} from '../src/context-health/image-compression-log.ts'
 import {
   DEFAULT_IMAGE_COMPRESSION_PRESET,
   IMAGE_COMPRESSED_EVENT_TYPE,
@@ -405,5 +410,102 @@ describe('request-image-compression', () => {
     expect(() => validateContextHealthPluginConfig({
       imageCompression: { targetBytes: 500_000, maxBytes: 200_000 },
     })).toThrow(/must not exceed/)
+  })
+
+  it('attaches only first-time compressions onto trend points and aggregates global overview', () => {
+    const records: ImageCompressionLogRecord[] = [
+      {
+        ts: 10_000,
+        day: '2026-12-19',
+        sessionId: 's1',
+        turn: 2,
+        step: 1,
+        model: 'claude-sonnet-4',
+        attachmentId: 'img-user-1',
+        variantId: 'v1',
+        source: 'user',
+        preset: 'balanced',
+        originalWidth: 2000,
+        originalHeight: 1000,
+        originalBytes: 1_000_000,
+        compressedWidth: 1280,
+        compressedHeight: 640,
+        compressedBytes: 200_000,
+        savedBytes: 800_000,
+        mediaType: 'image/webp',
+        kind: 'compressed',
+      },
+      {
+        ts: 20_000,
+        day: '2026-12-19',
+        sessionId: 's1',
+        turn: 3,
+        step: 1,
+        model: 'claude-sonnet-4',
+        attachmentId: 'img-user-1',
+        variantId: 'v1',
+        source: 'user',
+        preset: 'balanced',
+        originalWidth: 2000,
+        originalHeight: 1000,
+        originalBytes: 1_000_000,
+        compressedWidth: 1280,
+        compressedHeight: 640,
+        compressedBytes: 200_000,
+        savedBytes: 800_000,
+        mediaType: 'image/webp',
+        kind: 'reused',
+      },
+      {
+        ts: 30_000,
+        day: '2026-12-19',
+        sessionId: 's2',
+        turn: 1,
+        step: 2,
+        model: 'gpt-4o',
+        attachmentId: 'img-tool-1',
+        variantId: 'v2',
+        source: 'tool',
+        preset: 'compact',
+        originalWidth: 1920,
+        originalHeight: 1080,
+        originalBytes: 600_000,
+        compressedWidth: 1024,
+        compressedHeight: 576,
+        compressedBytes: 100_000,
+        savedBytes: 500_000,
+        mediaType: 'image/jpeg',
+        kind: 'compressed',
+      },
+    ]
+
+    const points = [
+      { time: 11_000, tokens: 5000 },
+      { time: 21_000, tokens: 6000 },
+      { time: 31_000, tokens: 7000 },
+    ]
+    const attached = attachImageCompressionsToRequestPoints(points, records)
+    expect(attached[0]!.imageCompressions).toHaveLength(1)
+    expect(attached[0]!.imageCompressions![0]).toMatchObject({
+      attachmentId: 'img-user-1',
+      source: 'user',
+      turn: 2,
+      step: 1,
+      savedBytes: 800_000,
+    })
+    // Reused records do not attach duplicate anchors
+    expect(attached[1]!.imageCompressions).toBeUndefined()
+    expect(attached[2]!.imageCompressions?.[0]?.source).toBe('tool')
+
+    const overview = buildGlobalImageCompressionOverview(records, { from: '2026-12-19', to: '2026-12-19' })
+    expect(overview.compressedCount).toBe(2)
+    expect(overview.reusedCount).toBe(1)
+    expect(overview.reuseRatio).toBeCloseTo(1 / 3, 5)
+    expect(overview.firstSavedBytes).toBe(1_300_000)
+    expect(overview.reusedSavedBytes).toBe(800_000)
+    expect(overview.totalSavedBytes).toBe(2_100_000)
+    expect(overview.sessionCount).toBe(2)
+    expect(overview.bySource.user.totalSavedBytes).toBe(1_600_000)
+    expect(overview.bySource.tool.totalSavedBytes).toBe(500_000)
   })
 })

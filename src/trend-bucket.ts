@@ -6,7 +6,7 @@
  * @module token-usage/trend-bucket
  */
 
-import type { AuxKind, RequestAdvisoryMarker, RequestAuxDetail, RequestPoint } from './wire.ts'
+import type { AuxKind, RequestAdvisoryMarker, RequestAuxDetail, RequestImageCompressionMarker, RequestPoint } from './wire.ts'
 
 /** One time bucket of the request-mode trend: requests folded by time span. */
 export interface TrendBucket {
@@ -36,6 +36,7 @@ export interface TrendBucket {
   auxKind?: AuxKind
   auxDetails?: RequestAuxDetail[]
   advisories?: RequestAdvisoryMarker[]
+  imageCompressions?: RequestImageCompressionMarker[]
 }
 
 /**
@@ -108,6 +109,22 @@ export function mergeAdvisoryMarkers(
   return out
 }
 
+/** Merge first-time image compression markers, deduplicating by `attachmentId`. */
+export function mergeImageCompressionMarkers(
+  target: RequestImageCompressionMarker[] | undefined,
+  incoming: readonly RequestImageCompressionMarker[] | undefined,
+): RequestImageCompressionMarker[] | undefined {
+  if (incoming === undefined || incoming.length === 0) return target
+  const out = target ?? []
+  const seen = new Set(out.map(item => item.attachmentId))
+  for (const item of incoming) {
+    if (seen.has(item.attachmentId)) continue
+    seen.add(item.attachmentId)
+    out.push({ ...item })
+  }
+  return out
+}
+
 /** Merge optional detail fields from a RequestPoint into a mutable target. */
 function mergeDetails(target: {
   inputTokens?: number
@@ -128,6 +145,7 @@ function mergeDetails(target: {
   auxKind?: AuxKind
   auxDetails?: RequestAuxDetail[]
   advisories?: RequestAdvisoryMarker[]
+  imageCompressions?: RequestImageCompressionMarker[]
 }, source: RequestPoint, isFirst: boolean): void {
   if (
     source.inputTokens !== undefined
@@ -186,6 +204,10 @@ function mergeDetails(target: {
   const mergedAdv = mergeAdvisoryMarkers(target.advisories, source.advisories)
   if (mergedAdv !== undefined && mergedAdv.length > 0) {
     target.advisories = mergedAdv
+  }
+  const mergedImg = mergeImageCompressionMarkers(target.imageCompressions, source.imageCompressions)
+  if (mergedImg !== undefined && mergedImg.length > 0) {
+    target.imageCompressions = mergedImg
   }
 }
 
@@ -284,6 +306,7 @@ export function sequenceSeries(
       auxKind?: AuxKind
       auxDetails?: RequestAuxDetail[]
       advisories?: RequestAdvisoryMarker[]
+      imageCompressions?: RequestImageCompressionMarker[]
     } = {}
     for (let i = 0; i < slice.length; i += 1) {
       const point = slice[i]!
@@ -311,6 +334,7 @@ export function sequenceSeries(
       ...(details.auxKind !== undefined ? { auxKind: details.auxKind } : {}),
       ...(details.auxDetails !== undefined && details.auxDetails.length > 0 ? { auxDetails: details.auxDetails } : {}),
       ...(details.advisories !== undefined && details.advisories.length > 0 ? { advisories: details.advisories } : {}),
+      ...(details.imageCompressions !== undefined && details.imageCompressions.length > 0 ? { imageCompressions: details.imageCompressions } : {}),
     })
   }
   return out
@@ -345,5 +369,6 @@ export function pointsOfBuckets(buckets: readonly TrendBucket[]): RequestPoint[]
     ...(bucket.auxKind !== undefined ? { auxKind: bucket.auxKind } : {}),
     ...(bucket.auxDetails !== undefined && bucket.auxDetails.length > 0 ? { auxDetails: bucket.auxDetails } : {}),
     ...(bucket.advisories !== undefined && bucket.advisories.length > 0 ? { advisories: bucket.advisories } : {}),
+    ...(bucket.imageCompressions !== undefined && bucket.imageCompressions.length > 0 ? { imageCompressions: bucket.imageCompressions } : {}),
   }))
 }

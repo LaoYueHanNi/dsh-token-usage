@@ -17,8 +17,10 @@
 import {
   AlertsLedgerStore,
   evaluateBudgetAlerts,
+  evaluateCacheCollapseAlert,
   evaluatePeakAlerts,
   nextPeakAlertWakeMs,
+  type CacheCollapseAlertCandidate,
   type ProactiveAlertCandidate,
   type ProactiveAlertCategory,
 } from '../alerts.ts'
@@ -46,6 +48,7 @@ function alertPriorityRank(alert: ProactiveAlertCandidate): number {
     if (alert.level === 'exceeded') return 3
     return 2
   }
+  if (alert.kind === 'cache-collapse') return 2
   return alert.kind === 'peak-upcoming' ? 2 : 1
 }
 
@@ -89,6 +92,7 @@ export interface ProactiveAlertsControllerOptions {
   subscribeSessionChanges?: ((listener: () => void) => () => void) | undefined
   subscribeModelSelection?: ((sessionId: string, listener: () => void) => () => void) | undefined
   onOpenBudgetSettings?: (() => void) | undefined
+  onOpenContextHealth?: ((sessionId: string) => void) | undefined
   formatAlert: (alert: ProactiveAlertCandidate) => FormattedProactiveAlert
   now?: (() => number) | undefined
   ledger?: AlertsLedgerStore | undefined
@@ -120,6 +124,7 @@ export class ProactiveAlertsController {
 
   private latestBudget: BudgetSnapshot | undefined
   private latestSchedules: ActivePeakSchedule[] = []
+  private latestContextAnomaly: CacheCollapseAlertCandidate | undefined
   private readonly knownProviderNames = new Map<string, string>()
   private lastStatsSettledAt = 0
 
@@ -289,8 +294,21 @@ export class ProactiveAlertsController {
       this.latestSchedules = [...payload.peakSchedules]
     } else if ((payload.scope === 'whole' && 'byDay' in payload) || payload.scope === 'session') {
       this.latestBudget = payload.budget
-      if (payload.scope === 'session' && payload.peakSchedule !== undefined) {
-        this.upsertSchedule(payload.peakSchedule)
+      if (payload.scope === 'session') {
+        if (payload.peakSchedule !== undefined) {
+          this.upsertSchedule(payload.peakSchedule)
+        }
+        const series = 'mainRequestSequence' in payload && payload.mainRequestSequence !== undefined
+          ? payload.mainRequestSequence
+          : ('requestSequence' in payload ? payload.requestSequence : undefined)
+        const sessionId = payload.sessionIds[0]
+        if (series !== undefined && sessionId !== undefined && sessionId !== '') {
+          this.latestContextAnomaly = evaluateCacheCollapseAlert(series, {
+            sessionId,
+            nowMs: this.now(),
+            config: this.options.getConfig(),
+          })
+        }
       }
     }
     this.evaluateNow()
@@ -341,7 +359,8 @@ export class ProactiveAlertsController {
       return cached !== undefined ? { ...alert, providerDisplayName: cached } : alert
     })
     const batchDispatchedUids = new Set<number>()
-    for (const candidate of [...budgetAlerts, ...peakAlerts]) {
+    const contextAlerts = this.latestContextAnomaly !== undefined ? [this.latestContextAnomaly] : []
+    for (const candidate of [...budgetAlerts, ...contextAlerts, ...peakAlerts]) {
       this.dispatchCandidate(candidate, nowMs, config, batchDispatchedUids)
     }
   }
@@ -404,6 +423,8 @@ export class ProactiveAlertsController {
     if (item === undefined) return
     if (item.alert.kind === 'budget-crossed' && item.alert.action === 'open-budget-settings') {
       this.options.onOpenBudgetSettings?.()
+    } else if (item.alert.kind === 'cache-collapse' && item.alert.action === 'open-context-health') {
+      this.options.onOpenContextHealth?.(item.alert.sessionId)
     }
     this.dismissToast(uid)
   }
@@ -484,6 +505,7 @@ export class ProactiveAlertsController {
   ): void {
     if (candidate.category === 'peak' && !config.peak.enabled) return
     if (candidate.category === 'budget' && !config.budget.enabled) return
+    if (candidate.category === 'context' && !config.contextAnomaly.enabled) return
     if (this.ledger.isMutedToday(candidate.category, nowMs)) return
     if (this.ledger.hasDeduped(candidate.dedupeKey, nowMs)) return
 
@@ -527,6 +549,8 @@ export class ProactiveAlertsController {
         }
         if (candidate.kind === 'budget-crossed' && candidate.action === 'open-budget-settings') {
           this.options.onOpenBudgetSettings?.()
+        } else if (candidate.kind === 'cache-collapse' && candidate.action === 'open-context-health') {
+          this.options.onOpenContextHealth?.(candidate.sessionId)
         }
         try {
           notif.close?.()

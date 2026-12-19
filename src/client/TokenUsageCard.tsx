@@ -704,6 +704,22 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                     <SettingHint label={t('card.alerts.budget.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
                   </div>
                 </div>
+                <div className={css.field}>
+                  <div className={css.checkFieldRow}>
+                    <label className={css.pinRow} htmlFor="token-usage-card-alerts-context-anomaly">
+                      <input
+                        id="token-usage-card-alerts-context-anomaly"
+                        type="checkbox"
+                        className={css.pinCheck}
+                        checked={state.alerts.contextAnomaly.enabled}
+                        disabled={lockInput || !state.alerts.enabled}
+                        onChange={event => { props.editAlerts({ contextAnomalyEnabled: event.target.checked }) }}
+                      />
+                      <span className={css.fieldLabel}>{t('card.alerts.contextAnomaly.enabled.label')}</span>
+                    </label>
+                    <SettingHint label={t('card.alerts.contextAnomaly.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                  </div>
+                </div>
               </div>
             </div>
             <div className={css.budgetSection} data-excluded-providers-section="true">

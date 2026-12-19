@@ -27,7 +27,7 @@ import {
   type ImageCompressionConfig,
 } from './contract.ts'
 import { ActiveCompactionCoordinator } from './coordinator.ts'
-import { ImageCompressionLog } from './image-compression-log.ts'
+import { buildGlobalImageCompressionOverview, ImageCompressionLog } from './image-compression-log.ts'
 import {
   IMAGE_COMPRESSION_PRESETS,
   isImageCompressionPreset,
@@ -355,6 +355,11 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
     getGlobalAdvisoryOverview: async (options) => {
       const records = await advisoryLog.readAll()
       return buildGlobalAdvisoryOverview(records, options)
+    },
+    getSessionImageCompressions: sessionIds => imageCompressionLog.readForSessions(sessionIds),
+    getGlobalImageCompressionOverview: async (options) => {
+      const records = await imageCompressionLog.readAll()
+      return buildGlobalImageCompressionOverview(records, options)
     },
     clear: () => {
       healthService.clear()

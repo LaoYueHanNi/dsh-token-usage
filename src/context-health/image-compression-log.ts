@@ -17,6 +17,12 @@ import { consoleLogger, type LoggerLike } from '../log.ts'
 import { localDayKeyOf } from './advisory-log.ts'
 import type { ImageCompressionPreset } from './contract.ts'
 import type { CompressedImageSource } from './request-image-compression.ts'
+import type {
+  GlobalImageCompressionOverview,
+  GlobalImageCompressionSourceStats,
+  RequestImageCompressionMarker,
+  RequestPoint,
+} from '../wire.ts'
 
 /** File name under `<dataDir>` storing request-image compression records. */
 export const IMAGE_COMPRESSIONS_FILE = 'image-compressions.jsonl'
@@ -179,5 +185,144 @@ export class ImageCompressionLog {
     const wanted = new Set(sessionIds)
     const all = await this.readAll()
     return all.filter(rec => wanted.has(rec.sessionId))
+  }
+}
+
+function toCompressionMarker(rec: ImageCompressionLogRecord): RequestImageCompressionMarker {
+  return {
+    attachmentId: rec.attachmentId,
+    source: rec.source,
+    preset: rec.preset,
+    originalBytes: rec.originalBytes,
+    compressedBytes: rec.compressedBytes,
+    savedBytes: rec.savedBytes,
+    ...(rec.turn !== undefined ? { turn: rec.turn } : {}),
+    ...(rec.step !== undefined ? { step: rec.step } : {}),
+    ...(rec.name !== undefined ? { name: rec.name } : {}),
+  }
+}
+
+/**
+ * Attach first-time request-image compression markers (`kind === 'compressed'`)
+ * onto raw per-request trend points (time-ascending) before bucketing so every
+ * trend view (time or sequence) renders anchors and tooltip details accurately.
+ */
+export function attachImageCompressionsToRequestPoints(
+  points: readonly RequestPoint[],
+  records: readonly ImageCompressionLogRecord[],
+): RequestPoint[] {
+  if (points.length === 0 || records.length === 0) return [...points]
+  const firstOnly = records.filter(rec => rec.kind === 'compressed')
+  if (firstOnly.length === 0) return [...points]
+
+  const out = points.map(point => ({ ...point }))
+  const nonAuxIndices = out
+    .map((point, idx) => ({ point, idx }))
+    .filter(entry => entry.point.isAux !== true)
+  const candidates = nonAuxIndices.length > 0
+    ? nonAuxIndices
+    : out.map((point, idx) => ({ point, idx }))
+
+  for (const rec of firstOnly) {
+    let chosenIdx = candidates[candidates.length - 1]!.idx
+    let bestDelta = Infinity
+    for (const entry of candidates) {
+      const diff = entry.point.time - rec.ts
+      if (diff >= -1_500 && diff <= 180_000) {
+        chosenIdx = entry.idx
+        bestDelta = Math.abs(diff)
+        break
+      }
+      const abs = Math.abs(diff)
+      if (abs < bestDelta) {
+        bestDelta = abs
+        chosenIdx = entry.idx
+      }
+    }
+    if (bestDelta > 600_000) continue
+    const target = out[chosenIdx]!
+    const existing = target.imageCompressions ?? []
+    if (existing.some(item => item.attachmentId === rec.attachmentId)) continue
+    out[chosenIdx] = {
+      ...target,
+      imageCompressions: [...existing, toCompressionMarker(rec)],
+    }
+  }
+  return out
+}
+
+function emptySourceStats(): GlobalImageCompressionSourceStats {
+  return {
+    compressedCount: 0,
+    reusedCount: 0,
+    firstSavedBytes: 0,
+    reusedSavedBytes: 0,
+    totalSavedBytes: 0,
+  }
+}
+
+/**
+ * Aggregate global request-image compression savings, reuse ratio, and
+ * `user` vs `tool` source split filtered by the active date range, optional
+ * project session subset, and optional model filter.
+ */
+export function buildGlobalImageCompressionOverview(
+  records: readonly ImageCompressionLogRecord[],
+  options: {
+    from?: string
+    to?: string
+    model?: string
+    projectSessionIds?: ReadonlySet<string>
+  } = {},
+): GlobalImageCompressionOverview {
+  const { from, to, model, projectSessionIds } = options
+  const modelFilter = model !== undefined && model.trim() !== '' ? model.trim().toLowerCase() : undefined
+
+  let compressedCount = 0
+  let reusedCount = 0
+  let firstSavedBytes = 0
+  let reusedSavedBytes = 0
+  const sessions = new Set<string>()
+  const bySource = {
+    user: emptySourceStats(),
+    tool: emptySourceStats(),
+  }
+
+  for (const rec of records) {
+    if (from !== undefined && rec.day < from) continue
+    if (to !== undefined && rec.day > to) continue
+    if (projectSessionIds !== undefined && !projectSessionIds.has(rec.sessionId)) continue
+    if (modelFilter !== undefined) {
+      const recModel = rec.model?.toLowerCase() ?? ''
+      if (recModel === '' || !recModel.includes(modelFilter)) continue
+    }
+
+    sessions.add(rec.sessionId)
+    const saved = Math.max(0, Number.isFinite(rec.savedBytes) ? rec.savedBytes : 0)
+    const bucket = rec.source === 'tool' ? bySource.tool : bySource.user
+    if (rec.kind === 'reused') {
+      reusedCount += 1
+      reusedSavedBytes += saved
+      bucket.reusedCount += 1
+      bucket.reusedSavedBytes += saved
+    } else {
+      compressedCount += 1
+      firstSavedBytes += saved
+      bucket.compressedCount += 1
+      bucket.firstSavedBytes += saved
+    }
+    bucket.totalSavedBytes = bucket.firstSavedBytes + bucket.reusedSavedBytes
+  }
+
+  const totalOps = compressedCount + reusedCount
+  return {
+    compressedCount,
+    reusedCount,
+    reuseRatio: totalOps > 0 ? reusedCount / totalOps : null,
+    firstSavedBytes,
+    reusedSavedBytes,
+    totalSavedBytes: firstSavedBytes + reusedSavedBytes,
+    sessionCount: sessions.size,
+    bySource,
   }
 }

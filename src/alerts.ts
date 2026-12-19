@@ -25,6 +25,7 @@ import {
   type BudgetSnapshot,
   type DisplayCurrency,
   type PeakAlertLeadMinutes,
+  type RequestPoint,
   type ResolvedAlertsConfig,
 } from './wire.ts'
 
@@ -38,14 +39,30 @@ const PEAK_HORIZON_MS = 15 * 86_400_000
 /** Versioned `localStorage` key storing cycle dedupe keys & "mute today" categories. */
 export const ALERTS_LEDGER_STORAGE_KEY = 'dsh-token-usage:alerts-ledger:v1'
 
+/** All supported proactive alert categories used for per-category "Mute today". */
+export const PROACTIVE_ALERT_CATEGORIES = ['peak', 'budget', 'context'] as const
+
 /** Alert category identifier used for "Mute today" suppression. */
-export type ProactiveAlertCategory = 'peak' | 'budget'
+export type ProactiveAlertCategory = (typeof PROACTIVE_ALERT_CATEGORIES)[number]
 
 /** Semantic severity controlling status dot color & progress accent. */
 export type ProactiveAlertSeverity = 'warning' | 'success' | 'error'
 
 /** Action affordance carried only when genuinely actionable. */
-export type ProactiveAlertAction = 'open-budget-settings'
+export type ProactiveAlertAction = 'open-budget-settings' | 'open-context-health'
+
+/** Minimum consecutive main requests required to evaluate cache-collapse anomalies. */
+export const CACHE_COLLAPSE_WINDOW = 3
+/** Minimum prompt token volume (`input + cacheRead + cacheWrite`) per turn to avoid noise on tiny contexts. */
+export const CACHE_COLLAPSE_MIN_PROMPT_TOKENS = 16_000
+/** Absolute hit-rate ceiling considered collapsed when no healthy baseline exists. */
+export const CACHE_COLLAPSE_LOW_HIT_RATE = 0.15
+/** Minimum healthy prior baseline hit rate to flag a sudden drop ("avalanche"). */
+export const CACHE_COLLAPSE_BASELINE_MIN_HIT_RATE = 0.50
+/** Post-drop window average ceiling for sudden-drop detection. */
+export const CACHE_COLLAPSE_DROP_AVG_MAX = 0.25
+/** Minimum drop magnitude (`baseline - currentAvg`) for sudden-drop detection. */
+export const CACHE_COLLAPSE_DROP_DELTA_MIN = 0.35
 
 /** Peak warning candidate triggered `<= leadMinutes` before entering `>1x` peak pricing. */
 export interface PeakUpcomingAlertCandidate {
@@ -99,11 +116,28 @@ export interface BudgetCrossedAlertCandidate {
   action: ProactiveAlertAction
 }
 
+/** Context cache-collapse anomaly candidate triggered after consecutive low-hit turns. */
+export interface CacheCollapseAlertCandidate {
+  kind: 'cache-collapse'
+  dedupeKey: string
+  cycleKey: string
+  category: 'context'
+  severity: 'warning'
+  sessionId: string
+  consecutiveTurns: number
+  avgHitRatePct: number
+  baselineHitRatePct: number | null
+  promptTokens: number
+  model: string
+  action: 'open-context-health'
+}
+
 /** Discriminated union of all proactive alert candidates. */
 export type ProactiveAlertCandidate =
   | PeakUpcomingAlertCandidate
   | OffPeakStartAlertCandidate
   | BudgetCrossedAlertCandidate
+  | CacheCollapseAlertCandidate
 
 /** Minimal storage interface matching `window.localStorage`. */
 export interface AlertStorageLike {
@@ -131,7 +165,12 @@ export function validateAlertsConfig(value: unknown): void {
     throw new Error('TokenUsageConfig: "alerts" must be an object')
   }
   const unknown = Object.keys(value).find(
-    key => key !== 'enabled' && key !== 'inAppToast' && key !== 'osNotification' && key !== 'peak' && key !== 'budget',
+    key => key !== 'enabled'
+      && key !== 'inAppToast'
+      && key !== 'osNotification'
+      && key !== 'peak'
+      && key !== 'budget'
+      && key !== 'contextAnomaly',
   )
   if (unknown !== undefined) {
     throw new Error(`TokenUsageConfig: unknown alerts key "${unknown}"`)
@@ -178,6 +217,19 @@ export function validateAlertsConfig(value: unknown): void {
       throw new Error('TokenUsageConfig: alerts.budget "enabled" must be a boolean')
     }
   }
+  const contextAnomaly = value['contextAnomaly']
+  if (contextAnomaly !== undefined) {
+    if (!isPlainObject(contextAnomaly)) {
+      throw new Error('TokenUsageConfig: alerts "contextAnomaly" must be an object')
+    }
+    const caUnknown = Object.keys(contextAnomaly).find(key => key !== 'enabled')
+    if (caUnknown !== undefined) {
+      throw new Error(`TokenUsageConfig: unknown alerts.contextAnomaly key "${caUnknown}"`)
+    }
+    if (contextAnomaly['enabled'] !== undefined && typeof contextAnomaly['enabled'] !== 'boolean') {
+      throw new Error('TokenUsageConfig: alerts.contextAnomaly "enabled" must be a boolean')
+    }
+  }
 }
 
 /**
@@ -188,6 +240,7 @@ export function resolveAlertsConfig(raw: unknown): ResolvedAlertsConfig {
   const root = isPlainObject(raw) ? raw : undefined
   const peakRaw = root !== undefined && isPlainObject(root['peak']) ? root['peak'] : undefined
   const budgetRaw = root !== undefined && isPlainObject(root['budget']) ? root['budget'] : undefined
+  const caRaw = root !== undefined && isPlainObject(root['contextAnomaly']) ? root['contextAnomaly'] : undefined
   return {
     enabled: typeof root?.['enabled'] === 'boolean' ? root['enabled'] : DEFAULT_ALERTS_CONFIG.enabled,
     inAppToast: typeof root?.['inAppToast'] === 'boolean' ? root['inAppToast'] : DEFAULT_ALERTS_CONFIG.inAppToast,
@@ -210,6 +263,11 @@ export function resolveAlertsConfig(raw: unknown): ResolvedAlertsConfig {
         ? budgetRaw['enabled']
         : DEFAULT_ALERTS_CONFIG.budget.enabled,
     },
+    contextAnomaly: {
+      enabled: typeof caRaw?.['enabled'] === 'boolean'
+        ? caRaw['enabled']
+        : DEFAULT_ALERTS_CONFIG.contextAnomaly.enabled,
+    },
   }
 }
 
@@ -227,6 +285,9 @@ export function serializeAlertsConfig(resolved: ResolvedAlertsConfig): AlertsCon
     budget: {
       enabled: resolved.budget.enabled,
     },
+    contextAnomaly: {
+      enabled: resolved.contextAnomaly.enabled,
+    },
   }
 }
 
@@ -241,6 +302,7 @@ export function alertsConfigEquals(left: unknown, right: unknown): boolean {
     && a.peak.leadMinutes === b.peak.leadMinutes
     && a.peak.notifyOffPeak === b.peak.notifyOffPeak
     && a.budget.enabled === b.budget.enabled
+    && a.contextAnomaly.enabled === b.contextAnomaly.enabled
 }
 
 /** Format a local minute of day (`0..1440`) as `HH:MM`. */
@@ -531,6 +593,136 @@ export function evaluateBudgetAlerts(
   return out
 }
 
+function promptTokensOfPoint(point: RequestPoint): number {
+  return (point.inputTokens ?? 0) + (point.cacheReadTokens ?? 0) + (point.cacheWriteTokens ?? 0)
+}
+
+function primaryModelOfPoint(point: RequestPoint): string {
+  const first = point.models?.[0]?.trim()
+  return first !== undefined ? first : ''
+}
+
+function hasExpectedCacheResetMarker(point: RequestPoint): boolean {
+  return (point.compactions ?? 0) > 0 || (point.imageCompressions?.length ?? 0) > 0
+}
+
+/**
+ * Evaluate whether a session's recent main-conversation requests exhibit a
+ * prefix-cache collapse / sustained low hit-rate anomaly.
+ *
+ * Strictly filters out expected cache invalidations to avoid false positives:
+ * - ignores auxiliary calls (`isAux === true`) and failed attempts;
+ * - skips tiny contexts (`promptTokens < 16k`);
+ * - requires uniform model across the trailing window (ignores model switches);
+ * - requires no compaction or first-time image compression in the trailing window;
+ * - requires at least one earlier same-model main turn (ignores cold session starts).
+ *
+ * Dedupes by the start timestamp of the current anomalous run so a continuous
+ * outage alerts only once until hit rate recovers or context is reset.
+ */
+export function evaluateCacheCollapseAlert(
+  points: readonly RequestPoint[],
+  options: {
+    sessionId: string
+    nowMs: number
+    config: ResolvedAlertsConfig
+  },
+): CacheCollapseAlertCandidate | undefined {
+  const { sessionId, nowMs, config } = options
+  if (!config.enabled || !config.contextAnomaly.enabled || sessionId === '' || points.length < CACHE_COLLAPSE_WINDOW + 1) {
+    return undefined
+  }
+
+  // Only inspect single-request (or non-aux) main conversation turns in time order.
+  const mainPoints = points
+    .filter(p => p.isAux !== true && (p.failures ?? 0) === 0 && (p.count ?? 1) === 1)
+    .sort((a, b) => a.time - b.time)
+  if (mainPoints.length < CACHE_COLLAPSE_WINDOW + 1) return undefined
+
+  const tailStart = mainPoints.length - CACHE_COLLAPSE_WINDOW
+  const tail = mainPoints.slice(tailStart)
+  const model = primaryModelOfPoint(tail[0]!)
+  if (model === '') return undefined
+
+  const tailRates: number[] = []
+  for (const point of tail) {
+    if (primaryModelOfPoint(point) !== model) return undefined
+    if (hasExpectedCacheResetMarker(point)) return undefined
+    const promptTokens = promptTokensOfPoint(point)
+    if (promptTokens < CACHE_COLLAPSE_MIN_PROMPT_TOKENS) return undefined
+    const cacheRead = point.cacheReadTokens ?? 0
+    tailRates.push(Math.max(0, Math.min(1, cacheRead / promptTokens)))
+  }
+
+  // Must have at least one earlier same-model main turn to avoid cold-start noise.
+  let hasPriorSameModel = false
+  for (let i = tailStart - 1; i >= 0; i -= 1) {
+    if (primaryModelOfPoint(mainPoints[i]!) === model) {
+      hasPriorSameModel = true
+      break
+    }
+  }
+  if (!hasPriorSameModel) return undefined
+
+  const avgHitRate = tailRates.reduce((sum, r) => sum + r, 0) / tailRates.length
+
+  // Collect up to 3 immediately preceding healthy same-model turns as baseline.
+  const baselineRates: number[] = []
+  for (let i = tailStart - 1; i >= 0 && baselineRates.length < CACHE_COLLAPSE_WINDOW; i -= 1) {
+    const prev = mainPoints[i]!
+    if (primaryModelOfPoint(prev) !== model) break
+    if (hasExpectedCacheResetMarker(prev)) break
+    const promptTokens = promptTokensOfPoint(prev)
+    if (promptTokens < CACHE_COLLAPSE_MIN_PROMPT_TOKENS) continue
+    baselineRates.push(Math.max(0, Math.min(1, (prev.cacheReadTokens ?? 0) / promptTokens)))
+  }
+  const baselineAvg = baselineRates.length > 0
+    ? baselineRates.reduce((sum, r) => sum + r, 0) / baselineRates.length
+    : null
+
+  const isSuddenDrop = baselineAvg !== null
+    && baselineAvg >= CACHE_COLLAPSE_BASELINE_MIN_HIT_RATE
+    && avgHitRate <= CACHE_COLLAPSE_DROP_AVG_MAX
+    && (baselineAvg - avgHitRate) >= CACHE_COLLAPSE_DROP_DELTA_MIN
+  const isSustainedLow = tailRates.every(rate => rate <= CACHE_COLLAPSE_LOW_HIT_RATE)
+
+  if (!isSuddenDrop && !isSustainedLow) return undefined
+
+  // Walk back to find the contiguous anomalous run start so dedupe stays stable across subsequent turns.
+  let runStartIdx = tailStart
+  let consecutiveTurns = CACHE_COLLAPSE_WINDOW
+  const runCeiling = isSuddenDrop ? CACHE_COLLAPSE_DROP_AVG_MAX : CACHE_COLLAPSE_LOW_HIT_RATE
+  for (let i = tailStart - 1; i >= 0; i -= 1) {
+    const prev = mainPoints[i]!
+    if (primaryModelOfPoint(prev) !== model) break
+    if (hasExpectedCacheResetMarker(prev)) break
+    const promptTokens = promptTokensOfPoint(prev)
+    if (promptTokens < CACHE_COLLAPSE_MIN_PROMPT_TOKENS) break
+    const rate = Math.max(0, Math.min(1, (prev.cacheReadTokens ?? 0) / promptTokens))
+    if (rate > runCeiling) break
+    runStartIdx = i
+    consecutiveTurns += 1
+  }
+
+  const runStartTs = Math.floor(mainPoints[runStartIdx]!.time)
+  const { day: cycleKey } = localDayAndMonthKeys(nowMs)
+  const latestPrompt = promptTokensOfPoint(tail[tail.length - 1]!)
+  return {
+    kind: 'cache-collapse',
+    dedupeKey: `context:cache-collapse:${sessionId}:${String(runStartTs)}`,
+    cycleKey,
+    category: 'context',
+    severity: 'warning',
+    sessionId,
+    consecutiveTurns,
+    avgHitRatePct: Math.round(avgHitRate * 100),
+    baselineHitRatePct: baselineAvg !== null ? Math.round(baselineAvg * 100) : null,
+    promptTokens: latestPrompt,
+    model,
+    action: 'open-context-health',
+  }
+}
+
 interface PersistedAlertsLedger {
   v: 1
   deduped: Record<string, string>
@@ -553,7 +745,7 @@ function parseLedger(raw: unknown): PersistedAlertsLedger {
   }
   const muted: Partial<Record<ProactiveAlertCategory, string>> = {}
   if (isPlainObject(raw['muted'])) {
-    for (const cat of ['peak', 'budget'] as const) {
+    for (const cat of PROACTIVE_ALERT_CATEGORIES) {
       const day = raw['muted'][cat]
       if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
         muted[cat] = day
@@ -607,7 +799,7 @@ export class AlertsLedgerStore {
         this.ledger.deduped[key] = cycleKey
       }
     }
-    for (const cat of ['peak', 'budget'] as const) {
+    for (const cat of PROACTIVE_ALERT_CATEGORIES) {
       const persistedDay = persisted.muted[cat]
       if (persistedDay === undefined) continue
       const currentDay = this.ledger.muted[cat]
@@ -635,7 +827,7 @@ export class AlertsLedgerStore {
     const { localDay, localMonth, slotDay } = activeCycleKeysAt(nowMs, tzOffsetHours)
     let changed = false
 
-    for (const cat of ['peak', 'budget'] as const) {
+    for (const cat of PROACTIVE_ALERT_CATEGORIES) {
       const mutedDay = this.ledger.muted[cat]
       if (mutedDay !== undefined && mutedDay !== localDay) {
         delete this.ledger.muted[cat]

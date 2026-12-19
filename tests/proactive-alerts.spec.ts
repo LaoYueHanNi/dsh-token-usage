@@ -16,6 +16,7 @@ import {
   AlertsLedgerStore,
   alertsConfigEquals,
   evaluateBudgetAlerts,
+  evaluateCacheCollapseAlert,
   evaluatePeakAlerts,
   nextPeakAlertWakeMs,
   OFFPEAK_ENTRY_GRACE_MS,
@@ -103,6 +104,7 @@ describe('alerts configuration validation and resolution', () => {
       osNotification: false,
       peak: { enabled: true, leadMinutes: 10, notifyOffPeak: true },
       budget: { enabled: true },
+      contextAnomaly: { enabled: true },
     })
   })
 
@@ -600,5 +602,112 @@ describe('/token-usage/stats?fields=alerts route', () => {
     const { status, body } = read()
     expect(status).toBe(200)
     expect((body as { peakSchedules: ActivePeakSchedule[] }).peakSchedules).toEqual([])
+  })
+})
+
+describe('context cache-collapse anomaly alert', () => {
+  const cfg = resolveAlertsConfig(undefined)
+  const mkPoint = (time: number, inputTokens: number, cacheReadTokens: number, overrides: Record<string, unknown> = {}) => ({
+    time,
+    tokens: inputTokens + cacheReadTokens + 500,
+    inputTokens,
+    outputTokens: 500,
+    cacheReadTokens,
+    cacheWriteTokens: 0,
+    models: ['claude-sonnet-4'],
+    ...overrides,
+  })
+
+  it('fires on sudden cache-hit drop with stable run-start dedupe key and respects muteToday(context)', () => {
+    const points = [
+      mkPoint(1_000, 4_000, 16_000), // 80%
+      mkPoint(2_000, 4_000, 16_000), // 80%
+      mkPoint(3_000, 18_000, 2_000), // 10%
+      mkPoint(4_000, 19_000, 1_000), // 5%
+      mkPoint(5_000, 20_000, 0),     // 0%
+    ]
+    const alert1 = evaluateCacheCollapseAlert(points, { sessionId: 's-1', nowMs: bjEpochMs(2026, 12, 19, 10, 0), config: cfg })
+    expect(alert1).toMatchObject({
+      kind: 'cache-collapse',
+      category: 'context',
+      severity: 'warning',
+      consecutiveTurns: 3,
+      avgHitRatePct: 5,
+      baselineHitRatePct: 80,
+      model: 'claude-sonnet-4',
+      action: 'open-context-health',
+      dedupeKey: 'context:cache-collapse:s-1:3000',
+    })
+
+    // Adding a 4th consecutive bad turn keeps the exact same dedupe key
+    const alert2 = evaluateCacheCollapseAlert(
+      [...points, mkPoint(6_000, 20_000, 0)],
+      { sessionId: 's-1', nowMs: bjEpochMs(2026, 12, 19, 10, 1), config: cfg },
+    )
+    expect(alert2?.consecutiveTurns).toBe(4)
+    expect(alert2?.dedupeKey).toBe(alert1?.dedupeKey)
+
+    const store = new AlertsLedgerStore(new MemoryStorage())
+    const now = bjEpochMs(2026, 12, 19, 10, 0)
+    expect(store.isMutedToday('context', now)).toBe(false)
+    store.muteToday('context', now)
+    expect(store.isMutedToday('context', now)).toBe(true)
+    expect(store.isMutedToday('context', bjEpochMs(2026, 12, 20, 0, 1))).toBe(false)
+  })
+
+  it('ignores expected invalidations (model switch, compaction, image compression, tiny context, cold start)', () => {
+    const now = bjEpochMs(2026, 12, 19, 10, 0)
+    // Cold start (only 3 turns, no prior same-model baseline)
+    expect(evaluateCacheCollapseAlert([
+      mkPoint(1_000, 20_000, 0),
+      mkPoint(2_000, 20_000, 0),
+      mkPoint(3_000, 20_000, 0),
+    ], { sessionId: 's-1', nowMs: now, config: cfg })).toBeUndefined()
+
+    // Tiny context < 16k
+    expect(evaluateCacheCollapseAlert([
+      mkPoint(1_000, 1_000, 4_000),
+      mkPoint(2_000, 5_000, 0),
+      mkPoint(3_000, 5_000, 0),
+      mkPoint(4_000, 5_000, 0),
+    ], { sessionId: 's-1', nowMs: now, config: cfg })).toBeUndefined()
+
+    // Model switch inside trailing window
+    expect(evaluateCacheCollapseAlert([
+      mkPoint(1_000, 4_000, 16_000),
+      mkPoint(2_000, 20_000, 0, { models: ['gpt-4o'] }),
+      mkPoint(3_000, 20_000, 0),
+      mkPoint(4_000, 20_000, 0),
+    ], { sessionId: 's-1', nowMs: now, config: cfg })).toBeUndefined()
+
+    // Compaction marker inside trailing window
+    expect(evaluateCacheCollapseAlert([
+      mkPoint(1_000, 4_000, 16_000),
+      mkPoint(2_000, 20_000, 0, { compactions: 1 }),
+      mkPoint(3_000, 20_000, 0),
+      mkPoint(4_000, 20_000, 0),
+    ], { sessionId: 's-1', nowMs: now, config: cfg })).toBeUndefined()
+
+    // First-time image compression marker inside trailing window
+    expect(evaluateCacheCollapseAlert([
+      mkPoint(1_000, 4_000, 16_000),
+      mkPoint(2_000, 20_000, 0, {
+        imageCompressions: [{
+          attachmentId: 'img-1',
+          source: 'user',
+          preset: 'balanced',
+          originalBytes: 1_000_000,
+          compressedBytes: 200_000,
+          savedBytes: 800_000,
+        }],
+      }),
+      mkPoint(3_000, 20_000, 0),
+      mkPoint(4_000, 20_000, 0),
+    ], { sessionId: 's-1', nowMs: now, config: cfg })).toBeUndefined()
+
+    // Config validation rejects bad contextAnomaly keys/types
+    expect(() => validateAlertsConfig({ contextAnomaly: { enabled: false } })).not.toThrow()
+    expect(() => validateAlertsConfig({ contextAnomaly: { bad: true } })).toThrow(/unknown alerts\.contextAnomaly key/)
+    expect(() => validateAlertsConfig({ contextAnomaly: { enabled: 'yes' } })).toThrow(/boolean/)
   })
 })

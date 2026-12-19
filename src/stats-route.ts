@@ -30,9 +30,13 @@ import {
   attachAdvisoriesToRequestPoints,
   type ContextAdvisoryRecord,
 } from './context-health/advisory-log.ts'
+import {
+  attachImageCompressionsToRequestPoints,
+  type ImageCompressionLogRecord,
+} from './context-health/image-compression-log.ts'
 import type { SessionMeta } from './session-meta.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -229,6 +233,15 @@ export interface StatsRouteOptions {
     projectSessionIds?: ReadonlySet<string>
     meta?: ReadonlyMap<string, SessionMeta> | Readonly<Record<string, SessionMeta>>
   }) => Promise<GlobalAdvisoryOverview | undefined>
+  /** Optional session-scoped request-image compression ledger reader (`fields=session`). */
+  sessionImageCompressions?: (sessionIds: readonly string[]) => Promise<readonly ImageCompressionLogRecord[]>
+  /** Optional global request-image compression aggregation reader (`scope=whole`). */
+  globalImageCompressionOverview?: (options: {
+    from?: string
+    to?: string
+    model?: string
+    projectSessionIds?: ReadonlySet<string>
+  }) => Promise<GlobalImageCompressionOverview | undefined>
   /** Reads the live spending-budget config per request so updates take effect without rebuilding the route. */
   budgetConfig?: () => BudgetConfig | undefined
   /** Reads the set of provider route keys excluded from cost billing per request. */
@@ -901,6 +914,17 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return undefined
           })
           : undefined
+        const globalImageCompressionOverview = healthEnabled && effectiveAllSessionRows !== undefined && options.globalImageCompressionOverview !== undefined
+          ? await options.globalImageCompressionOverview({
+            ...(filter.from !== undefined ? { from: filter.from } : {}),
+            ...(filter.to !== undefined ? { to: filter.to } : {}),
+            ...(filter.model !== undefined ? { model: filter.model } : {}),
+            ...(loaded.projectSessionIds !== undefined ? { projectSessionIds: new Set(loaded.projectSessionIds) } : {}),
+          }).catch((error: unknown) => {
+            logger.warn('[token-usage] global image compression overview computation failed:', error)
+            return undefined
+          })
+          : undefined
         const contextHealthOverview = healthEnabled && effectiveAllSessionRows !== undefined
           ? {
             ...buildGlobalContextHealthOverview(effectiveAllSessionRows, {
@@ -913,6 +937,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
               ...(filter.to !== undefined ? { to: filter.to } : {}),
             }),
             ...(globalAdvisoryOverview !== undefined ? { advisories: globalAdvisoryOverview } : {}),
+            ...(globalImageCompressionOverview !== undefined ? { imageCompressions: globalImageCompressionOverview } : {}),
           }
           : undefined
         // Strip the granular cells from the whole-scope payload: the client
@@ -999,16 +1024,33 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return undefined
           })
           : undefined
+        // Image compression is independent of `contextHealthEnabled`, so always
+        // attach first-time compression anchors when records exist for the session.
+        const sessionImageCompressions = scoped !== undefined
+          && filter.fields !== 'chip'
+          && options.sessionImageCompressions !== undefined
+          ? await options.sessionImageCompressions(filter.sessionIds).catch((error: unknown) => {
+            logger.warn('[token-usage] session image compressions read failed:', error)
+            return [] as readonly ImageCompressionLogRecord[]
+          })
+          : ([] as readonly ImageCompressionLogRecord[])
         const rawSplitSeries = scoped !== undefined && filter.fields !== 'chip'
           ? requestSeriesSplitOf(scoped, filter.from, filter.to, filter.model, canonical, summary.costState === 'ready' ? context : undefined, excludedCostProviders)
           : undefined
-        const splitSeries = rawSplitSeries !== undefined && sessionAdvisories.length > 0
+        const withAdvisories = rawSplitSeries !== undefined && sessionAdvisories.length > 0
           ? {
             ...rawSplitSeries,
             all: attachAdvisoriesToRequestPoints(rawSplitSeries.all, sessionAdvisories),
             main: attachAdvisoriesToRequestPoints(rawSplitSeries.main, sessionAdvisories),
           }
           : rawSplitSeries
+        const splitSeries = withAdvisories !== undefined && sessionImageCompressions.length > 0
+          ? {
+            ...withAdvisories,
+            all: attachImageCompressionsToRequestPoints(withAdvisories.all, sessionImageCompressions),
+            main: attachImageCompressionsToRequestPoints(withAdvisories.main, sessionImageCompressions),
+          }
+          : withAdvisories
         // Active peak/off-peak schedule for session-scoped surfaces (CostPill &
         // TrendChart peak bands): prefer the latest main-conversation model so
         // bypass auxiliary calls (e.g. session-title) never shadow the active

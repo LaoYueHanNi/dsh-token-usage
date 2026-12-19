@@ -77,5 +77,26 @@ export function formatProactiveAlertCopy(
         : t('alerts.action.adjustBudget')
       return { title, meta, actionLabel }
     }
+    case 'cache-collapse': {
+      const title = t('alerts.toast.cacheCollapse', {
+        turns: String(alert.consecutiveTurns),
+        rate: String(alert.avgHitRatePct),
+      })
+      const meta = alert.baselineHitRatePct !== null
+        ? t('alerts.toast.cacheCollapseMetaBaseline', {
+            baseline: String(alert.baselineHitRatePct),
+            rate: String(alert.avgHitRatePct),
+            model: alert.model,
+          })
+        : t('alerts.toast.cacheCollapseMetaLow', {
+            rate: String(alert.avgHitRatePct),
+            model: alert.model,
+          })
+      return {
+        title,
+        meta,
+        actionLabel: t('alerts.action.openContextHealth'),
+      }
+    }
   }
 }

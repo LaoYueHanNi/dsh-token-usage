@@ -195,6 +195,10 @@
   stroke-width: 1.4;
 }
 
+.markerImageCompressed {
+  fill: light-dark(#0d9488, #2dd4bf);
+}
+
 .dot {
   fill: var(--dsw-alias-label-primary);
 }
@@ -494,6 +498,14 @@
   background: color-mix(in srgb, var(--dsw-alias-label-secondary) 12%, transparent);
 }
 
+.tipAlertImageCompressed {
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: light-dark(#0f766e, #2dd4bf);
+  background: color-mix(in srgb, light-dark(#0d9488, #2dd4bf) 13%, transparent);
+}
+
 .tipDrillHint {
   margin-top: 5px;
   font-size: 10px;
@@ -636,6 +648,13 @@
   border-radius: 50%;
   border: 1.5px solid var(--dsw-alias-label-tertiary, #8c8c8c);
   box-sizing: border-box;
+}
+
+.markerSwatchImgCompressed {
+  width: 7px;
+  height: 7px;
+  clip-path: polygon(0% 0%, 100% 0%, 50% 100%);
+  background: light-dark(#0d9488, #2dd4bf);
 }
 
 .markerSwatchPeak {

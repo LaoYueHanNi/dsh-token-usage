@@ -483,6 +483,25 @@ export interface SessionAuxSummary {
  * and `end` are set, and the chart plots the points without folding again.
  * A raw (unbucketed) point has only `time` + `tokens` plus optional detail
  * fields (four buckets, billed cost, failure/compaction markers, models). */
+/** One image-compression anchor attached to a trend-chart request point/bucket. */
+export interface RequestImageCompressionMarker {
+  /** Attachment id (used for per-point deduplication). */
+  attachmentId: string
+  /** Whether the compressed image originated from a user upload or tool output. */
+  source: 'user' | 'tool'
+  /** Active compression preset when this record was written. */
+  preset: 'compact' | 'balanced' | 'quality'
+  originalBytes: number
+  compressedBytes: number
+  savedBytes: number
+  /** Loop turn index from `llm/stream` options when available. */
+  turn?: number
+  /** Loop step index from `llm/stream` options when available. */
+  step?: number
+  /** Optional display filename of the compressed image. */
+  name?: string
+}
+
 export interface RequestPoint {
   /** Session-event wall time, or the bucket start when `count` is set. */
   time: number
@@ -528,6 +547,8 @@ export interface RequestPoint {
   /** Active-compaction advisory/decision events anchored to this point/bucket
    * (baseline markers + hover tooltip details). */
   advisories?: readonly RequestAdvisoryMarker[]
+  /** First-time request-image compression events anchored to this point/bucket. */
+  imageCompressions?: readonly RequestImageCompressionMarker[]
 }
 
 /** Per-child row the usage tab's subagent table reads (no chart / pricing). */
@@ -1531,6 +1552,11 @@ export interface BudgetAlertConfig {
   enabled?: boolean
 }
 
+/** Configuration for proactive cache-collapse / context anomaly alerts. */
+export interface ContextAnomalyAlertConfig {
+  enabled?: boolean
+}
+
 /** User-configurable proactive light-reminder settings. */
 export interface AlertsConfig {
   enabled?: boolean
@@ -1538,6 +1564,7 @@ export interface AlertsConfig {
   osNotification?: boolean
   peak?: PeakAlertConfig
   budget?: BudgetAlertConfig
+  contextAnomaly?: ContextAnomalyAlertConfig
 }
 
 /** Fully resolved proactive alert settings with all defaults applied. */
@@ -1553,6 +1580,9 @@ export interface ResolvedAlertsConfig {
   budget: {
     enabled: boolean
   }
+  contextAnomaly: {
+    enabled: boolean
+  }
 }
 
 /** Default resolved proactive alert configuration (non-intrusive by default). */
@@ -1566,6 +1596,9 @@ export const DEFAULT_ALERTS_CONFIG: ResolvedAlertsConfig = {
     notifyOffPeak: true,
   },
   budget: {
+    enabled: true,
+  },
+  contextAnomaly: {
     enabled: true,
   },
 }
@@ -2536,6 +2569,37 @@ export interface GlobalAdvisoryOverview {
   rows: readonly GlobalAdvisoryRow[]
 }
 
+/** Per-source (`user` upload vs `tool` output) image compression aggregate. */
+export interface GlobalImageCompressionSourceStats {
+  /** Number of first-time compression events (`kind === 'compressed'`). */
+  compressedCount: number
+  /** Number of cross-turn cached variant reuses (`kind === 'reused'`). */
+  reusedCount: number
+  /** Bytes saved across first-time compressions only. */
+  firstSavedBytes: number
+  /** Bytes saved across subsequent cached reuses. */
+  reusedSavedBytes: number
+  /** Cumulative upload bandwidth saved (`firstSavedBytes + reusedSavedBytes`). */
+  totalSavedBytes: number
+}
+
+/** Whole-scope request-image compression aggregation derived from `image-compressions.jsonl`. */
+export interface GlobalImageCompressionOverview {
+  compressedCount: number
+  reusedCount: number
+  /** Share of cached reuses over total compression/reuse reads (`0..1`), or `null` when empty. */
+  reuseRatio: number | null
+  firstSavedBytes: number
+  reusedSavedBytes: number
+  totalSavedBytes: number
+  /** Distinct session count with at least one compression/reuse record in the window. */
+  sessionCount: number
+  bySource: {
+    user: GlobalImageCompressionSourceStats
+    tool: GlobalImageCompressionSourceStats
+  }
+}
+
 /** Whole-scope global context health aggregation derived from persisted session
  * summaries before the session list top-N truncation. */
 export interface GlobalContextHealthOverview {
@@ -2568,6 +2632,8 @@ export interface GlobalContextHealthOverview {
   advisories?: GlobalAdvisoryOverview
   /** Cross-session sanitized tool & MCP token consumption ranking for the active filter window. */
   toolAttribution?: GlobalToolAttributionOverview
+  /** Request-image compression bandwidth savings & reuse breakdown for the active filter window. */
+  imageCompressions?: GlobalImageCompressionOverview
 }
 
 /** Whether a persisted session context health summary carries a reliable

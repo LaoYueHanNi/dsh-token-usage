@@ -23,8 +23,11 @@ import type {
   GlobalAdvisoryOverview,
   GlobalAdvisoryRow,
   GlobalContextHealthOverview,
+  GlobalImageCompressionOverview,
 } from '../wire.ts'
 import { formatTimeOfDay, formatTokens } from './format.ts'
+import { HoverHint } from './HoverHint.tsx'
+import { formatCompactBytes } from './ImageCompressedViews.tsx'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import { ToolAttributionPanel } from './ToolAttributionPanel.tsx'
 import shared from './PricingDialog.module.css'
@@ -119,6 +122,108 @@ function groupAdvisoriesBySession(rows: readonly GlobalAdvisoryRow[]): readonly 
       rows: group.rows.sort((a, b) => b.ts - a.ts),
     }))
     .sort((a, b) => b.latestTs - a.latestTs)
+}
+
+function GlobalImageCompressionSection({
+  overview,
+  compact,
+  t,
+}: {
+  overview: GlobalImageCompressionOverview
+  compact: boolean
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const totalOps = overview.compressedCount + overview.reusedCount
+  if (totalOps === 0 && compact) return null
+  const reusePct = overview.reuseRatio !== null ? `${Math.round(overview.reuseRatio * 100)}%` : '—'
+  const userBytes = overview.bySource.user.totalSavedBytes
+  const toolBytes = overview.bySource.tool.totalSavedBytes
+  const totalSourceBytes = userBytes + toolBytes
+  const userShare = totalSourceBytes > 0 ? Math.round((userBytes / totalSourceBytes) * 100) : 0
+  const toolShare = totalSourceBytes > 0 ? 100 - userShare : 0
+
+  return (
+    <section
+      className={`${surface['surface']} ${styles['card']}`}
+      data-global-image-compression-section
+      aria-label={t('globalContext.imageCompression.title')}
+    >
+      <div className={styles['imgCompHeader']}>
+        <div className={styles['imgCompTitleRow']}>
+          <span className={styles['imgCompTitle']}>{t('globalContext.imageCompression.title')}</span>
+          <HoverHint label={t('globalContext.imageCompression.helpTip')} side="top" align="start" maxWidth={380}>
+            <span
+              className={styles['imgCompHelpBadge']}
+              tabIndex={0}
+              role="note"
+              aria-label={t('globalContext.imageCompression.helpLabel')}
+              data-image-compression-help
+            >
+              ?
+            </span>
+          </HoverHint>
+        </div>
+        <span className={styles['imgCompSub']}>
+          {totalOps > 0
+            ? t('globalContext.imageCompression.subtitle', { sessions: String(overview.sessionCount) })
+            : t('globalContext.imageCompression.empty')}
+        </span>
+      </div>
+      {totalOps > 0 && (
+        <div className={styles['imgCompGrid']}>
+          <div className={styles['imgCompMetric']}>
+            <span className={styles['imgCompLabel']}>{t('globalContext.imageCompression.kpi.saved')}</span>
+            <strong className={`${styles['imgCompValue']} ${styles['imgCompAccent']}`}>
+              {formatCompactBytes(overview.totalSavedBytes)}
+            </strong>
+            <span className={styles['imgCompHint']}>
+              {t('globalContext.imageCompression.kpi.savedSplit', {
+                first: formatCompactBytes(overview.firstSavedBytes),
+                reused: formatCompactBytes(overview.reusedSavedBytes),
+              })}
+            </span>
+          </div>
+          <div className={styles['imgCompMetric']}>
+            <span className={styles['imgCompLabel']}>{t('globalContext.imageCompression.kpi.reuse')}</span>
+            <strong className={styles['imgCompValue']}>{reusePct}</strong>
+            <span className={styles['imgCompHint']}>
+              {t('globalContext.imageCompression.kpi.reuseSplit', {
+                compressed: String(overview.compressedCount),
+                reused: String(overview.reusedCount),
+              })}
+            </span>
+          </div>
+          <div className={styles['imgCompMetric']}>
+            <span className={styles['imgCompLabel']}>{t('globalContext.imageCompression.kpi.source')}</span>
+            <div className={styles['imgCompSourceBar']} aria-hidden="true">
+              {userShare > 0 && (
+                <div className={styles['imgCompSourceUser']} style={{ width: `${userShare}%` }} />
+              )}
+              {toolShare > 0 && (
+                <div className={styles['imgCompSourceTool']} style={{ width: `${toolShare}%` }} />
+              )}
+            </div>
+            <div className={styles['imgCompSourceLegend']}>
+              <span>
+                <span className={`${styles['imgCompSwatch']} ${styles['imgCompSwatchUser']}`} aria-hidden="true" />
+                {t('globalContext.imageCompression.source.user', {
+                  bytes: formatCompactBytes(userBytes),
+                  count: String(overview.bySource.user.compressedCount),
+                })}
+              </span>
+              <span>
+                <span className={`${styles['imgCompSwatch']} ${styles['imgCompSwatchTool']}`} aria-hidden="true" />
+                {t('globalContext.imageCompression.source.tool', {
+                  bytes: formatCompactBytes(toolBytes),
+                  count: String(overview.bySource.tool.compressedCount),
+                })}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  )
 }
 
 function AdvisoryDetailPopover({
@@ -1481,30 +1586,49 @@ export function GlobalContextHealthPanel({
         />
       )}
       </div>
-      {overview?.toolAttribution !== undefined && (!compact || overview.toolAttribution.totalCalls > 0 || overview.toolAttribution.rereadTokens > 0) && (
-        <div className={styles['detailGrid']} data-global-tool-attribution-row>
-          <section
-            className={`${surface['surface']} ${styles['card']}`}
-            data-global-tool-attribution-section
-          >
-            <ToolAttributionPanel
-              variant="global"
-              currency={overview.toolAttribution.currency}
-              items={overview.toolAttribution.items}
-              rereadTokens={overview.toolAttribution.rereadTokens}
-              {...(overview.toolAttribution.schemaTokensBySource !== undefined
-                ? { schemaTokensBySource: overview.toolAttribution.schemaTokensBySource }
-                : {})}
-              {...(overview.toolAttribution.sourceTopSessions !== undefined
-                ? { sourceTopSessions: overview.toolAttribution.sourceTopSessions }
-                : {})}
-              {...(sessionListed !== undefined ? { sessionListed } : {})}
-              {...(onSessionOpen !== undefined ? { onSessionOpen } : {})}
-              t={t}
-            />
-          </section>
-        </div>
-      )}
+      {(() => {
+        const showImageCompression = overview?.imageCompressions !== undefined
+          && (!compact || (overview.imageCompressions.compressedCount + overview.imageCompressions.reusedCount) > 0)
+        const showToolAttribution = overview?.toolAttribution !== undefined
+          && (!compact || overview.toolAttribution.totalCalls > 0 || overview.toolAttribution.rereadTokens > 0)
+        if (!showImageCompression && !showToolAttribution) return null
+        const gridClass = showImageCompression && showToolAttribution
+          ? styles['detailGrid']
+          : `${styles['detailGrid']} ${styles['detailGridSingle']}`
+        return (
+          <div className={gridClass} data-global-tool-attribution-row>
+            {showImageCompression && overview?.imageCompressions !== undefined && (
+              <GlobalImageCompressionSection
+                overview={overview.imageCompressions}
+                compact={compact}
+                t={t}
+              />
+            )}
+            {showToolAttribution && overview?.toolAttribution !== undefined && (
+              <section
+                className={`${surface['surface']} ${styles['card']}`}
+                data-global-tool-attribution-section
+              >
+                <ToolAttributionPanel
+                  variant="global"
+                  currency={overview.toolAttribution.currency}
+                  items={overview.toolAttribution.items}
+                  rereadTokens={overview.toolAttribution.rereadTokens}
+                  {...(overview.toolAttribution.schemaTokensBySource !== undefined
+                    ? { schemaTokensBySource: overview.toolAttribution.schemaTokensBySource }
+                    : {})}
+                  {...(overview.toolAttribution.sourceTopSessions !== undefined
+                    ? { sourceTopSessions: overview.toolAttribution.sourceTopSessions }
+                    : {})}
+                  {...(sessionListed !== undefined ? { sessionListed } : {})}
+                  {...(onSessionOpen !== undefined ? { onSessionOpen } : {})}
+                  t={t}
+                />
+              </section>
+            )}
+          </div>
+        )
+      })()}
       {switchDialogRow !== null && (
         <ModelSwitchTrailDialog
           row={switchDialogRow}

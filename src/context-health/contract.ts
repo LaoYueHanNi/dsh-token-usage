@@ -24,9 +24,11 @@ import type {
   CostState,
   DisplayCurrency,
   GlobalAdvisoryOverview,
+  GlobalImageCompressionOverview,
   SessionContextHealthSnapshot,
 } from '../wire.ts'
 import type { ContextAdvisoryRecord } from './advisory-log.ts'
+import type { ImageCompressionLogRecord } from './image-compression-log.ts'
 
 /** Settings namespace and Cordis entry id of the context-health sub-component. */
 export const TOKEN_USAGE_CONTEXT_HEALTH_NS = 'token-usage-context-health'
@@ -149,6 +151,15 @@ export interface ContextHealthProvider {
     projectSessionIds?: ReadonlySet<string>
     meta?: ReadonlyMap<string, SessionMeta> | Readonly<Record<string, SessionMeta>>
   }): Promise<GlobalAdvisoryOverview>
+  /** Read persisted request-image compression records for the scoped sessions. */
+  getSessionImageCompressions?(sessionIds: readonly string[]): Promise<readonly ImageCompressionLogRecord[]>
+  /** Aggregate request-image compression bandwidth savings & reuse split for the global Context Checkup view. */
+  getGlobalImageCompressionOverview?(options: {
+    from?: string
+    to?: string
+    model?: string
+    projectSessionIds?: ReadonlySet<string>
+  }): Promise<GlobalImageCompressionOverview>
   /** Clear any cached snapshots (directory move, preset change, HMR reload). */
   clear(): void
 }

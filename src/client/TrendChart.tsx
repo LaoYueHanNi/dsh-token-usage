@@ -17,6 +17,7 @@ import type { AuxKind, BucketCosts, DailySlot, RequestAuxDetail, RequestPoint, U
 import { peakWindowsInEpochSpan, peakWindowsOnLocalDay } from '../wire.ts'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatTokens } from './format.ts'
+import { formatCompactBytes } from './ImageCompressedViews.tsx'
 import { tickValues } from './trend-chart/axis.ts'
 import { barLayout, maxSequenceBars, stackedBarSegments } from './trend-chart/bars.ts'
 import { areaPath, gapAfter, smoothSeriesPath, smoothStackedBandPath } from './trend-chart/path.ts'
@@ -692,6 +693,7 @@ function TrendChartInner({
     const hasAnyAdvisoryIgnored = points.some(point =>
       point.advisories?.some(item => item.outcome !== 'accepted' && item.outcome !== 'declined') === true,
     )
+    const hasAnyImageCompressed = points.some(point => (point.imageCompressions?.length ?? 0) > 0)
     const hasAnyPeakCost = points.some(point => (point.peakCost ?? 0) > 0)
     const splitPeakCost = effectiveMetric === 'cost' && !seriesHasCostBreakdown && hasAnyPeakCost
     const peakBands = computePeakBandRanges({
@@ -754,6 +756,7 @@ function TrendChartInner({
       hasAnyAdvisoryAccepted,
       hasAnyAdvisoryDeclined,
       hasAnyAdvisoryIgnored,
+      hasAnyImageCompressed,
       splitPeakCost,
       peakBands,
       barSegments,
@@ -786,6 +789,7 @@ function TrendChartInner({
     hasAnyAdvisoryAccepted,
     hasAnyAdvisoryDeclined,
     hasAnyAdvisoryIgnored,
+    hasAnyImageCompressed,
     splitPeakCost,
     peakBands,
     barSegments,
@@ -1254,8 +1258,8 @@ function TrendChartInner({
           : null}
 
         {/* Baseline event markers: compaction amber triangle, failure red dot, aux cyan diamond,
-            and active-compaction advisory markers (green square / purple hollow square / muted ring) */}
-        {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers || hasAnyAdvisoryAccepted || hasAnyAdvisoryDeclined || hasAnyAdvisoryIgnored
+            active-compaction advisory markers, and first-time image compression teal inverted triangle */}
+        {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers || hasAnyAdvisoryAccepted || hasAnyAdvisoryDeclined || hasAnyAdvisoryIgnored || hasAnyImageCompressed
           ? (
             <g pointerEvents="none" data-event-markers="true">
               {points.map((point, index) => {
@@ -1266,6 +1270,7 @@ function TrendChartInner({
                   | 'advisory-accepted'
                   | 'advisory-declined'
                   | 'advisory-ignored'
+                  | 'image-compressed'
                 )[] = []
                 if ((point.compactions ?? 0) > 0) markers.push('compaction')
                 if ((point.failures ?? 0) > 0) markers.push('failure')
@@ -1276,6 +1281,9 @@ function TrendChartInner({
                   if (point.advisories.some(item => item.outcome !== 'accepted' && item.outcome !== 'declined')) {
                     markers.push('advisory-ignored')
                   }
+                }
+                if (point.imageCompressions !== undefined && point.imageCompressions.length > 0) {
+                  markers.push('image-compressed')
                 }
                 if (markers.length === 0) return null
                 const cx = xs[index]!
@@ -1341,6 +1349,16 @@ function TrendChartInner({
                             rx={1}
                             className={styles['markerAdvisoryDeclined']}
                             data-marker="advisory-declined"
+                          />
+                        )
+                      }
+                      if (kind === 'image-compressed') {
+                        return (
+                          <polygon
+                            key="image-compressed"
+                            points={`${(mx - 2.7).toFixed(1)},${(my - 2.3).toFixed(1)} ${(mx + 2.7).toFixed(1)},${(my - 2.3).toFixed(1)} ${mx.toFixed(1)},${(my + 2.6).toFixed(1)}`}
+                            className={styles['markerImageCompressed']}
+                            data-marker="image-compressed"
                           />
                         )
                       }
@@ -1569,6 +1587,31 @@ function TrendChartInner({
                   </div>
                 )
                 : null}
+              {activePoint.imageCompressions !== undefined && activePoint.imageCompressions.length > 0
+                ? (() => {
+                  const imgs = activePoint.imageCompressions
+                  const totalSaved = imgs.reduce((sum, item) => sum + item.savedBytes, 0)
+                  const userCount = imgs.filter(item => item.source === 'user').length
+                  const toolCount = imgs.filter(item => item.source === 'tool').length
+                  const first = imgs[0]
+                  const turnStep = first?.turn !== undefined
+                    ? `T${first.turn}${first.step !== undefined ? `/S${first.step}` : ''}`
+                    : ''
+                  const srcParts: string[] = []
+                  if (userCount > 0) srcParts.push(t('chart.tooltip.imageCompressedUser', { count: String(userCount) }))
+                  if (toolCount > 0) srcParts.push(t('chart.tooltip.imageCompressedTool', { count: String(toolCount) }))
+                  return (
+                    <div className={styles['tipAlertImageCompressed']} data-image-compression-tooltip="true">
+                      ▼ {t('chart.tooltip.imageCompressed', {
+                        count: String(imgs.length),
+                        saved: formatCompactBytes(totalSaved),
+                        source: srcParts.join(' · '),
+                      })}
+                      {turnStep !== '' ? ` · ${turnStep}` : ''}
+                    </div>
+                  )
+                })()
+                : null}
               {canDrill
                 ? <div className={styles['tipDrillHint']}>{t('chart.tooltip.drillHint')}</div>
                 : null}
@@ -1586,7 +1629,7 @@ function TrendChartInner({
         : chartSurface}
 
       {/* Compact marker & peak legend when any event, peak band, or split cost bar exists */}
-      {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers || hasAnyAdvisoryAccepted || hasAnyAdvisoryDeclined || hasAnyAdvisoryIgnored || peakBands.length > 0 || (mode === 'interval' && splitPeakCost)
+      {hasAnyFailures || hasAnyCompactions || hasAnyAuxMarkers || hasAnyAdvisoryAccepted || hasAnyAdvisoryDeclined || hasAnyAdvisoryIgnored || hasAnyImageCompressed || peakBands.length > 0 || (mode === 'interval' && splitPeakCost)
         ? (
           <div className={styles['markerFoot']}>
             {mode === 'interval' && splitPeakCost
@@ -1656,6 +1699,14 @@ function TrendChartInner({
                 <span className={styles['markerItem']} data-legend-advisory-ignored="true">
                   <span className={styles['markerSwatchAdvIgnored']} aria-hidden="true" />
                   {t('chart.legend.advisoryIgnored')}
+                </span>
+              )
+              : null}
+            {hasAnyImageCompressed
+              ? (
+                <span className={styles['markerItem']} data-legend-image-compressed="true">
+                  <span className={styles['markerSwatchImgCompressed']} aria-hidden="true" />
+                  {t('chart.legend.imageCompressed')}
                 </span>
               )
               : null}

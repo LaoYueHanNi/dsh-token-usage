@@ -722,6 +722,7 @@ describe('TokenUsageCard alerts section & Cordis client teardown', () => {
           osNotification: true,
           peak: { enabled: true, leadMinutes: 15, notifyOffPeak: true },
           budget: { enabled: true },
+          contextAnomaly: { enabled: true },
         })
       })
       expect(onAlertsChanged).toHaveBeenCalledTimes(1)

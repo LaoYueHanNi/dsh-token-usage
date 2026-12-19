@@ -770,6 +770,7 @@ export interface AlertsDraftPatch {
   peakLeadMinutes?: PeakAlertLeadMinutes
   peakNotifyOffPeak?: boolean
   budgetEnabled?: boolean
+  contextAnomalyEnabled?: boolean
 }
 
 /** The form actions the card's slot entry injects. */
@@ -1477,6 +1478,9 @@ export class CardForm {
           },
           budget: {
             enabled: draft.budgetEnabled ?? effective.budget.enabled,
+          },
+          contextAnomaly: {
+            enabled: draft.contextAnomalyEnabled ?? effective.contextAnomaly.enabled,
           },
         }
     const dirty = !alertsConfigEquals(staged, effective)

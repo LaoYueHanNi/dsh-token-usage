@@ -257,6 +257,9 @@ export const Config: z<any> = z.object({
     budget: z.object({
       enabled: z.boolean(),
     }),
+    contextAnomaly: z.object({
+      enabled: z.boolean(),
+    }),
   }).volatile(),
 })
 
@@ -1754,6 +1757,8 @@ export function apply(ctx: Context, config: Config = {}) {
           contextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),
           sessionAdvisories: sessionIds => contextHealthProvider?.getSessionAdvisories?.(sessionIds) ?? Promise.resolve([]),
           globalAdvisoryOverview: options => contextHealthProvider?.getGlobalAdvisoryOverview?.(options) ?? Promise.resolve(undefined),
+          sessionImageCompressions: sessionIds => contextHealthProvider?.getSessionImageCompressions?.(sessionIds) ?? Promise.resolve([]),
+          globalImageCompressionOverview: options => contextHealthProvider?.getGlobalImageCompressionOverview?.(options) ?? Promise.resolve(undefined),
           budgetConfig: () => readVolatile(currentConfig().budget),
           excludedCostProviders: effectiveExcludedCostProviders,
         }),

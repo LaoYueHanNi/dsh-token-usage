@@ -725,6 +725,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       }
     },
     onOpenBudgetSettings: openBudgetSettings,
+    onOpenContextHealth: () => selectMainPanel(USAGE_PANEL_ID),
     formatAlert: alert => formatProactiveAlertCopy(alert, t),
   })
 
