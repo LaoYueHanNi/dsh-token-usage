@@ -83,7 +83,6 @@ function hasUsage(summary: Awaited<ReturnType<typeof loadCostedStats>>['summary'
   const total = summary.total
   return total.requests > 0
     || total.inputTokens + total.outputTokens + total.cacheReadTokens + total.cacheWriteTokens > 0
-    || (total.failures ?? 0) > 0
 }
 
 async function loadBillShare(

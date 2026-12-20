@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { computeAnnualReport } from '../src/annual-report.ts'
+import { renderAnnualShareSvg, resolveAnnualShareTheme } from '../src/client/annual-share-svg.ts'
 import { coerceCloudPricing, pricingContextOf, type PricingContext } from '../src/pricing.ts'
 import type { SessionMetaEntry } from '../src/stats.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
@@ -439,12 +440,12 @@ describe('computeAnnualReport', () => {
       maxSingleMs: 10_000,
       requests: 1,
     })
-    // 05:00 exact boundary beats 04:59
+    // 05:00 belongs to [05:00, 10:00) early window, not [00:00, 05:00) late-night latestActive
     expect(withLatencyReport.habits.latestActive).toEqual({
       day: '2026-01-06',
-      hour: 5,
-      minute: 0,
-      timeMs: localTime(2026, 1, 6, 5, 0),
+      hour: 4,
+      minute: 59,
+      timeMs: localTime(2026, 1, 6, 4, 59),
     })
   })
 
@@ -760,5 +761,90 @@ describe('computeAnnualReport', () => {
     expect(bothSame.workflow.topProject?.name).toBe('Project #1')
     expect(bothSame.workflow.peakSwarmSession?.project).toBe('Project #1')
     expect(bothSame.overview.billedCost).toBe(0)
+  })
+
+  it('filters out records after YTD `to` and classifies exact 05:00 solely as early window', () => {
+    const pricing = makeRichPricing()
+    const report = computeAnnualReport({
+      year: 2026,
+      records: [
+        makeRecord({ time: localTime(2026, 6, 15, 5, 0), usage: { inputTokens: 100, outputTokens: 100 } }),
+        // After YTD `to` (2026-06-15) -> must be excluded from requests, failures, web, and heatmap
+        makeRecord({ time: localTime(2026, 6, 16, 10, 0), usage: { inputTokens: 5000, outputTokens: 5000 } }),
+        makeRecord({ time: localTime(2026, 12, 1, 10, 0), kind: 'failure', failureCode: 'RATE_LIMIT', usage: undefined }),
+        makeRecord({ time: localTime(2026, 12, 2, 10, 0), kind: 'web', usage: undefined }),
+      ],
+      meta: new Map(),
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+      now: new Date(2026, 5, 15, 18, 0),
+    })
+
+    expect(report.isYtd).toBe(true)
+    expect(report.to).toBe('2026-06-15')
+    expect(report.overview.requests).toBe(1)
+    expect(report.overview.totalTokens).toBe(200)
+    expect(report.workflow.rateLimitTotal).toBe(0)
+    expect(report.workflow.webSearchCount).toBe(0)
+    expect(report.overview.heatmap.find(d => d.day === '2026-06-16')?.requests).toBe(0)
+    expect(report.habits.latestActive).toBeNull()
+
+    // 20 requests at exact 05:00 must classify as early-builder and keep latestActive null
+    const earlyOnly = computeAnnualReport({
+      year: 2026,
+      records: Array.from({ length: 20 }, (_, i) =>
+        makeRecord({ time: localTime(2026, 5, 1 + i, 5, 0), usage: { inputTokens: 100, outputTokens: 50 } }),
+      ),
+      meta: new Map(),
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+      now: new Date(2026, 6, 1, 12, 0),
+    })
+    expect(earlyOnly.habits.latestActive).toBeNull()
+    expect(earlyOnly.title).toMatchObject({ gettingStarted: false, rhythmId: 'early-builder' })
+  })
+
+  it('exports the 5th "others" legend item in Card 2 annual share SVG without overflowing modelsBox', () => {
+    const pricing = makeRichPricing()
+    const report = computeAnnualReport({
+      year: 2026,
+      records: [
+        makeRecord({ time: localTime(2026, 3, 1, 10, 0), model: 'model-a', usage: { inputTokens: 3000, outputTokens: 0 } }),
+        makeRecord({ time: localTime(2026, 3, 1, 10, 1), model: 'model-b', usage: { inputTokens: 2500, outputTokens: 0 } }),
+        makeRecord({ time: localTime(2026, 3, 1, 10, 2), model: 'model-c', usage: { inputTokens: 2000, outputTokens: 0 } }),
+        makeRecord({ time: localTime(2026, 3, 1, 10, 3), model: 'model-d', usage: { inputTokens: 1000, outputTokens: 0 } }),
+        makeRecord({ time: localTime(2026, 3, 1, 10, 4), model: 'model-e', usage: { inputTokens: 900, outputTokens: 0 } }),
+        makeRecord({ time: localTime(2026, 3, 1, 10, 5), model: 'model-f', usage: { inputTokens: 600, outputTokens: 0 } }),
+      ],
+      meta: new Map(),
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+      now: new Date(2026, 5, 1),
+    })
+
+    const theme = resolveAnnualShareTheme()
+    const zh = renderAnnualShareSvg(report, { layout: 'single', cardIndex: 1, lang: 'zh', theme }).svg
+    expect(zh).toContain('model-a')
+    expect(zh).toContain('model-b')
+    expect(zh).toContain('model-c')
+    expect(zh).toContain('model-d')
+    expect(zh).toContain('其他 2 款')
+    expect(zh).toContain('>30% · 3K<')
+    expect(zh).toContain('>25% · 2.5K<')
+    expect(zh).toContain('>20% · 2K<')
+    expect(zh).toContain('>10% · 1K<')
+    expect(zh).toContain('>15%<')
+    const pctMatches = [...zh.matchAll(/>(\d+(?:\.\d+)?)%(?: · [^<]+)?<\/text>/g)].map(m => Number(m[1]))
+    expect(pctMatches).toEqual([30, 25, 20, 10, 15])
+    expect(pctMatches.reduce((sum, n) => sum + n, 0)).toBe(100)
+    // Verify the 5th legend bar stays inside modelsBox (y=322, h=166 -> bottom 488)
+    expect(zh).toContain('y="473" width="488" height="4"')
+    expect(473 + 4).toBeLessThanOrEqual(488)
+
+    const en = renderAnnualShareSvg(report, { layout: 'single', cardIndex: 1, lang: 'en', theme }).svg
+    expect(en).toContain('2 others')
   })
 })

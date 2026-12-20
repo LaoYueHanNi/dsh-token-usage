@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { resolveAnnualShareTheme } from '../src/client/annual-share-svg.ts'
 import { renderBillShareSvg } from '../src/client/bill-share-svg.ts'
-import type { BillShareSummary } from '../src/wire.ts'
+import { applyBillSharePrivacy, type BillShareSummary } from '../src/wire.ts'
 
 function weekSummary(): BillShareSummary {
   const totalCost = 210.65
@@ -104,9 +104,92 @@ describe('bill-share SVG cards', () => {
     expect(svg).not.toContain('claude-sonnet')
     expect(svg).toContain('其余 1 个模型')
     expect(svg).toContain('较上期花费 ↑23.8%')
+    expect(svg).toContain('主力项目')
+    expect(svg).toContain('dsh-token-usage')
+    expect(svg).toContain('37.6M · 80%')
     expect(svg).toContain('生成于 ')
-    expect(svg).not.toContain('主力项目')
     expect(svg).not.toContain('仅本机生成')
+  })
+
+  it('omits the top project section when topProject is null or blank', () => {
+    const withoutProject = renderBillShareSvg({ ...week, topProject: null }, { theme, label: '近 7 天' }).svg
+    expect(withoutProject).not.toContain('主力项目')
+    expect(withoutProject).not.toContain('bill-share-top-project-clip')
+
+    const blankProject = renderBillShareSvg(
+      { ...week, topProject: { name: '   ', share: 0.8 } },
+      { theme, label: '近 7 天' },
+    ).svg
+    expect(blankProject).not.toContain('主力项目')
+    expect(blankProject).not.toContain('bill-share-top-project-clip')
+  })
+
+  it('redacts cost, currency symbols, and previous-spend delta when hideCost is active', () => {
+    const redacted = applyBillSharePrivacy(week, { hideCost: true, anonProject: false })
+    const zhSvg = renderBillShareSvg(redacted, { theme, label: '近 7 天', lang: 'zh', view: { symbol: '￥', rate: 1 } }).svg
+    expect(zhSvg).toContain('>***<')
+    expect(zhSvg).not.toContain('210.65')
+    expect(zhSvg).not.toContain('￥')
+    expect(zhSvg).not.toContain('¥')
+    expect(zhSvg).not.toContain('$')
+    expect(zhSvg).not.toContain('较上期花费')
+    expect(zhSvg).toContain('dsh-token-usage')
+
+    const enSvg = renderBillShareSvg(redacted, { theme, label: 'Last 7 days', lang: 'en', view: { symbol: '$', rate: 7 } }).svg
+    expect(enSvg).toContain('>***<')
+    expect(enSvg).not.toContain('30.09')
+    expect(enSvg).not.toContain('$')
+    expect(enSvg).not.toContain('￥')
+    expect(enSvg).not.toContain('vs prev cost')
+  })
+
+  it('renders anonymized top project label when anonProject is active', () => {
+    const redacted = applyBillSharePrivacy(week, { hideCost: false, anonProject: true })
+    const svg = renderBillShareSvg(redacted, { theme, label: '近 7 天' }).svg
+    expect(svg).toContain('主力项目')
+    expect(svg).toContain('Project #1')
+    expect(svg).not.toContain('dsh-token-usage')
+  })
+
+  it('adds SVG clipPath bounds and truncates extra-long mixed CJK/ASCII model and project names', () => {
+    const longModel = 'provider-gateway/超级长模型路由名称-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789'
+    const longProject = '我的超长项目仓库-enterprise-monorepo-billing-share-card-overflow-guard'
+    const custom: BillShareSummary = {
+      ...week,
+      models: [{
+        ...week.models[0]!,
+        model: longModel,
+        tokens: week.totalTokens,
+        tokenShare: 1,
+      }],
+      topModels: [{
+        ...week.models[0]!,
+        model: longModel,
+        tokens: week.totalTokens,
+        tokenShare: 1,
+      }],
+      otherModels: { count: 0, tokens: 0, cost: 0, tokenShare: 0, costShare: 0 },
+      topProject: { name: longProject, share: 0.92 },
+    }
+    const svg = renderBillShareSvg(custom, { theme, label: '近 7 天' }).svg
+    expect(svg).toContain('<defs>')
+    expect(svg).toContain('id="bill-share-model-clip-0"')
+    expect(svg).toContain('clip-path="url(#bill-share-model-clip-0)"')
+    expect(svg).toContain('id="bill-share-top-project-clip"')
+    expect(svg).toContain('clip-path="url(#bill-share-top-project-clip)"')
+    expect(svg).not.toContain(longModel)
+    expect(svg).not.toContain(longProject)
+    expect(svg).toContain('…')
+
+    const modelClipMatch = /<clipPath id="bill-share-model-clip-0"><rect x="(\d+)" y="\d+" width="(\d+)" height="\d+" \/><\/clipPath>/u.exec(svg)
+    expect(modelClipMatch).not.toBeNull()
+    const modelClipRight = Number(modelClipMatch![1]) + Number(modelClipMatch![2])
+    expect(modelClipRight).toBeLessThan(504 - 80)
+
+    const projClipMatch = /<clipPath id="bill-share-top-project-clip"><rect x="(\d+)" y="\d+" width="(\d+)" height="\d+" \/><\/clipPath>/u.exec(svg)
+    expect(projClipMatch).not.toBeNull()
+    const projClipRight = Number(projClipMatch![1]) + Number(projClipMatch![2])
+    expect(projClipRight).toBeLessThanOrEqual(490)
   })
 
   it('formats AI duration across hours, minutes, seconds, and empty fallback', () => {
@@ -147,6 +230,28 @@ describe('bill-share SVG cards', () => {
     expect(svg).toContain('空白期')
   })
 
+  it('renders the empty-state card even if a stale snapshot sets hasData=true with zero requests and zero tokens', () => {
+    const staleFailureOnly: BillShareSummary = {
+      ...week,
+      hasData: true,
+      totalCost: 0,
+      totalTokens: 0,
+      totalLatencyMs: 0,
+      requests: 0,
+      models: [],
+      topModels: [],
+      otherModels: { count: 0, tokens: 0, cost: 0, tokenShare: 0, costShare: 0 },
+      daily: [],
+      peakDay: null,
+      topProject: null,
+      activeDays: 0,
+    }
+    const svg = renderBillShareSvg(staleFailureOnly, { theme, label: '仅失败' }).svg
+    expect(svg).toContain('这段时间还没有用量记录')
+    expect(svg).not.toContain('本期总 Token')
+    expect(svg).not.toContain('0 个模型')
+  })
+
   it('renders English copy and converts money into a USD view', () => {
     const svg = renderBillShareSvg(week, {
       theme,
@@ -161,7 +266,8 @@ describe('bill-share SVG cards', () => {
     expect(svg).toContain('30.09$')
     expect(svg).toContain('Top 5 models')
     expect(svg).toContain('By tokens')
-    expect(svg).not.toContain('Top project')
+    expect(svg).toContain('Top project')
+    expect(svg).toContain('dsh-token-usage')
     expect(svg).not.toContain('Generated on this device')
   })
 })

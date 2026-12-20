@@ -115,7 +115,7 @@ afterEach(() => {
 })
 
 describe('BillShareModal', () => {
-  it('loads the carried filter, switches ranges, and toggles temporary includeExcluded without template/privacy rows', async () => {
+  it('loads the carried filter, switches ranges, toggles privacy redaction and temporary includeExcluded', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => successResponse(String(input)))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -128,6 +128,7 @@ describe('BillShareModal', () => {
       expect(previewText()).toContain('近 7 天 AI 账单')
       expect(previewText()).toContain('2.0h')
       expect(previewText()).toContain('210.65￥')
+      expect(previewText()).toContain('dsh-token-usage')
     })
     const firstUrl = new URL(String(fetchMock.mock.calls[0]![0]), 'http://localhost')
     expect(firstUrl.pathname).toBe('/token-usage/bill-share')
@@ -135,18 +136,42 @@ describe('BillShareModal', () => {
     expect(firstUrl.searchParams.get('to')).toBe('2026-12-15')
     expect(firstUrl.searchParams.get('includeExcluded')).toBeNull()
 
-    // Template tabs and privacy checkboxes are removed.
+    // Template tabs stay removed; privacy checkboxes are available and unchecked by default.
     expect(screen.queryByRole('tablist', { name: '模板' })).toBeNull()
-    expect(screen.queryByRole('checkbox', { name: '匿名项目名' })).toBeNull()
-    expect(screen.queryByRole('checkbox', { name: '隐藏金额' })).toBeNull()
+    const hideCostCheckbox = screen.getByRole('checkbox', { name: '隐藏真实金额' }) as HTMLInputElement
+    const anonProjectCheckbox = screen.getByRole('checkbox', { name: '匿名项目名' }) as HTMLInputElement
+    expect(hideCostCheckbox.checked).toBe(false)
+    expect(anonProjectCheckbox.checked).toBe(false)
 
-    // Temporary include-excluded-providers toggle refetches with includeExcluded=1.
+    // Privacy switches update preview SVG locally without refetching.
+    fireEvent.click(hideCostCheckbox)
+    expect(previewText()).toContain('***')
+    expect(previewText()).not.toContain('210.65')
+    expect(previewText()).not.toContain('￥')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(anonProjectCheckbox)
+    expect(previewText()).toContain('Project #1')
+    expect(previewText()).not.toContain('dsh-token-usage')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Temporary include-excluded-providers toggle refetches with includeExcluded=1 and preserves privacy flags.
     const includeCheckbox = screen.getByRole('checkbox', { name: '计入不计费供应商' })
     fireEvent.click(includeCheckbox)
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     const includedUrl = new URL(String(fetchMock.mock.calls[1]![0]), 'http://localhost')
     expect(includedUrl.searchParams.get('includeExcluded')).toBe('1')
-    await waitFor(() => expect(previewText()).toContain('320.50￥'))
+    await waitFor(() => {
+      expect(previewText()).not.toContain('320.50')
+      expect(previewText()).toContain('***')
+      expect(previewText()).toContain('Project #1')
+    })
+
+    // Unchecking privacy switches immediately reveals the refetched amount and real project name.
+    fireEvent.click(hideCostCheckbox)
+    fireEvent.click(anonProjectCheckbox)
+    expect(previewText()).toContain('320.50￥')
+    expect(previewText()).toContain('dsh-token-usage')
 
     // Switching range keeps the includeExcluded state.
     const rangeTabs = screen.getByRole('tablist', { name: '时间范围' })

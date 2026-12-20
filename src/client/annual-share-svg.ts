@@ -846,23 +846,23 @@ function renderCard2Habits(
 
   const topModelName = habits.topModels[0]?.model ?? '—'
   const totalShare = segments.reduce((s, seg) => s + seg.share, 0)
-  const legendItems = segments.slice(0, 4)
+  const legendItems = segments.slice(0, 5)
   const rankBarX = 36
   const rankBarW = 488
   const legendSvg = legendItems
     .map((seg, idx) => {
-      const top = 360 + idx * 30
+      const top = 352 + idx * 26
       const shareStr = fmtPercent(seg.share)
       const tokenStr = seg.tokens !== undefined ? ` · ${formatTokens(Math.round(seg.tokens))}` : ''
       const rightText = `${shareStr}${tokenStr}`
       const fillW = totalShare > 0 ? Math.max(4, Math.round((seg.share / totalShare) * rankBarW)) : 0
       return [
-        `<rect x="${rankBarX}" y="${top}" width="16" height="16" rx="5" fill="${theme.bg}" />`,
-        `<text x="${rankBarX + 8}" y="${top + 11.5}" text-anchor="middle" font-family="${FONT_MONO}" font-size="9.5" font-weight="600" fill="${theme.textMuted}">${idx + 1}</text>`,
-        `<text x="${rankBarX + 23}" y="${top + 12}" font-family="${FONT_MONO}" font-size="11.5" fill="${theme.text}">${escapeXml(truncateText(seg.label, 34))}</text>`,
-        `<text x="524" y="${top + 12}" text-anchor="end" font-family="${FONT_MONO}" font-size="11" font-weight="600" fill="${theme.textSecondary}">${escapeXml(rightText)}</text>`,
-        `<rect x="${rankBarX}" y="${top + 20}" width="${rankBarW}" height="4" rx="2" fill="${theme.bg}" />`,
-        fillW > 0 ? `<rect x="${rankBarX}" y="${top + 20}" width="${fillW}" height="4" rx="2" fill="${seg.color}" />` : '',
+        `<rect x="${rankBarX}" y="${top}" width="16" height="14" rx="4" fill="${theme.bg}" />`,
+        `<text x="${rankBarX + 8}" y="${top + 10.5}" text-anchor="middle" font-family="${FONT_MONO}" font-size="9" font-weight="600" fill="${theme.textMuted}">${idx + 1}</text>`,
+        `<text x="${rankBarX + 23}" y="${top + 11}" font-family="${FONT_MONO}" font-size="11" fill="${theme.text}">${escapeXml(truncateText(seg.label, 34))}</text>`,
+        `<text x="524" y="${top + 11}" text-anchor="end" font-family="${FONT_MONO}" font-size="10.5" font-weight="600" fill="${theme.textSecondary}">${escapeXml(rightText)}</text>`,
+        `<rect x="${rankBarX}" y="${top + 17}" width="${rankBarW}" height="4" rx="2" fill="${theme.bg}" />`,
+        fillW > 0 ? `<rect x="${rankBarX}" y="${top + 17}" width="${fillW}" height="4" rx="2" fill="${seg.color}" />` : '',
       ].join('')
     })
     .join('')
@@ -873,8 +873,8 @@ function renderCard2Habits(
 
   const modelsBox = [
     `<rect x="22" y="322" width="516" height="166" rx="14" fill="${theme.surfaceAlt}" stroke="${theme.border}" stroke-width="1" />`,
-    `<text x="36" y="346" font-family="${FONT_SANS}" font-size="12" font-weight="600" fill="${theme.textSecondary}">${lang === 'zh' ? `最常用模型（共 ${habits.totalModels} 款）` : `Top Models (${habits.totalModels} total)`}</text>`,
-    `<text x="524" y="346" text-anchor="end" font-family="${FONT_MONO}" font-size="12" font-weight="700" fill="${theme.text}">${escapeXml(truncateText(topModelName, 24))}</text>`,
+    `<text x="36" y="342" font-family="${FONT_SANS}" font-size="12" font-weight="600" fill="${theme.textSecondary}">${lang === 'zh' ? `最常用模型（共 ${habits.totalModels} 款）` : `Top Models (${habits.totalModels} total)`}</text>`,
+    `<text x="524" y="342" text-anchor="end" font-family="${FONT_MONO}" font-size="12" font-weight="700" fill="${theme.text}">${escapeXml(truncateText(topModelName, 24))}</text>`,
     legendSvg,
     emptyModelsHint,
   ].join('')

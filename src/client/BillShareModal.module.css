@@ -267,6 +267,7 @@
 
 .checkChip {
   position: relative;
+  align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: 8px;

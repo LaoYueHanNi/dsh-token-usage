@@ -11,7 +11,12 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { BILL_SHARE_MAX_DAYS, type BillShareSummary } from '../wire.ts'
+import {
+  BILL_SHARE_MAX_DAYS,
+  applyBillSharePrivacy,
+  type BillSharePrivacy,
+  type BillShareSummary,
+} from '../wire.ts'
 import { resolveAnnualShareTheme, svgToPngBlob } from './annual-share-svg.ts'
 import { renderBillShareSvg } from './bill-share-svg.ts'
 import {
@@ -135,6 +140,10 @@ export function BillShareModal({
   const [customFrom, setCustomFrom] = useState(initial.customFrom)
   const [customTo, setCustomTo] = useState(initial.customTo)
   const [includeExcluded, setIncludeExcluded] = useState(false)
+  const [privacy, setPrivacy] = useState<BillSharePrivacy>({
+    anonProject: false,
+    hideCost: false,
+  })
   const [result, setResult] = useState<LoadResult | null>(null)
   const [retryToken, setRetryToken] = useState(0)
   const [exporting, setExporting] = useState<'copy' | 'download' | null>(null)
@@ -235,13 +244,13 @@ export function BillShareModal({
   const rendered = useMemo(
     () => (summary === null
       ? null
-      : renderBillShareSvg(summary, {
+      : renderBillShareSvg(applyBillSharePrivacy(summary, privacy), {
           theme,
           lang,
           label: cardLabel,
           view,
         })),
-    [summary, theme, lang, cardLabel, view],
+    [summary, privacy, theme, lang, cardLabel, view],
   )
 
   const selectRange = useCallback((next: BillShareRangeId): void => {
@@ -458,6 +467,32 @@ export function BillShareModal({
             </div>
 
             <div className={css['controlSection']}>
+              <label className={css['checkChip']}>
+                <input
+                  type="checkbox"
+                  checked={privacy.hideCost}
+                  onChange={(event) => {
+                    const checked = event.target.checked
+                    setPrivacy(previous => ({ ...previous, hideCost: checked }))
+                    resetStatus()
+                  }}
+                />
+                <span className={css['checkBox']} aria-hidden="true" />
+                <span>{t('annual.privacy.hideCost')}</span>
+              </label>
+              <label className={css['checkChip']}>
+                <input
+                  type="checkbox"
+                  checked={privacy.anonProject}
+                  onChange={(event) => {
+                    const checked = event.target.checked
+                    setPrivacy(previous => ({ ...previous, anonProject: checked }))
+                    resetStatus()
+                  }}
+                />
+                <span className={css['checkBox']} aria-hidden="true" />
+                <span>{t('annual.privacy.anonProject')}</span>
+              </label>
               <label
                 className={css['checkChip']}
                 title={t('billShare.includeExcludedTooltip')}

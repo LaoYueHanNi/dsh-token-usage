@@ -295,6 +295,30 @@ describe('bill-share route', () => {
     expect(payload.daily.every(day => day.requests === 0 && day.tokens === 0 && day.cost === 0)).toBe(true)
   })
 
+  it('treats a range with only failure records as empty (hasData=false)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-bill-share-fail-only-'))
+    tempDirs.push(dir)
+    await writeRecordsByDay(dir, [
+      {
+        requestId: 'fail-1',
+        time: Date.UTC(2026, 3, 5, 8, 0, 0),
+        sessionId: 'sess-fail',
+        model: 'deepseek-chat',
+        kind: 'failure',
+        failureCode: 'RATE_LIMIT',
+      },
+    ])
+
+    const { status, payload } = await fetchBillShare(dir, 'from=2026-04-05&to=2026-04-05')
+    expect(status).toBe(200)
+    expect(payload.hasData).toBe(false)
+    expect(payload.requests).toBe(0)
+    expect(payload.totalTokens).toBe(0)
+    expect(payload.topProject).toBeNull()
+    expect(payload.peakDay).toBeNull()
+    expect(payload.activeDays).toBe(0)
+  })
+
   it('rejects malformed, inverted, and over-366-day ranges', async () => {
     const dir = await seedBillData()
     const cases: Array<[string, string]> = [

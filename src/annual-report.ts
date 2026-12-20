@@ -463,7 +463,7 @@ export function computeAnnualReport(input: ComputeAnnualReportInput): AnnualRepo
     const dt = new Date(rec.time)
     if (Number.isNaN(dt.getTime())) continue
     const day = formatLocalDay(dt)
-    if (day < from || day > yearEnd) continue
+    if (day < from || day > to) continue
 
     if (rec.kind === 'failure') {
       if (rec.failureCode === 'RATE_LIMIT') {
@@ -521,7 +521,7 @@ export function computeAnnualReport(input: ComputeAnnualReportInput): AnnualRepo
     if (hour >= 22 || hour < 5) nightRequests += 1
     if (hour >= 5 && hour < 10) earlyRequests += 1
 
-    if (hour < 5 || (hour === 5 && minute === 0)) {
+    if (hour < 5) {
       const minuteOfDay = hour * 60 + minute
       if (
         latestActive === null

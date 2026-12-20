@@ -215,7 +215,7 @@ export function computeBillShare(input: ComputeBillShareInput): BillShareSummary
   const previousCostDelta = previousCost !== null && previousCost > 0
     ? (summary.totalCost - previousCost) / previousCost
     : null
-  const hasData = total.requests > 0 || totalTokens > 0 || (total.failures ?? 0) > 0
+  const hasData = total.requests > 0 || totalTokens > 0
 
   const resolvedLatencyMs = hasRecordLatency
     ? totalLatencyMs

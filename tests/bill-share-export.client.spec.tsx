@@ -9,7 +9,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { BillShareSummary } from '../src/wire.ts'
 import { zh } from '../src/client/locales.ts'
 
-const svgToPngBlob = vi.hoisted(() => vi.fn(async () => new Blob(['png-bytes'], { type: 'image/png' })))
+const svgToPngBlob = vi.hoisted(() => vi.fn(async (_rendered?: { svg: string; width: number; height: number }, _scale?: number) => new Blob(['png-bytes'], { type: 'image/png' })))
 
 vi.mock('../src/client/annual-share-svg.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/client/annual-share-svg.ts')>()
@@ -154,6 +154,48 @@ describe('BillShareModal export', () => {
       fireEvent.click(screen.getByRole('button', { name: '复制 PNG' }))
       await waitFor(() => expect(downloads).toEqual(['dsh-token-usage-bill-2026-12-09_2026-12-15.png']))
       expect(screen.getByText('剪贴板不可用，已改为下载 PNG。')).toBeTruthy()
+    } finally {
+      HTMLAnchorElement.prototype.click = originalClick
+    }
+  })
+
+  it('exports and copies the redacted SVG when privacy checkboxes are enabled', async () => {
+    const downloads: string[] = []
+    const originalClick = HTMLAnchorElement.prototype.click
+    HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement): void {
+      downloads.push(this.download)
+    }
+    vi.stubGlobal('URL', Object.assign(URL, {
+      createObjectURL: vi.fn(() => 'blob:redacted-png'),
+      revokeObjectURL: vi.fn(),
+    }))
+    const write = vi.fn(async (items: unknown[]) => { void items })
+    class FakeClipboardItem {
+      constructor(public readonly items: Record<string, Blob>) {}
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem)
+    Object.defineProperty(navigator, 'clipboard', { value: { write }, configurable: true })
+
+    try {
+      await renderLoaded()
+      fireEvent.click(screen.getByRole('checkbox', { name: '隐藏真实金额' }))
+      fireEvent.click(screen.getByRole('checkbox', { name: '匿名项目名' }))
+
+      fireEvent.click(screen.getByRole('button', { name: '下载 PNG' }))
+      await waitFor(() => expect(svgToPngBlob).toHaveBeenCalledTimes(1))
+      const downloadedSvg = svgToPngBlob.mock.calls[0]?.[0]?.svg ?? ''
+      expect(downloadedSvg).toContain('>***<')
+      expect(downloadedSvg).toContain('Project #1')
+      expect(downloadedSvg).not.toContain('210.65')
+      expect(downloadedSvg).not.toContain('￥')
+      expect(downloadedSvg).not.toContain('dsh-token-usage')
+      await waitFor(() => expect(downloads).toEqual(['dsh-token-usage-bill-2026-12-09_2026-12-15.png']))
+
+      fireEvent.click(screen.getByRole('button', { name: '复制 PNG' }))
+      await waitFor(() => expect(svgToPngBlob).toHaveBeenCalledTimes(2))
+      const copiedSvg = svgToPngBlob.mock.calls[1]?.[0]?.svg ?? ''
+      expect(copiedSvg).toBe(downloadedSvg)
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
     } finally {
       HTMLAnchorElement.prototype.click = originalClick
     }
