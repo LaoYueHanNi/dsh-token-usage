@@ -14,12 +14,18 @@ import { deepseekAccountAdapter } from '../src/quota/adapters/deepseek-account.t
 import { deepseekBalanceAdapter } from '../src/quota/adapters/deepseek-balance.ts'
 import { kimiAdapter } from '../src/quota/adapters/kimi.ts'
 import { magpieAdapter, MagpieDetector, magpieQuotaUrl } from '../src/quota/adapters/magpie.ts'
+import { mimoAdapter } from '../src/quota/adapters/mimo.ts'
 import { minimaxAdapter } from '../src/quota/adapters/minimax.ts'
+import { moonshotBalanceAdapter } from '../src/quota/adapters/moonshot-balance.ts'
+import { newApiAdapter } from '../src/quota/adapters/new-api.ts'
 import { ollamaCloudAdapter } from '../src/quota/adapters/ollama-cloud.ts'
 import { opencodeGoAdapter } from '../src/quota/adapters/opencode-go.ts'
 import { openKodoAdapter } from '../src/quota/adapters/openkodo.ts'
 import { openrouterAdapter } from '../src/quota/adapters/openrouter.ts'
 import { siliconFlowAdapter } from '../src/quota/adapters/siliconflow.ts'
+import { stepfunAdapter } from '../src/quota/adapters/stepfun.ts'
+import { sub2apiAdapter } from '../src/quota/adapters/sub2api.ts'
+import { zhipuBalanceAdapter } from '../src/quota/adapters/zhipu-balance.ts'
 import { zhipuAdapter } from '../src/quota/adapters/zhipu.ts'
 
 /** Build a query context over a stub transport; the captured calls let the
@@ -519,22 +525,49 @@ describe('deepseekBalanceAdapter', () => {
     expect(result.windows).toEqual([{ tier: 'balance', remainingValue: -0.01, unit: 'cny' }])
   })
 
-  it('strips a trailing /v1 so the official balance path is not nested under it', async () => {
-    const { ctx, calls } = contextOf({
-      is_available: true,
-      balance_infos: [{ currency: 'CNY', total_balance: '1.00' }],
-    })
-    await deepseekBalanceAdapter.query({ ...ctx, baseUrl: 'https://api.deepseek.com/v1/' })
-    expect(calls[0]?.url).toBe('https://api.deepseek.com/user/balance')
+  it('resolves official deepseek endpoints to the origin regardless of path suffix', async () => {
+    const cases = [
+      'https://api.deepseek.com/v1/',
+      'https://api.deepseek.com/anthropic',
+      'https://api.deepseek.com/anthropic/',
+      'https://api.deepseek.com/beta',
+      'https://api.deepseek.com/beta///',
+      'https://api.deepseek.com/openai/v1',
+      'https://api.deepseek.com/openai/v1/',
+      'https://api.deepseek.com/custom/prefix/v1/',
+      'https://deepseek.com/beta',
+      'https://api.deepseek.com/v1?ignored=1',
+    ]
+    for (const baseUrl of cases) {
+      const { ctx, calls } = contextOf({
+        is_available: true,
+        balance_infos: [{ currency: 'CNY', total_balance: '1.00' }],
+      })
+      await deepseekBalanceAdapter.query({ ...ctx, baseUrl })
+      const expectedOrigin = new URL(baseUrl).origin
+      expect(calls[0]?.url).toBe(`${expectedOrigin}/user/balance`)
+    }
   })
 
-  it('keeps a proxy path in front of /v1', async () => {
-    const { ctx, calls } = contextOf({
-      is_available: true,
-      balance_infos: [{ currency: 'CNY', total_balance: '1.00' }],
-    })
-    await deepseekBalanceAdapter.query({ ...ctx, baseUrl: 'https://gw.example/deepseek/v1' })
-    expect(calls[0]?.url).toBe('https://gw.example/deepseek/user/balance')
+  it('keeps a proxy path while stripping known endpoint suffixes', async () => {
+    const cases: Array<[string, string]> = [
+      ['https://gw.example/deepseek/v1', 'https://gw.example/deepseek/user/balance'],
+      ['https://gw.example/deepseek/v1/', 'https://gw.example/deepseek/user/balance'],
+      ['https://gw.example/deepseek/anthropic', 'https://gw.example/deepseek/user/balance'],
+      ['https://gw.example/deepseek/anthropic/', 'https://gw.example/deepseek/user/balance'],
+      ['https://gw.example/deepseek/beta', 'https://gw.example/deepseek/user/balance'],
+      ['https://gw.example/deepseek/openai/v1', 'https://gw.example/deepseek/user/balance'],
+      ['https://gw.example/deepseek/openai/v1/', 'https://gw.example/deepseek/user/balance'],
+      ['https://gw.example/deepseek///', 'https://gw.example/deepseek/user/balance'],
+    ]
+    for (const [baseUrl, expected] of cases) {
+      const { ctx, calls } = contextOf({
+        is_available: true,
+        balance_infos: [{ currency: 'CNY', total_balance: '1.00' }],
+      })
+      await deepseekBalanceAdapter.query({ ...ctx, baseUrl })
+      expect(calls[0]?.url).toBe(expected)
+    }
   })
 
   it('matches the official route and deepseek hosts', () => {
@@ -869,6 +902,40 @@ describe('commandCodeAdapter', () => {
     expect(commandCodeAdapter.matches({ provider: 'command', baseUrl: 'https://api.example.com/v1' })).toBe(false)
     expect(commandCodeAdapter.matches({ provider: 'relay', baseUrl: 'https://opencode.ai/zen/go/v1' })).toBe(false)
   })
+
+  it('fetches billing/credits and billing/subscriptions concurrently after resolving orgId', async () => {
+    const creditsGate = Promise.withResolvers<Response>()
+    const subscriptionsGate = Promise.withResolvers<Response>()
+    const started: string[] = []
+    const fetchFn = vi.fn(async (url: string | URL | Request) => {
+      const href = String(url)
+      started.push(href)
+      if (href.includes('/alpha/whoami')) {
+        return new Response(JSON.stringify(goatRoutes[0]!.body), { status: 200 })
+      }
+      if (href.includes('/alpha/billing/credits')) {
+        return creditsGate.promise
+      }
+      if (href.includes('/alpha/billing/subscriptions')) {
+        return subscriptionsGate.promise
+      }
+      return new Response(JSON.stringify(goatRoutes[3]!.body), { status: 200 })
+    })
+
+    const queryPromise = commandCodeAdapter.query({ provider: 'test', apiKey: 'sk-test', fetchFn })
+    await vi.waitFor(() => {
+      expect(started).toContain('https://api.commandcode.ai/alpha/billing/credits?orgId=org_9f3k')
+      expect(started).toContain('https://api.commandcode.ai/alpha/billing/subscriptions?orgId=org_9f3k')
+    })
+    // Neither credits nor subscriptions has resolved yet, yet both started in flight.
+    expect(started.some(url => url.includes('/alpha/usage/summary'))).toBe(false)
+
+    creditsGate.resolve(new Response(JSON.stringify(goatRoutes[1]!.body), { status: 200 }))
+    subscriptionsGate.resolve(new Response(JSON.stringify(goatRoutes[2]!.body), { status: 200 }))
+    const result = await queryPromise
+    expect(result.windows).toHaveLength(3)
+    expect(started.at(-1)).toBe(`https://api.commandcode.ai/alpha/usage/summary?since=${encodeURIComponent('2026-10-01T00:00:00.000Z')}&orgId=org_9f3k`)
+  })
 })
 
 /** The magpie quota report fixture: one subscription (windows in percent),
@@ -1124,14 +1191,16 @@ describe('MagpieDetector', () => {
     expect(await detector.detect({ baseUrl: 'http://127.0.0.1:3425/v1', fetchFn: dead })).toBe(false)
   })
 
-  it('sends the gateway key with the hello when one is given', async () => {
+  it('never sends the gateway apiKey during hello detection', async () => {
     const calls: Array<Record<string, string>> = []
-    const fetchFn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       calls.push((init?.headers ?? {}) as Record<string, string>)
       return new Response(JSON.stringify({ name: 'magpie' }), { status: 200, headers: { 'content-type': 'application/json' } })
     })
     await new MagpieDetector().detect({ baseUrl: 'http://192.168.1.9:5000/v1', apiKey: 'gw-key', fetchFn })
-    expect(calls[0]?.authorization).toBe('Bearer gw-key')
+    expect(calls[0]?.authorization).toBeUndefined()
+    expect(calls[0]?.Authorization).toBeUndefined()
+    expect(calls[0]?.['x-api-key']).toBeUndefined()
   })
 })
 
@@ -1363,5 +1432,356 @@ describe('clinePassAdapter', () => {
     expect(clinePassAdapter.matches({ provider: 'relay', baseUrl: 'https://cline.bot' })).toBe(true)
     expect(clinePassAdapter.matches({ provider: 'clinepass' })).toBe(false)
     expect(clinePassAdapter.matches({ provider: 'relay', baseUrl: 'https://api.cline.com/v1' })).toBe(false)
+  })
+})
+
+/** Build a query context whose stub transport returns raw non-JSON text. */
+function contextOfText(text: string, status = 200): QuotaQueryContext {
+  const fetchFn = vi.fn(async () => new Response(text, { status, headers: { 'content-type': 'text/plain' } }))
+  return { provider: 'test', apiKey: 'sk-secret-key', fetchFn }
+}
+
+describe('moonshotBalanceAdapter', () => {
+  it('reads CNY available_balance from the default .cn endpoint with Bearer auth', async () => {
+    const { ctx, calls } = contextOf({
+      code: 0,
+      status: true,
+      data: { available_balance: '88.50', voucher_balance: 20, cash_balance: 68.5 },
+    })
+    const result = await moonshotBalanceAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'balance', remainingValue: 88.5, unit: 'cny' }])
+    expect(calls[0]?.url).toBe('https://api.moonshot.cn/v1/users/me/balance')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-test')
+  })
+
+  it('switches to USD and .ai origin when baseUrl targets api.moonshot.ai', async () => {
+    const { ctx, calls } = contextOf({ data: { available_balance: 12.25 } })
+    ctx.baseUrl = 'https://api.moonshot.ai/v1'
+    const result = await moonshotBalanceAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'balance', remainingValue: 12.25, unit: 'usd' }])
+    expect(calls[0]?.url).toBe('https://api.moonshot.ai/v1/users/me/balance')
+  })
+
+  it('strips trailing inference suffix on custom proxy baseUrl while preserving prefix', async () => {
+    const { ctx, calls } = contextOf({ data: { available_balance: 5 } })
+    ctx.baseUrl = 'https://proxy.example.com/moonshot/v1/'
+    await moonshotBalanceAdapter.query(ctx)
+    expect(calls[0]?.url).toBe('https://proxy.example.com/moonshot/v1/users/me/balance')
+  })
+
+  it('maps HTTP errors, invalid JSON, unexpected shape, and sanitizes echoed apiKey', async () => {
+    for (const [status, kind, reason] of [
+      [401, 'auth', 'unauthorized'],
+      [403, 'auth', 'forbidden'],
+      [429, 'http', 'rate-limited'],
+      [500, 'http', 'server-error'],
+    ] as const) {
+      const { ctx } = contextOf({}, status)
+      await expect(moonshotBalanceAdapter.query(ctx)).rejects.toMatchObject({ kind, reason, httpStatus: status })
+    }
+    await expect(moonshotBalanceAdapter.query(contextOfText('not-json'))).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'invalid-json',
+    })
+    const bad = contextOf({ data: {} })
+    await expect(moonshotBalanceAdapter.query(bad.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'unexpected-shape',
+    })
+    const leak = contextOf({ status: false, message: 'invalid key sk-test' })
+    await expect(moonshotBalanceAdapter.query(leak.ctx)).rejects.toSatisfy((err: unknown) => (
+      err instanceof QuotaQueryError
+      && err.kind === 'http'
+      && err.reason === 'provider-error'
+      && !err.message.includes('sk-test')
+    ))
+  })
+
+  it('matches standard moonshot routes/hosts and excludes kimi-coding', () => {
+    expect(moonshotBalanceAdapter.matches({ provider: 'moonshot' })).toBe(true)
+    expect(moonshotBalanceAdapter.matches({ provider: 'moonshotai' })).toBe(true)
+    expect(moonshotBalanceAdapter.matches({ provider: 'custom', baseUrl: 'https://api.moonshot.cn/v1' })).toBe(true)
+    expect(moonshotBalanceAdapter.matches({ provider: 'custom', baseUrl: 'https://api.moonshot.ai/v1' })).toBe(true)
+    expect(moonshotBalanceAdapter.matches({ provider: 'kimi-coding' })).toBe(false)
+    expect(moonshotBalanceAdapter.matches({ provider: 'moonshot', baseUrl: 'https://api.kimi.com/coding' })).toBe(false)
+    expect(moonshotBalanceAdapter.matches({ provider: 'openai', baseUrl: 'https://api.openai.com/v1' })).toBe(false)
+  })
+})
+
+describe('zhipuBalanceAdapter', () => {
+  it('reads domestic CNY balance with Bearer auth and supports alternate balance fields', async () => {
+    const { ctx, calls } = contextOf({ data: { availableBalance: '120.75' } })
+    const result = await zhipuBalanceAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'balance', remainingValue: 120.75, unit: 'cny' }])
+    expect(calls[0]?.url).toBe('https://open.bigmodel.cn/api/paas/v4/billing/balance')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-test')
+
+    const alt = contextOf({ total_balance: 9.5 })
+    alt.ctx.baseUrl = 'https://api.z.ai/api/paas/v4'
+    const altResult = await zhipuBalanceAdapter.query(alt.ctx)
+    expect(altResult.windows).toEqual([{ tier: 'balance', remainingValue: 9.5, unit: 'usd' }])
+    expect(alt.calls[0]?.url).toBe('https://api.z.ai/api/paas/v4/billing/balance')
+  })
+
+  it('never reports 0 on 401/403/429/500/invalid JSON/unexpected shape', async () => {
+    for (const [status, kind, reason] of [
+      [401, 'auth', 'unauthorized'],
+      [403, 'auth', 'forbidden'],
+      [429, 'http', 'rate-limited'],
+      [500, 'http', 'server-error'],
+    ] as const) {
+      const { ctx } = contextOf({}, status)
+      await expect(zhipuBalanceAdapter.query(ctx)).rejects.toMatchObject({ kind, reason, httpStatus: status })
+    }
+    await expect(zhipuBalanceAdapter.query(contextOfText('<html>error</html>'))).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'invalid-json',
+    })
+    const empty = contextOf({ data: { level: 'free' } })
+    await expect(zhipuBalanceAdapter.query(empty.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'unexpected-shape',
+    })
+  })
+
+  it('excludes coding-plan routes and paths', () => {
+    expect(zhipuBalanceAdapter.matches({ provider: 'zhipu' })).toBe(true)
+    expect(zhipuBalanceAdapter.matches({ provider: 'bigmodel' })).toBe(true)
+    expect(zhipuBalanceAdapter.matches({ provider: 'zai' })).toBe(true)
+    expect(zhipuBalanceAdapter.matches({ provider: 'custom', baseUrl: 'https://open.bigmodel.cn/api/paas/v4' })).toBe(true)
+    expect(zhipuBalanceAdapter.matches({ provider: 'custom', baseUrl: 'https://api.z.ai/api/paas/v4' })).toBe(true)
+    expect(zhipuBalanceAdapter.matches({ provider: 'zai-coding-cn' })).toBe(false)
+    expect(zhipuBalanceAdapter.matches({ provider: 'zhipu', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4' })).toBe(false)
+  })
+})
+
+describe('mimoAdapter', () => {
+  it('queries /v1/balance for standard sk- keys without mixing token-plan fields', async () => {
+    const { ctx, calls } = contextOf({ data: { balance: '42.00', currency: 'CNY' } })
+    ctx.provider = 'mimo'
+    ctx.apiKey = 'sk-mimo-normal'
+    const result = await mimoAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'balance', remainingValue: 42, unit: 'cny' }])
+    expect(calls[0]?.url).toBe('https://api.xiaomimimo.com/v1/balance')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-mimo-normal')
+  })
+
+  it('queries /v1/quota for tp- keys or token-plan routes/hosts', async () => {
+    const { ctx, calls } = contextOf({
+      data: {
+        plan: 'Pro',
+        limits: [
+          { type: '5h', used_percent: 35, reset_at: 1_780_000_000 },
+          { type: 'weekly', used_ratio: 0.5, reset_at: '2026-12-31T00:00:00Z' },
+        ],
+      },
+    })
+    ctx.provider = 'mimo'
+    ctx.apiKey = 'tp-mimo-plan'
+    const result = await mimoAdapter.query(ctx)
+    expect(calls[0]?.url).toBe('https://token-plan-cn.xiaomimimo.com/v1/quota')
+    expect(result.planTier).toBe('Pro')
+    expect(result.windows).toEqual([
+      { tier: 'five_hour', usedPercent: 35, resetAt: 1_780_000_000_000 },
+      { tier: 'weekly', usedPercent: 50, resetAt: Date.parse('2026-12-31T00:00:00Z') },
+    ])
+
+    const byHost = contextOf({ data: { five_hour: { remainingPercent: 75 } } })
+    byHost.ctx.provider = 'custom'
+    byHost.ctx.baseUrl = 'https://token-plan-cn.xiaomimimo.com/v1'
+    byHost.ctx.apiKey = 'other-key'
+    const byHostRes = await mimoAdapter.query(byHost.ctx)
+    expect(byHost.calls[0]?.url).toBe('https://token-plan-cn.xiaomimimo.com/v1/quota')
+    expect(byHostRes.windows).toEqual([{ tier: 'five_hour', remainingPercent: 75 }])
+  })
+
+  it('rejects mismatched payload shapes and HTTP errors cleanly', async () => {
+    // A balance response returned to a tp- key must fail as unexpected-shape (no mixing).
+    const mixed = contextOf({ data: { balance: 100 } })
+    mixed.ctx.apiKey = 'tp-mimo'
+    await expect(mimoAdapter.query(mixed.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'unexpected-shape',
+    })
+    // A quota response returned to an sk- key must fail as unexpected-shape.
+    const mixedBack = contextOf({ data: { limits: [{ type: '5h', used_percent: 10 }] } })
+    mixedBack.ctx.apiKey = 'sk-mimo'
+    await expect(mimoAdapter.query(mixedBack.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'unexpected-shape',
+    })
+    const err401 = contextOf({}, 401)
+    await expect(mimoAdapter.query(err401.ctx)).rejects.toMatchObject({ kind: 'auth', reason: 'unauthorized' })
+    await expect(mimoAdapter.query(contextOfText('oops'))).rejects.toMatchObject({ kind: 'parse', reason: 'invalid-json' })
+  })
+})
+
+describe('stepfunAdapter', () => {
+  it('reads CNY balance from /v1/balance', async () => {
+    const { ctx, calls } = contextOf({ balance: '66.6' })
+    const result = await stepfunAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'balance', remainingValue: 66.6, unit: 'cny' }])
+    expect(calls[0]?.url).toBe('https://api.stepfun.com/v1/balance')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-test')
+
+    const nested = contextOf({ data: { available_balance: 15 } })
+    nested.ctx.baseUrl = 'https://proxy.example.com/step/v1'
+    const nestedRes = await stepfunAdapter.query(nested.ctx)
+    expect(nestedRes.windows).toEqual([{ tier: 'balance', remainingValue: 15, unit: 'cny' }])
+    expect(nested.calls[0]?.url).toBe('https://proxy.example.com/step/v1/balance')
+  })
+
+  it('handles HTTP errors, invalid JSON, and unexpected shapes', async () => {
+    const err403 = contextOf({}, 403)
+    await expect(stepfunAdapter.query(err403.ctx)).rejects.toMatchObject({ kind: 'auth', reason: 'forbidden' })
+    const err429 = contextOf({}, 429)
+    await expect(stepfunAdapter.query(err429.ctx)).rejects.toMatchObject({ kind: 'http', reason: 'rate-limited' })
+    const err500 = contextOf({}, 500)
+    await expect(stepfunAdapter.query(err500.ctx)).rejects.toMatchObject({ kind: 'http', reason: 'server-error' })
+    await expect(stepfunAdapter.query(contextOfText('{bad'))).rejects.toMatchObject({ kind: 'parse', reason: 'invalid-json' })
+    const bad = contextOf({ data: {} })
+    await expect(stepfunAdapter.query(bad.ctx)).rejects.toMatchObject({ kind: 'parse', reason: 'unexpected-shape' })
+  })
+
+  it('matches stepfun route and *.stepfun.com hosts only', () => {
+    expect(stepfunAdapter.matches({ provider: 'stepfun' })).toBe(true)
+    expect(stepfunAdapter.matches({ provider: 'custom', baseUrl: 'https://api.stepfun.com/v1' })).toBe(true)
+    expect(stepfunAdapter.matches({ provider: 'custom', baseUrl: 'https://proxy.example.com/v1' })).toBe(false)
+  })
+})
+
+describe('sub2apiAdapter', () => {
+  it('parses all three forms (rate-limit windows, subscription periods, wallet balance) from /v1/usage', async () => {
+    const { ctx, calls } = contextOf({
+      plan: 'Plus',
+      five_hour: { used: 30, limit: 100, reset_at: 1_780_000_000 },
+      daily_usage: 5,
+      daily_limit: 20,
+      weekly: { used_percent: 45, reset_at: 1_780_500_000 },
+      subscription: { monthly: { used: 10, limit: 50 } },
+      balance: '18.25',
+      currency: 'USD',
+    })
+    ctx.provider = 'my-sub2api'
+    ctx.baseUrl = 'https://relay.example.com/v1'
+    const result = await sub2apiAdapter.query(ctx)
+    expect(calls[0]?.url).toBe('https://relay.example.com/v1/usage')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-test')
+    expect(result.planTier).toBe('Plus')
+    expect(result.windows).toEqual([
+      { tier: 'five_hour', usedPercent: 30, resetAt: 1_780_000_000_000 },
+      { tier: 'weekly', usedPercent: 45, resetAt: 1_780_500_000_000 },
+      { tier: 'monthly', usedPercent: 20 },
+      { tier: 'other', name: 'Daily', usedPercent: 25 },
+      { tier: 'balance', remainingValue: 18.25, unit: 'usd' },
+    ])
+  })
+
+  it('rejects missing baseUrl, empty shapes, invalid JSON, and HTTP errors', async () => {
+    const missingBase = contextOf({ balance: 10 })
+    await expect(sub2apiAdapter.query(missingBase.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'unexpected-shape',
+    })
+    const empty = contextOf({ ok: true })
+    empty.ctx.baseUrl = 'https://relay.example.com/v1'
+    await expect(sub2apiAdapter.query(empty.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'unexpected-shape',
+    })
+    const bad401 = contextOf({}, 401)
+    bad401.ctx.baseUrl = 'https://relay.example.com/v1'
+    await expect(sub2apiAdapter.query(bad401.ctx)).rejects.toMatchObject({ kind: 'auth', reason: 'unauthorized' })
+    const badJson = contextOfText('invalid')
+    badJson.baseUrl = 'https://relay.example.com/v1'
+    await expect(sub2apiAdapter.query(badJson)).rejects.toMatchObject({ kind: 'parse', reason: 'invalid-json' })
+  })
+
+  it('only matches routes explicitly declaring sub2api', () => {
+    expect(sub2apiAdapter.matches({ provider: 'sub2api' })).toBe(true)
+    expect(sub2apiAdapter.matches({ provider: 'my-Sub2API-relay' })).toBe(true)
+    expect(sub2apiAdapter.matches({ provider: 'openai', baseUrl: 'https://api.openai.com/v1' })).toBe(false)
+    expect(sub2apiAdapter.matches({ provider: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' })).toBe(false)
+    expect(sub2apiAdapter.matches({ provider: 'my-proxy', baseUrl: 'https://proxy.example.com/v1' })).toBe(false)
+  })
+})
+
+describe('newApiAdapter', () => {
+  it('converts quota units (500_000 = $1) and preserves reverse-proxy prefixes', async () => {
+    const { ctx, calls } = contextOf({
+      code: true,
+      message: 'ok',
+      data: {
+        total_granted: 10_000_000,
+        total_used: 2_500_000,
+        total_available: 7_500_000,
+        unlimited_quota: false,
+        expires_at: 1_800_000_000,
+      },
+    })
+    ctx.provider = 'my-new-api'
+    ctx.baseUrl = 'https://relay.example.com/proxy/v1/'
+    const result = await newApiAdapter.query(ctx)
+    expect(calls[0]?.url).toBe('https://relay.example.com/proxy/api/usage/token/')
+    expect(calls[0]?.headers.authorization).toBe('Bearer sk-test')
+    expect(result.windows).toEqual([
+      {
+        tier: 'balance',
+        remainingValue: 15,
+        maxValue: 20,
+        usedPercent: 25,
+        unit: 'usd',
+        resetAt: 1_800_000_000_000,
+      },
+    ])
+  })
+
+  it('represents unlimited_quota without fabricating remaining balance or 0', async () => {
+    const { ctx } = contextOf({
+      data: {
+        unlimited_quota: true,
+        total_used: 1_250_000,
+        total_available: 0,
+        expires_at: 0,
+      },
+    })
+    ctx.baseUrl = 'https://relay.example.com/v1'
+    const result = await newApiAdapter.query(ctx)
+    expect(result.windows).toEqual([{ tier: 'other', name: 'Unlimited (Used $2.50)' }])
+    expect(result.windows[0]?.remainingValue).toBeUndefined()
+    expect(result.windows[0]?.maxValue).toBeUndefined()
+    expect(result.windows[0]?.usedPercent).toBeUndefined()
+  })
+
+  it('rejects missing baseUrl, missing quota fields, HTTP errors, and invalid JSON', async () => {
+    const noBase = contextOf({ data: { total_available: 500_000 } })
+    await expect(newApiAdapter.query(noBase.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'unexpected-shape',
+    })
+    const empty = contextOf({ data: { unlimited_quota: false } })
+    empty.ctx.baseUrl = 'https://relay.example.com'
+    await expect(newApiAdapter.query(empty.ctx)).rejects.toMatchObject({
+      kind: 'parse',
+      reason: 'unexpected-shape',
+    })
+    const err403 = contextOf({}, 403)
+    err403.ctx.baseUrl = 'https://relay.example.com'
+    await expect(newApiAdapter.query(err403.ctx)).rejects.toMatchObject({ kind: 'auth', reason: 'forbidden' })
+    const err500 = contextOf({}, 500)
+    err500.ctx.baseUrl = 'https://relay.example.com'
+    await expect(newApiAdapter.query(err500.ctx)).rejects.toMatchObject({ kind: 'http', reason: 'server-error' })
+    const badJson = contextOfText('not json')
+    badJson.baseUrl = 'https://relay.example.com'
+    await expect(newApiAdapter.query(badJson)).rejects.toMatchObject({ kind: 'parse', reason: 'invalid-json' })
+  })
+
+  it('only matches routes explicitly declaring newapi/new-api/oneapi/one-api/voapi', () => {
+    for (const provider of ['newapi', 'new-api', 'my-OneAPI', 'one-api-relay', 'voapi']) {
+      expect(newApiAdapter.matches({ provider })).toBe(true)
+    }
+    expect(newApiAdapter.matches({ provider: 'openai', baseUrl: 'https://api.openai.com/v1' })).toBe(false)
+    expect(newApiAdapter.matches({ provider: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' })).toBe(false)
+    expect(newApiAdapter.matches({ provider: 'my-proxy', baseUrl: 'https://proxy.example.com/v1' })).toBe(false)
   })
 })

@@ -7,6 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { QuotaService } from '../src/quota/quota-service.ts'
+import { MagpieDetector } from '../src/quota/adapters/magpie.ts'
 import { fetchJson, requireArray, requireObject } from '../src/quota/http.ts'
 import { QuotaQueryError } from '../src/quota/types.ts'
 import type { ResolvedQuotaCredentials } from '../src/quota/credentials.ts'
@@ -110,16 +111,107 @@ describe('QuotaService', () => {
     expect(payload).toMatchObject({ status: 'ok', provider: 'zai-coding-cn' })
   })
 
-  it('answers unsupported for a provider no adapter handles', async () => {
+  it('answers unsupported for a provider no adapter handles without probing public cloud hosts', async () => {
+    const fetchFn = fetchOf({ name: 'magpie' })
     const { service } = serviceOf({
-      provider: 'anthropic',
-      credentials: { apiKey: 'sk', baseUrl: 'https://api.anthropic.com' },
+      provider: 'custom-openai',
+      credentials: { apiKey: 'sk-live-secret', baseUrl: 'https://api.openai.com/v1' },
+      fetchFn,
     })
     expect(await service.snapshot()).toEqual({
       status: 'unsupported',
-      provider: 'anthropic',
+      provider: 'custom-openai',
       intervalSec: 30,
     })
+    expect(fetchFn).not.toHaveBeenCalled()
+
+    const overviewService = new QuotaService({
+      resolveSighting: () => undefined,
+      listProviders: () => [
+        { provider: 'custom-openai', active: true },
+        { provider: 'anthropic', active: true },
+      ],
+      resolveCredentials: async (provider) => ({
+        apiKey: 'sk-live-secret',
+        baseUrl: provider === 'anthropic' ? 'https://api.anthropic.com/v1' : 'https://api.openai.com/v1',
+      }),
+      fetchFn,
+    })
+    const overview = await overviewService.snapshotAll()
+    expect(overview.status).toBe('ok')
+    if (overview.status === 'ok') {
+      expect(overview.items).toEqual([])
+    }
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+
+  it('omits Authorization and API key headers during Magpie hello probes', async () => {
+    const calls: Array<{ url: string; headers: Record<string, string> }> = []
+    const fetchFn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const href = String(url)
+      const normalizedHeaders: Record<string, string> = {}
+      const rawHeaders = new Headers(init?.headers)
+      rawHeaders.forEach((value, key) => { normalizedHeaders[key.toLowerCase()] = value })
+      calls.push({ url: href, headers: normalizedHeaders })
+      const body = href.endsWith('/v1')
+        ? { name: 'magpie', version: '1.0.0' }
+        : MAGPIE_BODY
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    const service = new QuotaService({
+      resolveSighting: () => sightingOf('my-gateway'),
+      resolveCredentials: async () => ({ apiKey: 'gw-secret', baseUrl: 'http://127.0.0.1:3425/v1' }),
+      fetchFn,
+      intervalSec: 30,
+    })
+    const payload = await service.snapshot()
+    expect(payload).toMatchObject({ status: 'ok', adapterId: 'magpie-quotas' })
+    expect(calls).toHaveLength(2)
+    expect(calls[0]?.url).toBe('http://127.0.0.1:3425/v1')
+    expect(calls[0]?.headers.authorization).toBeUndefined()
+    expect(calls[0]?.headers['x-api-key']).toBeUndefined()
+    expect(calls[1]?.url).toBe('http://127.0.0.1:3425/v1/magpie/quotas?kept=1')
+    expect(calls[1]?.headers.authorization).toBe('Bearer gw-secret')
+
+    // Direct MagpieDetector.detect() calls must also never leak apiKey on hello.
+    calls.length = 0
+    const detector = new MagpieDetector()
+    expect(await detector.detect({ baseUrl: 'http://127.0.0.1:3425/v1', apiKey: 'gw-secret', fetchFn })).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.headers.authorization).toBeUndefined()
+    expect(calls[0]?.headers['x-api-key']).toBeUndefined()
+  })
+
+  it('still allows explicit magpie route keys to probe and query remote gateways safely', async () => {
+    const calls: Array<{ url: string; headers: Record<string, string> }> = []
+    const fetchFn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const href = String(url)
+      const normalizedHeaders: Record<string, string> = {}
+      new Headers(init?.headers).forEach((value, key) => { normalizedHeaders[key.toLowerCase()] = value })
+      calls.push({ url: href, headers: normalizedHeaders })
+      const body = href.endsWith('/v1') ? { name: 'magpie' } : MAGPIE_BODY
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    const service = new QuotaService({
+      resolveSighting: () => sightingOf('my-Magpie-remote'),
+      resolveCredentials: async () => ({ apiKey: 'remote-key', baseUrl: 'https://gw.example.com/v1' }),
+      fetchFn,
+      intervalSec: 30,
+    })
+    const payload = await service.snapshot()
+    expect(payload).toMatchObject({ status: 'ok', provider: 'my-Magpie-remote', adapterId: 'magpie-quotas' })
+    expect(calls).toHaveLength(2)
+    expect(calls[0]?.url).toBe('https://gw.example.com/v1')
+    expect(calls[0]?.headers.authorization).toBeUndefined()
+    expect(calls[0]?.headers['x-api-key']).toBeUndefined()
+    expect(calls[1]?.url).toBe('https://gw.example.com/v1/magpie/quotas?kept=1')
+    expect(calls[1]?.headers.authorization).toBe('Bearer remote-key')
   })
 
   it('answers no-credential without touching the network', async () => {

@@ -11,6 +11,10 @@ interface CachedOverview {
 }
 
 const DEFAULT_INTERVAL_SEC = 60
+/** When in manual-only mode (`intervalSec === 0`), treat cached data older
+ * than this threshold as stale so the UI highlights the timestamp and manual
+ * refresh button without auto-fetching. */
+export const STALE_MANUAL_MS = 5 * 60_000
 let cachedOverview: CachedOverview | null = null
 
 export const REFRESH_INTERVAL_OPTIONS = [
@@ -60,16 +64,36 @@ function compareItems(left: QuotaOverviewItem, right: QuotaOverviewItem): number
   return leftLabel.localeCompare(rightLabel) || left.provider.localeCompare(right.provider)
 }
 
-function mergeProvider(previous: EnabledOverview, result: EnabledOverview, provider: string): EnabledOverview {
-  const items = previous.items.filter(item => item.provider !== provider)
+export function mergeProvider(previous: EnabledOverview, result: EnabledOverview, provider: string): EnabledOverview {
+  const existing = previous.items.find(item => item.provider === provider)
   const updated = result.items.find(item => item.provider === provider)
-  if (updated !== undefined) {
-    const aliases = previous.items.find(item => item.provider === provider)?.mergedProviders
-    items.push(updated.mergedProviders === undefined && aliases !== undefined
-      ? { ...updated, mergedProviders: aliases }
-      : updated)
-    items.sort(compareItems)
+  if (updated === undefined) {
+    if (existing === undefined) return previous
+    const failedItem: QuotaOverviewItem = {
+      status: 'error',
+      provider: existing.provider,
+      ...(existing.providerName !== undefined ? { providerName: existing.providerName } : {}),
+      adapterId: existing.adapterId,
+      ...(existing.mergedProviders !== undefined ? { mergedProviders: existing.mergedProviders } : {}),
+      fetchedAt: result.fetchedAt,
+      intervalSec: existing.intervalSec,
+      error: {
+        kind: 'parse',
+        reason: 'unexpected-shape',
+        message: `missing provider "${provider}" in refresh response`,
+      },
+    }
+    return {
+      ...previous,
+      items: previous.items.map(item => (item.provider === provider ? failedItem : item)),
+    }
   }
+  const items = previous.items.filter(item => item.provider !== provider)
+  const aliases = existing?.mergedProviders
+  items.push(updated.mergedProviders === undefined && aliases !== undefined
+    ? { ...updated, mergedProviders: aliases }
+    : updated)
+  items.sort(compareItems)
   return { ...previous, items }
 }
 
@@ -85,6 +109,7 @@ export function useQuotaOverview() {
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [cardErrors, setCardErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [intervalSec, setIntervalSec] = useState<QuotaIntervalSec>(() => loadUiPrefs().quotaIntervalSec)
+  const [visibilityTick, setVisibilityTick] = useState(0)
 
   const cancelCards = useCallback(() => {
     for (const controller of cardRequests.current.values()) controller.abort()
@@ -189,11 +214,30 @@ export function useQuotaOverview() {
     return () => { clearInterval(timer) }
   }, [enabled, intervalSec, refreshAll])
 
+  useEffect(() => {
+    if (!enabled || intervalSec !== 0 || typeof document === 'undefined') return
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') {
+        setVisibilityTick(tick => tick + 1)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => { document.removeEventListener('visibilitychange', onVisibilityChange) }
+  }, [enabled, intervalSec])
+
   const changeInterval = (value: string): void => {
     const nextSec: QuotaIntervalSec = REFRESH_INTERVAL_OPTIONS.find(option => option.value === value)?.sec ?? DEFAULT_INTERVAL_SEC
     const updated = updateUiPrefs({ quotaIntervalSec: nextSec })
     setIntervalSec(updated.quotaIntervalSec)
   }
 
-  return { resource, intervalSec, changeInterval, refreshingAll, refreshingProviders, refreshError, cardErrors, refreshAll, refreshOne }
+  // Re-evaluated on render, interval change, refresh, and visibility return.
+  void visibilityTick
+  const lastAllFetchedAt = overview.current?.allFetchedAt ?? null
+  const isStaleManual = enabled
+    && intervalSec === 0
+    && lastAllFetchedAt !== null
+    && Date.now() - lastAllFetchedAt >= STALE_MANUAL_MS
+
+  return { resource, intervalSec, changeInterval, refreshingAll, refreshingProviders, refreshError, cardErrors, isStaleManual, refreshAll, refreshOne }
 }

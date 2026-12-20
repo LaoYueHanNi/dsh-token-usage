@@ -60,33 +60,81 @@ export function GlobalQuotaPanel({
   onToggleProviderCosts,
   t,
 }: GlobalQuotaPanelProps): ReactNode {
-  const { resource, intervalSec, changeInterval, refreshingAll, refreshingProviders, refreshError, cardErrors, refreshAll, refreshOne } = useQuotaOverview()
+  const { resource, intervalSec, changeInterval, refreshingAll, refreshingProviders, refreshError, cardErrors, isStaleManual, refreshAll, refreshOne } = useQuotaOverview()
   const payload = resource.status === 'ready' ? resource.value : null
   const excludedSet = useMemo(() => excludedCostProviderSet(excludedCostProviders), [excludedCostProviders])
   const [costWrites, setCostWrites] = useState<ReadonlyMap<string, 'pending' | 'failed'>>(() => new Map())
   const mountedRef = useRef(true)
+  const optimisticExcludedRef = useRef<Set<string>>(new Set(excludedSet))
+  const pendingWritesRef = useRef<Map<string, { routeKeys: readonly string[]; includeInCost: boolean }>>(new Map())
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const queueDepthRef = useRef(0)
 
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
 
-  const handleToggleCost = async (provider: string, routeKeys: readonly string[], includeInCost: boolean): Promise<void> => {
-    if (onToggleProviderCosts === undefined || costWrites.get(provider) === 'pending') return
-    setCostWrites(previous => new Map(previous).set(provider, 'pending'))
-    let saved = false
-    try {
-      saved = await onToggleProviderCosts(routeKeys, includeInCost)
-    } catch {
-      saved = false
+  // Keep the optimistic ref aligned with authoritative props for keys that are
+  // not currently being saved/queued, so in-flight toggles never get reverted
+  // by stale prop snapshots.
+  useEffect(() => {
+    const activeKeys = new Set<string>()
+    for (const pending of pendingWritesRef.current.values()) {
+      for (const key of pending.routeKeys) activeKeys.add(key)
     }
-    if (!mountedRef.current) return
-    setCostWrites(previous => {
-      const next = new Map(previous)
-      if (saved) next.delete(provider)
-      else next.set(provider, 'failed')
-      return next
-    })
+    const next = new Set(optimisticExcludedRef.current)
+    for (const key of next) {
+      if (!activeKeys.has(key) && !excludedSet.has(key)) next.delete(key)
+    }
+    for (const key of excludedSet) {
+      if (!activeKeys.has(key)) next.add(key)
+    }
+    optimisticExcludedRef.current = next
+  }, [excludedSet])
+
+  const handleToggleCost = (provider: string, routeKeys: readonly string[], includeInCost: boolean): void => {
+    if (onToggleProviderCosts === undefined || pendingWritesRef.current.has(provider)) return
+    const prevExcluded = new Map<string, boolean>()
+    for (const key of routeKeys) {
+      prevExcluded.set(key, optimisticExcludedRef.current.has(key))
+      if (includeInCost) optimisticExcludedRef.current.delete(key)
+      else optimisticExcludedRef.current.add(key)
+    }
+    pendingWritesRef.current.set(provider, { routeKeys, includeInCost })
+    setCostWrites(previous => new Map(previous).set(provider, 'pending'))
+
+    const runTask = async (): Promise<void> => {
+      let saved = false
+      try {
+        saved = await onToggleProviderCosts(routeKeys, includeInCost)
+      } catch {
+        saved = false
+      }
+      pendingWritesRef.current.delete(provider)
+      if (!saved) {
+        // Roll back only this card's route keys without touching other cards.
+        for (const [key, wasExcluded] of prevExcluded) {
+          if (wasExcluded) optimisticExcludedRef.current.add(key)
+          else optimisticExcludedRef.current.delete(key)
+        }
+      }
+      queueDepthRef.current -= 1
+      if (!mountedRef.current) return
+      setCostWrites(previous => {
+        const next = new Map(previous)
+        if (saved) next.delete(provider)
+        else next.set(provider, 'failed')
+        return next
+      })
+    }
+
+    queueDepthRef.current += 1
+    if (queueDepthRef.current === 1) {
+      writeQueueRef.current = runTask()
+    } else {
+      writeQueueRef.current = writeQueueRef.current.then(runTask, runTask)
+    }
   }
 
   return (
@@ -95,7 +143,10 @@ export function GlobalQuotaPanel({
         <p className={styles['subtitle']}>{t('globalQuota.subtitle')}</p>
         {payload?.status === 'ok' && (
           <div className={styles['actions']}>
-            <span className={styles['updated']}>
+            <span
+              className={isStaleManual ? `${styles['updated']} ${styles['updatedStale']}` : styles['updated']}
+              data-stale={isStaleManual ? 'true' : undefined}
+            >
               {t('quota.updatedAt', { time: formatQuotaClock(payload.fetchedAt) })}
             </span>
             <MenuSelect
@@ -109,7 +160,8 @@ export function GlobalQuotaPanel({
             />
             <button
               type="button"
-              className={styles['refreshBtn']}
+              className={isStaleManual ? `${styles['refreshBtn']} ${styles['refreshBtnStale']}` : styles['refreshBtn']}
+              data-stale-prompt={isStaleManual ? 'true' : undefined}
               disabled={refreshingAll}
               onClick={() => { void refreshAll() }}
             >
@@ -232,7 +284,7 @@ export function GlobalQuotaPanel({
                             : t('providerCost.toggleAria', { provider: label })}
                           disabled={costWrite === 'pending'}
                           onChange={nextInclude => {
-                            void handleToggleCost(item.provider, routeKeys, nextInclude)
+                            handleToggleCost(item.provider, routeKeys, nextInclude)
                           }}
                         />
                       </label>

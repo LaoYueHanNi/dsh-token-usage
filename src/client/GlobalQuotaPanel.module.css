@@ -46,6 +46,11 @@
   white-space: nowrap;
 }
 
+.updatedStale {
+  color: var(--dsw-alias-state-warn-primary);
+  font-weight: 500;
+}
+
 .refreshBtn {
   display: inline-flex;
   align-items: center;
@@ -67,6 +72,17 @@
 .refreshBtn:hover:not(:disabled) {
   border-color: var(--dsw-alias-border-l2);
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.refreshBtnStale {
+  border-color: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-state-warn-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
+}
+
+.refreshBtnStale:hover:not(:disabled) {
+  border-color: var(--dsw-alias-state-warn-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent);
 }
 
 .refreshBtn:disabled {

@@ -702,13 +702,114 @@ export function TokenUsageSection({
   const retainedView = lastSummary.current !== null ? currencyViewOf(lastSummary.current) : { symbol: '￥' as const, rate: 1 }
   const pricingOverview = pricingTableOpen ? <PricingOverviewDialog usedModels={usedSnapshot} view={retainedView}
     onClose={() => setPricingTableOpen(false)} t={t} /> : null
+  const pageHeader = variant === 'page'
+    ? (
+      <div className={styles['pageHeaderRow']}>
+        <div className={styles['pageViewTabs']} role="tablist" aria-label={t('page.viewSwitch.label')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pageView === 'usage'}
+            className={pageView === 'usage' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+            onClick={() => setPageView('usage')}
+          >
+            {t('nav.label')}
+          </button>
+          {effectiveContextHealthEnabled && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={pageView === 'context'}
+              className={pageView === 'context' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+              onClick={() => setPageView('context')}
+            >
+              {t('page.view.context')}
+            </button>
+          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pageView === 'quota'}
+            className={pageView === 'quota' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
+            onClick={() => setPageView('quota')}
+          >
+            {t('page.view.quota')}
+          </button>
+        </div>
+        {annualYear !== null && annualPayload !== null && annualPayload.hasData && (
+          <div className={styles['pageHeaderActions']}>
+            <AnnualReportButton
+              year={annualYear}
+              label={t('annual.entry.label', { year: String(annualYear) })}
+              tooltip={t('annual.entry.tooltip', { year: String(annualYear) })}
+              unseen={annualUnseen}
+              loading={annualLoading}
+              onClick={handleOpenAnnualReport}
+            />
+          </div>
+        )}
+      </div>
+    )
+    : <h2 className={styles['title']}>{t('nav.label')}</h2>
+
+  const annualModal = variant === 'page' && annualModalOpen && annualYear !== null
+    ? (
+      <AnnualReportModal
+        year={annualYear}
+        payload={annualPayload}
+        loading={annualLoading && annualPayload === null}
+        refreshing={annualLoading && annualPayload !== null}
+        includeExcluded={annualIncludeExcluded}
+        onToggleIncludeExcluded={setAnnualIncludeExcluded}
+        error={annualPayload === null ? annualError : null}
+        onRetry={handleRetryAnnualReport}
+        onClose={handleCloseAnnualReport}
+        t={t}
+      />
+    )
+    : null
+
+  const toastNode = toastText !== null
+    ? (
+      <Toast
+        key={toastSeq}
+        text={toastText}
+        icon={<IconWarningOutlineRegular />}
+        onDone={dismissToast}
+      />
+    )
+    : null
+
+  if (showQuotaPage) {
+    return (
+      <div ref={rootRef} className={rootClass}>
+        <PricingAssociationProvider resolutions={lastSummary.current?.modelResolutions} feedVersion={lastSummary.current?.feedVersion} view={retainedView} t={t}>
+          {pricingOverview}
+          {pageHeader}
+          <GlobalQuotaPanel
+            openPluginSettings={openPluginSettingsAction}
+            excludedCostProviders={excludedCostProviders}
+            onToggleProviderCosts={writableConfigTarget === undefined ? undefined : (providerKeys, includeInCost) => (
+              toggleExcludedCostProviders(writableConfigTarget, providerKeys, includeInCost)
+            )}
+            t={t}
+          />
+          {annualModal}
+          {toastNode}
+        </PricingAssociationProvider>
+      </div>
+    )
+  }
+
   if (state.status === 'loading') {
     return (
       <div ref={rootRef} className={rootClass}>
         <PricingAssociationProvider resolutions={lastSummary.current?.modelResolutions} feedVersion={lastSummary.current?.feedVersion} view={retainedView} t={t}>
-        {pricingOverview}
-        <h2 className={styles['title']}>{t('nav.label')}</h2>
-        <p className={styles['muted']}>{t('loading')}</p>
+          {pricingOverview}
+          {pageHeader}
+          <p className={styles['muted']}>{t('loading')}</p>
+          {annualModal}
+          {toastNode}
         </PricingAssociationProvider>
       </div>
     )
@@ -717,12 +818,28 @@ export function TokenUsageSection({
     return (
       <div ref={rootRef} className={rootClass}>
         <PricingAssociationProvider resolutions={lastSummary.current?.modelResolutions} feedVersion={lastSummary.current?.feedVersion} view={retainedView} t={t}>
-        {pricingOverview}
-        <div className={styles['head']}>
-          <h2 className={styles['title']}>{t('nav.label')}</h2>
-          <button type="button" className={styles['button']} onClick={retry}>{t('retry')}</button>
-        </div>
-        <p className={styles['error']}>{t('loadFailed', { message: state.message })}</p>
+          {pricingOverview}
+          {variant === 'page'
+            ? (
+              <>
+                {pageHeader}
+                <div className={styles['head']}>
+                  <p className={styles['error']}>{t('loadFailed', { message: state.message })}</p>
+                  <button type="button" className={styles['button']} onClick={retry}>{t('retry')}</button>
+                </div>
+              </>
+            )
+            : (
+              <>
+                <div className={styles['head']}>
+                  <h2 className={styles['title']}>{t('nav.label')}</h2>
+                  <button type="button" className={styles['button']} onClick={retry}>{t('retry')}</button>
+                </div>
+                <p className={styles['error']}>{t('loadFailed', { message: state.message })}</p>
+              </>
+            )}
+          {annualModal}
+          {toastNode}
         </PricingAssociationProvider>
       </div>
     )
@@ -757,111 +874,48 @@ export function TokenUsageSection({
     <div ref={rootRef} className={rootClass}>
     <PricingAssociationProvider resolutions={state.value.modelResolutions} feedVersion={state.value.feedVersion} view={view} t={t}>
       {pricingOverview}
-      {variant === 'page'
-        ? (
-          <div className={styles['pageHeaderRow']}>
-            <div className={styles['pageViewTabs']} role="tablist" aria-label={t('page.viewSwitch.label')}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={pageView === 'usage'}
-                className={pageView === 'usage' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
-                onClick={() => setPageView('usage')}
-              >
-                {t('nav.label')}
-              </button>
-              {effectiveContextHealthEnabled && (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={pageView === 'context'}
-                  className={pageView === 'context' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
-                  onClick={() => setPageView('context')}
-                >
-                  {t('page.view.context')}
-                </button>
-              )}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={pageView === 'quota'}
-                className={pageView === 'quota' ? `${styles['pageViewTab']} ${styles['pageViewTabActive']}` : styles['pageViewTab']}
-                onClick={() => setPageView('quota')}
-              >
-                {t('page.view.quota')}
-              </button>
-            </div>
-            {annualYear !== null && annualPayload !== null && annualPayload.hasData && (
-              <div className={styles['pageHeaderActions']}>
-                <AnnualReportButton
-                  year={annualYear}
-                  label={t('annual.entry.label', { year: String(annualYear) })}
-                  tooltip={t('annual.entry.tooltip', { year: String(annualYear) })}
-                  unseen={annualUnseen}
-                  loading={annualLoading}
-                  onClick={handleOpenAnnualReport}
-                />
-              </div>
-            )}
-          </div>
-        )
-        : <h2 className={styles['title']}>{t('nav.label')}</h2>}
-      {!showQuotaPage && (
-        <>
-          <div className={styles['metaRow']}>
-            <p className={styles['muted']}>{t('dataDir', { path: state.value.dataDir })}</p>
-            <div className={styles['metaActions']}>
-              {lastUpdatedAt !== null && (
-                <span className={styles['updated']}>
-                  {t('stats.updatedAt', { time: formatQuotaClock(lastUpdatedAt) })}
-                </span>
-              )}
-              <button
-                type="button"
-                className={styles['refreshBtn']}
-                disabled={refreshing}
-                aria-label={refreshing ? t('stats.refreshing') : t('stats.refresh')}
-                onClick={retry}
-              >
-                <RefreshIcon spinning={refreshing} />
-                <span>{refreshing ? t('stats.refreshing') : t('stats.refresh')}</span>
-              </button>
-            </div>
-          </div>
-          <FilterBar
-            filters={filters}
-            activePreset={datePreset}
-            projects={projects}
-            models={models}
-            contextMode={showContextPage}
-            canExport={total.requests > 0 || (total.failures ?? 0) > 0}
-            {...(variant !== 'page' && detailMode !== 'aux' ? { activeTab: detailMode } : {})}
-            reasonFilter={contextReason}
-            onReasonFilterChange={setContextReason}
-            onChange={handleFilterChange}
-            onExportError={showToast}
-            onExportNotice={showToast}
-            onOpenShare={() => setShareModalOpen(true)}
-            onPricingTable={() => {
-              setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
-              setPricingTableOpen(true)
-            }}
-            t={t}
-          />
-        </>
-      )}
-      {showQuotaPage
-        ? (
-          <GlobalQuotaPanel
-            openPluginSettings={openPluginSettingsAction}
-            excludedCostProviders={excludedCostProviders}
-            onToggleProviderCosts={writableConfigTarget === undefined ? undefined : (providerKeys, includeInCost) => (
-              toggleExcludedCostProviders(writableConfigTarget, providerKeys, includeInCost)
-            )}
-            t={t}
-          />
-        )
-        : showContextPage
+      {pageHeader}
+      <div className={styles['metaRow']}>
+        <p className={styles['muted']}>{t('dataDir', { path: state.value.dataDir })}</p>
+        <div className={styles['metaActions']}>
+          {lastUpdatedAt !== null && (
+            <span className={styles['updated']}>
+              {t('stats.updatedAt', { time: formatQuotaClock(lastUpdatedAt) })}
+            </span>
+          )}
+          <button
+            type="button"
+            className={styles['refreshBtn']}
+            disabled={refreshing}
+            aria-label={refreshing ? t('stats.refreshing') : t('stats.refresh')}
+            onClick={retry}
+          >
+            <RefreshIcon spinning={refreshing} />
+            <span>{refreshing ? t('stats.refreshing') : t('stats.refresh')}</span>
+          </button>
+        </div>
+      </div>
+      <FilterBar
+        filters={filters}
+        activePreset={datePreset}
+        projects={projects}
+        models={models}
+        contextMode={showContextPage}
+        canExport={total.requests > 0 || (total.failures ?? 0) > 0}
+        {...(variant !== 'page' && detailMode !== 'aux' ? { activeTab: detailMode } : {})}
+        reasonFilter={contextReason}
+        onReasonFilterChange={setContextReason}
+        onChange={handleFilterChange}
+        onExportError={showToast}
+        onExportNotice={showToast}
+        onOpenShare={() => setShareModalOpen(true)}
+        onPricingTable={() => {
+          setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
+          setPricingTableOpen(true)
+        }}
+        t={t}
+      />
+      {showContextPage
         ? (
           <section className={styles['contextPagePanel']} data-page-view="context">
             <GlobalContextHealthPanel
@@ -1054,28 +1108,8 @@ export function TokenUsageSection({
           t={t}
         />
       )}
-      {variant === 'page' && annualModalOpen && annualYear !== null && (
-        <AnnualReportModal
-          year={annualYear}
-          payload={annualPayload}
-          loading={annualLoading && annualPayload === null}
-          refreshing={annualLoading && annualPayload !== null}
-          includeExcluded={annualIncludeExcluded}
-          onToggleIncludeExcluded={setAnnualIncludeExcluded}
-          error={annualPayload === null ? annualError : null}
-          onRetry={handleRetryAnnualReport}
-          onClose={handleCloseAnnualReport}
-          t={t}
-        />
-      )}
-      {toastText !== null && (
-        <Toast
-          key={toastSeq}
-          text={toastText}
-          icon={<IconWarningOutlineRegular />}
-          onDone={dismissToast}
-        />
-      )}
+      {annualModal}
+      {toastNode}
     </PricingAssociationProvider>
     </div>
   )

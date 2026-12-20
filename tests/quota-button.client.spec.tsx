@@ -819,4 +819,35 @@ describe('QuotaButton', () => {
     const callsAfterNoProvider = setIntervalSpy.mock.calls.filter(([, ms]) => (ms as number) >= 1_000).length
     expect(callsAfterNoProvider).toBe(0)
   })
+
+  it('clears the previous provider ring and percentage immediately when switching providers', async () => {
+    const nextDeferred = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('provider=new-unsupported')) return nextDeferred.promise
+      return new Response(JSON.stringify(OK_PAYLOAD), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const chip = modelDirectoryOf('zai-coding-cn')
+    render(<QuotaButton {...propsOf('s1', chip.handle)} />)
+    const trigger = await screen.findByLabelText('供应商配额')
+    fireEvent.click(trigger)
+    expect(screen.getByRole('dialog').textContent).toContain('37.5%')
+
+    // Immediately upon switching provider (before the new request resolves),
+    // the previous provider's trigger, ring, and dialog must be gone.
+    act(() => { chip.select('new-unsupported') })
+    expect(screen.queryByLabelText('供应商配额')).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.body.textContent).not.toContain('37.5%')
+
+    // When the new provider resolves as unsupported, the button stays hidden.
+    await act(async () => {
+      nextDeferred.resolve(new Response(JSON.stringify(UNSUPPORTED), { status: 200 }))
+    })
+    await waitFor(() => {
+      expect(screen.queryByLabelText('供应商配额')).toBeNull()
+    })
+  })
 })

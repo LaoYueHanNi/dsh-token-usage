@@ -306,9 +306,11 @@ export class MagpieDetector {
 
   /**
    * Whether the base URL answers magpie's hello.
-   * @param input - the base URL (undefined reads the default gateway),
-   * the transport, and the optional gateway key (a shared gateway on
-   * another machine requires it; the loopback one does not mind).
+   * Credentials are never sent on the hello probe so an unverified endpoint
+   * cannot receive an API key before identifying itself as magpie; keys are
+   * attached only when querying the matched gateway's quota endpoint.
+   * @param input - the base URL (undefined reads the default gateway) and
+   * the transport. `apiKey` is retained for caller compatibility but ignored.
    */
   async detect(input: {
     baseUrl?: string
@@ -321,8 +323,6 @@ export class MagpieDetector {
     const ttl = cached?.hit === true ? MagpieDetector.HIT_TTL_MS : MagpieDetector.MISS_TTL_MS
     if (cached !== undefined && this.#now() - cached.at < ttl) return cached.hit
 
-    const headers: Record<string, string> = {}
-    if (input.apiKey !== undefined && input.apiKey !== '') headers.authorization = `Bearer ${input.apiKey}`
     let hit = false
     try {
       const body = await fetchJson(
@@ -333,7 +333,7 @@ export class MagpieDetector {
           ...(input.signal !== undefined ? { signal: input.signal } : {}),
         },
         base,
-        headers,
+        {},
       )
       hit = typeof body === 'object' && body !== null
         && (body as Record<string, unknown>).name === 'magpie'

@@ -6,13 +6,14 @@
  * refuses that route key even when its base URL is a deepseek.com host
  * (the account default is `https://api.deepseek.com/anthropic`).
  *
- * Endpoint: `GET {root}/user/balance` with a Bearer key. The root is the
- * profile's inference `baseURL` with a trailing OpenAI-compatible `/v1`
- * stripped (so `https://api.deepseek.com/v1` hits the official
- * `/user/balance`, not `/v1/user/balance`), defaulting to
- * `https://api.deepseek.com`. The response lists one entry per currency;
- * the panel shows the CNY figure. A balance window has no reset and no
- * total — the amount IS the signal.
+ * Endpoint: `GET {root}/user/balance` with a Bearer key. On official
+ * `deepseek.com` hosts the root is the URL origin (so `/v1`, `/anthropic`,
+ * `/beta`, `/openai/v1`, and trailing slashes all resolve to `/user/balance`).
+ * On custom proxy hosts, trailing slashes and known endpoint suffixes
+ * (`/openai/v1`, `/anthropic`, `/beta`, `/v1`) are stripped while keeping
+ * any proxy path prefix. Defaults to `https://api.deepseek.com`. The response
+ * lists one entry per currency; the panel shows the CNY figure. A balance
+ * window has no reset and no total — the amount IS the signal.
  *
  * @module token-usage/quota/adapters/deepseek-balance
  */
@@ -27,16 +28,30 @@ const ROUTE_OFFICIAL = 'deepseek-official'
 /** Default inference/quota host when the profile carries no override. */
 const DEFAULT_BASE = 'https://api.deepseek.com'
 
+/** Whether a lowercase hostname belongs to DeepSeek's official platform. */
+function isDeepseekHost(host: string | undefined): boolean {
+  return host !== undefined && (host === 'deepseek.com' || host.endsWith('.deepseek.com'))
+}
+
 /**
- * The platform root a balance query should hit: strip trailing slashes and
- * a trailing OpenAI-compatible `/v1` so a profile of
- * `https://api.deepseek.com/v1` lands on `/user/balance`, not
- * `/v1/user/balance`. A proxy path in front of `/v1` is kept
+ * The platform root a balance query should hit: official DeepSeek hosts
+ * always resolve to `url.origin` so `/v1`, `/anthropic`, `/beta`,
+ * `/openai/v1`, and arbitrary trailing paths land on `/user/balance`.
+ * Custom proxy hosts keep any leading proxy prefix and strip trailing
+ * slashes plus a trailing `/openai/v1`, `/anthropic`, `/beta`, or `/v1`
  * (`https://gw.example/deepseek/v1` → `…/deepseek/user/balance`).
  */
 function balanceRootOf(baseUrl: string | undefined): string {
   const raw = baseUrl !== undefined && baseUrl !== '' ? baseUrl : DEFAULT_BASE
-  return raw.replace(/\/+$/u, '').replace(/\/v1$/u, '')
+  try {
+    const url = new URL(raw)
+    if (isDeepseekHost(url.hostname.toLowerCase()) && (url.protocol === 'http:' || url.protocol === 'https:')) {
+      return url.origin
+    }
+  } catch {
+    // Fall through to suffix stripping for unparseable base URLs.
+  }
+  return raw.replace(/\/+$/u, '').replace(/\/(?:openai\/v1|anthropic|beta|v1)$/u, '')
 }
 
 /** The DeepSeek API-key balance adapter. */
@@ -47,8 +62,7 @@ export const deepseekBalanceAdapter: QuotaAdapter = {
   matches(input) {
     if (input.provider === 'deepseek-account') return false
     if (input.provider === ROUTE_OFFICIAL) return true
-    const host = hostOf(input.baseUrl)
-    return host !== undefined && (host === 'deepseek.com' || host.endsWith('.deepseek.com'))
+    return isDeepseekHost(hostOf(input.baseUrl))
   },
   async query(ctx): Promise<QuotaQueryResult> {
     const base = balanceRootOf(ctx.baseUrl)

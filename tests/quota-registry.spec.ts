@@ -67,4 +67,38 @@ describe('resolveQuotaAdapter', () => {
     const ids = QUOTA_ADAPTERS.map(adapter => adapter.id)
     expect(new Set(ids).size).toBe(ids.length)
   })
+
+  it('routes the 6 newly added domestic and relay adapters and enforces coding-plan precedence', () => {
+    // Coding plans MUST always beat pay-as-you-go balance adapters on shared hosts/routes.
+    expect(resolveQuotaAdapter({ provider: 'kimi-coding', baseUrl: 'https://api.kimi.com/coding' })?.id).toBe('kimi-coding-plan')
+    expect(resolveQuotaAdapter({ provider: 'zai-coding-cn', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4' })?.id).toBe('zhipu-coding-plan')
+
+    // Domestic balance & Token Plan routes.
+    expect(resolveQuotaAdapter({ provider: 'moonshot' })?.id).toBe('moonshot-balance')
+    expect(resolveQuotaAdapter({ provider: 'moonshotai' })?.id).toBe('moonshot-balance')
+    expect(resolveQuotaAdapter({ provider: 'custom', baseUrl: 'https://api.moonshot.cn/v1' })?.id).toBe('moonshot-balance')
+    expect(resolveQuotaAdapter({ provider: 'custom', baseUrl: 'https://api.moonshot.ai/v1' })?.id).toBe('moonshot-balance')
+    expect(resolveQuotaAdapter({ provider: 'zhipu' })?.id).toBe('zhipu-balance')
+    expect(resolveQuotaAdapter({ provider: 'bigmodel' })?.id).toBe('zhipu-balance')
+    expect(resolveQuotaAdapter({ provider: 'mimo' })?.id).toBe('mimo')
+    expect(resolveQuotaAdapter({ provider: 'mimo-token-plan' })?.id).toBe('mimo')
+    expect(resolveQuotaAdapter({ provider: 'custom', baseUrl: 'https://api.xiaomimimo.com/v1' })?.id).toBe('mimo')
+    expect(resolveQuotaAdapter({ provider: 'custom', baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1' })?.id).toBe('mimo')
+    expect(resolveQuotaAdapter({ provider: 'stepfun' })?.id).toBe('stepfun')
+    expect(resolveQuotaAdapter({ provider: 'custom', baseUrl: 'https://api.stepfun.com/v1' })?.id).toBe('stepfun')
+
+    // Relay adapters match explicit route keys only.
+    expect(resolveQuotaAdapter({ provider: 'sub2api', baseUrl: 'https://relay.example.com/v1' })?.id).toBe('sub2api')
+    expect(resolveQuotaAdapter({ provider: 'my-sub2api', baseUrl: 'https://relay.example.com/v1' })?.id).toBe('sub2api')
+    expect(resolveQuotaAdapter({ provider: 'newapi', baseUrl: 'https://relay.example.com/v1' })?.id).toBe('new-api')
+    expect(resolveQuotaAdapter({ provider: 'new-api', baseUrl: 'https://relay.example.com/v1' })?.id).toBe('new-api')
+    expect(resolveQuotaAdapter({ provider: 'oneapi', baseUrl: 'https://relay.example.com/v1' })?.id).toBe('new-api')
+    expect(resolveQuotaAdapter({ provider: 'one-api', baseUrl: 'https://relay.example.com/v1' })?.id).toBe('new-api')
+    expect(resolveQuotaAdapter({ provider: 'voapi', baseUrl: 'https://relay.example.com/v1' })?.id).toBe('new-api')
+
+    // Security boundary: arbitrary third-party or official routes never match sub2api/new-api.
+    expect(resolveQuotaAdapter({ provider: 'openai', baseUrl: 'https://api.openai.com/v1' })).toBeUndefined()
+    expect(resolveQuotaAdapter({ provider: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' })).toBeUndefined()
+    expect(resolveQuotaAdapter({ provider: 'my-proxy', baseUrl: 'https://proxy.example.com/v1' })).toBeUndefined()
+  })
 })

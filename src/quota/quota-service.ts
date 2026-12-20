@@ -161,6 +161,18 @@ function isLoopbackBaseUrl(baseUrl: string): boolean {
   }
 }
 
+/** Whether a route key explicitly names a Magpie gateway (case-insensitive). */
+function isMagpieRouteKey(provider: string): boolean {
+  return provider.toLowerCase().includes('magpie')
+}
+
+/** Whether an unmatched route may be probed as a Magpie gateway: only loopback
+ * base URLs or routes explicitly named for Magpie. Unknown public hosts fail
+ * fast as `unsupported` instead of receiving blind hello probes. */
+function shouldProbeMagpie(provider: string, baseUrl: string): boolean {
+  return isLoopbackBaseUrl(baseUrl) || isMagpieRouteKey(provider)
+}
+
 /** Extract normalized host (origin) for deduplicating routes hitting the same upstream. */
 function normalizedEndpointKey(adapter: QuotaAdapter, baseUrl: string | undefined): string {
   if (adapter.id === magpieAdapter.id) return magpieQuotaUrl(baseUrl)
@@ -234,14 +246,16 @@ export class QuotaService {
       provider,
       ...(credentials.baseUrl !== undefined ? { baseUrl: credentials.baseUrl } : {}),
     })
-    if (adapter === undefined && credentials.baseUrl !== undefined) {
-      // A route no table knows, pointing at a base URL: ask the magpie
-      // hello — a user-declared gateway profile is exactly the shape the
-      // host table cannot enumerate. The detector caches both verdicts,
-      // so this stays off the hot path.
+    if (
+      adapter === undefined
+      && credentials.baseUrl !== undefined
+      && shouldProbeMagpie(provider, credentials.baseUrl)
+    ) {
+      // Only probe routes pointing at a loopback gateway or explicitly named
+      // for magpie; never probe unknown public cloud hosts. Credentials are
+      // withheld from the hello probe and only attached once magpie is matched.
       const hit = await this.#magpieDetector.detect({
         baseUrl: credentials.baseUrl,
-        ...(credentials.apiKey !== undefined ? { apiKey: credentials.apiKey } : {}),
         fetchFn: this.#deps.fetchFn ?? globalThis.fetch,
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       })
@@ -360,11 +374,10 @@ export class QuotaService {
     if (
       adapter === undefined
       && credentials.baseUrl !== undefined
-      && (candidate.active === true || isLoopbackBaseUrl(credentials.baseUrl))
+      && shouldProbeMagpie(provider, credentials.baseUrl)
     ) {
       const hit = await this.#magpieDetector.detect({
         baseUrl: credentials.baseUrl,
-        ...(credentials.apiKey !== undefined ? { apiKey: credentials.apiKey } : {}),
         fetchFn: this.#deps.fetchFn ?? globalThis.fetch,
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       })

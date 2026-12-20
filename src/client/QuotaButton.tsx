@@ -162,7 +162,10 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
   const [resource, retry] = useAsyncResource<QuotaPayload | null>(
     signal => fetchQuotaPayload(sessionId, chipSelection?.provider, chipSelection?.model, signal),
     [sessionId, chipSelection?.provider, chipSelection?.model],
-    { silentAfterFirst: true, retryToken: 0, scopeKey },
+    // Clear the previous provider/model snapshot immediately on scope switches
+    // so an old ring/percent never lingers while the new target resolves (or
+    // turns out to be unsupported).
+    { silentAfterFirst: true, resetOnScopeChange: true, retryToken: 0, scopeKey },
   )
   const payload = resource.status === 'ready' ? resource.value : null
   // The width tier follows what the windows paint (amount-only / one bar /

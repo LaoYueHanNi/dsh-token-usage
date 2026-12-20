@@ -16,8 +16,8 @@ import { formatHitRate, formatTokens, TokenUsageSection, totalTokens } from '../
 import { shiftedDayKey } from '../src/client/day.ts'
 import { clearUiPrefsCache } from '../src/client/ui-prefs.ts'
 import { zh } from '../src/client/locales.ts'
-import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
-import type { PricingOverviewPayload, PricingAssociationsPayload, ModelResolution, UsageSummary } from '../src/wire.ts'
+import { ASSOCIATIONS_PATH, PRICING_PATH, QUOTAS_PATH, STATS_PATH } from '../src/wire.ts'
+import type { PricingOverviewPayload, PricingAssociationsPayload, ModelResolution, QuotaOverviewPayload, UsageSummary } from '../src/wire.ts'
 
 // The shell Tooltip ships inside the primitives package whose CSS imports the
 // Node test runtime cannot load (quota-button.client.spec mocks it for the
@@ -1759,5 +1759,46 @@ describe('TokenUsageSection provider cost integration', () => {
     expect(within(screen.getByRole('group', { name: '按模型' })).getByRole('button', { name: '费用' }).getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: '项目' }).textContent).toBe('全部项目')
     expect(screen.getByRole('button', { name: '模型' }).textContent).toBe('全部模型')
+  })
+
+  it('keeps page tabs usable and renders GlobalQuotaPanel while stats is loading or errored', async () => {
+    const statsDeferred = Promise.withResolvers<Response>()
+    const overview: QuotaOverviewPayload = {
+      status: 'ok',
+      fetchedAt: 1_700_000_000_000,
+      intervalSec: 60,
+      items: [{
+        status: 'ok',
+        provider: 'zai-coding-cn',
+        providerName: '智谱 Coding',
+        adapterId: 'zhipu',
+        fetchedAt: 1_700_000_000_000,
+        intervalSec: 60,
+        windows: [{ tier: 'five_hour', usedPercent: 20 }],
+      }],
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.startsWith(QUOTAS_PATH)) return Response.json(overview)
+      if (url.startsWith(STATS_PATH)) return statsDeferred.promise
+      throw new Error(`unexpected fetch ${url}`)
+    }))
+
+    render(<TokenUsageSection t={t} variant="page" />)
+
+    // Even while stats is still pending, top-level tabs are visible and clickable.
+    expect(screen.getByText('加载中…')).toBeTruthy()
+    const quotaTab = screen.getByRole('tab', { name: zh['page.view.quota'] })
+    fireEvent.click(quotaTab)
+    expect(await screen.findByText('智谱 Coding')).toBeTruthy()
+
+    // Rejecting stats does not block or tear down the quota tab.
+    statsDeferred.reject(new Error('stats timeout'))
+    expect(screen.getByText('智谱 Coding')).toBeTruthy()
+
+    // Switching back to the usage tab surfaces the stats error with a retry action.
+    fireEvent.click(screen.getByRole('tab', { name: zh['nav.label'] }))
+    expect(await screen.findByText(/统计加载失败：stats timeout/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy()
   })
 })

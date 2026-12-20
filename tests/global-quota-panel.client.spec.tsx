@@ -30,7 +30,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 import { clearGlobalQuotaCache, GlobalQuotaPanel } from '../src/client/GlobalQuotaPanel.tsx'
 import { TokenUsageSection } from '../src/client/TokenUsageSection.tsx'
 import type { CardFormTarget, CardFormTargetSnapshot } from '../src/client/card-form.ts'
-import { useQuotaOverview } from '../src/client/quota-overview.ts'
+import { mergeProvider, useQuotaOverview } from '../src/client/quota-overview.ts'
 import { zh } from '../src/client/locales.ts'
 import { QUOTAS_PATH, STATS_PATH, type QuotaOverviewPayload, type UsageSummary } from '../src/wire.ts'
 
@@ -262,7 +262,9 @@ describe('GlobalQuotaPanel', () => {
 
     const view = render(<GlobalQuotaPanel t={t} />)
     await screen.findByText('智谱 Coding')
-    expect(scheduled.at(-1)?.ms).toBe(60_000)
+    await waitFor(() => {
+      expect(scheduled.at(-1)?.ms).toBe(60_000)
+    })
 
     // Switch interval to 30s
     fireEvent.click(screen.getByRole('button', { name: zh['globalQuota.interval.label'] }))
@@ -287,6 +289,10 @@ describe('GlobalQuotaPanel', () => {
     render(<GlobalQuotaPanel t={t} />)
     expect(screen.getByText('智谱 Coding')).toBeTruthy()
     expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRemount)
+    // Stale manual-only cache highlights the updated timestamp and refresh button.
+    const staleUpdated = document.querySelector('[data-stale="true"]')
+    expect(staleUpdated?.textContent).toContain('更新于')
+    expect(screen.getByRole('button', { name: zh['globalQuota.refreshAll'] }).getAttribute('data-stale-prompt')).toBe('true')
   })
 
   it('sends one cost toggle for all routes and renders mixed and failed states from effective settings', async () => {
@@ -313,10 +319,11 @@ describe('GlobalQuotaPanel', () => {
     const zhipuCard = container.querySelector('[data-quota-provider="zai-coding-cn"]')!
     expect(zhipuCard.textContent).toContain(zh['providerCost.excludedBadge'])
 
-    const zhipuSwitch = screen.getByRole('switch', { name: '智谱 Coding：计入费用' })
+    const zhipuSwitch = screen.getByRole<HTMLButtonElement>('switch', { name: '智谱 Coding：计入费用' })
     expect(zhipuSwitch.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(zhipuSwitch)
     expect(onToggle).toHaveBeenNthCalledWith(1, ['zai-coding-cn'], true)
+    await waitFor(() => { expect(zhipuSwitch.disabled).toBe(false) })
 
     const magpieCard = within(container.querySelector<HTMLElement>('[data-quota-provider="magpie"]')!)
     const magpieSwitch = magpieCard.getByRole<HTMLButtonElement>('switch', {
@@ -437,9 +444,14 @@ describe('GlobalQuotaPanel', () => {
     await act(async () => { deferred[0]!.resolve(new Response(null, { status: 404 })) })
     expect(result.current.resource).toMatchObject({ status: 'ready', value: { status: 'ok', items: expect.arrayContaining([
       expect.objectContaining({ provider: 'zai-coding-cn' }),
-    ]) } })
-    expect(result.current.resource).not.toMatchObject({ value: { items: expect.arrayContaining([
-      expect.objectContaining({ provider: 'magpie' }),
+      expect.objectContaining({
+        provider: 'magpie',
+        providerName: 'Magpie Gateway',
+        adapterId: 'magpie',
+        mergedProviders: ['magpie-responses'],
+        status: 'error',
+        error: expect.objectContaining({ kind: 'parse', reason: 'unexpected-shape' }),
+      }),
     ]) } })
     expect(newCard?.[1].signal?.aborted).toBe(false)
 
@@ -542,6 +554,92 @@ describe('GlobalQuotaPanel', () => {
     // Unmount before write finishes; resolving afterwards must not throw or corrupt state.
     view.unmount()
     await act(async () => { pendingWrite.resolve(true) })
+  })
+
+  it('serializes rapid cost toggle writes across cards so neither overwrites the other', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => overviewResponse()))
+    const firstWrite = Promise.withResolvers<boolean>()
+    const secondWrite = Promise.withResolvers<boolean>()
+    const callLog: Array<{ keys: readonly string[]; include: boolean }> = []
+    let persistedExcluded = new Set<string>(['zai-coding-cn', 'deepseek-account'])
+    const onToggle = vi.fn(async (keys: readonly string[], include: boolean) => {
+      callLog.push({ keys, include })
+      const ok = callLog.length === 1 ? await firstWrite.promise : await secondWrite.promise
+      if (ok) {
+        const next = new Set(persistedExcluded)
+        for (const key of keys) {
+          if (include) next.delete(key)
+          else next.add(key)
+        }
+        persistedExcluded = next
+      }
+      return ok
+    })
+
+    const { container, rerender } = render(
+      <GlobalQuotaPanel
+        excludedCostProviders={[...persistedExcluded]}
+        onToggleProviderCosts={onToggle}
+        t={t}
+      />,
+    )
+    await screen.findByText('智谱 Coding')
+
+    const zhipuSwitch = within(container.querySelector<HTMLElement>('[data-quota-provider="zai-coding-cn"]')!).getByRole<HTMLButtonElement>('switch')
+    const deepseekSwitch = within(container.querySelector<HTMLElement>('[data-quota-provider="deepseek-account"]')!).getByRole<HTMLButtonElement>('switch')
+
+    // Rapidly click both cards plus a duplicate click on the first card.
+    fireEvent.click(zhipuSwitch)
+    fireEvent.click(zhipuSwitch)
+    fireEvent.click(deepseekSwitch)
+
+    // First write starts immediately; duplicate click is ignored; second waits in queue.
+    expect(callLog).toEqual([{ keys: ['zai-coding-cn'], include: true }])
+    expect(zhipuSwitch.disabled).toBe(true)
+    expect(deepseekSwitch.disabled).toBe(true)
+
+    await act(async () => { firstWrite.resolve(true) })
+    await waitFor(() => {
+      expect(callLog).toEqual([
+        { keys: ['zai-coding-cn'], include: true },
+        { keys: ['deepseek-account'], include: true },
+      ])
+    })
+
+    await act(async () => { secondWrite.resolve(true) })
+    rerender(
+      <GlobalQuotaPanel
+        excludedCostProviders={[...persistedExcluded]}
+        onToggleProviderCosts={onToggle}
+        t={t}
+      />,
+    )
+    await waitFor(() => {
+      expect(zhipuSwitch.disabled).toBe(false)
+      expect(deepseekSwitch.disabled).toBe(false)
+    })
+    expect(persistedExcluded.size).toBe(0)
+    expect(zhipuSwitch.getAttribute('aria-checked')).toBe('true')
+    expect(deepseekSwitch.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('retains the card with an error state when mergeProvider response omits the target provider', () => {
+    const merged = mergeProvider(
+      SAMPLE_OVERVIEW,
+      { status: 'ok', fetchedAt: SAMPLE_OVERVIEW.fetchedAt + 10_000, intervalSec: 60, items: [] },
+      'magpie',
+    )
+    expect(merged.items).toHaveLength(SAMPLE_OVERVIEW.items.length)
+    const magpie = merged.items.find(item => item.provider === 'magpie')
+    expect(magpie).toMatchObject({
+      status: 'error',
+      provider: 'magpie',
+      providerName: 'Magpie Gateway',
+      adapterId: 'magpie',
+      mergedProviders: ['magpie-responses'],
+      fetchedAt: SAMPLE_OVERVIEW.fetchedAt + 10_000,
+      error: { kind: 'parse', reason: 'unexpected-shape' },
+    })
   })
 })
 
