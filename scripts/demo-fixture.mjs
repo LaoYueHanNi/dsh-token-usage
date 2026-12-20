@@ -92,6 +92,20 @@ export function buildDemoResponderSource() {
       deepseek: 'DeepSeek',
       magpie: 'Magpie',
       zhipu: 'Zhipu GLM',
+      moonshot: 'Moonshot Kimi',
+      mimo: 'Xiaomi MiMo',
+    };
+
+    const AVAILABLE_PROVIDERS = [
+      { id: 'deepseek', name: 'DeepSeek' },
+      { id: 'zhipu', name: 'Zhipu GLM' },
+      { id: 'magpie', name: 'Magpie' },
+      { id: 'moonshot', name: 'Moonshot Kimi' },
+      { id: 'mimo', name: 'Xiaomi MiMo' },
+    ];
+
+    const PROVIDER_COST_MULTIPLIERS = {
+      magpie: 0.5,
     };
 
     function bjDayShift(dayKey, deltaDays) {
@@ -400,6 +414,7 @@ export function buildDemoResponderSource() {
         currency: 'CNY',
         usdExchangeRate: 7.2,
         providerNames: PROVIDER_NAMES,
+        providerCostMultipliers: PROVIDER_COST_MULTIPLIERS,
         total,
         totalCost,
         peakBreakdown,
@@ -959,12 +974,13 @@ export function buildDemoResponderSource() {
         },
       });
 
-      // Precompute costs per entry
+      // Precompute costs per entry (applying custom provider multipliers when set)
       for (const e of entries) {
         const { cost, offPeakCost } = calcCost(e.totals, e.model, e.isPeak);
-        e.cost = cost;
-        e.offPeakCost = offPeakCost;
-        e.saving = Math.max(0, cost - offPeakCost);
+        const mult = PROVIDER_COST_MULTIPLIERS[e.provider] ?? 1;
+        e.cost = cost * mult;
+        e.offPeakCost = offPeakCost * mult;
+        e.saving = Math.max(0, e.cost - e.offPeakCost);
       }
 
       dayLedger.push({ day, offset, isWeekend, entries });
@@ -1406,6 +1422,8 @@ export function buildDemoResponderSource() {
         currency: 'CNY',
         usdExchangeRate: 7.2,
         providerNames: PROVIDER_NAMES,
+        availableProviders: AVAILABLE_PROVIDERS,
+        providerCostMultipliers: PROVIDER_COST_MULTIPLIERS,
         total,
         totalCost,
         ...(peakRequests > 0 ? { peakBreakdown: { peakCost, offPeakCost, peakRequests, peakTokens, offPeakSaving } } : {}),
@@ -1619,7 +1637,7 @@ export function buildDemoResponderSource() {
           costShare: base.totalCost > 0 ? m.cost / base.totalCost : 0,
         };
       }).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens || a.model.localeCompare(b.model));
-      const rest = models.slice(3);
+      const rest = models.slice(5);
       const otherModels = {
         count: rest.length,
         tokens: rest.reduce((sum, m) => sum + m.tokens, 0),
@@ -1693,7 +1711,7 @@ export function buildDemoResponderSource() {
         previousCost: previousCost,
         previousCostDelta: previousCost !== null && previousCost > 0 ? (base.totalCost - previousCost) / previousCost : null,
         models: models,
-        topModels: models.slice(0, 3),
+        topModels: models.slice(0, 5),
         otherModels: otherModels,
         topProject: topProject ? { name: topProject.name, share: totalTokens > 0 ? topProject.tokens / totalTokens : 0 } : null,
         daily: daily,

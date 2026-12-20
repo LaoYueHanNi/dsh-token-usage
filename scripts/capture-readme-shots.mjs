@@ -1012,7 +1012,7 @@ async function captureBillShare(lang, opts, tabId) {
   const shareClicked = await clickByText(['生成账单分享图', 'Create bill share image'], null, tabId)
   if (!shareClicked?.ok) throw new Error('Could not click Create bill share image')
   const ready = await waitForCondition(
-    `Boolean(document.querySelector('[role="dialog"][aria-modal="true"] [data-template] svg'))`,
+    `Boolean(document.querySelector('[role="dialog"][aria-modal="true"] [aria-busy="false"] svg'))`,
     10000,
     tabId,
   )

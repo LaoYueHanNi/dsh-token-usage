@@ -331,3 +331,46 @@ describe('client dictionary contract', () => {
     expect(clientEn['providerCost.excludedBadge']).toBe('Not included')
   })
 })
+
+describe('DSH Market screenshots.json contract', () => {
+  it('declares 1-8 unique relative screenshot paths that all exist on disk', () => {
+    const raw = JSON.parse(readFileSync(join(repoRoot, 'screenshots.json'), 'utf8')) as unknown
+    expect(Array.isArray(raw)).toBe(true)
+    const list = raw as unknown[]
+    // awesome-dsh-plugin/scripts/probe-screenshots.mjs rejects the entire file when length > 8.
+    expect(list.length).toBeGreaterThanOrEqual(1)
+    expect(list.length).toBeLessThanOrEqual(8)
+
+    const seen = new Set<string>()
+    for (const item of list) {
+      expect(typeof item).toBe('string')
+      const rel = (item as string).trim()
+      expect(rel).not.toBe('')
+      expect(rel.startsWith('/')).toBe(false)
+      expect(rel.split('/').includes('..')).toBe(false)
+      expect(seen.has(rel)).toBe(false)
+      seen.add(rel)
+
+      const stat = statSync(join(repoRoot, rel))
+      expect(stat.isFile()).toBe(true)
+      expect(stat.size).toBeGreaterThan(0)
+    }
+  })
+
+  it('DETAIL.md 与 DETAIL.zh.md 引用的相对路径图片均存在且被 package.json files 收录，且不含原始 HTML img', () => {
+    const fileSet = new Set(pkg.files)
+    for (const detailRel of ['docs/DETAIL.md', 'docs/DETAIL.zh.md']) {
+      const md = readFileSync(join(repoRoot, detailRel), 'utf8')
+      expect(md).not.toMatch(/<img\b/i)
+      const matches = [...md.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)]
+      expect(matches.length).toBeGreaterThanOrEqual(2)
+      for (const m of matches) {
+        const dest = m[1]!.trim()
+        expect(dest).not.toMatch(/^https?:\/\//i)
+        const normalized = join('docs', dest).replaceAll('\\', '/')
+        expect(statSync(join(repoRoot, normalized)).isFile()).toBe(true)
+        expect(fileSet.has(normalized), `package.json files must include ${normalized}`).toBe(true)
+      }
+    }
+  })
+})

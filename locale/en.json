@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Token Usage",
-    "description": "Records every provider-billed call's tokens and cost and breaks them down by project, model, session and provider: the sidebar's Token Usage dashboard, Settings → Token Usage, and the Usage tab in a conversation all show the same metrics. Never reads API keys (only fetches the public pricing mirror on startup); API-key quota lookup lives in the separate Quota & balance lookup sub-component and can be disabled independently.",
+    "description": "Tracks per-request LLM tokens, speed, and cost with a multi-view dashboard, peak/off-peak billing, session request pool, budgets, proactive alerts, and 19 quota adapters. Core never reads API keys; quota lookup lives in a separate toggleable sub-component.",
     "detail": "docs/DETAIL.md"
   }
 }

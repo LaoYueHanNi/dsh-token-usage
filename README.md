@@ -32,19 +32,20 @@
 | --- | --- |
 | **DeepSeek Peak & Holiday Billing** | Beijing-time (UTC+8) billing for DeepSeek V4 weekday peak windows and all-day off-peak weekends & statutory holidays, with off-peak savings and live composer countdowns. |
 | **Dashboard & Settings Views** | Full-width dashboard + Settings page across 5 dimensions, with a 4-bucket stacked trend chart, Activity habits card, 6-view CSV export, and 390px narrow-viewport support. |
-| **Bill Share Image & Year in Review** | Export 2× PNG range bill cards (Spend / Token templates with privacy redaction), plus a seasonal 4-card Year in Review. |
-| **Budgets & Provider Cost Exclusion** | Daily/monthly caps per currency (CNY / USD) with optional over-budget chat pause, plus one-click cost exclusion for flat-rate subscription providers. |
-| **Session Usage & Rightbar Docking** | Dedicated **Usage** tab per conversation with right-sidebar docking, live request pool, streaming speed estimates, and subagent drill-down. |
-| **Context Health (Beta)** | Opt-in sub-component: 5-bucket context composition, stale tool diagnostics, compaction break-even, global review, and active compaction coordination. |
+| **Bill Share Image & Year in Review** | Export single-template 2× PNG range bill cards (token-first, Top 5 models, hide spend & anonymize project switches), plus a seasonal 4-card Year in Review. |
+| **Budgets, Exclusion & Multipliers** | Daily/monthly global & per-provider caps (CNY / USD) with optional hard block, one-click flat-rate exclusion, and custom provider billing multipliers. |
+| **Proactive Alerts** | Lightweight reminders before peak switches, on budget crossings, and on cache-hit collapses, with per-cycle dedupe, Mute today, and cross-tab sync. |
+| **Session Usage & Rightbar Docking** | Dedicated **Usage** tab per conversation with right-sidebar docking, live request pool (quick status filters), streaming speed estimates, and subagent drill-down. |
+| **Context Health (Beta)** | Opt-in sub-component: 5-bucket context composition, stale tool & MCP re-read rankings, optional request image compression, compaction break-even, and active compaction. |
 | **Cloud Pricing & Model Speed** | Auto-synced [model-price-table](https://github.com/LaoYueHanNi/model-price-table) rates with local alias mapping, plus streaming output speed (tok/s), TTFT, and latency rankings. |
-| **Multi-Provider Quota Monitor** | Live quota & balance popover for 13 providers including Zhipu GLM, Kimi, MiniMax, OpenCode Go, DeepSeek, SiliconFlow, OpenRouter, and Magpie gateway. |
+| **Multi-Provider Quota Monitor** | Live quota & balance popover and Subscriptions overview for 19 providers including Zhipu GLM, Kimi, MiniMax, Xiaomi MiMo, StepFun, OpenCode Go, DeepSeek, SiliconFlow, OpenRouter, Sub2API, New API, and Magpie. |
 | **Read-Only Agent Query Tool** | Hot-toggleable `token_usage_stats` tool (off by default, zero extra schema overhead) for in-chat usage, cost, and budget queries. |
 
 ---
 
 ## Install
 
-Requires **dsh `0.2.1-rc.3`** or newer.
+Requires **dsh `0.2.1-rc.3`** or newer (compatible with 0.2.x and 0.3.x pre-release/stable hosts).
 
 ```sh
 dsh plugin --profile web add @laoyuehanni/dsh-token-usage
@@ -86,9 +87,9 @@ dsh plugin --profile web add @laoyuehanni/dsh-token-usage
 
 ### 1. Full-Width Dashboard & Web Settings Page
 
-- **Five dimensions & Activity habits**: sidebar **Usage Analytics** and **Settings → Token Usage** share date, project, and model filters plus `1d`/`7d`/`30d` presets across Projects, Models, Sessions, Providers, and Runtime overhead (**Ctrl+click** a session to open it). The dashboard adds an **Activity habits** card (global streak, peak hours, 24h distribution, top model, and subagent share).
+- **Five dimensions & Activity habits**: sidebar **Usage Analytics** and **Settings → Token Usage** share date, project, model, and **provider** filters plus `1d`/`7d`/`30d` presets (provider rows also toggle the filter in one click) across Projects, Models, Sessions, Providers, and Runtime overhead (**Ctrl+click** a session to open it). Long Session/Model/Project lists (≥ 6 items) show an inline zero-request quick search box. The dashboard adds an **Activity habits** card (global streak, peak hours, 24h distribution, top model, and subagent share).
 - **Interactive stacked trend chart**: toggle **Tokens | Cost** and **Interval | Cumulative**, click/double-click legend buckets to filter, click any day bar to drill into its 24h breakdown, and inspect peak/off-peak dual-color cost stacks.
-- **Budgets, cost exclusion & export**: configure daily/monthly CNY & USD budgets with optional hard-block; exclude flat-rate providers from billed cost in one click; open **Export ▾** for range bill share images and 6 UTF-8 BOM CSV reports.
+- **Budgets, discounts, alerts & export**: configure daily/monthly CNY & USD global and per-provider budgets with optional hard-block (historical caps exceeding a lower global limit auto-expand with one-click truncation; `BudgetBar` collapses beyond 3 providers into `+N` and the composer pill tracks the selected provider); exclude flat-rate providers or set custom billing multipliers (`0.3×`/`0.5×`/`0.8×`/`1×` presets and `0.001–100`); enable proactive alerts for peak switches, budget thresholds, and cache-hit collapses (test reminder, view/unmute today, cross-tab dedupe sync); open **Export ▾** for range bill share images and 6 UTF-8 BOM CSV reports synced to the active provider filter.
 
 <p align="center">
   <img src="docs/images/token-usage.png" alt="Token Usage dashboard with global budget bar, four-bucket stacked trend chart, CSV export menu, five billing boards, and the Activity habits card" width="100%" />
@@ -99,9 +100,9 @@ dsh plugin --profile web add @laoyuehanni/dsh-token-usage
 </p>
 
 <details>
-<summary>Details: Provider cost exclusion, project grouping & runtime overhead</summary>
+<summary>Details: Provider cost exclusion, custom multipliers, project grouping & runtime overhead</summary>
 
-- **Provider cost exclusion**: excluded routes zero out billed totals across dashboards, trends, budgets, request pool, CSV exports, and the Agent tool while keeping dimmed catalog reference prices (raw JSONL logs stay untouched and reversible). Usage without a route key is grouped into a dimmed **Missing provider** remainder row.
+- **Provider cost exclusion & custom multipliers**: excluded routes zero out billed totals across dashboards, trends, budgets, request pool, CSV exports, and the Agent tool while keeping dimmed catalog reference prices; `providerCostMultipliers` (exclusion takes precedence) applies live per-provider discounts everywhere and shows multiplier badges with catalog original-price tooltips on provider rows. Raw JSONL logs stay untouched and reversible; usage without a route key stays in a dimmed **Missing provider** remainder row.
 - **Project grouping**: aggregates all matching root sessions; folders sharing the same final path segment are grouped together.
 - **Runtime overhead**: records main turns, compaction, auxiliary calls (auto review, title generation, summaries), and web tools (`web_search`, `web_fetch`); session-attributed auxiliary calls also count toward that session.
 
@@ -115,7 +116,7 @@ Each conversation gains a **Usage** tab beside **Chat** and **Trajectory**:
 
 - **Right-sidebar docking**: dock any session's Usage view to the right rail (native rightbar or `dsh-better-sidebar`) to track live tokens, cost, and requests while chatting, then expand back with filters intact.
 - **Overview band, trends & streaming estimates**: pairs 6 KPI cards with an interactive 4-bucket **Token mix** filter; supports **Time | Order** axes, an embedded model band, and a **With aux** toggle; estimates streaming output tokens and tok/s live (`~` prefix) over a 3-second window before switching to exact provider figures on completion.
-- **Subagent drill-down & live pool**: switch **Session / With subagents** and drill into child sessions (with semantic subagent names and Team mode badges); track waiting, streaming, failed, and cancelled attempts with peak badges and low cache-hit diagnostics.
+- **Subagent drill-down & live pool**: switch **Session / With subagents** and drill into child sessions (with semantic subagent names and Team mode badges); track waiting, streaming, failed, and cancelled attempts with peak badges, low cache-hit diagnostics, and quick status filters (**All / Failed only / Low cache**).
 
 <p align="center">
   <img src="docs/images/usage-tab.png" alt="Session Usage tab with slim overview band, interactive token-mix card, full-width trend chart, live request pool, and 5-bucket context composition & two-column breakdown card" width="100%" />
@@ -128,7 +129,8 @@ Each conversation gains a **Usage** tab beside **Chat** and **Trajectory**:
 Enable **Context checkup (Beta)** in the plugin settings card to unlock single-session and global diagnostics (off by default, applies immediately):
 
 - **5-bucket composition & trigger formula**: breaks context into System prompt, Tool definitions, Chat & injected, Reasoning, and Tool results with an expandable two-column breakdown and metadata popovers; click **Auto-compaction line** to inspect `T = ⌊min(W·R, W−O−H)⌋` with live parameter values.
-- **Global checkup & active compaction**: adds a **Context Checkup** tab to the dashboard summarizing health distribution, cumulative extra overhead (stale re-reads, cache misses, retries), abnormal session review, and opt-in active compaction interactions.
+- **Global checkup, re-read rankings & active compaction**: adds a **Context Checkup** tab to the dashboard summarizing health distribution, cumulative extra overhead (stale re-reads, cache misses, retries), abnormal session review, **tool & MCP re-read rankings** (global and per-session attribution, click-for-details popovers that auto-close on scroll), and opt-in active compaction interactions.
+- **Request image compression & savings view (opt-in)**: with `imageCompression` enabled, downscales and re-encodes model-bound images using presets (`compact` / `balanced` / `quality`) or custom thresholds without modifying original UI previews; visualizes first-time vs cached reuse, user vs tool source shares, and per-session compression anchors.
 
 <p align="center">
   <img src="docs/images/global-context-health.png" alt="Global context checkup view with health distribution, extra overhead, abnormal sessions review, and session-grouped active compaction interactions" width="100%" />
@@ -183,13 +185,13 @@ Every request is priced at its own timestamp with full **DeepSeek V4 weekday pea
 
 ### 6. Range Bill Share Image
 
-Open **Create bill share image** from the top of the **Export ▾** menu — it inherits the active date, project, and model filters with a side-by-side preview and control rail that reconciles directly with the stats view:
+Open **Create bill share image** from the top of the **Export ▾** menu — it inherits the active date, project, model, and provider filters in a single-template side-by-side preview and control rail that reconciles directly with the stats view:
 
-- Puts **total tokens** front and center above a 2×2 summary grid (total cost, **AI duration**, calls, cache hit), daily token bars, **Top 3 models**, and top project.
-- The right rail provides **Today / Last 7 days / Last 30 days / Custom** (up to 366 days via the shared calendar picker), a temporary **Include excluded providers** toggle, and single-row 2× PNG (`1120 × 1880`) copy or download actions.
+- Puts **total tokens** front and center above a 2×2 summary grid (total cost, **AI duration**, calls, cache hit), daily token bars, **Top 5 models**, and top project.
+- The right rail provides **Today / Last 7 days / Last 30 days / Custom** (up to 366 days via the shared calendar picker), **Hide spend / Anonymize projects** privacy switches, a temporary **Include excluded providers** toggle, and single-row 2× PNG (`1120 × 1880`) copy or download actions.
 
 <p align="center">
-  <img src="docs/images/bill-share.png" alt="Bill share image dialog: a token-first 30-day preview with AI duration and Top 3 models on the left, paired with date range, temporary include-excluded-providers toggle, and Copy/Download PNG controls on the right" width="100%" />
+  <img src="docs/images/bill-share.png" alt="Bill share image dialog: a token-first single-template 30-day preview with AI duration, Top 5 models, and top project on the left, paired with date range, privacy switches, temporary include-excluded-providers toggle, and Copy/Download PNG controls on the right" width="100%" />
 </p>
 
 ---
@@ -209,7 +211,7 @@ From December 1 through January 10 each year, a **Year in Review** button appear
 
 ## Provider Quota & Subscriptions Overview
 
-- **Global Subscriptions tab**: adds a **Subscriptions** tab to Usage Analytics showing all configured plans and balances in one grid, each with an inline **Include in cost** toggle.
+- **Global Subscriptions tab**: adds a **Subscriptions** tab to Usage Analytics (decoupled from `stats` queries so it opens immediately) showing all configured plans and balances in one grid, each with an inline **Include in cost** toggle.
 - **Input-bar quota popover**: follows the selected provider to display remaining quotas and 14 cause-specific troubleshooting hints.
 
 <p align="center">
@@ -234,16 +236,22 @@ From December 1 through January 10 each year, a **Year in Review** button appear
 | Provider | Quota metrics shown |
 | --- | --- |
 | **Zhipu GLM Coding Plan** (CN / International) | 5-hour, weekly (monthly on select plans) |
+| **Zhipu GLM pay-as-you-go balance** | Account balance |
 | **Kimi For Coding** | 5-hour, monthly |
+| **Moonshot Kimi pay-as-you-go balance** | Account balance |
 | **MiniMax Coding Plan** (CN / International) | 5-hour, weekly |
+| **Xiaomi MiMo** (pay-as-you-go / Token Plan) | Account balance or plan windows (5-hour / weekly / monthly / daily) |
+| **StepFun** | ¥ account balance |
 | **OpenCode Go / Command Code / OpenKodo / Cline Pass** | 5-hour, weekly, monthly |
 | **Ollama Cloud** | Monthly included allowance, purchased credits |
 | **DeepSeek** (API key / Account) | ¥ balance / topped-up & granted balance |
 | **SiliconFlow** (CN / International) | Account balance (¥ / $) |
 | **OpenRouter** | $ remaining credits |
+| **Sub2API** (relay, explicit `sub2api` route-key match) | Plan windows / remaining quota |
+| **New API / One API / VoAPI** (relay, explicit route-key match) | Token quota (incl. unlimited used tracking) |
 | **Magpie Gateway** | Auto-detected read-only upstream account quota cards |
 
-> Quota lookups run in the standalone `token-usage-quota` sub-component (enabled by default). Disable it on the DSH plugin detail page to stop all API key reads and balance requests. Not yet supported: Volcengine, ZenMux, Zhipu Team plan, Claude / Codex / Gemini / Grok official subscriptions, GitHub Copilot.
+> Quota lookups run in the standalone `token-usage-quota` sub-component (enabled by default). Disable it on the DSH plugin detail page to stop all API key reads and balance requests. Safety boundary: relay adapters (Sub2API, New API / One API / VoAPI) match strictly by explicit route key, and Magpie probing is restricted to loopback hosts or explicitly named routes — **keys are never sent to unknown public domains**. Not yet supported: Volcengine, ZenMux, Zhipu Team plan, Claude / Codex / Gemini / Grok official subscriptions, GitHub Copilot.
 
 <details>
 <summary>Magpie Gateway integration details</summary>
@@ -269,12 +277,32 @@ plugins:
     contextHealthEnabled: false    # Beta: context checkup (off by default)
     agentToolEnabled: false        # register read-only token_usage_stats tool (off by default)
     requestPoolLimit: 20           # max rows in Live requests (1–1000, default 20)
-    excludedCostProviders: []      # provider route keys excluded from billed cost
+    excludedCostProviders: []      # provider route keys excluded from billed cost (exclusion wins)
+    providerCostMultipliers:       # custom per-provider billing multipliers (0.001–100, default 1)
+      magpie: 0.5
     budget:
       daily: { cny: 20, usd: 3 }   # daily cap per currency (0 or omit = unlimited)
       monthly: { cny: 300, usd: 45 } # monthly cap per currency
       warnRatio: 0.8               # warning ratio (0.5–0.99, default 0.8)
       hardBlock: false             # true pauses new main/subagent chats at limit
+      providers:                   # optional per-provider caps & hard-block overrides
+        deepseek:
+          daily: { cny: 10, usd: 0 }
+          monthly: { cny: 150, usd: 0 }
+          warnRatio: 0.8
+          hardBlock: false
+    alerts:                        # proactive reminders (dedupe/mute kept only in browser localStorage)
+      enabled: true                # master switch (default true)
+      inAppToast: true             # in-app toast reminders (default true)
+      osNotification: false        # browser OS notifications (default false)
+      peak:
+        enabled: true              # peak/off-peak transition alerts (default true)
+        leadMinutes: 10            # lead time before peak: 5 | 10 | 15 min (default 10)
+        notifyOffPeak: true        # notify when entering off-peak (default true)
+      budget:
+        enabled: true              # budget warning/overage alerts (default true)
+      contextAnomaly:
+        enabled: true              # prefix cache-hit collapse alerts (default true)
   token-usage-quota:
     enabled: true                  # disable to stop key reads & quota requests
     intervalSec: 60                # poll interval in seconds (15–3600)
@@ -282,6 +310,14 @@ plugins:
     contextHealthEnabled: false    # Beta: context checkup (off by default)
     activeCompaction:
       enabled: false               # Beta: active compaction coordination (off by default)
+      toolEnabled: false           # register active compaction tool
+      advisoryEnabled: false       # enable background compaction advisories
+    imageCompression:              # optional: compress model-bound request images only
+      enabled: false               # off by default
+      preset: balanced             # compact | balanced | quality
+      maxLongEdge: 1280            # optional integer >= 64
+      targetBytes: 256000          # optional integer >= 1024 and <= maxBytes
+      maxBytes: 409600             # optional integer >= 1024
 ```
 
 ---
