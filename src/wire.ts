@@ -477,6 +477,22 @@ export const QUOTA_PATH = '/token-usage/quota'
  */
 export const QUOTAS_PATH = '/token-usage/quotas'
 
+/**
+ * Custom per-provider quota configuration endpoint path (`GET`/`PUT`/`DELETE`).
+ * Served by `token-usage-quota`: returns active DSH providers, declarative
+ * template metadata, and saved rules (with boolean secret presence flags only —
+ * never raw secret values), and persists non-secret rules into settings while
+ * routing secrets exclusively to the host's `credentials` service.
+ */
+export const QUOTA_CUSTOM_CONFIG_PATH = '/token-usage/quota/custom'
+
+/**
+ * Custom per-provider quota live connectivity test endpoint (`POST`).
+ * Evaluates draft or stored credentials on the host without persisting secrets
+ * or polluting the quota cache, returning normalized windows or a friendly error.
+ */
+export const QUOTA_CUSTOM_TEST_PATH = '/token-usage/quota/custom/test'
+
 /** The migration-progress endpoint path, polled by the browser card. */
 export const MIGRATION_PATH = '/token-usage/migration'
 
@@ -3384,6 +3400,132 @@ export type QuotaOverviewPayload =
   | (QuotaCadence & {
     status: 'disabled'
   })
+
+// ---------------------------------------------------------------------------
+// Custom per-provider quota lookup (volcengine & extensible templates)
+// ---------------------------------------------------------------------------
+
+/** Built-in custom quota template ids shipped by `token-usage-quota`. */
+export type CustomQuotaTemplateId =
+  | 'volcengine-coding-plan'
+  | 'volcengine-agent-plan'
+
+/** Declarative input field metadata exposed by a custom quota template. */
+export interface CustomQuotaFieldDescriptor {
+  /** Stable field key inside `params` or `secrets`. */
+  key: string
+  /** Input presentation kind (`secret` values are write-only and never echoed). */
+  kind: 'secret' | 'text'
+  /** Whether a value must be present before querying. */
+  required?: boolean
+  /** Default value applied when omitted (non-secret fields only). */
+  defaultValue?: string
+}
+
+/** Declarative metadata for one custom quota template rendered in the dialog. */
+export interface CustomQuotaTemplateDescriptor {
+  /** Stable template identifier (e.g. `volcengine-coding-plan`). */
+  id: CustomQuotaTemplateId
+  /** Adapter id stamped onto resulting `QuotaSnapshot` / `QuotaFailure` payloads. */
+  adapterId: string
+  /** Non-secret configuration parameters rendered as text inputs. */
+  paramFields: readonly CustomQuotaFieldDescriptor[]
+  /** Sensitive credential fields rendered as write-only secret inputs. */
+  secretFields: readonly CustomQuotaFieldDescriptor[]
+}
+
+/** Non-secret per-provider custom quota rule stored under `token-usage-quota`. */
+export interface CustomQuotaRuleConfig {
+  /** Selected custom quota template id. */
+  template: string
+  /** When `false`, the host skips credential reads and outbound requests for this provider. */
+  enabled: boolean
+  /** Non-secret template parameters (e.g. `{ region: 'cn-beijing' }`). */
+  params?: Record<string, string>
+}
+
+/** Map of provider route key → non-secret custom quota rule. */
+export type CustomQuotaConfigMap = Record<string, CustomQuotaRuleConfig>
+
+/** Active DSH model provider option surfaced in the custom quota configuration dialog. */
+export interface CustomQuotaProviderOption {
+  /** Provider route key from DSH's active model configuration. */
+  provider: string
+  /** Human-readable provider display name when known. */
+  displayName?: string
+  /** Configured inference base URL when resolvable (used for hints/suggestions). */
+  baseUrl?: string
+  /** Suggested template id when the provider's base URL matches a known plan endpoint. */
+  suggestedTemplate?: CustomQuotaTemplateId
+  /** Suggested default parameter overrides inferred from the provider's base URL. */
+  suggestedParams?: Record<string, string>
+}
+
+/** Client-safe view of one configured custom quota entry (secrets are boolean flags only). */
+export interface CustomQuotaEntryView {
+  provider: string
+  template: string
+  enabled: boolean
+  params: Record<string, string>
+  /** Per-secret-field presence flags (`true` means stored in host credentials; never raw values). */
+  secretsConfigured: Record<string, boolean>
+}
+
+/** Payload served by `GET /token-usage/quota/custom`. */
+export type CustomQuotaConfigPayload =
+  | {
+    status: 'ok'
+    /** Whether non-secret rules can be persisted to settings. */
+    settingsWritable: boolean
+    /** Whether secrets can be securely persisted via DSH `credentials` records. */
+    credentialsWritable: boolean
+    /** Declarative template catalog available for selection. */
+    templates: readonly CustomQuotaTemplateDescriptor[]
+    /** Providers currently active in DSH's model configuration. */
+    providers: readonly CustomQuotaProviderOption[]
+    /** Saved per-provider custom quota rules with secret presence flags. */
+    entries: readonly CustomQuotaEntryView[]
+  }
+  | {
+    status: 'disabled'
+  }
+
+/** Request payload accepted by `PUT /token-usage/quota/custom`. */
+export interface CustomQuotaSaveRequest {
+  provider: string
+  template: string
+  enabled: boolean
+  params?: Record<string, string>
+  /** Optional write-only secret updates; omitted/blank keys keep existing stored values unless `clearSecrets` is true. */
+  secrets?: Record<string, string>
+  /** When true, deletes the provider's stored secret record in `credentials`. */
+  clearSecrets?: boolean
+}
+
+/** Request payload accepted by `POST /token-usage/quota/custom/test`. */
+export interface CustomQuotaTestRequest {
+  provider: string
+  template: string
+  params?: Record<string, string>
+  /** Optional draft secrets; omitted/blank fields fall back to stored secrets for `provider`. */
+  secrets?: Record<string, string>
+}
+
+/** Response payload returned by `POST /token-usage/quota/custom/test`. */
+export type CustomQuotaTestPayload =
+  | {
+    status: 'ok'
+    provider: string
+    adapterId: string
+    planTier?: string
+    windows: QuotaWindow[]
+  }
+  | {
+    status: 'error'
+    provider: string
+    adapterId: string
+    error: QuotaError
+  }
 
 // ---------------------------------------------------------------------------
 // Annual report easter egg

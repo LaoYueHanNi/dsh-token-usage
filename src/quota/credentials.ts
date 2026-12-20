@@ -134,6 +134,8 @@ export async function resolveQuotaCredentials(input: {
   resolveCredential?: CredentialResolver
   readRecord?: CredentialRecordReader
   authorizeDeepSeekApiKey?: DeepSeekApiKeyAuthorizer
+  /** When true, only resolve settings metadata (`baseUrl` / `displayName`) without reading any secret or env var. */
+  skipSecret?: boolean
 }): Promise<ResolvedQuotaCredentials> {
   const { provider } = input
   // Directory entry: the host's llm service when injected, else the
@@ -154,30 +156,32 @@ export async function resolveQuotaCredentials(input: {
   let authBaseUrl: string | undefined
   let authApiKeyEnv: string | undefined
   let apiKey: string | undefined
-  if (provider === 'deepseek-official' && input.authorizeDeepSeekApiKey !== undefined) {
-    try {
-      const authorized = await input.authorizeDeepSeekApiKey()
-      if (authorized !== undefined) {
-        apiKey = stringField(authorized.apiKey)
-        authBaseUrl = stringField(authorized.baseUrl)
-        authApiKeyEnv = stringField(authorized.apiKeyEnv)
+  if (input.skipSecret !== true) {
+    if (provider === 'deepseek-official' && input.authorizeDeepSeekApiKey !== undefined) {
+      try {
+        const authorized = await input.authorizeDeepSeekApiKey()
+        if (authorized !== undefined) {
+          apiKey = stringField(authorized.apiKey)
+          authBaseUrl = stringField(authorized.baseUrl)
+          authApiKeyEnv = stringField(authorized.apiKeyEnv)
+        }
+      } catch {
+        // Fall through to the direct settings/credentials chain if deepseekAuth cannot resolve.
       }
-    } catch {
-      // Fall through to the direct settings/credentials chain if deepseekAuth cannot resolve.
     }
-  }
 
-  // Chain: credentials seam → pi-ai record store → process env. Each
-  // layer is per-call by contract; no layer caches across queries.
-  if (apiKey === undefined && input.resolveCredential !== undefined) {
-    apiKey = await input.resolveCredential(ref)
-  }
-  if (apiKey === undefined && input.readRecord !== undefined) {
-    const stored = await input.readRecord(recordKeyOf(provider))
-    apiKey = stringField(stored?.key)
-  }
-  if (apiKey === undefined) {
-    apiKey = stringField(process.env[ref])
+    // Chain: credentials seam → pi-ai record store → process env. Each
+    // layer is per-call by contract; no layer caches across queries.
+    if (apiKey === undefined && input.resolveCredential !== undefined) {
+      apiKey = await input.resolveCredential(ref)
+    }
+    if (apiKey === undefined && input.readRecord !== undefined) {
+      const stored = await input.readRecord(recordKeyOf(provider))
+      apiKey = stringField(stored?.key)
+    }
+    if (apiKey === undefined) {
+      apiKey = stringField(process.env[ref])
+    }
   }
 
   const effectiveBaseUrl = baseURL ?? authBaseUrl

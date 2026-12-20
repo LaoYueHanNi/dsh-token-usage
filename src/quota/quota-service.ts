@@ -17,9 +17,11 @@
  */
 
 import type {
-  QuotaError, QuotaFailure, QuotaOverviewItem, QuotaOverviewPayload, QuotaPayload, QuotaSnapshot,
+  CustomQuotaRuleConfig, QuotaError, QuotaFailure, QuotaOverviewItem, QuotaOverviewPayload, QuotaPayload, QuotaSnapshot,
 } from '../wire.ts'
 import { normalizeProviderName } from '../provider-label.ts'
+import { resolveCustomQuotaTemplate, type CustomQuotaTemplateDefinition } from './custom-templates.ts'
+import type { CustomQuotaSecretPayload } from './custom-store.ts'
 import { resolveQuotaAdapter } from './registry.ts'
 import { magpieAdapter, MagpieDetector, magpieQuotaUrl } from './adapters/magpie.ts'
 import type { ProviderSighting } from './provider-tracking.ts'
@@ -78,6 +80,12 @@ export interface QuotaServiceDeps {
   /** The magpie-gateway probe consulted when no registry adapter matches
    * a route; tests stub it. Defaults to a plain detector instance. */
   magpieDetector?: MagpieDetector
+  /** Resolve a user-configured custom quota rule for one provider route, if any. */
+  resolveCustomRule?: (provider: string) => CustomQuotaRuleConfig | undefined
+  /** List provider route keys that currently carry a custom quota rule. */
+  listCustomProviders?: () => readonly string[]
+  /** Read host-stored secrets for a custom quota provider (called ONLY when enabled). */
+  readCustomSecrets?: (provider: string) => Promise<CustomQuotaSecretPayload | undefined>
 }
 
 /** One cached provider ok result. */
@@ -194,6 +202,55 @@ interface ResolvedOverviewCandidate {
   mergedProviders: string[]
 }
 
+/** Build a lightweight QuotaAdapter wrapping one resolved custom template + secrets. */
+function buildCustomTemplateAdapter(
+  provider: string,
+  template: CustomQuotaTemplateDefinition,
+  params: Readonly<Record<string, string>>,
+  secrets: Readonly<Record<string, string>>,
+): QuotaAdapter {
+  return {
+    id: template.adapterId,
+    label: template.label,
+    routes: [provider],
+    usesApiKey: false,
+    ...(template.queryTimeoutMs !== undefined ? { queryTimeoutMs: template.queryTimeoutMs } : {}),
+    matches: () => true,
+    query: ctx => template.query({
+      provider,
+      params,
+      secrets,
+      ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+      fetchFn: ctx.fetchFn,
+    }),
+  }
+}
+
+function hasAllRequiredSecrets(
+  template: CustomQuotaTemplateDefinition,
+  secrets: Readonly<Record<string, string>>,
+): boolean {
+  return template.secretFields.every((field) => {
+    if (field.required === false) return true
+    const val = secrets[field.key]
+    return typeof val === 'string' && val.trim() !== ''
+  })
+}
+
+function customDedupeKey(
+  template: CustomQuotaTemplateDefinition,
+  params: Readonly<Record<string, string>>,
+  secrets: Readonly<Record<string, string>>,
+): string {
+  const paramPart = template.paramFields
+    .map(field => `${field.key}=${params[field.key] ?? field.defaultValue ?? ''}`)
+    .join('&')
+  const secretPart = template.secretFields
+    .map(field => secrets[field.key] ?? '')
+    .join('\u0001')
+  return `custom:${template.id}\u0000${paramPart}\u0000${secretPart}`
+}
+
 /** Stable alphabetical ordering for overview cards by display label, then route key. */
 function compareOverviewItems(left: QuotaOverviewItem, right: QuotaOverviewItem): number {
   const leftLabel = left.providerName ?? left.provider
@@ -216,6 +273,11 @@ export class QuotaService {
   /** The poll cadence every payload carries. */
   get intervalSec(): number {
     return this.#deps.intervalSec ?? 60
+  }
+
+  /** Clear cached quota snapshots (called when custom rules or credentials change). */
+  clearCache(): void {
+    this.#cache.clear()
   }
 
   /**
@@ -241,6 +303,47 @@ export class QuotaService {
     const model = hintLive && modelHint !== undefined && modelHint !== ''
       ? modelHint
       : sighting !== undefined && sighting.provider === provider ? sighting.model : undefined
+
+    // Custom per-provider quota rules take precedence over built-in discovery.
+    // When explicitly disabled, short-circuit immediately WITHOUT reading any
+    // credentials or issuing any outbound request.
+    const customRule = this.#deps.resolveCustomRule?.(provider)
+    if (customRule !== undefined) {
+      if (!customRule.enabled) {
+        return {
+          status: 'unsupported',
+          provider,
+          intervalSec: this.intervalSec,
+        }
+      }
+      const template = resolveCustomQuotaTemplate(customRule.template)
+      if (template !== undefined) {
+        const credentials = withCatalogBaseUrl(provider, await this.#deps.resolveCredentials(provider))
+        const stored = await this.#deps.readCustomSecrets?.(provider)
+        const secrets = stored !== undefined && (stored.template === '' || stored.template === template.id)
+          ? stored.secrets
+          : {}
+        const adapter = buildCustomTemplateAdapter(provider, template, customRule.params ?? {}, secrets)
+        const providerName = displayNameOf(provider, credentials, adapter)
+        if (!hasAllRequiredSecrets(template, secrets)) {
+          return {
+            status: 'error',
+            provider,
+            ...(providerName !== undefined ? { providerName } : {}),
+            adapterId: adapter.id,
+            fetchedAt: this.#now(),
+            intervalSec: this.intervalSec,
+            error: {
+              kind: 'no-credential',
+              message: provider,
+              reason: 'missing-credential',
+            },
+          }
+        }
+        return this.#queryCached(provider, model, providerName, credentials, adapter, false)
+      }
+    }
+
     const credentials = withCatalogBaseUrl(provider, await this.#deps.resolveCredentials(provider))
     let adapter = resolveQuotaAdapter({
       provider,
@@ -314,6 +417,11 @@ export class QuotaService {
         existing.active = true
       }
     }
+    for (const customProvider of this.#deps.listCustomProviders?.() ?? []) {
+      if (customProvider !== '' && !byKey.has(customProvider)) {
+        byKey.set(customProvider, { provider: customProvider, active: true })
+      }
+    }
     if (targetProvider !== undefined && targetProvider !== '' && !byKey.has(targetProvider)) {
       byKey.set(targetProvider, { provider: targetProvider, active: true })
     }
@@ -366,6 +474,30 @@ export class QuotaService {
     candidate: QuotaProviderCandidate,
   ): Promise<ResolvedOverviewCandidate | undefined> {
     const { provider } = candidate
+    const customRule = this.#deps.resolveCustomRule?.(provider)
+    if (customRule !== undefined) {
+      // Disabled custom rule: skip credential reads and outbound requests completely.
+      if (!customRule.enabled) return undefined
+      const template = resolveCustomQuotaTemplate(customRule.template)
+      if (template !== undefined) {
+        const stored = await this.#deps.readCustomSecrets?.(provider)
+        const secrets = stored !== undefined && (stored.template === '' || stored.template === template.id)
+          ? stored.secrets
+          : {}
+        if (!hasAllRequiredSecrets(template, secrets)) return undefined
+        const credentials = withCatalogBaseUrl(provider, await this.#deps.resolveCredentials(provider))
+        const adapter = buildCustomTemplateAdapter(provider, template, customRule.params ?? {}, secrets)
+        return {
+          provider,
+          credentials,
+          adapter,
+          canonicalRoute: true,
+          dedupeKey: customDedupeKey(template, customRule.params ?? {}, secrets),
+          mergedProviders: [],
+        }
+      }
+    }
+
     const credentials = withCatalogBaseUrl(provider, await this.#deps.resolveCredentials(provider))
     let adapter = resolveQuotaAdapter({
       provider,
