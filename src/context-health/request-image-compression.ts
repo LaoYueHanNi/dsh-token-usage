@@ -12,11 +12,13 @@
  * turns emit byte-identical base64 payloads and preserve provider prefix caches
  * as well as Anthropic `prefix-binding` digests.
  *
- * When a request image is actually tightened during an active LLM stream, an
- * `ignorable: true` session event (`token-usage/image-compressed`, no
- * `surfaceOp`, never model-visible) is recorded once per `(sessionId,
- * attachmentId, variantId)` so the conversation UI can surface both the
- * compact inline notice under the message and the composer-dock summary pill.
+ * When a request image is actually tightened during an active LLM stream, the
+ * event is recorded solely in the plugin-owned `<dataDir>/image-compressions.jsonl`
+ * ledger (marking the first occurrence per `(sessionId, attachmentId, variantId)`
+ * as `kind: 'compressed'` and subsequent cache reuses as `kind: 'reused'`).
+ * The plugin never appends custom events to the host `Session` log, because
+ * host `session.append()` drops `opts.ignorable` and un-marked unknown events
+ * permanently prevent the host from reopening the session log.
  *
  * @module token-usage/context-health/request-image-compression
  */
@@ -28,7 +30,7 @@ import { localDayKeyOf } from './advisory-log.ts'
 import type { ImageCompressionConfig, ImageCompressionPreset } from './contract.ts'
 import type { ImageCompressionLog, ImageCompressionLogRecord } from './image-compression-log.ts'
 
-/** Custom ignorable session event type emitted when the plugin tightens a request image. */
+/** Legacy custom session event type retained for read-only decoding and historical log repair. */
 export const IMAGE_COMPRESSED_EVENT_TYPE = 'token-usage/image-compressed' as const
 
 /** Source role of the compressed image within the conversation history. */
@@ -125,7 +127,6 @@ export interface AttachmentStoreLike {
 
 interface SessionLike {
   readonly events?: readonly { readonly type?: string; readonly data?: unknown }[]
-  append?: (type: string, data: unknown, options?: { ignorable?: boolean }) => unknown
 }
 
 interface SessionRegistryLike {
@@ -371,10 +372,15 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
     if (compressedBytes === undefined || compressedWidth === undefined || compressedHeight === undefined || originalBytes === undefined) {
       return
     }
-    const actuallyReduced = compressedBytes < originalBytes
-      || compressedWidth < ref.width
-      || compressedHeight < ref.height
-    if (!actuallyReduced) return
+    // Only report compression when byte size actually dropped; emitting a
+    // "saved 0 B" event when re-encoding kept or increased size is misleading.
+    if (!Number.isFinite(compressedBytes)
+      || !Number.isFinite(originalBytes)
+      || !Number.isFinite(compressedWidth)
+      || !Number.isFinite(compressedHeight)
+      || compressedBytes >= originalBytes) {
+      return
+    }
 
     const variantId = typeof result?.variantId === 'string' && result.variantId !== ''
       ? result.variantId
@@ -396,34 +402,12 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
       }
       seen.add(key)
       isFirstInSession = false
-    }
-
-    if (isFirstInSession && session !== undefined && typeof session.append === 'function') {
+    } else if (isFirstInSession) {
       if (seen === undefined) {
         seen = new Set<string>()
         setRecordedSession(active.sessionId, seen)
       }
       seen.add(key)
-      const payload: ImageCompressedEventData = {
-        attachmentId,
-        variantId,
-        source,
-        preset: policy.preset,
-        originalWidth: ref.width,
-        originalHeight: ref.height,
-        originalBytes,
-        compressedWidth,
-        compressedHeight,
-        compressedBytes,
-        mediaType,
-        ...(name !== undefined ? { name } : {}),
-      }
-      try {
-        session.append(IMAGE_COMPRESSED_EVENT_TYPE, payload, { ignorable: true })
-      } catch (_appendFailure) {
-        // Best-effort UI notification: never interrupt or fail the model request.
-        seen.delete(key)
-      }
     }
 
     if (compressionLog !== undefined) {
@@ -451,7 +435,7 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
         compressedWidth,
         compressedHeight,
         compressedBytes,
-        savedBytes: Math.max(0, originalBytes - compressedBytes),
+        savedBytes: originalBytes - compressedBytes,
         mediaType,
         ...(name !== undefined ? { name } : {}),
         kind: isFirstInSession ? 'compressed' : 'reused',
@@ -479,10 +463,10 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
       if (!isEnabled() || typeof sessionId !== 'string' || sessionId === '') {
         return next()
       }
+      // Always bind the active session context even if initial `messages` carry
+      // no image refs (e.g. injected downstream or resolved lazily), falling
+      // back to `'user'` attribution so real compressions are never dropped.
       const imageSources = collectMessageImageSources(raw.messages)
-      if (imageSources.size === 0) {
-        return next()
-      }
       const active: ActiveStreamContext = {
         sessionId,
         ...(typeof raw.turn === 'number' && Number.isFinite(raw.turn) ? { turn: raw.turn } : {}),

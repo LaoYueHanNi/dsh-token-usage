@@ -41,7 +41,7 @@ import {
   resolveAlertsConfig,
 } from './alerts.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, serializeProviderCostMultipliers, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -571,8 +571,9 @@ function slimSessionPayload(input: {
   peakSchedule: ActivePeakSchedule | undefined
   activeProvider: string | undefined
   budget: BudgetSnapshot | undefined
+  chipImageCompressions: readonly SessionImageCompressionSummaryItem[] | undefined
 }): SessionChipStatsPayload | SessionDetailStatsPayload | SessionFullStatsPayload {
-  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, providerCostMultipliers, subagents, contextHealth, peakSchedule, activeProvider, budget } = input
+  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, providerCostMultipliers, subagents, contextHealth, peakSchedule, activeProvider, budget, chipImageCompressions } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
@@ -598,6 +599,9 @@ function slimSessionPayload(input: {
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
     ...(activeProvider !== undefined ? { activeProvider } : {}),
     ...(budget !== undefined ? { budget } : {}),
+    ...(fields === 'chip' && chipImageCompressions !== undefined && chipImageCompressions.length > 0
+      ? { imageCompressions: chipImageCompressions }
+      : {}),
   } satisfies SessionChipStatsPayload
   if (fields === 'chip') return chip
   const allSeries = series ?? []
@@ -1085,8 +1089,81 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return undefined
           })
           : undefined
-        // Image compression is independent of `contextHealthEnabled`, so always
-        // attach first-time compression anchors when records exist for the session.
+        // Image compression is independent of `contextHealthEnabled`.
+        // On `fields=chip`, send only the focused root session's deduplicated
+        // (latest per attachmentId) items to drive the composer-dock pill with
+        // zero extra polling; omit the field completely when empty.
+        const chipImageCompressions: readonly SessionImageCompressionSummaryItem[] | undefined =
+          scoped !== undefined
+          && filter.fields === 'chip'
+          && contextHealthSessionId !== undefined
+          && options.sessionImageCompressions !== undefined
+            ? await options.sessionImageCompressions([contextHealthSessionId])
+              .then((records) => {
+                if (records.length === 0) return undefined
+                const byAttachment = new Map<string, SessionImageCompressionSummaryItem>()
+                for (const rec of records) {
+                  const saved = Math.max(0, rec.savedBytes)
+                  const existing = byAttachment.get(rec.attachmentId)
+                  if (existing === undefined) {
+                    byAttachment.set(rec.attachmentId, {
+                      ts: rec.ts,
+                      attachmentId: rec.attachmentId,
+                      variantId: rec.variantId,
+                      source: rec.source,
+                      preset: rec.preset,
+                      originalWidth: rec.originalWidth,
+                      originalHeight: rec.originalHeight,
+                      originalBytes: rec.originalBytes,
+                      compressedWidth: rec.compressedWidth,
+                      compressedHeight: rec.compressedHeight,
+                      compressedBytes: rec.compressedBytes,
+                      mediaType: rec.mediaType,
+                      ...(rec.name !== undefined && rec.name !== '' ? { name: rec.name } : {}),
+                      sendCount: 1,
+                      cumulativeSavedBytes: saved,
+                    })
+                    continue
+                  }
+                  const sendCount = (existing.sendCount ?? 1) + 1
+                  const cumulativeSavedBytes = (existing.cumulativeSavedBytes ?? Math.max(0, existing.originalBytes - existing.compressedBytes)) + saved
+                  if (existing.ts > rec.ts) {
+                    byAttachment.set(rec.attachmentId, {
+                      ...existing,
+                      sendCount,
+                      cumulativeSavedBytes,
+                    })
+                  } else {
+                    byAttachment.set(rec.attachmentId, {
+                      ts: rec.ts,
+                      attachmentId: rec.attachmentId,
+                      variantId: rec.variantId,
+                      source: rec.source,
+                      preset: rec.preset,
+                      originalWidth: rec.originalWidth,
+                      originalHeight: rec.originalHeight,
+                      originalBytes: rec.originalBytes,
+                      compressedWidth: rec.compressedWidth,
+                      compressedHeight: rec.compressedHeight,
+                      compressedBytes: rec.compressedBytes,
+                      mediaType: rec.mediaType,
+                      ...(rec.name !== undefined && rec.name !== ''
+                        ? { name: rec.name }
+                        : (existing.name !== undefined ? { name: existing.name } : {})),
+                      sendCount,
+                      cumulativeSavedBytes,
+                    })
+                  }
+                }
+                return byAttachment.size > 0 ? [...byAttachment.values()] : undefined
+              })
+              .catch((error: unknown) => {
+                logger.warn('[token-usage] chip image compressions read failed:', error)
+                return undefined
+              })
+            : undefined
+        // On `fields=session` / `full`, attach first-time compression anchors
+        // when records exist for the session scope.
         const sessionImageCompressions = scoped !== undefined
           && filter.fields !== 'chip'
           && options.sessionImageCompressions !== undefined
@@ -1106,11 +1183,52 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           }
           : rawSplitSeries
         const splitSeries = withAdvisories !== undefined && sessionImageCompressions.length > 0
-          ? {
-            ...withAdvisories,
-            all: attachImageCompressionsToRequestPoints(withAdvisories.all, sessionImageCompressions),
-            main: attachImageCompressionsToRequestPoints(withAdvisories.main, sessionImageCompressions),
-          }
+          ? (() => {
+            // Only the focused root session's own compression events belong on
+            // `main`; subtree descendant compressions stay on `all` only.
+            const mainImageCompressions = contextHealthSessionId !== undefined
+              ? sessionImageCompressions.filter(rec => rec.sessionId === contextHealthSessionId)
+              : sessionImageCompressions
+            const durationMsOf = (rec: UsageRecord): number | undefined => {
+              if (typeof rec.startedAt === 'number' && Number.isFinite(rec.startedAt) && rec.time > rec.startedAt) {
+                return rec.time - rec.startedAt
+              }
+              if (typeof rec.latencyMs === 'number' && Number.isFinite(rec.latencyMs) && rec.latencyMs > 0) {
+                return rec.latencyMs
+              }
+              if (rec.attemptTiming !== undefined
+                && Number.isFinite(rec.attemptTiming.startedAt)
+                && Number.isFinite(rec.attemptTiming.settledAt)
+                && rec.attemptTiming.settledAt > rec.attemptTiming.startedAt) {
+                return rec.attemptTiming.settledAt - rec.attemptTiming.startedAt
+              }
+              return undefined
+            }
+            const durationMapOf = (records: readonly UsageRecord[], includeAux: boolean): Map<number, number> => {
+              const map = new Map<number, number>()
+              for (const rec of records) {
+                if (rec.kind === 'web') continue
+                if (!includeAux && rec.kind === 'aux') continue
+                if ((rec.kind === 'failure' || rec.failureCode !== undefined) && rec.usage === undefined) continue
+                const d = durationMsOf(rec)
+                if (d === undefined) continue
+                const prev = map.get(rec.time)
+                if (prev === undefined || d > prev) map.set(rec.time, d)
+              }
+              return map
+            }
+            const allDurations = scoped !== undefined ? durationMapOf(scoped, true) : undefined
+            const mainDurations = scoped !== undefined && mainImageCompressions.length > 0
+              ? durationMapOf(scoped, false)
+              : undefined
+            return {
+              ...withAdvisories,
+              all: attachImageCompressionsToRequestPoints(withAdvisories.all, sessionImageCompressions, allDurations),
+              main: mainImageCompressions.length > 0
+                ? attachImageCompressionsToRequestPoints(withAdvisories.main, mainImageCompressions, mainDurations)
+                : withAdvisories.main,
+            }
+          })()
           : withAdvisories
         // Active peak/off-peak schedule for session-scoped surfaces (CostPill &
         // TrendChart peak bands): prefer the latest main-conversation model so
@@ -1197,6 +1315,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             peakSchedule,
             activeProvider,
             budget,
+            chipImageCompressions,
           })
           : {
             ...summaryRest,

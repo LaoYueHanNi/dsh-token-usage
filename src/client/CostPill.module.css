@@ -20,6 +20,7 @@
   box-sizing: border-box;
   max-width: 100%;
   min-width: 0;
+  overflow: hidden;
   padding: 1px 8px;
   border: none;
   border-radius: 999px;

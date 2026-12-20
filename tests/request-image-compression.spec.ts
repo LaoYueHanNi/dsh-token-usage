@@ -41,7 +41,6 @@ import {
 } from '../src/context-health/image-compression-log.ts'
 import {
   DEFAULT_IMAGE_COMPRESSION_PRESET,
-  IMAGE_COMPRESSED_EVENT_TYPE,
   IMAGE_COMPRESSION_PRESET_SPECS,
   mountRequestImageCompression,
   REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX,
@@ -248,15 +247,12 @@ describe('request-image-compression', () => {
     await legacyFork.dispose()
   })
 
-  it('emits deduplicated ignorable session events with user/tool attribution during llm/stream', async () => {
+  it('never appends custom session events and records deduplicated compressed/reused ledger rows with user/tool attribution', async () => {
     const ctx = new Context()
-    const appended: Array<{ type: string; data: unknown; options?: { ignorable?: boolean } }> = []
+    const appendSpy = vi.fn()
     const fakeSession = {
       events: [] as Array<{ type: string; data: unknown }>,
-      append(type: string, data: unknown, options?: { ignorable?: boolean }) {
-        appended.push({ type, data, options })
-        this.events.push({ type, data })
-      },
+      append: appendSpy,
     }
     new (class extends Service {
       constructor(c: Context) { super(c, 'sessions' as never, true) }
@@ -345,47 +341,18 @@ describe('request-image-compression', () => {
     }
 
     try {
-      // Turn 1: emits one ignorable event per compressed image with accurate source attribution.
+      // Turn 1: NEVER calls session.append; writes `compressed` rows to plugin ledger.
       await runOneStream(1, 0)
-      expect(appended).toHaveLength(2)
-      expect(appended[0]).toEqual({
-        type: IMAGE_COMPRESSED_EVENT_TYPE,
-        options: { ignorable: true },
-        data: expect.objectContaining({
-          attachmentId: 'sha256:user-img',
-          source: 'user',
-          preset: 'balanced',
-          originalWidth: 1718,
-          originalHeight: 1194,
-          originalBytes: 1_585_000,
-          compressedWidth: 1280,
-          compressedHeight: 890,
-          compressedBytes: 72_000,
-          name: 'screen.png',
-        }),
-      })
-      expect(appended[1]).toEqual({
-        type: IMAGE_COMPRESSED_EVENT_TYPE,
-        options: { ignorable: true },
-        data: expect.objectContaining({
-          attachmentId: 'sha256:tool-img',
-          source: 'tool',
-          preset: 'balanced',
-          compressedWidth: 1280,
-          compressedHeight: 720,
-        }),
-      })
+      expect(appendSpy).not.toHaveBeenCalled()
 
-      // Turn 2 (same preset/variant): session UI event is deduplicated, while JSONL ledger records `reused`.
+      // Turn 2 (same preset/variant): ledger records `reused`, still 0 session.append calls.
       await runOneStream(2, 1)
-      expect(appended).toHaveLength(2)
+      expect(appendSpy).not.toHaveBeenCalled()
 
-      // Turn 3 (preset switched to compact -> new variantId): appends updated compression notices.
+      // Turn 3 (preset switched to compact -> new variantId): records fresh `compressed` rows.
       liveConfig = { enabled: true, preset: 'compact' }
       await runOneStream(3, 0)
-      expect(appended).toHaveLength(4)
-      expect((appended[2]!.data as { preset: string; compressedWidth: number }).preset).toBe('compact')
-      expect((appended[2]!.data as { preset: string; compressedWidth: number }).compressedWidth).toBe(1024)
+      expect(appendSpy).not.toHaveBeenCalled()
 
       await compressionLog.flush()
       const ledger = await compressionLog.readForSessions(['sess-1'])
@@ -399,7 +366,22 @@ describe('request-image-compression', () => {
         attachmentId: 'sha256:user-img',
         source: 'user',
         preset: 'balanced',
+        originalWidth: 1718,
+        originalHeight: 1194,
+        originalBytes: 1_585_000,
+        compressedWidth: 1280,
+        compressedHeight: 890,
+        compressedBytes: 72_000,
         savedBytes: 1_585_000 - 72_000,
+        name: 'screen.png',
+        kind: 'compressed',
+      })
+      expect(ledger[1]).toMatchObject({
+        attachmentId: 'sha256:tool-img',
+        source: 'tool',
+        preset: 'balanced',
+        compressedWidth: 1280,
+        compressedHeight: 720,
         kind: 'compressed',
       })
       expect(ledger[2]).toMatchObject({
@@ -414,6 +396,7 @@ describe('request-image-compression', () => {
         turn: 3,
         step: 0,
         preset: 'compact',
+        compressedWidth: 1024,
         kind: 'compressed',
       })
     } finally {
@@ -538,6 +521,282 @@ describe('request-image-compression', () => {
     expect(overview.sessionCount).toBe(2)
     expect(overview.bySource.user.totalSavedBytes).toBe(1_600_000)
     expect(overview.bySource.tool.totalSavedBytes).toBe(500_000)
+  })
+
+  it('anchors >180s long requests by duration window or forward lookup and never snaps backward onto finished requests', () => {
+    const baseRecord = (attachmentId: string, ts: number): ImageCompressionLogRecord => ({
+      ts,
+      day: '2026-12-19',
+      sessionId: 's-long',
+      attachmentId,
+      variantId: `v-${attachmentId}`,
+      source: 'user',
+      preset: 'balanced',
+      originalWidth: 2000,
+      originalHeight: 1000,
+      originalBytes: 1_000_000,
+      compressedWidth: 1280,
+      compressedHeight: 640,
+      compressedBytes: 200_000,
+      savedBytes: 800_000,
+      mediaType: 'image/webp',
+      kind: 'compressed',
+    })
+
+    // Previous request finished at t=100s; long request runs t=120s..t=370s (250s > 180s).
+    const points = [
+      { time: 100_000, tokens: 4000 },
+      { time: 370_000, tokens: 9000 },
+    ]
+    const durations = new Map<number, number>([
+      [100_000, 15_000],
+      [370_000, 250_000],
+    ])
+
+    // 1. With durationMs: matches in-flight window even when >180s before completion.
+    const byWindow = attachImageCompressionsToRequestPoints(
+      points,
+      [baseRecord('img-window', 120_000)],
+      durations,
+    )
+    expect(byWindow[0]!.imageCompressions).toBeUndefined()
+    expect(byWindow[1]!.imageCompressions?.map(m => m.attachmentId)).toEqual(['img-window'])
+
+    // 2. With small pre-start skew (5s before request start): still anchors to the long request.
+    const bySkew = attachImageCompressionsToRequestPoints(
+      points,
+      [baseRecord('img-skew', 115_000)],
+      durations,
+    )
+    expect(bySkew[0]!.imageCompressions).toBeUndefined()
+    expect(bySkew[1]!.imageCompressions?.map(m => m.attachmentId)).toEqual(['img-skew'])
+
+    // 3. Very long request (>600s) with durationMs still anchors cleanly.
+    const veryLong = attachImageCompressionsToRequestPoints(
+      [{ time: 100_000, tokens: 4000 }, { time: 900_000, tokens: 12000 }],
+      [baseRecord('img-very-long', 120_000)],
+      new Map<number, number>([[100_000, 10_000], [900_000, 780_000]]),
+    )
+    expect(veryLong[0]!.imageCompressions).toBeUndefined()
+    expect(veryLong[1]!.imageCompressions?.map(m => m.attachmentId)).toEqual(['img-very-long'])
+
+    // 4. Without durationMs: prefers the first point ending at/after rec.ts, never snaps backward.
+    const forward = attachImageCompressionsToRequestPoints(
+      points,
+      [baseRecord('img-forward', 120_000)],
+    )
+    expect(forward[0]!.imageCompressions).toBeUndefined()
+    expect(forward[1]!.imageCompressions?.map(m => m.attachmentId)).toEqual(['img-forward'])
+
+    // 5. Only an already-finished request exists well before rec.ts: leave unattached instead of mis-anchoring.
+    const onlyFinished = attachImageCompressionsToRequestPoints(
+      [{ time: 100_000, tokens: 4000 }],
+      [baseRecord('img-orphan', 120_000)],
+      new Map<number, number>([[100_000, 10_000]]),
+    )
+    expect(onlyFinished[0]!.imageCompressions).toBeUndefined()
+  })
+
+  it('skips emitting ledger rows (and never calls session.append) when re-encoding does not reduce byte size', async () => {
+    const ctx = new Context()
+    const appendSpy = vi.fn()
+    const fakeSession = {
+      events: [] as Array<{ type: string; data: unknown }>,
+      append: appendSpy,
+    }
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'sessions' as never, true) }
+      get(id: string) { return id === 'sess-no-save' ? fakeSession : undefined }
+    })(ctx)
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'llm' as never, true) }
+    })(ctx)
+
+    let returnedBytes = 100_000
+    const attachments = new (class extends Service {
+      constructor(c: Context) { super(c, 'attachments' as never, true) }
+      async readImageRequest(_ref: ImageAttachmentRefLike, target: ImageRequestTargetLike) {
+        return {
+          variantId: `var:${target.width}x${target.height}:${returnedBytes}`,
+          width: target.width,
+          height: target.height,
+          bytes: returnedBytes,
+          mediaType: 'image/jpeg',
+        }
+      }
+    })(ctx)
+
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-img-nosave-'))
+    const compressionLog = new ImageCompressionLog(() => dataDir)
+    const fork = ctx.plugin({
+      name: 'test-image-compression-no-save',
+      apply(subCtx) {
+        mountRequestImageCompression({
+          ctx: subCtx,
+          isEnabled: () => true,
+          getPolicy: () => resolveImageCompressionPolicy({ preset: 'balanced' }),
+          compressionLog,
+        })
+      },
+    })
+    await new Promise(resolve => { setTimeout(resolve, 10) })
+
+    const ref: ImageAttachmentRefLike = {
+      attachmentId: 'sha256:no-save',
+      width: 2560,
+      height: 1440,
+      bytes: 100_000,
+      mediaType: 'image/jpeg',
+    }
+    const routeTarget: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 2 * 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+    const runStream = async () => {
+      const iterable = (ctx as unknown as {
+        waterfall: (name: string, options: unknown, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>
+      }).waterfall('llm/stream', {
+        sessionId: 'sess-no-save',
+        turn: 1,
+        step: 0,
+        messages: [{ role: 'user', content: [{ type: 'image', attachment: ref }] }],
+      }, async function* () {
+        const res = await attachments.readImageRequest(ref, routeTarget)
+        yield { type: 'finish', res }
+      })
+      for await (const _chunk of iterable) {
+        // drain
+      }
+    }
+
+    try {
+      // Equal bytes even though dimensions shrunk (2560x1440 -> 1280x720).
+      returnedBytes = 100_000
+      await runStream()
+      // Larger bytes after re-encoding.
+      returnedBytes = 120_000
+      await runStream()
+      await compressionLog.flush()
+      expect(appendSpy).not.toHaveBeenCalled()
+      expect(await compressionLog.readForSessions(['sess-no-save'])).toHaveLength(0)
+
+      // NaN bytes should also be ignored safely.
+      returnedBytes = Number.NaN
+      await runStream()
+      await compressionLog.flush()
+      expect(appendSpy).not.toHaveBeenCalled()
+      expect(await compressionLog.readForSessions(['sess-no-save'])).toHaveLength(0)
+
+      // Strictly smaller bytes records exact positive savings without touching host session.append.
+      returnedBytes = 60_000
+      await runStream()
+      await compressionLog.flush()
+      expect(appendSpy).not.toHaveBeenCalled()
+      const ledger = await compressionLog.readForSessions(['sess-no-save'])
+      expect(ledger).toHaveLength(1)
+      expect(ledger[0]?.savedBytes).toBe(40_000)
+    } finally {
+      await fork.dispose()
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('still establishes streamContext and records fallback user attribution when initial messages contain no image refs', async () => {
+    const ctx = new Context()
+    const appendSpy = vi.fn()
+    const fakeSession = {
+      events: [] as Array<{ type: string; data: unknown }>,
+      append: appendSpy,
+    }
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'sessions' as never, true) }
+      get(id: string) { return id === 'sess-late-img' ? fakeSession : undefined }
+    })(ctx)
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'llm' as never, true) }
+    })(ctx)
+    const attachments = new (class extends Service {
+      constructor(c: Context) { super(c, 'attachments' as never, true) }
+      async readImageRequest(_ref: ImageAttachmentRefLike, target: ImageRequestTargetLike) {
+        return {
+          variantId: `var:${target.width}x${target.height}`,
+          width: target.width,
+          height: target.height,
+          bytes: 80_000,
+          mediaType: 'image/jpeg',
+        }
+      }
+    })(ctx)
+
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-img-late-'))
+    const compressionLog = new ImageCompressionLog(() => dataDir)
+    const fork = ctx.plugin({
+      name: 'test-image-compression-late-source',
+      apply(subCtx) {
+        mountRequestImageCompression({
+          ctx: subCtx,
+          isEnabled: () => true,
+          getPolicy: () => resolveImageCompressionPolicy({ preset: 'balanced' }),
+          compressionLog,
+        })
+      },
+    })
+    await new Promise(resolve => { setTimeout(resolve, 10) })
+
+    const lateRef: ImageAttachmentRefLike = {
+      attachmentId: 'sha256:late-img',
+      width: 2560,
+      height: 1440,
+      bytes: 500_000,
+      mediaType: 'image/png',
+      name: 'late.png',
+    }
+    const routeTarget: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 2 * 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+
+    try {
+      const iterable = (ctx as unknown as {
+        waterfall: (name: string, options: unknown, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>
+      }).waterfall('llm/stream', {
+        sessionId: 'sess-late-img',
+        turn: 2,
+        step: 1,
+        provider: 'magpie',
+        model: 'claude-sonnet-4-6',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'no image block yet' }] }],
+      }, async function* () {
+        await attachments.readImageRequest(lateRef, routeTarget)
+        yield { type: 'finish' }
+      })
+      for await (const _chunk of iterable) {
+        // drain
+      }
+      await compressionLog.flush()
+
+      expect(appendSpy).not.toHaveBeenCalled()
+
+      const ledger = await compressionLog.readForSessions(['sess-late-img'])
+      expect(ledger).toHaveLength(1)
+      expect(ledger[0]).toMatchObject({
+        sessionId: 'sess-late-img',
+        attachmentId: 'sha256:late-img',
+        source: 'user',
+        originalBytes: 500_000,
+        compressedBytes: 80_000,
+        savedBytes: 420_000,
+        name: 'late.png',
+        kind: 'compressed',
+      })
+    } finally {
+      await fork.dispose()
+      await rm(dataDir, { recursive: true, force: true })
+    }
   })
 })
 
@@ -667,17 +926,14 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
   it('bounds the per-session dedupe cache to 500 entries using LRU eviction', async () => {
     expect(REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX).toBe(500)
     const ctx = new Context()
-    const appendedCounts = new Map<string, number>()
-    const sessionsById = new Map<string, { events: Array<{ type: string; data: unknown }>; append: (type: string, data: unknown) => void }>()
+    const appendSpy = vi.fn()
+    const sessionsById = new Map<string, { events: Array<{ type: string; data: unknown }>; append: typeof appendSpy }>()
     const getOrCreateSession = (id: string) => {
       let s = sessionsById.get(id)
       if (s === undefined) {
         s = {
           events: [],
-          append() {
-            // Leave events empty so dedupe strictly tests the in-memory LRU map.
-            appendedCounts.set(id, (appendedCounts.get(id) ?? 0) + 1)
-          },
+          append: appendSpy,
         }
         sessionsById.set(id, s)
       }
@@ -703,6 +959,8 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
       }
     })(ctx)
 
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-img-lru-'))
+    const compressionLog = new ImageCompressionLog(() => dataDir)
     const fork = ctx.plugin({
       name: 'test-image-compression-lru',
       apply(subCtx) {
@@ -710,6 +968,7 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
           ctx: subCtx,
           isEnabled: () => true,
           getPolicy: () => resolveImageCompressionPolicy({ preset: 'balanced' }),
+          compressionLog,
         })
       },
     })
@@ -749,17 +1008,21 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
       }
       // Touch s-0 so it becomes most-recently-used; s-1 becomes the oldest.
       await trigger('s-0')
-      expect(appendedCounts.get('s-0')).toBe(1)
+      await compressionLog.flush()
+      expect((await compressionLog.readForSessions(['s-0'])).map(r => r.kind)).toEqual(['compressed', 'reused'])
 
       // Adding s-500 evicts s-1 (oldest), keeping s-0.
       await trigger('s-500')
       await trigger('s-0')
-      expect(appendedCounts.get('s-0')).toBe(1)
-
       await trigger('s-1')
-      expect(appendedCounts.get('s-1')).toBe(2)
+      await compressionLog.flush()
+
+      expect(appendSpy).not.toHaveBeenCalled()
+      expect((await compressionLog.readForSessions(['s-0'])).map(r => r.kind)).toEqual(['compressed', 'reused', 'reused'])
+      expect((await compressionLog.readForSessions(['s-1'])).map(r => r.kind)).toEqual(['compressed', 'compressed'])
     } finally {
       await fork.dispose()
+      await rm(dataDir, { recursive: true, force: true })
     }
   })
 })

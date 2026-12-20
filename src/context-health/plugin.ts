@@ -34,6 +34,7 @@ import {
   mountRequestImageCompression,
   resolveImageCompressionPolicy,
 } from './request-image-compression.ts'
+import { repairLegacyImageCompressedSessionLogs } from './session-log-repair.ts'
 
 export const name = TOKEN_USAGE_CONTEXT_HEALTH_NS
 export const inject = ['tokenUsageCore', 'sessions', 'sessionPersistence']
@@ -395,6 +396,17 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
     getPolicy: effectiveImageCompressionPolicy,
     compressionLog: imageCompressionLog,
     logger,
+  })
+
+  // Idempotent, targeted repair for historical sessions written before this fix
+  // where host `session.append()` dropped `ignorable: true`.
+  void repairLegacyImageCompressedSessionLogs({
+    compressionLog: imageCompressionLog,
+    logger,
+  }).catch((err: unknown) => {
+    logger.warn(
+      `[token-usage] legacy session log repair task failed: ${err instanceof Error ? err.message : String(err)}`,
+    )
   })
 
   // Settings are rendered cohesively inside the bundle's TokenUsageCard rather

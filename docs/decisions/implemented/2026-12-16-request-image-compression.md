@@ -23,11 +23,11 @@ Status: implemented
    - 保留 `maxLongEdge` / `targetBytes` / `maxBytes` 可选配置覆盖，UI 保存仅读写 `enabled` 与 `preset` 并保留用户层已有的高级数值字段。
 3. **独立于「上下文体检」**：
    - 在 [TokenUsageCard.tsx](../../../src/client/TokenUsageCard.tsx) 的 Beta 区块内以虚线分隔为独立子块，用户可在不开启「上下文体检」与主动压缩的前提下单独启用图片压缩；仅随 `token-usage-context-health` 子组件整体停用而关闭。
-4. **对话过程显式感知与独立持久化台账（`ignorable: true` 会话事件 + `image-compressions.jsonl`）**：
-   - 通过 `llm/stream` pass-through waterfall 配合 `AsyncLocalStorage` 将当前 `sessionId`、`turn`、`step`、`provider`、`model` 及每张图片的来源角色（`user` / `tool`）透传至 `readImageRequest`；当图片实际发生体积或尺寸缩减时：
-     - 首次遇到 `(sessionId, attachmentId, variantId)` 追加一条不带 `surfaceOp` 的 `ignorable: true` 会话事件 `token-usage/image-compressed`（不进入模型上下文、不占 Token、未装插件的宿主自动忽略）；
-     - 同步通过 [image-compression-log.ts](../../../src/context-health/image-compression-log.ts) 写入插件数据目录独立台账 `<dataDir>/image-compressions.jsonl`（纳入 `migrate.ts` 迁移白名单，物理隔离于记账分片 `usage-*.jsonl`），并区分 `kind: 'compressed' | 'reused'` 与 `turn`/`step` 锚点，供后续单会话用量 Tab 与全局 Tab 统计及请求区间锚定使用。
-   - 前端零轮询消费该事件流：在 `conversation.chat.node` 以原生 24px 左对齐过程行渲染（与 `上下文注入`、`思考` 过程行视觉一致），同时在 `conversation.composer.dock` 展示与 `CostPill` 同排的「已压图」状态胶囊及明细浮层。
+4. **对话过程显式感知与独立持久化台账（仅写 `image-compressions.jsonl`，绝不写宿主会话事件）**：
+   - 通过 `llm/stream` pass-through waterfall 配合 `AsyncLocalStorage` 将当前 `sessionId`、`turn`、`step`、`provider`、`model` 及每张图片的来源角色（`user` / `tool`）透传至 `readImageRequest`；当图片实际发生体积缩减时，同步通过 [image-compression-log.ts](../../../src/context-health/image-compression-log.ts) 写入插件数据目录独立台账 `<dataDir>/image-compressions.jsonl`（纳入 `migrate.ts` 迁移白名单，物理隔离于记账分片 `usage-*.jsonl`），并依托有界 LRU 内存集合（500 会话）区分 `kind: 'compressed' | 'reused'` 与 `turn`/`step` 锚点。
+   - **禁止向宿主 `Session` 日志写入自定义事件**：由于 DSH 宿主 `dsh-session-store` 的 `snapshotAppend()` 会静默丢弃 `opts.ignorable`（且未开放第三方插件写入 `ignorable: true` 持久化事件的公共 API），落盘的未知事件会在重开会话时触发 `dsh-session-persistence` 拒载整份历史日志。因此插件彻底停止调用 `session.append('token-usage/image-compressed', ...)`。
+   - **前端零额外轮询驱动**：`fields=chip` 响应按主会话自身读取台账并按 `attachmentId` 去重保留最新一条，附带在可选字段 `imageCompressions` 上（无压图时省略字段）；`CostPill` 收到 `fields=chip` 响应时通过 `publishSessionImageCompressions()` 写入轻量模块级缓存，驱动 `ImageCompressionPill` 与明细浮层；同时保留 `ImageCompressedNodeView` 与事件流订阅仅用于只读兼容历史上已修复的 `ignorable: true` 事件。
+   - **历史坏会话精准自愈**：新增 [session-log-repair.ts](../../../src/context-health/session-log-repair.ts) 在 `token-usage-context-health` 启动时幂等执行——仅依据 `image-compressions.jsonl` 中的 `sessionId` 集合定位候选会话（台账为空时零磁盘访问），仅对缺失 `ignorable: true` 的 `token-usage/image-compressed` JSONL 行补齐标记并保持其他行逐字符不变，修改前备份一次 `.pre-ignorable-repair.bak`，并通过同目录临时文件 + `rename` 原子替换（支持 `.zstd` 与纯文本 `.jsonl`）。
 
 ## Alternatives considered
 
@@ -44,5 +44,7 @@ Status: implemented
   - 压缩参数仅取决于 `(ref, target, policy)` 且命中 DSH 原生 `variantId` 磁盘缓存，跨轮次输出逐字节一致的 base64，不破坏模型厂商的 Prefix Cache 与 Anthropic `prefix-binding` 签名校验。
 - **代价与约束**：
   - 强依赖宿主 `ctx.attachments.readImageRequest`（DSH `v0.3.0-rc.1+`）；在更老版本或未提供该方法的宿主中仅静默降级不生效。
+  - 停止写入宿主会话事件后，新压图会话不再在对话消息流中插入 `ImageCompressedNodeView` 过程行，改由输入栏「已压图」药丸与单会话趋势图锚点承接；历史会话若仍含缺失 `ignorable: true` 的旧事件，由启动自愈模块自动按台账修复。
+  - 若运行环境 Node 版本不支持内置 `node:zlib` zstd（早于 Node 22.19），自愈模块会安全跳过 `.zstd` 文件并记录告警，不影响插件启动与正常使用。
   - 会话中途开启/关闭开关或切换压缩档位会改变后续请求的图片编码结果，触发一次预期内的前缀缓存刷新（已在设置提示中说明）。
   - `computer-use`（CUA）截图阶段同样调用 `readImageRequest` 进行坐标空间对齐；由于 `tightenImageRequestTarget` 保持等比缩放且 CUA 与模型句柄均读取返回的实际宽高，坐标映射保持自洽，但极低档位（`compact`）下小字号屏幕元素辨识度会相应降低。

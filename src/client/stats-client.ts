@@ -50,6 +50,7 @@ import {
   type SessionChipStatsPayload,
   type SessionContextHealthSnapshot,
   type SessionDetailStatsPayload,
+  type SessionImageCompressionSummaryItem,
   type SessionRequestDetails,
   type SessionToolAttributionSnapshot,
   type SessionUsageRow,
@@ -408,6 +409,27 @@ export function decodeAlertsStats(value: unknown): AlertsStatsPayload {
   }
 }
 
+function isSessionImageCompressionSummaryItem(value: unknown): value is SessionImageCompressionSummaryItem {
+  if (!isPlainObject(value)) return false
+  const source = value['source']
+  const preset = value['preset']
+  return isFiniteNumber(value['ts'])
+    && typeof value['attachmentId'] === 'string' && value['attachmentId'] !== ''
+    && typeof value['variantId'] === 'string' && value['variantId'] !== ''
+    && (source === 'user' || source === 'tool')
+    && (preset === 'compact' || preset === 'balanced' || preset === 'quality')
+    && isFiniteNumber(value['originalWidth']) && value['originalWidth'] > 0
+    && isFiniteNumber(value['originalHeight']) && value['originalHeight'] > 0
+    && isFiniteNumber(value['originalBytes']) && value['originalBytes'] >= 0
+    && isFiniteNumber(value['compressedWidth']) && value['compressedWidth'] > 0
+    && isFiniteNumber(value['compressedHeight']) && value['compressedHeight'] > 0
+    && isFiniteNumber(value['compressedBytes']) && value['compressedBytes'] >= 0
+    && typeof value['mediaType'] === 'string' && value['mediaType'] !== ''
+    && (value['name'] === undefined || typeof value['name'] === 'string')
+    && (value['sendCount'] === undefined || (isFiniteNumber(value['sendCount']) && value['sendCount'] >= 1))
+    && (value['cumulativeSavedBytes'] === undefined || (isFiniteNumber(value['cumulativeSavedBytes']) && value['cumulativeSavedBytes'] >= 0))
+}
+
 /**
  * Decode a `fields=chip` session summary from `unknown`. Preserves its lean
  * shape and never fabricates `byModel` or `pricing`.
@@ -450,6 +472,10 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
   if (value['activeProvider'] !== undefined && typeof value['activeProvider'] !== 'string') {
     throw invalidResponse('chip', 'invalid activeProvider')
   }
+  const imageCompressions = value['imageCompressions'] === undefined
+    ? undefined
+    : decodeCheckedArray(value['imageCompressions'], isSessionImageCompressionSummaryItem, false)
+  if (imageCompressions === null) throw invalidResponse('chip', 'invalid imageCompressions')
 
   return {
     scope: 'session',
@@ -475,6 +501,7 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
       ? { activeProvider: value['activeProvider'] }
       : {}),
     ...(budget !== undefined ? { budget } : {}),
+    ...(imageCompressions !== undefined && imageCompressions.length > 0 ? { imageCompressions } : {}),
   }
 }
 

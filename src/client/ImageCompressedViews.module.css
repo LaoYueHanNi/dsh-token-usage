@@ -64,62 +64,90 @@
   white-space: nowrap;
 }
 
-/* Composer-dock summary pill beside CostPill. */
+/* Composer-dock summary pill beside CostPill: matches native StatsPills
+ * borderless tertiary capsule family and yields cleanly in narrow docks. */
 .pillWrap {
   position: relative;
   display: inline-flex;
-  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.pillWrapCompact {
+  flex: none;
 }
 
 .pillButton {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 8px;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 1px 6px;
+  border: none;
   border-radius: 999px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: 12px;
-  line-height: 1;
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.14s, color 0.14s, border-color 0.14s;
+  transition: background-color 0.14s, color 0.14s;
+}
+
+.pillButtonCompact {
+  justify-content: center;
+  width: 24px;
+  height: calc(22px + var(--dsh-content-font-delta-secondary, 0px));
+  gap: 0;
+  padding: 0;
 }
 
 .pillButton:hover,
 .pillButton[aria-expanded='true'] {
   background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .pillIcon {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   flex: none;
-  color: var(--dsw-alias-brand-primary);
+  color: currentColor;
 }
 
 .pillLabel {
-  font-weight: 500;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Upward detail popover rendered via portal. */
+/* Upward detail popover rendered via body portal (matches CostPill / ContextMeter menu chrome). */
 .panel {
+  position: fixed;
+  z-index: 1100;
   box-sizing: border-box;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
   border-radius: 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-inverted);
+  background: var(--dsw-specific-menu);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-shadow-lv3);
   color: var(--dsw-alias-label-primary);
-  font-size: 12px;
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
 }
@@ -152,14 +180,20 @@
   color: var(--dsw-alias-label-success, #22c55e);
 }
 
+.summaryCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-module-platform));
+}
+
 .summaryRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-module-platform));
 }
 
 .summaryKey {
@@ -170,11 +204,16 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.summarySaved {
+  font-weight: 600;
+  color: var(--dsw-alias-state-success-primary, #22c55e);
+}
+
 .itemList {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 180px;
+  max-height: 220px;
   overflow-y: auto;
 }
 
@@ -195,11 +234,23 @@
 }
 
 .itemTitle {
+  min-width: 0;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.itemCount {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
 }
 
 .itemPct {
@@ -209,14 +260,6 @@
 }
 
 .itemMeta {
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.panelFoot {
-  margin: 0;
-  padding-top: 6px;
-  border-top: 1px solid var(--dsw-alias-border-l2);
   font-size: 11px;
   color: var(--dsw-alias-label-tertiary);
 }

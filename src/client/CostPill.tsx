@@ -60,6 +60,7 @@ import { getCostPillSelfCache, getUsageViewCache, setCostPillSelfCache, setUsage
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
 import { useCostInflate } from './use-cost-inflate.ts'
+import { publishSessionImageCompressions } from './ImageCompressedViews.tsx'
 import styles from './CostPill.module.css'
 
 /** Refresh debounce: bursts of session-mirror updates (one request's events)
@@ -292,10 +293,14 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
         recentRef.current = { ...recent, scopeIdsKey, at: Date.now(), coalesced: true }
         return Promise.resolve(recent.value)
       }
+      const requestSessionId = sessionId
       const pricingRevision = getPricingRevision()
-      return fetchChipSummary(sessionId, 'subtree', signal).then(value => {
-        if (value !== null && !signal.aborted && pricingRevision === getPricingRevision()) {
-          recentRef.current = { sessionId, scopeIdsKey, associationTick, at: Date.now(), value, coalesced: false }
+      return fetchChipSummary(requestSessionId, 'subtree', signal).then(value => {
+        if (value !== null && !signal.aborted) {
+          publishSessionImageCompressions(requestSessionId, value.imageCompressions ?? [])
+          if (pricingRevision === getPricingRevision()) {
+            recentRef.current = { sessionId: requestSessionId, scopeIdsKey, associationTick, at: Date.now(), value, coalesced: false }
+          }
         }
         return value
       })

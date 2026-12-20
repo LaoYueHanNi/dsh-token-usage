@@ -1935,6 +1935,27 @@ export interface ProvidersStatsPayload {
   activeProviders?: readonly string[]
 }
 
+/** Compact per-image compression summary for the composer-dock pill (`fields=chip`). */
+export interface SessionImageCompressionSummaryItem {
+  readonly ts: number
+  readonly attachmentId: string
+  readonly variantId: string
+  readonly source: 'user' | 'tool'
+  readonly preset: 'compact' | 'balanced' | 'quality'
+  readonly originalWidth: number
+  readonly originalHeight: number
+  readonly originalBytes: number
+  readonly compressedWidth: number
+  readonly compressedHeight: number
+  readonly compressedBytes: number
+  readonly mediaType: string
+  readonly name?: string
+  /** Number of model requests in this session that actually carried this image. */
+  readonly sendCount?: number
+  /** Cumulative bytes saved across all recorded sends of this image in this session. */
+  readonly cumulativeSavedBytes?: number
+}
+
 /** Lightweight composer-pill payload (`fields=chip` with a session selector):
  * totals, billed/reference cost, pricing state, and optional schedule/budget. */
 export interface SessionChipStatsPayload extends StatsCostTotalsFields {
@@ -1951,6 +1972,9 @@ export interface SessionChipStatsPayload extends StatsCostTotalsFields {
   /** Global spending budget evaluation snapshot; omitted when no positive
    * limit is configured for the active display currency. */
   budget?: BudgetSnapshot
+  /** Deduplicated (latest per `attachmentId`) request-image compression items
+   * for the focused root session; omitted when none exist. */
+  imageCompressions?: readonly SessionImageCompressionSummaryItem[]
 }
 
 /** Session-detail payload (`fields=session` with a session selector): extends

@@ -4,19 +4,21 @@
  *    originating user bubble (right-aligned) or tool result row (left-aligned)
  *    via `conversation.chat.node` for each `token-usage/image-compressed` event.
  * 2. `ImageCompressionPill`: composer-dock summary pill beside `CostPill`
- *    (`conversation.composer.dock`, order 12) backed directly by the session's
- *    live event window (zero extra HTTP polling), opening an upward popover
- *    with per-image compression details.
+ *    (`conversation.composer.dock`, order 12) backed by the plugin-owned
+ *    `image-compressions.jsonl` ledger published via `fields=chip` (zero extra
+ *    HTTP polling), while merging any legacy session-log events for backward
+ *    compatibility.
  *
  * @module token-usage/client/ImageCompressedViews
  */
 
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
+import type { SessionImageCompressionSummaryItem } from '../wire.ts'
 import type { ImageCompressionPreset } from './card-form.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
 import css from './ImageCompressedViews.module.css'
@@ -40,6 +42,8 @@ export interface ImageCompressedRecord {
   readonly compressedBytes: number
   readonly mediaType: string
   readonly name?: string
+  readonly sendCount?: number
+  readonly cumulativeSavedBytes?: number
 }
 
 /** Structural subset of `SessionEventSource` read from `ctx.sessions.binding(sessionId)?.events`. */
@@ -174,9 +178,136 @@ export type ImageCompressionPillProps =
   }
 
 const EMPTY_WINDOW = Object.freeze({ entries: [] as readonly [] })
+const EMPTY_RECORDS: readonly ImageCompressedRecord[] = Object.freeze([])
 const NOOP_SUBSCRIBE = (): (() => void) => () => {}
 const PANEL_WIDTH = 316
 const PANEL_VIEWPORT_MARGIN = 16
+const COMPACT_DOCK_CONTAINER_WIDTH_PX = 460
+const SESSION_IMAGE_COMPRESSION_CACHE_MAX = 64
+
+const ledgerCache = new Map<string, readonly ImageCompressedRecord[]>()
+const ledgerListeners = new Map<string, Set<() => void>>()
+
+function summaryItemsEqual(
+  prev: readonly ImageCompressedRecord[],
+  next: readonly ImageCompressedRecord[],
+): boolean {
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]!
+    const b = next[i]!
+    if (
+      a.time !== b.time
+      || a.attachmentId !== b.attachmentId
+      || a.variantId !== b.variantId
+      || a.source !== b.source
+      || a.preset !== b.preset
+      || a.originalWidth !== b.originalWidth
+      || a.originalHeight !== b.originalHeight
+      || a.originalBytes !== b.originalBytes
+      || a.compressedWidth !== b.compressedWidth
+      || a.compressedHeight !== b.compressedHeight
+      || a.compressedBytes !== b.compressedBytes
+      || a.mediaType !== b.mediaType
+      || a.name !== b.name
+      || a.sendCount !== b.sendCount
+      || a.cumulativeSavedBytes !== b.cumulativeSavedBytes
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function notifyLedgerListeners(sessionId: string): void {
+  const listeners = ledgerListeners.get(sessionId)
+  if (listeners === undefined) return
+  for (const listener of [...listeners]) {
+    listener()
+  }
+}
+
+/**
+ * Publish the latest plugin-ledger image compression summary for a session
+ * (piggybacking on `fields=chip` responses so the pill needs zero extra polling).
+ */
+export function publishSessionImageCompressions(
+  sessionId: string,
+  items: readonly SessionImageCompressionSummaryItem[],
+): void {
+  if (sessionId === '') return
+  const existing = ledgerCache.get(sessionId)
+  if (items.length === 0) {
+    if (existing !== undefined) {
+      ledgerCache.delete(sessionId)
+      notifyLedgerListeners(sessionId)
+    }
+    return
+  }
+  const normalized: ImageCompressedRecord[] = items.map(item => ({
+    seq: 0,
+    time: item.ts,
+    attachmentId: item.attachmentId,
+    variantId: item.variantId,
+    source: item.source,
+    preset: item.preset,
+    originalWidth: item.originalWidth,
+    originalHeight: item.originalHeight,
+    originalBytes: item.originalBytes,
+    compressedWidth: item.compressedWidth,
+    compressedHeight: item.compressedHeight,
+    compressedBytes: item.compressedBytes,
+    mediaType: item.mediaType,
+    ...(item.name !== undefined && item.name !== '' ? { name: item.name } : {}),
+    ...(item.sendCount !== undefined ? { sendCount: item.sendCount } : {}),
+    ...(item.cumulativeSavedBytes !== undefined ? { cumulativeSavedBytes: item.cumulativeSavedBytes } : {}),
+  }))
+  if (existing !== undefined && summaryItemsEqual(existing, normalized)) {
+    ledgerCache.delete(sessionId)
+    ledgerCache.set(sessionId, existing)
+    return
+  }
+  if (ledgerCache.has(sessionId)) {
+    ledgerCache.delete(sessionId)
+  }
+  ledgerCache.set(sessionId, Object.freeze(normalized))
+  while (ledgerCache.size > SESSION_IMAGE_COMPRESSION_CACHE_MAX) {
+    const oldest = ledgerCache.keys().next().value
+    if (oldest === undefined) break
+    ledgerCache.delete(oldest)
+  }
+  notifyLedgerListeners(sessionId)
+}
+
+/** Clear the module-level session image compression cache (used by tests and resets). */
+export function clearSessionImageCompressionsCache(): void {
+  const keys = [...ledgerCache.keys()]
+  ledgerCache.clear()
+  for (const key of keys) {
+    notifyLedgerListeners(key)
+  }
+}
+
+function subscribeSessionImageCompressions(sessionId: string, listener: () => void): () => void {
+  if (sessionId === '') return NOOP_SUBSCRIBE()
+  let listeners = ledgerListeners.get(sessionId)
+  if (listeners === undefined) {
+    listeners = new Set<() => void>()
+    ledgerListeners.set(sessionId, listeners)
+  }
+  listeners.add(listener)
+  return () => {
+    listeners!.delete(listener)
+    if (listeners!.size === 0) {
+      ledgerListeners.delete(sessionId)
+    }
+  }
+}
+
+function readSessionImageCompressions(sessionId: string): readonly ImageCompressedRecord[] {
+  if (sessionId === '') return EMPTY_RECORDS
+  return ledgerCache.get(sessionId) ?? EMPTY_RECORDS
+}
 
 function ImageIcon(): ReactNode {
   return (
@@ -190,11 +321,14 @@ function ImageIcon(): ReactNode {
 /**
  * Composer-dock summary pill beside `CostPill`.
  * Renders nothing for sessions without plugin-compressed images; when active,
- * shows aggregate compression savings and opens an upward detail popover.
+ * shows a compact native-family savings readout (collapsing to an icon-only
+ * button inside narrow composer columns) and opens an upward detail popover.
  */
 export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNode {
   const { sessionId, t, getSessionEvents } = props
   const [open, setOpen] = useState(false)
+  const [compact, setCompact] = useState(false)
+  const wrapRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
 
@@ -218,22 +352,86 @@ export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNod
     () => EMPTY_WINDOW,
   )
 
-  // Deduplicate by attachmentId keeping the latest variant so preset switches
-  // reflect the active per-turn payload size accurately.
+  const subscribeLedger = useCallback(
+    (listener: () => void) => subscribeSessionImageCompressions(sessionId, listener),
+    [sessionId],
+  )
+  const getLedgerSnapshot = useCallback(
+    () => readSessionImageCompressions(sessionId),
+    [sessionId],
+  )
+  const ledgerItems = useSyncExternalStore(
+    subscribeLedger,
+    getLedgerSnapshot,
+    () => EMPTY_RECORDS,
+  )
+
+  // Merge legacy session events with the plugin-owned ledger cache, deduplicating
+  // by `attachmentId` and keeping the latest record (preferring ledger on ties).
   const items = useMemo(() => {
     const byAttachment = new Map<string, ImageCompressedRecord>()
     for (const entry of windowSnapshot.entries) {
       if (entry.type !== 'event') continue
       const parsed = parseImageCompressedEvent(entry.event)
       if (parsed !== undefined) {
-        byAttachment.set(parsed.attachmentId, parsed)
+        const existing = byAttachment.get(parsed.attachmentId)
+        if (existing === undefined || parsed.time >= existing.time) {
+          byAttachment.set(parsed.attachmentId, parsed)
+        }
+      }
+    }
+    for (const item of ledgerItems) {
+      const existing = byAttachment.get(item.attachmentId)
+      if (existing === undefined || item.time >= existing.time) {
+        byAttachment.set(item.attachmentId, item)
+      } else if (item.sendCount !== undefined || item.cumulativeSavedBytes !== undefined) {
+        byAttachment.set(item.attachmentId, {
+          ...existing,
+          ...(item.sendCount !== undefined ? { sendCount: item.sendCount } : {}),
+          ...(item.cumulativeSavedBytes !== undefined ? { cumulativeSavedBytes: item.cumulativeSavedBytes } : {}),
+        })
       }
     }
     return [...byAttachment.values()]
-  }, [windowSnapshot])
+  }, [windowSnapshot, ledgerItems])
+
+  const hasItems = items.length > 0
+
+  // Observe the composer column container (parent of `[data-composer-dock]`,
+  // since `.dock` itself shrink-wraps its children) and collapse to an
+  // icon-only trigger in narrow columns so peer StatsPills / CostPill stay clear.
+  useEffect(() => {
+    if (!hasItems) {
+      setCompact(false)
+      return
+    }
+    const wrap = wrapRef.current
+    if (wrap === null) return
+    const dock = wrap.closest('[data-composer-dock]')
+    const container = dock?.parentElement ?? wrap.parentElement
+    if (container === null) return
+
+    const syncCompact = (width: number): void => {
+      if (!Number.isFinite(width) || width <= 0) return
+      setCompact(width < COMPACT_DOCK_CONTAINER_WIDTH_PX)
+    }
+
+    syncCompact(container.getBoundingClientRect().width)
+
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry === undefined) return
+      syncCompact(entry.contentRect.width)
+    })
+    observer.observe(container)
+    return () => {
+      observer.disconnect()
+    }
+  }, [hasItems])
 
   const panelStyle = useComposerPortalPanel({
-    open: open && items.length > 0,
+    open: open && hasItems,
     anchorRef: triggerRef,
     panelRef,
     width: PANEL_WIDTH,
@@ -241,12 +439,17 @@ export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNod
     onClose: () => { setOpen(false) },
   })
 
-  if (items.length === 0) return null
+  if (!hasItems) return null
 
   const totalOrig = items.reduce((sum, it) => sum + it.originalBytes, 0)
   const totalComp = items.reduce((sum, it) => sum + it.compressedBytes, 0)
+  const totalSaved = items.reduce(
+    (sum, it) => sum + (it.cumulativeSavedBytes ?? Math.max(0, it.originalBytes - it.compressedBytes)),
+    0,
+  )
   const latestPreset = items[items.length - 1]!.preset
-  const pillText = items.length === 1
+  const pct = savedPercent(totalOrig, totalComp)
+  const fullSummary = items.length === 1
     ? t('imageComp.pill.single', {
       orig: formatCompactBytes(totalOrig),
       comp: formatCompactBytes(totalComp),
@@ -256,20 +459,26 @@ export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNod
       orig: formatCompactBytes(totalOrig),
       comp: formatCompactBytes(totalComp),
     })
+  const shortLabel = pct > 0
+    ? (items.length === 1 ? `-${String(pct)}%` : `${String(items.length)} · -${String(pct)}%`)
+    : (items.length === 1 ? formatCompactBytes(totalComp) : `${String(items.length)} · ${formatCompactBytes(totalComp)}`)
 
   return (
-    <span className={css.pillWrap}>
+    <span ref={wrapRef} className={compact ? `${css.pillWrap} ${css.pillWrapCompact}` : css.pillWrap}>
       <button
         ref={triggerRef}
         type="button"
-        className={css.pillButton}
+        className={compact ? `${css.pillButton} ${css.pillButtonCompact}` : css.pillButton}
         aria-expanded={open}
         aria-haspopup="dialog"
+        aria-label={fullSummary}
+        title={fullSummary}
         data-token-usage-image-compression-pill="true"
+        data-compact={compact ? 'true' : 'false'}
         onClick={() => { setOpen(prev => !prev) }}
       >
         <ImageIcon />
-        <span className={css.pillLabel}>{pillText}</span>
+        {!compact ? <span className={css.pillLabel}>{shortLabel}</span> : null}
       </button>
       {open
         ? createPortal(
@@ -284,21 +493,34 @@ export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNod
               <span className={css.panelTitle}>{t('imageComp.popover.title')}</span>
               <span className={css.panelPreset}>{presetShortLabel(t, latestPreset)}</span>
             </div>
-            <div className={css.summaryRow}>
-              <span className={css.summaryKey}>{t('imageComp.popover.perTurn')}</span>
-              <span className={css.summaryVal}>
-                {formatCompactBytes(totalOrig)} → <strong>{formatCompactBytes(totalComp)}</strong>
-              </span>
+            <div className={css.summaryCard}>
+              <div className={css.summaryRow}>
+                <span className={css.summaryKey}>{t('imageComp.popover.perTurn')}</span>
+                <span className={css.summaryVal}>
+                  {formatCompactBytes(totalOrig)} → <strong>{formatCompactBytes(totalComp)}</strong>
+                </span>
+              </div>
+              <div className={css.summaryRow}>
+                <span className={css.summaryKey}>{t('imageComp.popover.totalSaved')}</span>
+                <span className={css.summarySaved}>{formatCompactBytes(totalSaved)}</span>
+              </div>
             </div>
             <div className={css.itemList}>
               {items.map((item) => {
                 const title = item.name !== undefined
                   ? `${sourceLabel(t, item.source)} · ${item.name}`
                   : sourceLabel(t, item.source)
+                const count = Math.max(1, Math.round(item.sendCount ?? 1))
+                const itemSaved = item.cumulativeSavedBytes ?? Math.max(0, item.originalBytes - item.compressedBytes)
+                const countTooltip = t('imageComp.popover.itemCountTooltip', {
+                  count: String(count),
+                  saved: formatCompactBytes(itemSaved),
+                })
                 return (
                   <div key={`${item.attachmentId}:${item.variantId}`} className={css.itemRow}>
                     <div className={css.itemTop}>
                       <span className={css.itemTitle} title={title}>{title}</span>
+                      <span className={css.itemCount} title={countTooltip}>{`×${String(count)}`}</span>
                     </div>
                     <div className={css.itemMeta}>
                       <span>
@@ -309,7 +531,6 @@ export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNod
                 )
               })}
             </div>
-            <p className={css.panelFoot}>{t('imageComp.popover.footnote')}</p>
           </div>,
           document.body,
         )

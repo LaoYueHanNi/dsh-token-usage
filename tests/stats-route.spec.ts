@@ -2168,6 +2168,134 @@ describe('createStatsRoute session table', () => {
     expect('excludedProviderCount' in chipUnexcluded).toBe(false)
   })
 
+  it('filters subagent image compressions out of main series while passing durationMs for long-request anchoring', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-img-root-filter-'))
+    const tPrev = new Date(2026, 0, 12, 10, 0, 0).getTime()
+    const tLong = tPrev + 270_000 // ends 270s after prev
+    const tChild = tPrev + 20_000
+    const tAux = tPrev + 5_000
+    const records: UsageRecord[] = [
+      {
+        requestId: 'root-prev',
+        time: tPrev,
+        sessionId: 'root-img',
+        model: 'deepseek-chat',
+        latencyMs: 10_000,
+        usage: { inputTokens: 1000, outputTokens: 200 },
+      },
+      {
+        requestId: 'root-aux',
+        time: tAux,
+        sessionId: 'root-img',
+        model: 'deepseek-chat',
+        kind: 'aux',
+        auxKind: 'session-title',
+        latencyMs: 2_000,
+        usage: { inputTokens: 100, outputTokens: 20 },
+      },
+      {
+        requestId: 'child-1',
+        time: tChild,
+        sessionId: 'child-img',
+        model: 'deepseek-chat',
+        latencyMs: 8_000,
+        usage: { inputTokens: 500, outputTokens: 100 },
+      },
+      {
+        requestId: 'root-long',
+        time: tLong,
+        sessionId: 'root-img',
+        model: 'deepseek-chat',
+        startedAt: tPrev + 20_000,
+        latencyMs: 250_000, // started at tPrev + 20s, >180s long request
+        usage: { inputTokens: 2000, outputTokens: 400 },
+      },
+    ]
+    await writeFile(
+      join(dir, 'usage-2026-01-12.jsonl'),
+      records.map(rec => JSON.stringify(rec)).join('\n') + '\n',
+    )
+    await writeFile(
+      join(dir, 'sessions.json'),
+      JSON.stringify({
+        'root-img': { title: 'Root' },
+        'child-img': { parentSession: 'root-img', origin: 'subagent', title: 'Child' },
+      }),
+    )
+
+    const compressions = [
+      {
+        ts: tPrev + 20_000,
+        day: '2026-01-12',
+        sessionId: 'root-img',
+        attachmentId: 'img-root-long',
+        variantId: 'v-root',
+        source: 'user' as const,
+        preset: 'balanced' as const,
+        originalWidth: 2000,
+        originalHeight: 1000,
+        originalBytes: 1_000_000,
+        compressedWidth: 1280,
+        compressedHeight: 640,
+        compressedBytes: 200_000,
+        savedBytes: 800_000,
+        mediaType: 'image/webp',
+        kind: 'compressed' as const,
+      },
+      {
+        ts: tChild - 2_000,
+        day: '2026-01-12',
+        sessionId: 'child-img',
+        attachmentId: 'img-child-only',
+        variantId: 'v-child',
+        source: 'tool' as const,
+        preset: 'compact' as const,
+        originalWidth: 1600,
+        originalHeight: 900,
+        originalBytes: 600_000,
+        compressedWidth: 1024,
+        compressedHeight: 576,
+        compressedBytes: 100_000,
+        savedBytes: 500_000,
+        mediaType: 'image/jpeg',
+        kind: 'compressed' as const,
+      },
+    ]
+
+    const { rm } = await import('node:fs/promises')
+    const route = createStatsRoute(() => dir, {
+      sessionImageCompressions: async ids => compressions.filter(rec => ids.includes(rec.sessionId)),
+    })
+    try {
+      const { res, captured } = fakeResponse()
+      await route.handler(
+        fakeRequest({ url: `${STATS_PATH}?root=root-img&scope=subtree&fields=session` }),
+        res,
+      )
+      expect(captured.status).toBe(200)
+      const body = JSON.parse(captured.body) as {
+        requestSequence?: Array<{ time: number; imageCompressions?: Array<{ attachmentId: string }> }>
+        mainRequestSequence?: Array<{ time: number; imageCompressions?: Array<{ attachmentId: string }> }>
+      }
+
+      const allIds = (body.requestSequence ?? []).flatMap(pt => (pt.imageCompressions ?? []).map(m => m.attachmentId))
+      expect(allIds).toContain('img-root-long')
+      expect(allIds).toContain('img-child-only')
+
+      const mainPoints = body.mainRequestSequence ?? []
+      expect(mainPoints.length).toBeGreaterThan(0)
+      const mainIds = mainPoints.flatMap(pt => (pt.imageCompressions ?? []).map(m => m.attachmentId))
+      expect(mainIds).toEqual(['img-root-long'])
+      // Root's compression must anchor to the >180s long request, not root-prev.
+      const prevPoint = mainPoints.find(pt => pt.time === tPrev)
+      const longPoint = mainPoints.find(pt => pt.time === tLong)
+      expect(prevPoint?.imageCompressions).toBeUndefined()
+      expect(longPoint?.imageCompressions?.map(m => m.attachmentId)).toEqual(['img-root-long'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('filters whole-scope stats by provider and MISSING_PROVIDER_KEY while preserving unfiltered availableProviders', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'token-usage-provider-filter-'))
     const { rm } = await import('node:fs/promises')
@@ -2225,6 +2353,153 @@ describe('createStatsRoute session table', () => {
       expect(filteredMissing.byProvider.map(r => r.provider)).toEqual([''])
       expect(filteredMissing.sessionRows.map(r => r.sessionId)).toEqual(['s-c'])
       expect(filteredMissing.availableProviders).toHaveLength(3)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('ships deduplicated root imageCompressions on fields=chip when present and omits the field when empty', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-chip-img-'))
+    const { rm } = await import('node:fs/promises')
+    const t0 = new Date(2026, 0, 12, 10, 0, 0).getTime()
+    await writeFile(
+      join(dir, 'usage-2026-01-12.jsonl'),
+      [
+        {
+          requestId: 'r-root',
+          time: t0,
+          sessionId: 'root-chip-img',
+          model: 'deepseek-chat',
+          usage: { inputTokens: 1000, outputTokens: 200 },
+        },
+        {
+          requestId: 'r-empty',
+          time: t0 + 1000,
+          sessionId: 'root-chip-empty',
+          model: 'deepseek-chat',
+          usage: { inputTokens: 500, outputTokens: 100 },
+        },
+        {
+          requestId: 'r-child',
+          time: t0 + 2000,
+          sessionId: 'child-chip-img',
+          model: 'deepseek-chat',
+          usage: { inputTokens: 300, outputTokens: 50 },
+        },
+      ].map(rec => JSON.stringify(rec)).join('\n') + '\n',
+    )
+    await writeFile(
+      join(dir, 'sessions.json'),
+      JSON.stringify({
+        'root-chip-img': { title: 'With Images' },
+        'child-chip-img': { parentSession: 'root-chip-img', origin: 'subagent', title: 'Child' },
+        'root-chip-empty': { title: 'No Images' },
+      }),
+    )
+
+    const compressions = [
+      {
+        ts: t0 + 100,
+        day: '2026-01-12',
+        sessionId: 'root-chip-img',
+        attachmentId: 'sha256:a1',
+        variantId: 'v-balanced',
+        source: 'user' as const,
+        preset: 'balanced' as const,
+        originalWidth: 2000,
+        originalHeight: 1000,
+        originalBytes: 1_000_000,
+        compressedWidth: 1280,
+        compressedHeight: 640,
+        compressedBytes: 200_000,
+        savedBytes: 800_000,
+        mediaType: 'image/webp',
+        name: 'shot.png',
+        kind: 'compressed' as const,
+      },
+      // Newer variant for the same attachmentId must supersede the older one.
+      {
+        ts: t0 + 500,
+        day: '2026-01-12',
+        sessionId: 'root-chip-img',
+        attachmentId: 'sha256:a1',
+        variantId: 'v-compact',
+        source: 'user' as const,
+        preset: 'compact' as const,
+        originalWidth: 2000,
+        originalHeight: 1000,
+        originalBytes: 1_000_000,
+        compressedWidth: 1024,
+        compressedHeight: 512,
+        compressedBytes: 110_000,
+        savedBytes: 890_000,
+        mediaType: 'image/jpeg',
+        name: 'shot.png',
+        kind: 'compressed' as const,
+      },
+      // Subagent compression must NOT leak into the root chip pill.
+      {
+        ts: t0 + 600,
+        day: '2026-01-12',
+        sessionId: 'child-chip-img',
+        attachmentId: 'sha256:child-only',
+        variantId: 'v-child',
+        source: 'tool' as const,
+        preset: 'compact' as const,
+        originalWidth: 1600,
+        originalHeight: 900,
+        originalBytes: 600_000,
+        compressedWidth: 1024,
+        compressedHeight: 576,
+        compressedBytes: 90_000,
+        savedBytes: 510_000,
+        mediaType: 'image/jpeg',
+        kind: 'compressed' as const,
+      },
+    ]
+
+    const route = createStatsRoute(() => dir, {
+      sessionImageCompressions: async ids => compressions.filter(rec => ids.includes(rec.sessionId)),
+    })
+
+    try {
+      const { res: resWith, captured: capWith } = fakeResponse()
+      await route.handler(
+        fakeRequest({ url: `${STATS_PATH}?root=root-chip-img&scope=subtree&fields=chip` }),
+        resWith,
+      )
+      expect(capWith.status).toBe(200)
+      const bodyWith = JSON.parse(capWith.body) as {
+        imageCompressions?: Array<Record<string, unknown>>
+      }
+      expect(bodyWith.imageCompressions).toEqual([
+        {
+          ts: t0 + 500,
+          attachmentId: 'sha256:a1',
+          variantId: 'v-compact',
+          source: 'user',
+          preset: 'compact',
+          originalWidth: 2000,
+          originalHeight: 1000,
+          originalBytes: 1_000_000,
+          compressedWidth: 1024,
+          compressedHeight: 512,
+          compressedBytes: 110_000,
+          mediaType: 'image/jpeg',
+          name: 'shot.png',
+          sendCount: 2,
+          cumulativeSavedBytes: 1_690_000,
+        },
+      ])
+
+      const { res: resEmpty, captured: capEmpty } = fakeResponse()
+      await route.handler(
+        fakeRequest({ url: `${STATS_PATH}?root=root-chip-empty&scope=subtree&fields=chip` }),
+        resEmpty,
+      )
+      expect(capEmpty.status).toBe(200)
+      const bodyEmpty = JSON.parse(capEmpty.body) as Record<string, unknown>
+      expect('imageCompressions' in bodyEmpty).toBe(false)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

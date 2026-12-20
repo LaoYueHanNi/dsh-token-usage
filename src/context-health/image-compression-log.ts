@@ -202,6 +202,71 @@ function toCompressionMarker(rec: ImageCompressionLogRecord): RequestImageCompre
   }
 }
 
+const PRE_START_TOLERANCE_MS = 10_000
+const POST_END_TOLERANCE_MS = 1_500
+const FORWARD_WINDOW_MS = 600_000
+
+function pickCompressionTargetIndex(
+  candidates: readonly { readonly point: RequestPoint; readonly idx: number }[],
+  recTs: number,
+  durationByTime?: ReadonlyMap<number, number>,
+): number | undefined {
+  if (candidates.length === 0) return undefined
+
+  // 1. Prefer the exact in-flight window `[end - duration, end]` when duration
+  //    is known, falling back to a slightly padded window for queue/clock skew.
+  if (durationByTime !== undefined && durationByTime.size > 0) {
+    let exactIdx: number | undefined
+    let exactStartGap = Infinity
+    let tolIdx: number | undefined
+    let tolBeforeEnd = false
+    let tolGap = Infinity
+
+    for (const entry of candidates) {
+      const duration = durationByTime.get(entry.point.time)
+      if (duration === undefined || !Number.isFinite(duration) || duration <= 0) continue
+      const start = entry.point.time - duration
+      const end = entry.point.time
+
+      if (recTs >= start && recTs <= end) {
+        const startGap = Math.abs(recTs - start)
+        if (startGap < exactStartGap) {
+          exactStartGap = startGap
+          exactIdx = entry.idx
+        }
+        continue
+      }
+
+      if (recTs >= start - PRE_START_TOLERANCE_MS && recTs <= end + POST_END_TOLERANCE_MS) {
+        const beforeEnd = recTs <= end
+        const gap = recTs < start ? start - recTs : recTs - end
+        const better = tolIdx === undefined
+          || (beforeEnd && !tolBeforeEnd)
+          || (beforeEnd === tolBeforeEnd && gap < tolGap)
+        if (better) {
+          tolIdx = entry.idx
+          tolBeforeEnd = beforeEnd
+          tolGap = gap
+        }
+      }
+    }
+
+    if (exactIdx !== undefined) return exactIdx
+    if (tolIdx !== undefined) return tolIdx
+  }
+
+  // 2. Without duration (or when no window matched), attach to the first request
+  //    completing at or after `rec.ts` within the forward window; never snap
+  //    backward onto an already-finished request.
+  for (const entry of candidates) {
+    const diff = entry.point.time - recTs
+    if (diff >= -POST_END_TOLERANCE_MS && diff <= FORWARD_WINDOW_MS) {
+      return entry.idx
+    }
+  }
+  return undefined
+}
+
 /**
  * Attach first-time request-image compression markers (`kind === 'compressed'`)
  * onto raw per-request trend points (time-ascending) before bucketing so every
@@ -210,6 +275,7 @@ function toCompressionMarker(rec: ImageCompressionLogRecord): RequestImageCompre
 export function attachImageCompressionsToRequestPoints(
   points: readonly RequestPoint[],
   records: readonly ImageCompressionLogRecord[],
+  durationByTime?: ReadonlyMap<number, number>,
 ): RequestPoint[] {
   if (points.length === 0 || records.length === 0) return [...points]
   const firstOnly = records.filter(rec => rec.kind === 'compressed')
@@ -224,22 +290,8 @@ export function attachImageCompressionsToRequestPoints(
     : out.map((point, idx) => ({ point, idx }))
 
   for (const rec of firstOnly) {
-    let chosenIdx = candidates[candidates.length - 1]!.idx
-    let bestDelta = Infinity
-    for (const entry of candidates) {
-      const diff = entry.point.time - rec.ts
-      if (diff >= -1_500 && diff <= 180_000) {
-        chosenIdx = entry.idx
-        bestDelta = Math.abs(diff)
-        break
-      }
-      const abs = Math.abs(diff)
-      if (abs < bestDelta) {
-        bestDelta = abs
-        chosenIdx = entry.idx
-      }
-    }
-    if (bestDelta > 600_000) continue
+    const chosenIdx = pickCompressionTargetIndex(candidates, rec.ts, durationByTime)
+    if (chosenIdx === undefined) continue
     const target = out[chosenIdx]!
     const existing = target.imageCompressions ?? []
     if (existing.some(item => item.attachmentId === rec.attachmentId)) continue
