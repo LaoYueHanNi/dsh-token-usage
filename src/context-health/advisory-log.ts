@@ -179,6 +179,7 @@ export class ContextAdvisoryLog {
   }
 
   private async ensureLoaded(): Promise<void> {
+    await this.writeChain.catch(() => {})
     const dir = this.currentDir()
     if (this.cachedDir !== dir) {
       this.cachedDir = dir
@@ -235,21 +236,23 @@ export class ContextAdvisoryLog {
     const copy: ContextAdvisoryRecord = { ...record }
     this.byId.set(copy.id, copy)
     const line = `${JSON.stringify(copy)}\n`
-    const file = join(dir, CONTEXT_ADVISORIES_FILE)
-    this.writeChain = this.writeChain
-      .then(async () => {
-        await mkdir(dir, { recursive: true })
+    const next = this.writeChain.then(async () => {
+      try {
+        const targetDir = this.currentDir()
+        const file = join(targetDir, CONTEXT_ADVISORIES_FILE)
+        await mkdir(targetDir, { recursive: true })
         await appendFile(file, line, 'utf8')
-      })
-      .catch((error: unknown) => {
+      } catch (error: unknown) {
         this.logger.warn('[token-usage-context-health] failed to persist advisory record:', error)
-      })
-    return this.writeChain
+      }
+    })
+    this.writeChain = next.catch(() => {})
+    return next
   }
 
-  /** Wait for any pending disk writes to settle (used by tests and clean shutdown). */
-  flush(): Promise<void> {
-    return this.writeChain
+  /** Wait for any pending disk writes to settle (used by tests, relocation, and clean shutdown). */
+  async flush(): Promise<void> {
+    await this.writeChain.catch(() => {})
   }
 
   /** Read all folded advisory records ordered by `ts` ascending. */

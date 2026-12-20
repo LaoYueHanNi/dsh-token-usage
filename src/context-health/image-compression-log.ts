@@ -136,11 +136,11 @@ export class ImageCompressionLog {
 
   /** Enqueue one record for append-only persistence. */
   append(record: ImageCompressionLogRecord): Promise<void> {
-    const dir = this.currentDir()
-    const path = join(dir, IMAGE_COMPRESSIONS_FILE)
     const line = `${JSON.stringify(record)}\n`
     const next = this.writeChain.then(async () => {
       try {
+        const dir = this.currentDir()
+        const path = join(dir, IMAGE_COMPRESSIONS_FILE)
         await mkdir(dir, { recursive: true })
         await appendFile(path, line, 'utf8')
       } catch (err) {
@@ -153,14 +153,14 @@ export class ImageCompressionLog {
     return next
   }
 
-  /** Flush pending writes (primarily for tests). */
-  flush(): Promise<void> {
-    return this.writeChain
+  /** Flush pending writes so relocation and reads observe a settled ledger. */
+  async flush(): Promise<void> {
+    await this.writeChain.catch(() => {})
   }
 
   /** Read all valid compression records in append order. */
   async readAll(): Promise<readonly ImageCompressionLogRecord[]> {
-    await this.writeChain
+    await this.writeChain.catch(() => {})
     let raw: string
     try {
       raw = await readFile(this.filePath(), 'utf8')

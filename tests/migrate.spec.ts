@@ -5,11 +5,50 @@
  * landed (same name, same size) plus the emptied directory.
  */
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Context, Service } from '@deepseek-ai/cordis'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const fsAppendGate = vi.hoisted(() => ({
+  matcher: undefined as ((path: string) => boolean) | undefined,
+  entered: undefined as (() => void) | undefined,
+  wait: undefined as Promise<void> | undefined,
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    appendFile: async (...args: Parameters<typeof actual.appendFile>) => {
+      const target = String(args[0])
+      if (fsAppendGate.matcher?.(target)) {
+        const wait = fsAppendGate.wait
+        const entered = fsAppendGate.entered
+        fsAppendGate.matcher = undefined
+        fsAppendGate.entered = undefined
+        fsAppendGate.wait = undefined
+        entered?.()
+        await wait
+      }
+      return actual.appendFile(...args)
+    },
+  }
+})
+
 import { BACKUPS_DIR } from '../src/backup.ts'
+import {
+  CONTEXT_ADVISORIES_FILE,
+  ContextAdvisoryLog,
+  type ContextAdvisoryRecord,
+} from '../src/context-health/advisory-log.ts'
+import {
+  IMAGE_COMPRESSIONS_FILE,
+  ImageCompressionLog,
+  type ImageCompressionLogRecord,
+} from '../src/context-health/image-compression-log.ts'
+import * as mainPlugin from '../src/index.ts'
 import { cleanSource, copyData, type MigrationProgress } from '../src/migrate.ts'
 import { ASSOCIATIONS_FILE } from '../src/pricing-associations.ts'
 
@@ -258,5 +297,201 @@ describe('.backups migration compatibility', () => {
     expect(await cleanSource(oldDir, equivalent)).toEqual({ copied: 0, cleaned: 0 })
     expect(await readFile(join(oldDir, 'usage-2026-01-15.jsonl'), 'utf8')).toBe('keep-me\n')
     expect(await readFile(join(oldDir, BACKUPS_DIR, snap, 'usage-2026-01-15.jsonl'), 'utf8')).toBe('keep-backup\n')
+  })
+})
+
+function makeAdvisoryRecord(id: string, ts: number): ContextAdvisoryRecord {
+  return {
+    id,
+    sessionId: 'sess-mig',
+    ts,
+    day: '2026-12-19',
+    step: 1,
+    level: 'warn',
+    triggerReason: 'pressure',
+    occupancyPct: 72,
+    activeTokens: 42_000,
+    outcome: 'pending',
+  }
+}
+
+function makeImgRecord(id: string, ts: number): ImageCompressionLogRecord {
+  return {
+    ts,
+    day: '2026-12-19',
+    sessionId: 'sess-mig',
+    attachmentId: id,
+    variantId: `var-${id}`,
+    source: 'tool',
+    preset: 'balanced',
+    originalWidth: 1920,
+    originalHeight: 1080,
+    originalBytes: 900_000,
+    compressedWidth: 1280,
+    compressedHeight: 720,
+    compressedBytes: 180_000,
+    savedBytes: 720_000,
+    mediaType: 'image/jpeg',
+    kind: 'compressed',
+  }
+}
+
+async function waitUntil(check: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for migration condition')
+    await new Promise(resolve => { setTimeout(resolve, 10) })
+  }
+}
+
+describe('relocateTo() flushes context-health logs and evaluates directory lazily', () => {
+  afterEach(() => {
+    fsAppendGate.matcher = undefined
+    fsAppendGate.entered = undefined
+    fsAppendGate.wait = undefined
+    vi.unstubAllGlobals()
+  })
+
+  it('ContextAdvisoryLog resolves currentDir() lazily inside writeChain and isolates write errors', async () => {
+    let activeDir = oldDir
+    const warn = vi.fn()
+    const advisoryLog = new ContextAdvisoryLog(() => activeDir, { warn })
+
+    let markEntered!: () => void
+    let release!: () => void
+    const enteredPromise = new Promise<void>(resolve => { markEntered = resolve })
+    const releasePromise = new Promise<void>(resolve => { release = resolve })
+    fsAppendGate.matcher = path => path === join(oldDir, CONTEXT_ADVISORIES_FILE)
+    fsAppendGate.entered = markEntered
+    fsAppendGate.wait = releasePromise
+
+    const p1 = advisoryLog.upsert(makeAdvisoryRecord('adv-1', 1_000))
+    await enteredPromise
+
+    // Queue adv-2 before switching activeDir; it must resolve newDir when executed.
+    const p2 = advisoryLog.upsert(makeAdvisoryRecord('adv-2', 2_000))
+    activeDir = newDir
+    advisoryLog.clear()
+    release()
+
+    await Promise.all([p1, p2])
+    await advisoryLog.flush()
+
+    const oldRows = (await readFile(join(oldDir, CONTEXT_ADVISORIES_FILE), 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as ContextAdvisoryRecord)
+    const newRows = (await readFile(join(newDir, CONTEXT_ADVISORIES_FILE), 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as ContextAdvisoryRecord)
+
+    expect(oldRows.map(r => r.id)).toEqual(['adv-1'])
+    expect(newRows.map(r => r.id)).toEqual(['adv-2'])
+    expect((await advisoryLog.readAll()).map(r => r.id)).toEqual(['adv-2'])
+
+    // Write failure must not reject flush() or poison subsequent appends.
+    const blocker = join(newDir, 'blocker-file')
+    await writeFile(blocker, 'x', 'utf8')
+    activeDir = blocker
+    advisoryLog.clear()
+    await advisoryLog.upsert(makeAdvisoryRecord('adv-bad', 3_000))
+    await expect(advisoryLog.flush()).resolves.toBeUndefined()
+    expect(warn).toHaveBeenCalledTimes(1)
+
+    activeDir = newDir
+    advisoryLog.clear()
+    await advisoryLog.upsert(makeAdvisoryRecord('adv-after', 4_000))
+    await advisoryLog.flush()
+    expect((await advisoryLog.readAll()).map(r => r.id)).toEqual(['adv-2', 'adv-after'])
+
+    await rm(oldDir, { recursive: true, force: true })
+    await rm(newDir, { recursive: true, force: true })
+  })
+
+  it('awaits contextHealthProvider.flushLogs() before copying and leaves zero lost rows or orphan files', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })))
+    const ctx = new Context()
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'sessions' as never) }
+      list() { return [] }
+      get() { return undefined }
+      find() { return undefined }
+    })(ctx)
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'sessionPersistence' as never) }
+      async list() { return [] }
+      async open() { throw new Error('not persisted') }
+    })(ctx)
+    const pluginConfig = {
+      path: oldDir,
+      pricingUrl: 'http://127.0.0.1:1/pricing.json',
+    }
+    const fork = ctx.plugin(mainPlugin, pluginConfig)
+
+    await waitUntil(() => ctx.tokenUsageCore !== undefined)
+
+    const advisoryLog = new ContextAdvisoryLog(() => ctx.tokenUsageCore.getDataDir())
+    const imageCompressionLog = new ImageCompressionLog(() => ctx.tokenUsageCore.getDataDir())
+    const flushLogs = vi.fn(async () => {
+      await Promise.all([imageCompressionLog.flush(), advisoryLog.flush()])
+    })
+    const unregister = ctx.tokenUsageCore.registerContextHealthProvider({
+      isEnabled: () => true,
+      getSnapshot: async () => undefined,
+      evaluateHistoricalSession: () => null,
+      onSessionSettled: async () => undefined,
+      flushLogs,
+      clear: () => {
+        advisoryLog.clear()
+      },
+    })
+
+    let markEntered!: () => void
+    let release!: () => void
+    const enteredPromise = new Promise<void>(resolve => { markEntered = resolve })
+    const releasePromise = new Promise<void>(resolve => { release = resolve })
+    fsAppendGate.matcher = path => path === join(oldDir, IMAGE_COMPRESSIONS_FILE)
+    fsAppendGate.entered = markEntered
+    fsAppendGate.wait = releasePromise
+
+    try {
+      const pendingImg = imageCompressionLog.append(makeImgRecord('img-inflight', 1_000))
+      await enteredPromise
+      const pendingAdv = advisoryLog.upsert(makeAdvisoryRecord('adv-inflight', 2_000))
+
+      // Trigger relocateTo(newDir) while both telemetry writes are still in flight.
+      pluginConfig.path = newDir
+      ctx.emit('loader/volatile-update' as never)
+      await new Promise(resolve => { setTimeout(resolve, 40) })
+
+      // Copy must wait until flushLogs() settles, so newDir has not received the files yet.
+      expect(flushLogs).toHaveBeenCalledTimes(1)
+      expect(existsSync(join(newDir, IMAGE_COMPRESSIONS_FILE))).toBe(false)
+      expect(existsSync(join(newDir, CONTEXT_ADVISORIES_FILE))).toBe(false)
+
+      release()
+      await Promise.all([pendingImg, pendingAdv])
+
+      await waitUntil(
+        () => ctx.tokenUsageCore.getDataDir() === newDir && !existsSync(oldDir),
+      ).catch(async (err) => {
+        const left = existsSync(oldDir) ? await readdir(oldDir) : []
+        throw new Error(`${String(err)} (dataDir=${ctx.tokenUsageCore.getDataDir()}, newDir=${newDir}, oldLeft=${JSON.stringify(left)})`)
+      })
+
+      const migratedImages = await imageCompressionLog.readAll()
+      const migratedAdvisories = await advisoryLog.readAll()
+      expect(migratedImages.map(r => r.attachmentId)).toEqual(['img-inflight'])
+      expect(migratedAdvisories.map(r => r.id)).toEqual(['adv-inflight'])
+      expect(existsSync(join(oldDir, IMAGE_COMPRESSIONS_FILE))).toBe(false)
+      expect(existsSync(join(oldDir, CONTEXT_ADVISORIES_FILE))).toBe(false)
+      expect(existsSync(oldDir)).toBe(false)
+    } finally {
+      unregister()
+      await fork.dispose()
+      await rm(oldDir, { recursive: true, force: true })
+      await rm(newDir, { recursive: true, force: true })
+    }
   })
 })

@@ -1,11 +1,41 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
+
+const appendGate = vi.hoisted(() => ({
+  matcher: undefined as ((path: string) => boolean) | undefined,
+  entered: undefined as (() => void) | undefined,
+  wait: undefined as Promise<void> | undefined,
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    appendFile: async (...args: Parameters<typeof actual.appendFile>) => {
+      const target = String(args[0])
+      if (appendGate.matcher?.(target)) {
+        const wait = appendGate.wait
+        const entered = appendGate.entered
+        appendGate.matcher = undefined
+        appendGate.entered = undefined
+        appendGate.wait = undefined
+        entered?.()
+        await wait
+      }
+      return actual.appendFile(...args)
+    },
+  }
+})
+
+import { cleanSource, copyData } from '../src/migrate.ts'
 import {
   attachImageCompressionsToRequestPoints,
   buildGlobalImageCompressionOverview,
+  IMAGE_COMPRESSIONS_FILE,
   ImageCompressionLog,
   type ImageCompressionLogRecord,
 } from '../src/context-health/image-compression-log.ts'
@@ -507,5 +537,129 @@ describe('request-image-compression', () => {
     expect(overview.sessionCount).toBe(2)
     expect(overview.bySource.user.totalSavedBytes).toBe(1_600_000)
     expect(overview.bySource.tool.totalSavedBytes).toBe(500_000)
+  })
+})
+
+function makeCompressionRecord(id: string, ts: number): ImageCompressionLogRecord {
+  return {
+    ts,
+    day: '2026-12-19',
+    sessionId: 'sess-mig',
+    attachmentId: id,
+    variantId: `var-${id}`,
+    source: 'user',
+    preset: 'balanced',
+    originalWidth: 1600,
+    originalHeight: 900,
+    originalBytes: 800_000,
+    compressedWidth: 1280,
+    compressedHeight: 720,
+    compressedBytes: 160_000,
+    savedBytes: 640_000,
+    mediaType: 'image/jpeg',
+    kind: 'compressed',
+  }
+}
+
+describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
+  it('resolves currentDir() inside the write chain so queued appends after a flip land in the new directory', async () => {
+    const oldDir = await mkdtemp(join(tmpdir(), 'dsh-img-lazy-old-'))
+    const newDir = await mkdtemp(join(tmpdir(), 'dsh-img-lazy-new-'))
+    let activeDir = oldDir
+    const log = new ImageCompressionLog(() => activeDir)
+
+    let markEntered!: () => void
+    let release!: () => void
+    const enteredPromise = new Promise<void>(resolve => { markEntered = resolve })
+    const releasePromise = new Promise<void>(resolve => { release = resolve })
+    appendGate.matcher = path => path === join(oldDir, IMAGE_COMPRESSIONS_FILE)
+    appendGate.entered = markEntered
+    appendGate.wait = releasePromise
+
+    try {
+      const p1 = log.append(makeCompressionRecord('img-1', 1_000))
+      await enteredPromise
+
+      // Enqueue img-2 while activeDir is still oldDir; it must NOT bind oldDir eagerly.
+      const p2 = log.append(makeCompressionRecord('img-2', 2_000))
+      activeDir = newDir
+      release()
+
+      await Promise.all([p1, p2])
+      await log.flush()
+
+      const oldLines = (await readFile(join(oldDir, IMAGE_COMPRESSIONS_FILE), 'utf8'))
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line) as ImageCompressionLogRecord)
+      const newLines = (await readFile(join(newDir, IMAGE_COMPRESSIONS_FILE), 'utf8'))
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line) as ImageCompressionLogRecord)
+
+      expect(oldLines.map(r => r.attachmentId)).toEqual(['img-1'])
+      expect(newLines.map(r => r.attachmentId)).toEqual(['img-2'])
+    } finally {
+      appendGate.matcher = undefined
+      appendGate.entered = undefined
+      appendGate.wait = undefined
+      await rm(oldDir, { recursive: true, force: true })
+      await rm(newDir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves all records with no orphan source files across concurrent append + migration', async () => {
+    const oldDir = await mkdtemp(join(tmpdir(), 'dsh-img-mig-old-'))
+    const newDir = await mkdtemp(join(tmpdir(), 'dsh-img-mig-new-'))
+    let activeDir = oldDir
+    const log = new ImageCompressionLog(() => activeDir)
+
+    try {
+      await log.append(makeCompressionRecord('img-before', 1_000))
+      await log.flush()
+      await copyData(oldDir, newDir)
+      await cleanSource(oldDir, newDir)
+
+      // Flip directory and fire concurrent appends after source cleanup.
+      activeDir = newDir
+      await Promise.all([
+        log.append(makeCompressionRecord('img-during-1', 2_000)),
+        log.append(makeCompressionRecord('img-during-2', 3_000)),
+      ])
+      await log.flush()
+
+      const migrated = await log.readAll()
+      expect(migrated.map(r => r.attachmentId)).toEqual(['img-before', 'img-during-1', 'img-during-2'])
+      expect(existsSync(oldDir)).toBe(false)
+    } finally {
+      await rm(oldDir, { recursive: true, force: true })
+      await rm(newDir, { recursive: true, force: true })
+    }
+  })
+
+  it('isolates append failures so flush() resolves and later appends continue writing cleanly', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-img-err-'))
+    const blockedPath = join(root, 'not-a-dir')
+    const healthyDir = join(root, 'healthy')
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(blockedPath, 'blocker', 'utf8')
+
+    let activeDir = blockedPath
+    const warn = vi.fn()
+    const log = new ImageCompressionLog(() => activeDir, { warn })
+
+    try {
+      await log.append(makeCompressionRecord('img-fail', 1_000))
+      await expect(log.flush()).resolves.toBeUndefined()
+      expect(warn).toHaveBeenCalledTimes(1)
+
+      activeDir = healthyDir
+      await log.append(makeCompressionRecord('img-ok', 2_000))
+      await log.flush()
+      const records = await log.readAll()
+      expect(records.map(r => r.attachmentId)).toEqual(['img-ok'])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })

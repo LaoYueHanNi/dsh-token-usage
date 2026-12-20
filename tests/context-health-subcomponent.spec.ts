@@ -1500,4 +1500,246 @@ describe('context-health sub-component lifecycle, Tool Catalog Stability & pre-s
     // Second advisory settled cleanly as `turn-ended` instead of `ignored`!
     expect(saved[1]!.outcome).toBe('turn-ended')
   })
+
+  it('pre-checks selectCompactionRange in compact_context and skips immediately without pending intent or failure backoff when fixed base + retain window leave no compactable span', async () => {
+    const compactRegion = vi.fn(async () => ({}))
+    const rootHandle = createFakeSession({ id: 'root-unsplittable-normal', warm: false })
+    const nodeTokens = new Map<number, number>()
+    const sysEv = rootHandle.pushEvent({
+      type: 'system/message',
+      time: 1_700_000_000_000,
+      surfaceOp: 'append',
+      data: { message: { role: 'system', content: [{ type: 'text', text: 'You are a helpful assistant.' }] } },
+    } as never)
+    nodeTokens.set(sysEv.seq, 15_000)
+
+    const userEv = rootHandle.pushEvent({
+      type: 'user/message',
+      time: 1_700_000_001_000,
+      surfaceOp: 'append',
+      data: {
+        source: { kind: 'user' },
+        message: { role: 'user', content: [{ type: 'text', text: 'Inspect this module.' }] },
+      },
+    } as never)
+    nodeTokens.set(userEv.seq, 500)
+
+    const pushToolStep = (step: number, toolTokens: number, cacheReadTokens: number) => {
+      const callId = `unsplittable-call-${String(step)}`
+      const asstEv = rootHandle.pushEvent({
+        type: 'assistant/message',
+        time: 1_700_000_002_000 + step * 2_000,
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step,
+          usage: { inputTokens: 15_000, outputTokens: 300, cacheReadTokens },
+          message: {
+            id: `unsplittable-msg-${String(step)}`,
+            role: 'assistant',
+            source: { kind: 'model', provider: 'deepseek', model: 'deepseek-chat' },
+            content: [{ type: 'tool-call', id: callId, name: 'read_file', arguments: { path: `src/u-${String(step)}.ts` } }],
+          },
+        },
+      } as never)
+      nodeTokens.set(asstEv.seq, 300)
+
+      const toolEv = rootHandle.pushEvent({
+        type: 'tool/result',
+        time: 1_700_000_003_000 + step * 2_000,
+        surfaceOp: 'append',
+        data: {
+          callId,
+          name: 'read_file',
+          message: { role: 'tool', toolCallId: callId, content: [{ type: 'text', text: 'x'.repeat(200) }] },
+        },
+      } as never)
+      nodeTokens.set(toolEv.seq, toolTokens)
+      return asstEv
+    }
+
+    pushToolStep(1, 3_000, 15_000)
+    const step2Asst = pushToolStep(2, 14_000, 18_000)
+
+    const totalTokens = () => [...nodeTokens.values()].reduce((s, n) => s + n, 0)
+    const tokenMeter = {
+      measure: () => ({
+        totalTokens: totalTokens(),
+        nodes: [...nodeTokens.entries()].map(([seq, tokens]) => ({ seq, tokens })),
+      }),
+      contextPressure: () => ({
+        contextWindow: 56_000,
+        projectedTokens: totalTokens(),
+      }),
+    }
+
+    const { ctx, agents, sessions, dir } = await createRuntime({
+      subConfig: {
+        contextHealthEnabled: true,
+        activeCompaction: { enabled: true },
+      },
+      presetCompaction: { config: { retainTokens: 12_000 }, compactRegion },
+      tokenMeter,
+    })
+
+    sessions.items.push(rootHandle.session)
+    const { agent, tools } = createFakeAgent(rootHandle)
+    agents.items.push(agent)
+    ;(ctx.emit as (e: string, ...args: unknown[]) => void)('agent/created', { agent, source: 'startup' })
+    rootHandle.setWarm({
+      config: { provider: 'deepseek', model: 'deepseek-chat' },
+      tools: [
+        { name: COMPACT_CONTEXT_TOOL_NAME, description: 'Compact', parameters: { type: 'object' } },
+        { name: DEFER_COMPACTION_TOOL_NAME, description: 'Defer', parameters: { type: 'object' } },
+      ],
+    })
+    ctx.emit('session/event', rootHandle.session, step2Asst)
+
+    // Precondition: totalTokens (33_100) >= minCompactableTokens (8_000),
+    // yet fixed base (15_000) + retain window (14_300) leave only 3_800 (< 8_000).
+    expect(totalTokens()).toBe(33_100)
+    expect(selectCompactionRange({
+      session: rootHandle.session,
+      mode: 'normal',
+      minCompactableTokens: 8_000,
+      tokenMeter,
+      compaction: { config: { retainTokens: 12_000 } },
+    })).toBeUndefined()
+
+    const compactTool = tools.get(COMPACT_CONTEXT_TOOL_NAME)!
+    const skipped = await compactTool.execute(
+      { reason: 'try compact too early', retain_recent: 'normal' },
+      { agent, signal: new AbortController().signal } as never,
+    ) as { status: string; mode?: string; activeTokensBefore?: number; estimatedCompactableTokens?: number; note: string }
+    expect(skipped.status).toBe('skipped')
+    expect(skipped.mode).toBe('normal')
+    expect(skipped.activeTokensBefore).toBe(33_100)
+    expect(skipped.estimatedCompactableTokens).toBe(0)
+    expect(skipped.note).toContain('retention window')
+
+    // Next pre-step must NOT execute compaction or emit a failure notice (no pending intent queued).
+    const afterSkip = await (ctx.waterfall as (e: string, p: unknown, fallback: () => Promise<PreStepDecisionLike>) => Promise<PreStepDecisionLike>)(
+      'agent/pre-step',
+      { agent, signal: new AbortController().signal },
+      async () => ({ kind: 'continue', messages: [] }),
+    )
+    expect(compactRegion).not.toHaveBeenCalled()
+    expect(afterSkip.messages).toEqual([])
+    const persistedAfterSkip = await new ContextAdvisoryLog(() => dir).readForSessions(['root-unsplittable-normal'])
+    expect(persistedAfterSkip).toHaveLength(0)
+
+    // Grow conversation by just 1 step (still < default failureBackoffSteps = 4) so it becomes splittable.
+    const step3Asst = pushToolStep(3, 16_000, 34_000)
+    ctx.emit('session/event', rootHandle.session, step3Asst)
+    expect(totalTokens()).toBe(49_400)
+
+    // Advisory triggers immediately (proving lastFailureStep was NOT polluted by the pre-check skip).
+    const advDecision = await (ctx.waterfall as (e: string, p: unknown, fallback: () => Promise<PreStepDecisionLike>) => Promise<PreStepDecisionLike>)(
+      'agent/pre-step',
+      { agent, signal: new AbortController().signal },
+      async () => ({ kind: 'continue', messages: [] }),
+    )
+    expect(advDecision.messages).toHaveLength(1)
+    expect((advDecision.messages![0]!.content[0] as { text: string }).text).toContain('<system-reminder>')
+
+    // Calling compact_context now immediately schedules and executes silently.
+    const scheduled = await compactTool.execute(
+      { reason: 'now splittable', retain_recent: 'normal' },
+      { agent, signal: new AbortController().signal } as never,
+    ) as { status: string; mode?: string }
+    expect(scheduled).toMatchObject({ status: 'scheduled', mode: 'normal' })
+
+    const execDecision = await (ctx.waterfall as (e: string, p: unknown, fallback: () => Promise<PreStepDecisionLike>) => Promise<PreStepDecisionLike>)(
+      'agent/pre-step',
+      { agent, signal: new AbortController().signal },
+      async () => ({ kind: 'continue', messages: [] }),
+    )
+    expect(compactRegion).toHaveBeenCalledTimes(1)
+    expect(execDecision.messages).toEqual([])
+  })
+
+  it('pre-checks selectCompactionRange in aggressive mode and returns skipped without queuing pending when fixed base leaves too little history', async () => {
+    const compactRegion = vi.fn(async () => ({}))
+    const rootHandle = createFakeSession({ id: 'root-unsplittable-aggressive', warm: false })
+    const nodeTokens = new Map<number, number>()
+    const sysEv = rootHandle.pushEvent({
+      type: 'system/message',
+      time: 1_700_000_000_000,
+      surfaceOp: 'append',
+      data: { message: { role: 'system', content: [{ type: 'text', text: 'System base prompt.' }] } },
+    } as never)
+    nodeTokens.set(sysEv.seq, 20_000)
+    const userEv = rootHandle.pushEvent({
+      type: 'user/message',
+      time: 1_700_000_001_000,
+      surfaceOp: 'append',
+      data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: 'Hi.' }] } },
+    } as never)
+    nodeTokens.set(userEv.seq, 500)
+    const asstEv = rootHandle.pushEvent({
+      type: 'assistant/message',
+      time: 1_700_000_002_000,
+      surfaceOp: 'append',
+      data: {
+        turn: 1,
+        step: 1,
+        usage: { inputTokens: 20_500, outputTokens: 100, cacheReadTokens: 0 },
+        message: {
+          id: 'agg-m-1',
+          role: 'assistant',
+          source: { kind: 'model', provider: 'deepseek', model: 'deepseek-chat' },
+          content: [{ type: 'tool-call', id: 'agg-c-1', name: 'read_file', arguments: { path: 'a.ts' } }],
+        },
+      },
+    } as never)
+    nodeTokens.set(asstEv.seq, 300)
+    const toolEv = rootHandle.pushEvent({
+      type: 'tool/result',
+      time: 1_700_000_003_000,
+      surfaceOp: 'append',
+      data: { callId: 'agg-c-1', name: 'read_file', message: { role: 'tool', toolCallId: 'agg-c-1', content: [{ type: 'text', text: 'ok' }] } },
+    } as never)
+    nodeTokens.set(toolEv.seq, 3_200)
+
+    const tokenMeter = {
+      measure: () => ({
+        totalTokens: [...nodeTokens.values()].reduce((s, n) => s + n, 0),
+        nodes: [...nodeTokens.entries()].map(([seq, tokens]) => ({ seq, tokens })),
+      }),
+      contextPressure: () => ({ contextWindow: 120_000, projectedTokens: 24_000 }),
+    }
+
+    const { ctx, agents, sessions } = await createRuntime({
+      subConfig: {
+        contextHealthEnabled: true,
+        activeCompaction: { enabled: true },
+      },
+      presetCompaction: { config: { retainTokens: 10_000 }, compactRegion },
+      tokenMeter,
+    })
+    sessions.items.push(rootHandle.session)
+    const { agent, tools } = createFakeAgent(rootHandle)
+    agents.items.push(agent)
+    ;(ctx.emit as (e: string, ...args: unknown[]) => void)('agent/created', { agent, source: 'startup' })
+
+    const compactTool = tools.get(COMPACT_CONTEXT_TOOL_NAME)!
+    const skipped = await compactTool.execute(
+      { reason: 'try aggressive early', retain_recent: 'aggressive' },
+      { agent, signal: new AbortController().signal } as never,
+    ) as { status: string; mode?: string; activeTokensBefore?: number; estimatedCompactableTokens?: number; note: string }
+    expect(skipped.status).toBe('skipped')
+    expect(skipped.mode).toBe('aggressive')
+    expect(skipped.activeTokensBefore).toBe(24_000)
+    expect(skipped.estimatedCompactableTokens).toBe(0)
+    expect(skipped.note).toContain('fixed base context')
+    expect(skipped.note).not.toContain('use retain_recent: "aggressive"')
+
+    const afterSkip = await (ctx.waterfall as (e: string, p: unknown, fallback: () => Promise<PreStepDecisionLike>) => Promise<PreStepDecisionLike>)(
+      'agent/pre-step',
+      { agent, signal: new AbortController().signal },
+      async () => ({ kind: 'continue', messages: [] }),
+    )
+    expect(compactRegion).not.toHaveBeenCalled()
+    expect(afterSkip.messages).toEqual([])
+  })
 })

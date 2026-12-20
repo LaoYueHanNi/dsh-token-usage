@@ -160,6 +160,8 @@ export interface ContextHealthProvider {
     model?: string
     projectSessionIds?: ReadonlySet<string>
   }): Promise<GlobalImageCompressionOverview>
+  /** Flush pending context-health telemetry log appends (advisories & image compressions). */
+  flushLogs?(): Promise<void>
   /** Clear any cached snapshots (directory move, preset change, HMR reload). */
   clear(): void
 }

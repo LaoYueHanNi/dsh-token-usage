@@ -799,6 +799,10 @@ export function apply(ctx: Context, config: Config = {}) {
       // marker and never be emptied.
       await startup
       await fullSyncPromise
+      // Drain context-health telemetry ledgers (image compressions & advisories)
+      // right before copying so queued appends land in the source before the
+      // snapshot is taken and never create orphan files after cleanup.
+      await contextHealthProvider?.flushLogs?.()
 
       migration = { phase: 'copying', done: 0, total: 0 }
       const report = (progress: MigrationProgress): void => {

@@ -378,7 +378,7 @@ function AdvisoryDetailPopover({
   return overlay.portalTarget !== null ? createPortal(popover, overlay.portalTarget) : popover
 }
 
-function GlobalAdvisorySection({
+export function GlobalAdvisorySection({
   advisories,
   compact,
   canOpen,
@@ -401,14 +401,14 @@ function GlobalAdvisorySection({
     setDetailState(null)
   }, [filter, advisories.total])
 
-  if (compact && advisories.total === 0) return null
-
   const filtered = useMemo(() => {
     if (filter === 'all') return advisories.rows
     return advisories.rows.filter(row => row.outcome === filter)
   }, [advisories.rows, filter])
 
   const groups = useMemo(() => groupAdvisoriesBySession(filtered), [filtered])
+
+  if (compact && advisories.total === 0) return null
   const totalPages = Math.max(1, Math.ceil(groups.length / ADVISORY_GROUP_PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
   const visibleGroups = groups.slice(

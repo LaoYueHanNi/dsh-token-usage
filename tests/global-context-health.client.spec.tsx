@@ -19,7 +19,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { TokenUsageSection } from '../src/client/TokenUsageSection.tsx'
 import { clearUiPrefsCache } from '../src/client/ui-prefs.ts'
-import { ABNORMAL_REVIEW_PAGE_SIZE, GlobalContextHealthPanel } from '../src/client/GlobalContextHealthPanel.tsx'
+import {
+  ABNORMAL_REVIEW_PAGE_SIZE,
+  GlobalAdvisorySection,
+  GlobalContextHealthPanel,
+} from '../src/client/GlobalContextHealthPanel.tsx'
 import { zh } from '../src/client/locales.ts'
 import type { GlobalContextHealthOverview, SessionUsageRow, UsageSummary } from '../src/wire.ts'
 
@@ -932,5 +936,76 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
     expect(container.querySelector('[data-advisory-row="adv-a-1"]')).toBeNull()
     fireEvent.click(alphaToggle)
     expect(container.querySelector('[data-advisory-row="adv-a-1"]')).not.toBeNull()
+  })
+
+  it('keeps hook order stable in GlobalAdvisorySection when compact mode toggles advisories.total between 0 and >0', () => {
+    const emptyAdvisories = {
+      total: 0,
+      warnCount: 0,
+      criticalCount: 0,
+      accepted: 0,
+      declined: 0,
+      ignored: 0,
+      turnEnded: 0,
+      advisoryOnly: 0,
+      acceptanceRate: null,
+      totalSavedTokens: 0,
+      rows: [],
+    }
+    const nonEmptyAdvisories = {
+      ...emptyAdvisories,
+      total: 1,
+      criticalCount: 1,
+      advisoryOnly: 1,
+      rows: [
+        {
+          id: 'adv-hook-1',
+          ts: now - 5_000,
+          sessionId: 'sess-hook',
+          sessionTitle: 'Hook 稳定性回归',
+          level: 'critical' as const,
+          triggerReason: 'axis-pressure' as const,
+          occupancyPct: 95,
+          outcome: 'advisory-only' as const,
+        },
+      ],
+    }
+
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { container, rerender } = render(
+      <GlobalAdvisorySection
+        advisories={emptyAdvisories}
+        compact
+        canOpen={() => false}
+        t={t}
+      />,
+    )
+    expect(container.querySelector('[data-global-advisory-section]')).toBeNull()
+
+    rerender(
+      <GlobalAdvisorySection
+        advisories={nonEmptyAdvisories}
+        compact
+        canOpen={() => false}
+        t={t}
+      />,
+    )
+    expect(container.querySelector('[data-global-advisory-section]')).not.toBeNull()
+    expect(container.querySelector('[data-advisory-row="adv-hook-1"]')).not.toBeNull()
+
+    rerender(
+      <GlobalAdvisorySection
+        advisories={emptyAdvisories}
+        compact
+        canOpen={() => false}
+        t={t}
+      />,
+    )
+    expect(container.querySelector('[data-global-advisory-section]')).toBeNull()
+
+    const hookErrors = consoleErrorSpy.mock.calls.filter(args =>
+      args.some(arg => typeof arg === 'string' && /hook/i.test(arg)),
+    )
+    expect(hookErrors).toHaveLength(0)
   })
 })

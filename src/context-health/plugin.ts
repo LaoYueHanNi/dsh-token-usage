@@ -361,6 +361,9 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
       const records = await imageCompressionLog.readAll()
       return buildGlobalImageCompressionOverview(records, options)
     },
+    flushLogs: async () => {
+      await Promise.all([imageCompressionLog.flush(), advisoryLog.flush()])
+    },
     clear: () => {
       healthService.clear()
       advisoryLog.clear()
