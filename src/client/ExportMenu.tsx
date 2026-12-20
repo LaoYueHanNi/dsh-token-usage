@@ -33,6 +33,7 @@ export interface ExportMenuProps {
   to: string
   project: string
   model: string
+  provider?: string | undefined
   /** Active narrow-panel detail tab when applicable, tagged beside its matching entry. */
   activeTab?: ExportKind
   /** Opens the range bill-share dialog with the same filters as the CSV exports. */
@@ -79,13 +80,14 @@ function parseDownloadFilename(headerValue: string | null, kind: ExportKind): st
 function buildExportUrl(
   kind: ExportKind,
   lang: ExportLang,
-  filters: { from: string; to: string; project: string; model: string },
+  filters: { from: string; to: string; project: string; model: string; provider?: string | undefined },
 ): string {
   const params = new URLSearchParams({ kind, lang })
   if (filters.from !== '') params.set('from', filters.from)
   if (filters.to !== '') params.set('to', filters.to)
   if (filters.project !== '') params.set('project', filters.project)
   if (filters.model !== '') params.set('model', filters.model)
+  if (filters.provider !== undefined && filters.provider !== '') params.set('provider', filters.provider)
   return `${EXPORT_PATH}?${params.toString()}`
 }
 
@@ -99,6 +101,7 @@ export function ExportMenu({
   to,
   project,
   model,
+  provider,
   activeTab,
   onOpenShare,
   onError,
@@ -182,7 +185,7 @@ export function ExportMenu({
     setExporting(true)
 
     const lang: ExportLang = t('export.lang') === 'en' ? 'en' : 'zh'
-    const url = buildExportUrl(kind, lang, { from, to, project, model })
+    const url = buildExportUrl(kind, lang, { from, to, project, model, provider })
     let objectUrl: string | undefined
     try {
       const response = await fetch(url, { cache: 'no-store' })

@@ -1801,4 +1801,158 @@ describe('TokenUsageSection provider cost integration', () => {
     expect(await screen.findByText(/统计加载失败：stats timeout/)).toBeTruthy()
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy()
   })
+
+  it('deduplicates repeated stats fetches when toggling between Usage and Context Health tabs with a model filter active', async () => {
+    const fetchUrls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.startsWith(STATS_PATH)) {
+        fetchUrls.push(url)
+        return Response.json({
+          ...SUMMARY,
+          contextHealthOverview: {
+            evaluatedSessionCount: 1,
+            abnormalSessionCount: 0,
+            warnSessionCount: 0,
+            criticalSessionCount: 0,
+            totalRecoverableCost: 0,
+            staleSessionCount: 0,
+            compactionCount: 0,
+            netSavedCost: 0,
+            byReason: [],
+            topSessions: [],
+            contextHealthSynced: true,
+          },
+        })
+      }
+      return Response.json(SUMMARY)
+    }))
+
+    render(<TokenUsageSection t={t} variant="page" contextHealthEnabled />)
+    await screen.findAllByText('总 token')
+    expect(fetchUrls).toHaveLength(1)
+
+    // Pick a specific model so Usage and Context Health use different query keys.
+    fireEvent.click(screen.getByRole('button', { name: '模型' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'deepseek-reasoner' }))
+    await waitFor(() => expect(fetchUrls).toHaveLength(2))
+    expect(fetchUrls[1]).toContain('model=deepseek-reasoner')
+
+    // First visit to Context Health fetches whole-session stats (without model filter).
+    fireEvent.click(screen.getByRole('tab', { name: zh['page.view.context'] }))
+    await waitFor(() => expect(fetchUrls).toHaveLength(3))
+    expect(fetchUrls[2]).not.toContain('model=')
+
+    // Toggling back and forth must reuse cached responses without issuing new fetches.
+    fireEvent.click(screen.getByRole('tab', { name: zh['nav.label'] }))
+    await waitFor(() => expect(screen.getAllByText('总 token').length).toBeGreaterThan(0))
+    fireEvent.click(screen.getByRole('tab', { name: zh['page.view.context'] }))
+    await waitFor(() => expect(document.querySelector('[data-page-view="context"]')).not.toBeNull())
+    expect(fetchUrls).toHaveLength(3)
+
+    // Manual refresh invalidates the cache and issues a fresh fetch.
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await waitFor(() => expect(fetchUrls).toHaveLength(4))
+  })
+
+  it('filters whole dashboard by provider dropdown, row action toggle, and forwards provider to export & bill share', async () => {
+    const fetchUrls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      fetchUrls.push(url)
+      if (url.startsWith('/token-usage/export')) {
+        return new Response('\uFEFFcsv', {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="daily.csv"' },
+        })
+      }
+      if (url.startsWith('/token-usage/bill-share')) {
+        return Response.json({
+          from: '2026-01-15',
+          to: '2026-01-16',
+          days: 2,
+          generatedAt: Date.now(),
+          hasData: true,
+          totalCost: 1,
+          totalTokens: 100,
+          requests: 1,
+          inputTokens: 80,
+          outputTokens: 20,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          cacheHitRate: 0,
+          cacheSavedCost: 0,
+          offPeakSavedCost: 0,
+          offPeakShare: 0,
+          activeDays: 1,
+          totalLatencyMs: 0,
+          previousCost: null,
+          previousCostDelta: null,
+          topProject: null,
+          peakDay: null,
+          models: [],
+          topModels: [],
+          daily: [],
+          otherModels: { count: 0, tokens: 0, cost: 0 },
+          privacy: { anonProject: false, hideCost: false },
+        })
+      }
+      const isZhipu = url.includes('provider=zhipu')
+      return Response.json({
+        ...SUMMARY,
+        providerNames: { 'ds-main': 'DeepSeek Official', zhipu: 'Zhipu Plan' },
+        availableProviders: [
+          { id: 'zhipu', name: 'Zhipu Plan' },
+          { id: 'ds-main', name: 'DeepSeek Official' },
+          { id: '__missing__' },
+        ],
+        byProvider: isZhipu
+          ? [{ provider: 'zhipu', totals: { requests: 1, inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0.5 }]
+          : [
+            { provider: 'zhipu', totals: { requests: 1, inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0.5 },
+            { provider: 'ds-main', totals: { requests: 3, inputTokens: 20, outputTokens: 10, cacheReadTokens: 3, cacheWriteTokens: 2 }, cost: 0.9 },
+            { provider: '', totals: { requests: 1, inputTokens: 5, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0 },
+          ],
+      })
+    }))
+
+    render(<TokenUsageSection t={t} variant="page" />)
+    await screen.findAllByText('总 token')
+
+    // Select a provider via top dropdown; options remain complete from availableProviders.
+    fireEvent.click(screen.getByRole('button', { name: '供应商' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Zhipu Plan' }))
+    await waitFor(() => expect(fetchUrls.some(u => u.includes('provider=zhipu'))).toBe(true))
+
+    fireEvent.click(screen.getByRole('button', { name: '供应商' }))
+    expect(await screen.findByRole('option', { name: 'DeepSeek Official' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: zh['byProvider.unattributed'] })).toBeTruthy()
+    // Close menu by pressing Escape.
+    fireEvent.keyDown(document, { key: 'Escape' })
+
+    // Export menu forwards provider=zhipu.
+    const createObjectUrl = vi.fn(() => 'blob:mock')
+    const revokeObjectUrl = vi.fn()
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: createObjectUrl, revokeObjectURL: revokeObjectUrl }))
+    try {
+      fireEvent.click(screen.getByRole('button', { name: zh['export.button'] }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: zh['export.kind.daily'] }))
+      await waitFor(() => expect(fetchUrls.some(u => u.startsWith('/token-usage/export') && u.includes('provider=zhipu'))).toBe(true))
+    } finally {
+      anchorClick.mockRestore()
+    }
+
+    // Bill share modal receives provider=zhipu and label.
+    fireEvent.click(screen.getByRole('button', { name: zh['export.button'] }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: zh['billShare.entry.label'] }))
+    await waitFor(() => expect(fetchUrls.some(u => u.startsWith('/token-usage/bill-share') && u.includes('provider=zhipu'))).toBe(true))
+    expect(screen.getByText(/供应商：Zhipu Plan/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: zh['billShare.close'] }))
+
+    // Clicking the active provider row's filter button clears the provider filter.
+    const clearBtn = screen.getByRole('button', { name: zh['provider.clearFilterAria'].replace('{provider}', 'Zhipu Plan') })
+    fireEvent.click(clearBtn)
+    await waitFor(() => expect(screen.getByRole('button', { name: '供应商' }).textContent).toContain(zh['filter.allProviders']))
+  })
 })

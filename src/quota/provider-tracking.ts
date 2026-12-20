@@ -20,7 +20,10 @@ export interface ProviderSighting {
   at: number
 }
 
-/** In-memory session → latest sighting map with a global fallback. */
+/** Maximum number of per-session sightings retained in memory (LRU). */
+export const PROVIDER_TRACKER_MAX_SESSIONS = 500
+
+/** In-memory session → latest sighting map with bounded LRU eviction and a global fallback. */
 export class ProviderTracker {
   readonly #bySession = new Map<string, ProviderSighting>()
   #last: ProviderSighting | undefined
@@ -29,7 +32,15 @@ export class ProviderTracker {
   observe(sessionId: string, provider: string, model: string, at: number = Date.now()): void {
     if (sessionId === '' || provider === '') return
     const sighting: ProviderSighting = { provider, model, at }
+    if (this.#bySession.has(sessionId)) {
+      this.#bySession.delete(sessionId)
+    }
     this.#bySession.set(sessionId, sighting)
+    while (this.#bySession.size > PROVIDER_TRACKER_MAX_SESSIONS) {
+      const oldestKey = this.#bySession.keys().next().value
+      if (oldestKey === undefined) break
+      this.#bySession.delete(oldestKey)
+    }
     this.#last = sighting
   }
 
@@ -39,7 +50,11 @@ export class ProviderTracker {
   sightingOf(sessionId: string | undefined): ProviderSighting | undefined {
     if (sessionId !== undefined && sessionId !== '') {
       const scoped = this.#bySession.get(sessionId)
-      if (scoped !== undefined) return scoped
+      if (scoped !== undefined) {
+        this.#bySession.delete(sessionId)
+        this.#bySession.set(sessionId, scoped)
+        return scoped
+      }
     }
     return this.#last
   }

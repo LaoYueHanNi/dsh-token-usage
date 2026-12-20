@@ -44,6 +44,7 @@ import {
   IMAGE_COMPRESSED_EVENT_TYPE,
   IMAGE_COMPRESSION_PRESET_SPECS,
   mountRequestImageCompression,
+  REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX,
   resolveImageCompressionPolicy,
   tightenImageRequestTarget,
   type ImageAttachmentRefLike,
@@ -660,6 +661,105 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
       expect(records.map(r => r.attachmentId)).toEqual(['img-ok'])
     } finally {
       await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('bounds the per-session dedupe cache to 500 entries using LRU eviction', async () => {
+    expect(REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX).toBe(500)
+    const ctx = new Context()
+    const appendedCounts = new Map<string, number>()
+    const sessionsById = new Map<string, { events: Array<{ type: string; data: unknown }>; append: (type: string, data: unknown) => void }>()
+    const getOrCreateSession = (id: string) => {
+      let s = sessionsById.get(id)
+      if (s === undefined) {
+        s = {
+          events: [],
+          append() {
+            // Leave events empty so dedupe strictly tests the in-memory LRU map.
+            appendedCounts.set(id, (appendedCounts.get(id) ?? 0) + 1)
+          },
+        }
+        sessionsById.set(id, s)
+      }
+      return s
+    }
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'sessions' as never, true) }
+      get(id: string) { return getOrCreateSession(id) }
+    })(ctx)
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'llm' as never, true) }
+    })(ctx)
+    const attachments = new (class extends Service {
+      constructor(c: Context) { super(c, 'attachments' as never, true) }
+      async readImageRequest(_ref: ImageAttachmentRefLike, target: ImageRequestTargetLike) {
+        return {
+          variantId: `var:${target.width}x${target.height}`,
+          width: target.width,
+          height: target.height,
+          bytes: 80_000,
+          mediaType: 'image/jpeg',
+        }
+      }
+    })(ctx)
+
+    const fork = ctx.plugin({
+      name: 'test-image-compression-lru',
+      apply(subCtx) {
+        mountRequestImageCompression({
+          ctx: subCtx,
+          isEnabled: () => true,
+          getPolicy: () => resolveImageCompressionPolicy({ preset: 'balanced' }),
+        })
+      },
+    })
+    await new Promise(resolve => { setTimeout(resolve, 10) })
+
+    const ref: ImageAttachmentRefLike = {
+      attachmentId: 'sha256:lru-img',
+      width: 2560,
+      height: 1440,
+      bytes: 500_000,
+      mediaType: 'image/png',
+    }
+    const routeTarget: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 2 * 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+    const trigger = async (sessionId: string) => {
+      const iterable = (ctx as unknown as {
+        waterfall: (name: string, options: unknown, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>
+      }).waterfall('llm/stream', {
+        sessionId,
+        messages: [{ role: 'user', content: [{ type: 'image', attachment: ref }] }],
+      }, async function* () {
+        await attachments.readImageRequest(ref, routeTarget)
+        yield { type: 'finish' }
+      })
+      for await (const _chunk of iterable) {
+        // drain
+      }
+    }
+
+    try {
+      for (let i = 0; i < 500; i += 1) {
+        await trigger(`s-${i}`)
+      }
+      // Touch s-0 so it becomes most-recently-used; s-1 becomes the oldest.
+      await trigger('s-0')
+      expect(appendedCounts.get('s-0')).toBe(1)
+
+      // Adding s-500 evicts s-1 (oldest), keeping s-0.
+      await trigger('s-500')
+      await trigger('s-0')
+      expect(appendedCounts.get('s-0')).toBe(1)
+
+      await trigger('s-1')
+      expect(appendedCounts.get('s-1')).toBe(2)
+    } finally {
+      await fork.dispose()
     }
   })
 })

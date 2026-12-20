@@ -19,7 +19,7 @@ import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AnnualReportPayload, DailySlot, ExportKind, WholeStatsView } from '../wire.ts'
-import { activePeakScheduleOf } from '../wire.ts'
+import { activePeakScheduleOf, MISSING_PROVIDER_KEY } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
 import { fetchAnnualReport, fetchStats, statsQueryUrl, type StatsQueryRequest } from './stats-client.ts'
 import { normalizeExcludedCostProviders } from '../wire.ts'
@@ -41,7 +41,7 @@ import {
 import { DateRangePicker } from './DateRangePicker.tsx'
 import { monthToDateRange, shiftedDayKey, yesterdayRange } from './day.ts'
 import { ExportMenu } from './ExportMenu.tsx'
-import { auxCallCount, currencyViewOf } from './format.ts'
+import { auxCallCount, currencyViewOf, localizedProviderLabel } from './format.ts'
 import { formatQuotaClock } from './quota-format.ts'
 import {
   loadUiPrefs,
@@ -117,6 +117,7 @@ interface Filters {
   from: string
   to: string
   project: string
+  provider: string
   model: string
 }
 
@@ -135,6 +136,7 @@ function buildWholeRequest(filters: Filters, includeModel: boolean): WholeStatsR
     ...(filters.from !== '' ? { from: filters.from } : {}),
     ...(filters.to !== '' ? { to: filters.to } : {}),
     ...(filters.project !== '' ? { project: filters.project } : {}),
+    ...(filters.provider !== '' ? { provider: filters.provider } : {}),
     ...(includeModel && filters.model !== '' ? { model: filters.model } : {}),
   }
 }
@@ -217,6 +219,7 @@ function FilterBar({
   filters,
   activePreset,
   projects,
+  providers,
   models,
   contextMode,
   canExport,
@@ -233,6 +236,7 @@ function FilterBar({
   filters: Filters
   activePreset: DatePreset
   projects: readonly { value: string; label: string }[]
+  providers: readonly { value: string; label: string }[]
   models: readonly string[]
   contextMode: boolean
   canExport: boolean
@@ -282,6 +286,13 @@ function FilterBar({
         options={[{ value: '', label: t('filter.allProjects') }, ...projects]}
         onChange={project => onChange({ ...filters, project })}
       />
+      <MenuSelect
+        ariaLabel={t('filter.provider')}
+        grow
+        value={filters.provider}
+        options={[{ value: '', label: t('filter.allProviders') }, ...providers]}
+        onChange={provider => onChange({ ...filters, provider })}
+      />
       {contextMode
         ? (
           <MenuSelect
@@ -316,6 +327,7 @@ function FilterBar({
               from={filters.from}
               to={filters.to}
               project={filters.project}
+              provider={filters.provider}
               model={filters.model}
               {...(activeTab !== undefined ? { activeTab } : {})}
               onError={onExportError}
@@ -453,6 +465,7 @@ export function TokenUsageSection({
   const [datePreset, setDatePreset] = useState<DatePreset>(initialPrefs.datePreset)
   const [filters, setFilters] = useState<Filters>(() => ({
     project: '',
+    provider: '',
     model: '',
     ...rangeForDatePreset(initialPrefs.datePreset, initialPrefs.customRange),
   }))
@@ -529,6 +542,10 @@ export function TokenUsageSection({
   const handleToggleModel = useCallback((model: string) => {
     setFilters(previous => ({ ...previous, model: previous.model === model ? '' : model }))
   }, [])
+  // Ctrl+click or row action button on a provider row toggles the provider filter.
+  const handleToggleProvider = useCallback((provider: string) => {
+    setFilters(previous => ({ ...previous, provider: previous.provider === provider ? '' : provider }))
+  }, [])
   // The overhead pill's destination: the page scrolls to (and flashes) the
   // dashboard's overhead card; the panel switches to the overhead tab.
   const overheadCardRef = useRef<HTMLDivElement | null>(null)
@@ -558,6 +575,7 @@ export function TokenUsageSection({
   const openPluginSettingsAction = openPluginSettings === undefined ? undefined : handleOpenPluginSettings
   const [models, setModels] = useState<string[]>([])
   const [projects, setProjects] = useState<{ value: string; label: string }[]>([])
+  const [providers, setProviders] = useState<{ value: string; label: string }[]>([])
   // The model whose pricing dialog is open (null = none). Refetched
   // summaries keep the dialog's rules in sync with the latest pricing.
   const [detailModel, setDetailModel] = useState<string | null>(null)
@@ -608,14 +626,53 @@ export function TokenUsageSection({
   if (request !== null) lastValidRequestRef.current = request
   const activeRequest = request ?? lastValidRequestRef.current
   const activeQueryKey = statsQueryUrl(activeRequest)
+  // Cache settled responses across Usage <-> Context Health tab switches only
+  // while the user's filter selection, refresh generation, and feature toggle
+  // remain unchanged (Context Health omits `model` to evaluate whole sessions).
+  const filterCacheKey = JSON.stringify([filters.from, filters.to, filters.project, filters.provider, filters.model])
+  const queryCacheRef = useRef<{
+    filterKey: string
+    retryToken: number
+    healthEnabled: boolean
+    entries: Map<string, { summary: WholeStatsView; updatedAt: number; fetchedForContext: boolean }>
+  }>({ filterKey: filterCacheKey, retryToken, healthEnabled: effectiveContextHealthEnabled, entries: new Map() })
+  if (queryCacheRef.current.filterKey !== filterCacheKey
+    || queryCacheRef.current.retryToken !== retryToken
+    || queryCacheRef.current.healthEnabled !== effectiveContextHealthEnabled) {
+    queryCacheRef.current = {
+      filterKey: filterCacheKey,
+      retryToken,
+      healthEnabled: effectiveContextHealthEnabled,
+      entries: new Map(),
+    }
+  }
   const [state] = useAsyncResource<WholeStatsView>(
     async signal => {
+      const cached = queryCacheRef.current.entries.get(activeQueryKey)
+      const cacheHasNeededOverview = !showContextPage
+        || !effectiveContextHealthEnabled
+        || cached?.summary.contextHealthOverview !== undefined
+        || cached?.fetchedForContext === true
+      if (cached !== undefined && cacheHasNeededOverview) {
+        setLastUpdatedAt(cached.updatedAt)
+        setRefreshing(false)
+        return cached.summary
+      }
       const fetchId = ++activeFetchId.current
       setRefreshing(true)
       try {
         const summary = await fetchStats(activeRequest, { signal })
         if (!signal.aborted && activeFetchId.current === fetchId) {
-          setLastUpdatedAt(Date.now())
+          const updatedAt = Date.now()
+          const cache = queryCacheRef.current.entries
+          if (cache.has(activeQueryKey)) cache.delete(activeQueryKey)
+          cache.set(activeQueryKey, { summary, updatedAt, fetchedForContext: showContextPage })
+          while (cache.size > 4) {
+            const oldestKey = cache.keys().next().value
+            if (oldestKey === undefined) break
+            cache.delete(oldestKey)
+          }
+          setLastUpdatedAt(updatedAt)
         }
         return summary
       } finally {
@@ -683,6 +740,41 @@ export function TokenUsageSection({
     if (next.length === models.length && next.every((m, i) => m === models[i])) return
     setModels(next)
   }, [state, filters.model, models])
+
+  // Keep provider selector options stable while one provider is selected.
+  // Prefer the server's pre-provider-filter `availableProviders` list when
+  // available; fall back to `byProvider` when unfiltered on older hosts.
+  useEffect(() => {
+    if (state.status !== 'ready') return
+    const { availableProviders, byProvider, providerNames } = state.value
+    let next: { value: string; label: string }[]
+    if (availableProviders !== undefined) {
+      next = availableProviders.map(item => ({
+        value: item.id,
+        label: item.id === MISSING_PROVIDER_KEY
+          ? t('byProvider.unattributed')
+          : localizedProviderLabel(item.id, item.name ?? providerNames?.[item.id], t),
+      }))
+    } else if (filters.provider === '') {
+      const sorted = [...(byProvider ?? [])].sort((left, right) =>
+        (left.provider === '' ? 1 : 0) - (right.provider === '' ? 1 : 0)
+          || (right.totals.inputTokens + right.totals.outputTokens + right.totals.cacheReadTokens + right.totals.cacheWriteTokens)
+            - (left.totals.inputTokens + left.totals.outputTokens + left.totals.cacheReadTokens + left.totals.cacheWriteTokens)
+          || right.totals.requests - left.totals.requests
+          || left.provider.localeCompare(right.provider))
+      next = sorted.map(row => ({
+        value: row.provider === '' ? MISSING_PROVIDER_KEY : row.provider,
+        label: row.provider === ''
+          ? t('byProvider.unattributed')
+          : localizedProviderLabel(row.provider, providerNames?.[row.provider], t),
+      }))
+    } else {
+      return
+    }
+    if (next.length === providers.length
+      && next.every((item, i) => item.value === providers[i]?.value && item.label === providers[i]?.label)) return
+    setProviders(next)
+  }, [state, filters.provider, providers, t])
 
   // Keep project selector options stable while one project is selected.
   useEffect(() => {
@@ -899,6 +991,7 @@ export function TokenUsageSection({
         filters={filters}
         activePreset={datePreset}
         projects={projects}
+        providers={providers}
         models={models}
         contextMode={showContextPage}
         canExport={total.requests > 0 || (total.failures ?? 0) > 0}
@@ -990,8 +1083,11 @@ export function TokenUsageSection({
                   onModelPerfToggle={setModelPerfView}
                   providerRows={state.value.byProvider ?? []}
                   providerNames={state.value.providerNames}
+                  selectedProvider={filters.provider}
+                  onToggleProvider={handleToggleProvider}
                   providerSort={providerSort}
                   onProviderSortChange={setProviderSort}
+                  modelResolutions={state.value.modelResolutions}
                   sessionSort={sessionSort}
                   onSessionSortChange={setSessionSort}
                   sessionOnlyAbnormal={sessionOnlyAbnormal}
@@ -1065,6 +1161,9 @@ export function TokenUsageSection({
                           sessionRows={state.value.sessionRows ?? []}
                           providerRows={state.value.byProvider ?? []}
                           providerNames={state.value.providerNames}
+                          selectedProvider={filters.provider}
+                          onToggleProvider={handleToggleProvider}
+                          modelResolutions={state.value.modelResolutions}
                           sort={detailMode === 'project' ? projectSort : detailMode === 'model' ? modelSort : detailMode === 'provider' ? providerSort : sessionSort}
                           perfView={detailMode === 'model' && modelPerfView}
                           pricing={state.value.pricing}
@@ -1101,8 +1200,10 @@ export function TokenUsageSection({
           initialFrom={filters.from}
           initialTo={filters.to}
           project={filters.project}
+          provider={filters.provider}
           model={filters.model}
           projectLabel={projects.find(item => item.value === filters.project)?.label}
+          providerLabel={providers.find(item => item.value === filters.provider)?.label}
           view={view}
           onClose={() => setShareModalOpen(false)}
           t={t}

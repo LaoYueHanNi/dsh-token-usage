@@ -21,7 +21,7 @@ Status: implemented
    - 保持对 `@deepseek-ai/dsh-client-ui-sidebar-right` 零运行时导入与可选注入（不抬高 `engines.dsh >= 0.2.1-rc.3`），无任何右栏宿主时自动隐藏「缩到右栏」入口。
    - 同时支持原生 `sidebarRightTabs` / `sidebarRight` 与 `betterSidebar`，`betterSidebar` 优先且两者互斥：若 `betterSidebar` 后加载，先关闭原生右栏中仍在 `'rail'` 的 tab 并重置状态，再注销原生槽位并切换；`connect` 微任务绑定受 `bsCtx` 作用域活跃标志保护。
    - 原生链路在 `sr.mounted?.getSnapshot() !== sessionId`（含 `undefined`，如处于全局面板）且存在 `openTabIn` / `closeIn` 时优先调用 `*In` 接口，避免 `sr.openTab` / `sr.close` 在无 on-screen 会话时抛错。
-   - `betterSidebar` 链路按 `scope?.sessionId` / props / `uiSession.adapter.current` / `sessions.list` / `lastDockedSessionId` 解析会话 ID 并登记 runtime `tab.id`；`onClose` 按 `scope.sessionId` → tab 对象字段 → `betterSidebarTabIds` 反查 `sessionId` 精准清理；无显式 `props.sessionId` 的共享右栏仅在首次挂载时认领 `'rail'`，切换其他会话时不强行把对方主列踢回 `'chat'`。
+   - `betterSidebar` 链路按 `scope?.sessionId` / props / `uiSession.adapter.current` / `sessions.list` / `lastDockedSessionId` 解析会话 ID 并登记 runtime `tab.id`（跨会话复用同一 runtime `tab.id` 时清理旧映射）；`onClose` 按 `scope.sessionId` → tab 对象字段 → `betterSidebarTabIds` 反查 `sessionId` 精准清理；被动跟随的共享右栏在挂载状态下随 `sessionId` 切换同步调 `onRailMounted(next)` 并释放上一会话（`onRailReleased(prev)`），确保右栏打开期间主列与右栏始终严格互斥，未打开右栏时不抢占主列。
 
 4. **页签切换、轻量入场动效与兜底提示**：
    - 复用 `conversation.view` 传入的 `openView` 闭包按 `sessionId` 缓存，挂载 `usage` 后调用 `completeViewRequest()` 避免残留。

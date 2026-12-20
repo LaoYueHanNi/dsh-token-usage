@@ -278,16 +278,24 @@ describe('BillShareModal', () => {
     expect(onClose).toHaveBeenCalledTimes(2)
   })
 
-  it('shows the carried project/model filter labels and asks the API for those filters', async () => {
+  it('shows the carried project/model/provider filter labels and asks the API for those filters', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => successResponse(String(input)))
     vi.stubGlobal('fetch', fetchMock)
 
-    renderModal({ project: 'alpha-project', model: 'deepseek-v4-pro', projectLabel: 'alpha-project' })
+    renderModal({
+      project: 'alpha-project',
+      model: 'deepseek-v4-pro',
+      provider: 'ds-main',
+      projectLabel: 'alpha-project',
+      providerLabel: 'DeepSeek Official',
+    })
     await waitFor(() => expect(previewText()).toContain('AI 账单'))
     expect(screen.getByText(/项目：alpha-project/)).toBeTruthy()
     expect(screen.getByText(/模型：deepseek-v4-pro/)).toBeTruthy()
+    expect(screen.getByText(/供应商：DeepSeek Official/)).toBeTruthy()
     const url = new URL(String(fetchMock.mock.calls[0]![0]), 'http://localhost')
     expect(url.searchParams.get('project')).toBe('alpha-project')
     expect(url.searchParams.get('model')).toBe('deepseek-v4-pro')
+    expect(url.searchParams.get('provider')).toBe('ds-main')
   })
 })

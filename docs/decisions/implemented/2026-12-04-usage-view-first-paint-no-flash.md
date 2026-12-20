@@ -22,7 +22,7 @@ Status: implemented
    - 维护容量上限为 `32` 条（`USAGE_VIEW_CACHE_MAX_ENTRIES`）的模块级内存 LRU 缓存，键为 `${focusId}|${scope}`，值为 `{ summary, fetchedAt }`。
    - 挂载或切换 `(focusId, scope)` 命中缓存时，首帧直接同步渲染缓存快照，不进入占位态，同时后台照常发起 `/token-usage/stats` 静默刷新；刷新成功更新界面与缓存；若后台刷新失败，沿用既有 `staleAt`（使用 `cached.fetchedAt`）诚实提示数据截止时间（无 `requestDetails` 时在顶部兜底展示 `pool.stale`）。
    - 用户点击错误页「重试」时清理当前条目。定价关联、定价表或费用排除供应商变更时，[事件发布端](../../../src/client/pricing-associations.ts) 同步清空全部摘要缓存，然后广播原事件。挂载中的视图通过 `usePricingAssociationRefresh` 刷新当前查询，变更前发出的请求结果不能写回已失效的缓存。`clearUsageViewCache()` 也用于测试隔离。
-   - 无缓存的范围切换（「本会话 ↔ 含子会话」或子会话钻取）严格保留 `useAsyncResource` 的 `silentAfterFirst: true` + `scopeKey` 语义：请求进行中保留旧数据过渡，新范围首次失败显式落入 `error` 态，绝不把旧范围快照误属到新范围。
+   - 同 `scopeKey` 的后台刷新保留 `silentAfterFirst: true` 静默更新不闪烁；跨 `scopeKey`（切换至另一会话或另一范围）且目标无缓存命中时，经 `useAsyncResource(..., { resetOnScopeChange: true })` 同步切入稳高轻占位（绝不回退渲染上一会话/旧范围的 `liveReadySummary`），目标命中 LRU 缓存时依然瞬间呈现缓存零闪烁；新范围首次失败显式落入 `error` 态。
 3. **真正无快照时的「结构连续 + 首视口稳高」轻占位（`src/client/UsageView.tsx`、`src/client/UsageView.module.css`、`src/client/RequestPool.tsx`）**：
    - 仅当当前既无实时/过渡快照也无缓存命中且处于 `loading` 时，在 `UsageView` 内渲染同构轻占位（不修改 `StatCard`、`OverviewBoard` 等既有组件接口）：
      - 顶部 `<header>` 范围开关立即可点击；

@@ -624,42 +624,58 @@ describe('UsageView', () => {
     expect(fetch.mock.calls).toHaveLength(1)
   })
 
-  it('keeps previous figures on screen while a refresh runs (no flash)', async () => {
+  it('keeps previous figures on screen during same-scope refreshes and shows placeholder for uncached scope switches', async () => {
+    let selfCalls = 0
     let treeCalls = 0
-    let resolveSecond: (value: unknown) => void = () => {}
+    let resolveSelfRefresh: (value: unknown) => void = () => {}
+    let resolveTree: (value: unknown) => void = () => {}
     const fetch = vi.fn(async (input: unknown): Promise<unknown> => {
       const url = new URL(String(input), 'http://localhost')
       const tree = url.searchParams.get('scope') === 'subtree'
       const root = url.searchParams.get('root') ?? ''
       if (tree) {
         treeCalls += 1
-        // The first tree-scope fetch stays pending; the component must keep
-        // showing the previously loaded figures while it is in flight.
+        // First uncached tree-scope fetch stays pending; it must show the
+        // structural placeholder rather than leaking root-scope figures.
         if (treeCalls === 1) {
-          return await new Promise(resolve => { resolveSecond = resolve })
+          return await new Promise(resolve => { resolveTree = resolve })
         }
         return { ok: true, status: 200, json: async () => ({ ...TREE_SUMMARY, totalCost: 99.99 }) }
       }
-      return { ok: true, status: 200, json: async () => (root === 'root' ? ROOT_SUMMARY : CHILD_SUMMARY) }
+      if (root === 'root') {
+        selfCalls += 1
+        if (selfCalls === 2) {
+          return await new Promise(resolve => { resolveSelfRefresh = resolve })
+        }
+        return { ok: true, status: 200, json: async () => ROOT_SUMMARY }
+      }
+      return { ok: true, status: 200, json: async () => CHILD_SUMMARY }
     })
     vi.stubGlobal('fetch', fetch)
     const { setMirror } = renderView({ liveStats: LIVE_STATS })
     await waitFor(() => expectText('12.34￥'))
-    // A request completed: the mirror churns (new byId identity). Switching
-    // the scope triggers a render that picks the new mirror up, and the
-    // debounced effect refetches at the new scope.
+    // Same-scope silent refresh: mirror churns while scope stays 'session',
+    // keeping previous figures on screen without falling back to placeholder.
     setMirror({ ...SESSION_STATE, byId: {
       root: { ...SESSION_STATE.byId.root!, updatedAt: SESSION_STATE.byId.root!.updatedAt + 1 },
       child: SESSION_STATE.byId.child!,
     } } as SessionListState)
+    await waitFor(() => expect(selfCalls).toBe(2), { timeout: 2_000 })
+    expectText('12.34￥')
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).toBeNull()
+    resolveSelfRefresh({ ok: true, status: 200, json: async () => ({ ...ROOT_SUMMARY, totalCost: 23.45 }) })
+    await waitFor(() => expectText('23.45￥'))
+
+    // Cross-scope uncached switch ('session' -> 'tree'): must NOT keep showing
+    // the previous scope's figures; renders structural placeholder until ready.
     fireEvent.click(screen.getByRole('button', { name: '含子会话' }))
     await waitFor(() => expect(treeCalls).toBe(1))
-    // While the fetch is pending, the OLD figures stay on screen — no
-    // loading flash, no blank.
-    expectText('12.34￥')
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).not.toBeNull()
+    expect(screen.queryByText('23.45￥')).toBeNull()
+    expect(screen.queryByText('12.34￥')).toBeNull()
     expect(screen.queryByText('加载中…')).toBeNull()
     // The response lands: figures update in place.
-    resolveSecond({ ok: true, status: 200, json: async () => ({ ...TREE_SUMMARY, totalCost: 99.99 }) })
+    resolveTree({ ok: true, status: 200, json: async () => ({ ...TREE_SUMMARY, totalCost: 99.99 }) })
     await waitFor(() => expectText('99.99￥'))
   })
 })
@@ -2233,6 +2249,145 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
     expect(screen.queryByText('12.34￥')).toBeNull()
   })
 
+  it('shows structural placeholder instead of session A figures, models, or request rows when switching to an uncached pending session B', async () => {
+    const SUMMARY_A: UsageSummary = {
+      ...ROOT_SUMMARY,
+      total: { requests: 17, inputTokens: 123_456, outputTokens: 7_890, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      totalCost: 42.19,
+      models: {
+        'session-a-model': {
+          requests: 17,
+          inputTokens: 123_456,
+          outputTokens: 7_890,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          cost: 42.19,
+        },
+      },
+      requestDetails: {
+        items: [
+          {
+            ...POOL_DETAIL,
+            id: 'req-alpha-latest',
+            durableRequestId: 'req-alpha-latest',
+            sessionId: 'session-a',
+            requestedModel: 'session-a-model',
+            cost: 1.23,
+            cache: { rate: 0.371, eligibility: 'eligible' as const, band: 'loss' as const },
+          },
+          {
+            ...POOL_DETAIL,
+            id: 'req-alpha-older',
+            durableRequestId: 'req-alpha-older',
+            sessionId: 'session-a',
+            requestedModel: 'session-a-older-model',
+            cost: 0.91,
+            startedAt: 1_759_999_990_000,
+            settledAt: 1_759_999_991_000,
+            recordTime: 1_759_999_991_000,
+            orderAt: 1_759_999_991_000,
+            cache: { rate: 0.812, eligibility: 'eligible' as const, band: 'normal' as const },
+          },
+        ],
+        limit: 20,
+        asOf: 1_760_000_002_000,
+        activeCount: 0,
+        liveCapability: 'lifecycle',
+      },
+    }
+    const SUMMARY_B: UsageSummary = {
+      ...ROOT_SUMMARY,
+      total: { requests: 4, inputTokens: 20_000, outputTokens: 1_500, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      totalCost: 8.76,
+      models: {
+        'session-b-model': {
+          requests: 4,
+          inputTokens: 20_000,
+          outputTokens: 1_500,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          cost: 8.76,
+        },
+      },
+      requestDetails: {
+        items: [
+          {
+            ...POOL_DETAIL,
+            id: 'req-beta-latest',
+            durableRequestId: 'req-beta-latest',
+            sessionId: 'session-b',
+            requestedModel: 'session-b-model',
+            cost: 0.45,
+            cache: { rate: 0.915, eligibility: 'eligible' as const, band: 'normal' as const },
+          },
+        ],
+        limit: 20,
+        asOf: 1_760_000_005_000,
+        activeCount: 0,
+        liveCapability: 'lifecycle',
+      },
+    }
+    let resolveB!: (value: unknown) => void
+    const mock = vi.fn(async (input: unknown): Promise<unknown> => {
+      const root = new URL(String(input), 'http://localhost').searchParams.get('root') ?? ''
+      if (root === 'session-a') {
+        return { ok: true, status: 200, json: async () => SUMMARY_A }
+      }
+      if (root === 'session-b') {
+        return await new Promise(resolve => { resolveB = resolve })
+      }
+      return { ok: true, status: 200, json: async () => EMPTY_SUMMARY }
+    })
+    vi.stubGlobal('fetch', mock)
+
+    const kit = makeSessionStateHook<SessionListState>({
+      ...SESSION_STATE,
+      byId: {
+        'session-a': { id: 'session-a', displayTitle: 'Session A', blank: false, running: false, updatedAt: 1 },
+        'session-b': { id: 'session-b', displayTitle: 'Session B', blank: false, running: false, updatedAt: 2 },
+      },
+    } as SessionListState)
+    const useProjection = makeUseProjection(undefined)
+
+    const view = render(<UsageView useSessions={kit.hook} useProjection={useProjection} sessionId="session-a" t={t} />)
+    await waitFor(() => expectText('42.19￥'))
+    expectText('session-a-model')
+    expectText('session-a-older-model')
+    expectText('37.1%')
+
+    // Switch to uncached pending session B: immediately show placeholder, zero session A leakage.
+    view.rerender(<UsageView useSessions={kit.hook} useProjection={useProjection} sessionId="session-b" t={t} />)
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).not.toBeNull()
+    expect(document.querySelector('[data-trend-stage-placeholder="true"]')).not.toBeNull()
+    expect(document.querySelector('[data-pool-placeholder="true"]')).not.toBeNull()
+    expect(screen.queryByText('42.19￥')).toBeNull()
+    expect(screen.queryByText('1.23￥')).toBeNull()
+    expect(screen.queryByText('session-a-model')).toBeNull()
+    expect(screen.queryByText('session-a-older-model')).toBeNull()
+    expect(screen.queryByText('37.1%')).toBeNull()
+    expect(screen.queryByText('81.2%')).toBeNull()
+
+    await waitFor(() => expect(resolveB).toBeDefined())
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).not.toBeNull()
+    expect(screen.queryByText('42.19￥')).toBeNull()
+    expect(screen.queryByText('session-a-model')).toBeNull()
+
+    // Session B response arrives: render B's data cleanly and clear placeholders.
+    resolveB({ ok: true, status: 200, json: async () => SUMMARY_B })
+    await waitFor(() => expectText('8.76￥'))
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).toBeNull()
+    expectText('session-b-model')
+    expectText('91.5%')
+    expect(screen.queryByText('42.19￥')).toBeNull()
+    expect(screen.queryByText('session-a-model')).toBeNull()
+
+    // Switching back to cached session A renders A immediately with zero placeholder flash.
+    view.rerender(<UsageView useSessions={kit.hook} useProjection={useProjection} sessionId="session-a" t={t} />)
+    expect(document.querySelector('[data-kpi-placeholder="true"]')).toBeNull()
+    expectText('42.19￥')
+    expectText('session-a-model')
+  })
+
   it('skips idle 5s polling when useSession reports running=false, wakes immediately on running=true, and stops again after settling', async () => {
     vi.useFakeTimers()
     try {
@@ -2703,5 +2858,184 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
     } finally {
       globalThis.ResizeObserver = originalRO
     }
+  })
+
+  it('reserves the narrow-mode event slot when a series contains only image compression markers', async () => {
+    const callbacks: ResizeObserverCallback[] = []
+    const originalRO = globalThis.ResizeObserver
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb) }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+
+    const t0 = new Date(2026, 2, 1, 12, 0).getTime()
+    const imgOnlySummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      total: {
+        requests: 2,
+        inputTokens: 20_000,
+        outputTokens: 2_000,
+        cacheReadTokens: 80_000,
+        cacheWriteTokens: 0,
+        failures: 0,
+      },
+      requestSequence: [
+        {
+          time: t0,
+          count: 1,
+          tokens: 50_000,
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 39_000,
+          cacheWriteTokens: 0,
+          cost: 0.1,
+        },
+        {
+          time: t0 + 10_000,
+          count: 1,
+          tokens: 52_000,
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 41_000,
+          cacheWriteTokens: 0,
+          cost: 0.1,
+          imageCompressions: [{
+            attachmentId: 'img-1',
+            source: 'user',
+            preset: 'balanced',
+            originalWidth: 2000,
+            originalHeight: 1000,
+            originalBytes: 1_000_000,
+            compressedWidth: 1280,
+            compressedHeight: 640,
+            compressedBytes: 200_000,
+            savedBytes: 800_000,
+          }],
+        },
+      ],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => imgOnlySummary,
+    })))
+
+    try {
+      renderView({ liveStats: LIVE_STATS })
+      await waitFor(() => expect(document.querySelector('[data-token-mix="true"]')).not.toBeNull())
+      act(() => {
+        for (const cb of callbacks) {
+          cb([{ contentRect: { width: 420 } } as ResizeObserverEntry], {} as ResizeObserver)
+        }
+      })
+      await waitFor(() => expect(document.querySelector('[data-narrow-trend="true"]')).not.toBeNull())
+      expect(document.querySelector('[data-token-mix-events="true"]')).not.toBeNull()
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
+  })
+
+  it('hides RequestPool quick filter when history is clean and filters failed/low-cache rows without affecting latest card or totals', async () => {
+    const cleanPoolSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      requestDetails: {
+        items: [
+          { ...POOL_DETAIL, id: 'latest-ok', requestedModel: 'latest-model' },
+          {
+            ...POOL_DETAIL,
+            id: 'hist-ok',
+            requestedModel: 'hist-ok-model',
+            inputTokens: 1_000,
+            cacheReadTokens: 9_000,
+            cache: { rate: 0.9, eligibility: 'eligible', band: 'normal' },
+          },
+        ],
+        limit: 20,
+        asOf: 1_760_000_002_000,
+        activeCount: 0,
+        liveCapability: 'lifecycle',
+      },
+    }
+
+    let phase = 0
+    const mixedPoolSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      requestDetails: {
+        items: [
+          { ...POOL_DETAIL, id: 'latest-stream', state: 'streaming', requestedModel: 'live-model' },
+          {
+            ...POOL_DETAIL,
+            id: 'hist-healthy',
+            requestedModel: 'healthy-model',
+            inputTokens: 1_000,
+            cacheReadTokens: 9_000,
+            cache: { rate: 0.9, eligibility: 'eligible', band: 'normal' },
+          },
+          {
+            ...POOL_DETAIL,
+            id: 'hist-failed',
+            state: 'failed',
+            failureCode: 'RATE_LIMIT',
+            requestedModel: 'failed-model',
+            inputTokens: 5_000,
+            cacheReadTokens: 0,
+            cache: { rate: 0, eligibility: 'eligible', band: 'loss' },
+          },
+          {
+            ...POOL_DETAIL,
+            id: 'hist-low-cache',
+            state: 'completed',
+            requestedModel: 'low-cache-model',
+            inputTokens: 3_000,
+            cacheReadTokens: 500,
+            cache: { rate: 500 / 3500, eligibility: 'eligible', band: 'loss' },
+          },
+        ],
+        limit: 20,
+        asOf: 1_760_000_003_000,
+        activeCount: 1,
+        liveCapability: 'lifecycle',
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => (phase === 0 ? cleanPoolSummary : mixedPoolSummary),
+    })))
+
+    renderView({ liveStats: LIVE_STATS })
+    await waitFor(() => expect(screen.getByRole('table', { name: '实时请求' })).toBeTruthy())
+    expect(document.querySelector('[data-pool-filter="true"]')).toBeNull()
+
+    phase = 1
+    act(() => { excludedCostProvidersChanged() })
+    await waitFor(() => expect(document.querySelector('[data-pool-filter="true"]')).not.toBeNull())
+
+    const filterGroup = document.querySelector('[data-pool-filter="true"]') as HTMLElement
+    const failedBtn = within(filterGroup).getByRole('button', { name: '仅失败 (1)' })
+    const lowCacheBtn = within(filterGroup).getByRole('button', { name: '低缓存 (1)' })
+
+    fireEvent.click(failedBtn)
+    const table = screen.getByRole('table', { name: '实时请求' })
+    expect(within(table).getByText('failed-model')).toBeTruthy()
+    expect(within(table).queryByText('healthy-model')).toBeNull()
+    expect(within(table).queryByText('low-cache-model')).toBeNull()
+    // Latest panel & header totals remain untouched.
+    expect(within(screen.getByRole('region', { name: '最新请求' })).getByText('live-model')).toBeTruthy()
+    expect(screen.getByText('3 条历史')).toBeTruthy()
+    expect(screen.getByText('请求池 4 / 20')).toBeTruthy()
+
+    fireEvent.click(lowCacheBtn)
+    expect(within(table).getByText('low-cache-model')).toBeTruthy()
+    expect(within(table).queryByText('failed-model')).toBeNull()
+    expect(within(table).queryByText('healthy-model')).toBeNull()
+
+    fireEvent.click(within(filterGroup).getByRole('button', { name: '全部' }))
+    expect(within(table).getByText('healthy-model')).toBeTruthy()
+    expect(within(table).getByText('failed-model')).toBeTruthy()
+    expect(within(table).getByText('low-cache-model')).toBeTruthy()
   })
 })

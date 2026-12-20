@@ -1317,11 +1317,54 @@ function fingerprintHostPolicy(hostProj: HostProjectionData): string {
   ].join('|')
 }
 
+function readLiveRequestHeaderConfig(liveSession: Session | undefined): {
+  provider?: string
+  model?: string
+  maxTokens?: number
+} {
+  try {
+    const cfg = (liveSession as {
+      requestHeader?: () => { config?: { provider?: unknown; model?: unknown; maxTokens?: unknown } } | undefined
+    } | undefined)?.requestHeader?.()?.config
+    const provider = typeof cfg?.provider === 'string' && cfg.provider !== '' ? cfg.provider : undefined
+    const model = typeof cfg?.model === 'string' && cfg.model !== '' ? cfg.model : undefined
+    const maxTokens = typeof cfg?.maxTokens === 'number' && cfg.maxTokens > 0 ? Math.round(cfg.maxTokens) : undefined
+    return {
+      ...(provider !== undefined ? { provider } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(maxTokens !== undefined ? { maxTokens } : {}),
+    }
+  } catch {
+    return {}
+  }
+}
+
+function fingerprintQuickPolicy(
+  route: { provider?: string; model?: string },
+  outputReserveTokens: number | undefined,
+  policy: Pick<
+    HostProjectionData,
+    'compactionThresholdRatio' | 'compactionHeadroomTokens' | 'compactionRetainRatio' | 'compactionRetainTokens'
+  >,
+): string {
+  return [
+    route.provider ?? '',
+    route.model ?? '',
+    outputReserveTokens ?? '',
+    policy.compactionThresholdRatio ?? '',
+    policy.compactionHeadroomTokens ?? '',
+    policy.compactionRetainRatio ?? '',
+    policy.compactionRetainTokens ?? '',
+  ].join('|')
+}
+
 interface CacheEntry {
   lastSeq: number
   pricingFingerprint: string
   configFingerprint: string
   policyFingerprint: string
+  quickPolicyFingerprint: string
+  route: { provider?: string; model?: string }
   currency: DisplayCurrency
   costState: CostState
   recordCount: number
@@ -1837,9 +1880,21 @@ export class ContextHealthService {
           : { ...cached, isStreamingStale, snapshot: { ...cached.snapshot, isStreamingStale } }
       }
       if (sameKey && liveSeq !== undefined && cached.lastSeq === liveSeq) {
-        const quickRoute = resolveEffectiveRoute(input.liveSession, {}, sessionRecords)
-        const quickProj = this.readHostProjection(input.liveSession, quickRoute, { sessionId: input.sessionId })
-        if (cached.policyFingerprint === fingerprintHostPolicy(quickProj)) {
+        const liveHeaderCfg = readLiveRequestHeaderConfig(input.liveSession)
+        const quickRoute = {
+          ...(liveHeaderCfg.provider !== undefined
+            ? { provider: liveHeaderCfg.provider }
+            : cached.route.provider !== undefined ? { provider: cached.route.provider } : {}),
+          ...(liveHeaderCfg.model !== undefined
+            ? { model: liveHeaderCfg.model }
+            : cached.route.model !== undefined ? { model: cached.route.model } : {}),
+        }
+        const quickPolicy = this.readCompactionPolicyOnly({
+          sessionId: input.sessionId,
+          route: quickRoute,
+          ...(input.liveSession !== undefined ? { liveSession: input.liveSession } : {}),
+        })
+        if (cached.quickPolicyFingerprint === fingerprintQuickPolicy(quickRoute, liveHeaderCfg.maxTokens, quickPolicy)) {
           this.touchLru(input.sessionId, cached)
           return cached.isStreamingStale === isStreamingStale
             ? cached
@@ -1894,6 +1949,8 @@ export class ContextHealthService {
       pricingFingerprint: input.pricing.fingerprint,
       configFingerprint,
       policyFingerprint,
+      quickPolicyFingerprint: fingerprintQuickPolicy(route, hostProj.outputReserveTokens, hostProj),
+      route,
       currency: input.currency,
       costState: input.costState,
       recordCount: sessionRecords.length,

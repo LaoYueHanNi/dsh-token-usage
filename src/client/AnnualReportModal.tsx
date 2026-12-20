@@ -1299,13 +1299,10 @@ export function AnnualReportModal({
       className={css.backdrop}
       data-card={activeCardNum}
       onMouseDown={event => {
-        backdropPressRef.current = event.target === backdropRef.current || event.target === modalRef.current
+        backdropPressRef.current = event.target === backdropRef.current
       }}
       onClick={event => {
-        if (
-          backdropPressRef.current
-          && (event.target === backdropRef.current || event.target === modalRef.current)
-        ) {
+        if (backdropPressRef.current && event.target === backdropRef.current) {
           onClose()
         }
       }}

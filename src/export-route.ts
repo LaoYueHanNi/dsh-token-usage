@@ -72,6 +72,7 @@ interface ParsedExportQuery {
   to: string | undefined
   project: string | undefined
   model: string | undefined
+  provider: string | undefined
   lang: ExportLang
 }
 
@@ -100,6 +101,7 @@ function parseExportQuery(req: IncomingMessage): { ok: true; query: ParsedExport
       to,
       project: pick('project'),
       model: pick('model'),
+      provider: pick('provider'),
       lang,
     },
   }
@@ -135,7 +137,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
         res.end(parsed.message)
         return
       }
-      const { kind, from, to, project, model, lang } = parsed.query
+      const { kind, from, to, project, model, provider, lang } = parsed.query
       try {
         const dataDir = dir()
         const excludedCostProviders = options.excludedCostProviders?.()
@@ -146,6 +148,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
           ...(from !== undefined ? { from } : {}),
           ...(to !== undefined ? { to } : {}),
           ...(model !== undefined ? { model } : {}),
+          ...(provider !== undefined ? { provider } : {}),
           ...(project !== undefined ? { project } : {}),
           needAllRecords: kind === 'records',
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
@@ -200,7 +203,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
             const filteredRecords = filterRecordsByRange(
               projectScoped,
               undefined,
-              dayRangeFilter(from, to, model, canonical),
+              dayRangeFilter(from, to, model, canonical, provider),
             )
             const parentOf = buildLineageIndex(meta)
             const entries: ExportRecordEntry[] = filteredRecords.map((rec) => {

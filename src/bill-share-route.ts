@@ -1,10 +1,10 @@
 /**
  * Read-only HTTP route for range bill-share snapshots:
- * `GET /token-usage/bill-share?from=YYYY-MM-DD&to=YYYY-MM-DD[&project=…][&model=…][&includeExcluded=1]`.
+ * `GET /token-usage/bill-share?from=YYYY-MM-DD&to=YYYY-MM-DD[&project=…][&model=…][&provider=…][&includeExcluded=1]`.
  *
  * The route shares the stats endpoint's admission guard, pricing context and
  * excluded-provider setting. It returns one snapshot scoped to the active
- * project/model filters and an equal-length previous-range cost comparison.
+ * project/model/provider filters and an equal-length previous-range cost comparison.
  *
  * @module token-usage/bill-share-route
  */
@@ -42,6 +42,7 @@ interface ParsedBillShareQuery {
   to: string
   project?: string
   model?: string
+  provider?: string
   includeExcluded: boolean
 }
 
@@ -66,6 +67,7 @@ function parseBillShareQuery(
   }
   const project = params.get('project') ?? ''
   const model = params.get('model') ?? ''
+  const provider = params.get('provider') ?? ''
   const includeExcluded = parseBooleanFlag(params.get('includeExcluded'))
   return {
     ok: true,
@@ -75,6 +77,7 @@ function parseBillShareQuery(
       includeExcluded,
       ...(project !== '' ? { project } : {}),
       ...(model !== '' ? { model } : {}),
+      ...(provider !== '' ? { provider } : {}),
     },
   }
 }
@@ -111,6 +114,7 @@ async function loadBillShare(
     to: query.to,
     ...(query.project !== undefined ? { project: query.project } : {}),
     ...(query.model !== undefined ? { model: query.model } : {}),
+    ...(query.provider !== undefined ? { provider: query.provider } : {}),
     needAllRecords: true,
   })
   const previous = previousRangeOf(query.from, query.to)
@@ -120,13 +124,14 @@ async function loadBillShare(
     to: previous.to,
     ...(query.project !== undefined ? { project: query.project } : {}),
     ...(query.model !== undefined ? { model: query.model } : {}),
+    ...(query.provider !== undefined ? { provider: query.provider } : {}),
   })
   const records = loaded.allRecords === undefined
     ? []
     : filterRecordsByRange(
         loaded.allRecords,
         loaded.projectSessionIds,
-        dayRangeFilter(query.from, query.to, query.model, loaded.context.canonical),
+        dayRangeFilter(query.from, query.to, query.model, loaded.context.canonical, query.provider),
       )
   return computeBillShare({
     from: query.from,

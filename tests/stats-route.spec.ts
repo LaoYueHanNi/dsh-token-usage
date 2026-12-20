@@ -7,7 +7,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import * as plugin from '../src/index.ts'
 import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, createPricingRoute, createStatsRoute, DIR_GUARD_PATH, FULL_SYNC_PATH, isSameOriginFetch, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from '../src/stats-route.ts'
-import { ASSOCIATIONS_PATH, currencyOfRegion } from '../src/wire.ts'
+import { ASSOCIATIONS_PATH, currencyOfRegion, MISSING_PROVIDER_KEY } from '../src/wire.ts'
 import { localDayAndMonthKeys } from '../src/budget.ts'
 import { EXPORT_PATH } from '../src/export-route.ts'
 import { TOKEN_USAGE_STATS_TOOL_NAME } from '../src/agent-tool.ts'
@@ -2166,5 +2166,67 @@ describe('createStatsRoute session table', () => {
     const chipUnexcluded = await get(`${STATS_PATH}?root=root-mix&scope=subtree&fields=chip`)
     expect('excludedCost' in chipUnexcluded).toBe(false)
     expect('excludedProviderCount' in chipUnexcluded).toBe(false)
+  })
+
+  it('filters whole-scope stats by provider and MISSING_PROVIDER_KEY while preserving unfiltered availableProviders', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-provider-filter-'))
+    const { rm } = await import('node:fs/promises')
+    try {
+      const t1 = Date.UTC(2026, 2, 10, 6, 0, 0)
+      const t2 = Date.UTC(2026, 2, 10, 7, 0, 0)
+      const t3 = Date.UTC(2026, 2, 10, 8, 0, 0)
+      await writeFile(join(dir, 'usage-2026-03-10.jsonl'), [
+        JSON.stringify({ requestId: 'p1', time: t1, sessionId: 's-a', model: 'deepseek-chat', provider: 'ds-main', usage: { inputTokens: 1000, outputTokens: 200 } }),
+        JSON.stringify({ requestId: 'p2', time: t2, sessionId: 's-b', model: 'deepseek-reasoner', provider: 'zhipu', usage: { inputTokens: 5000, outputTokens: 1000 } }),
+        JSON.stringify({ requestId: 'p3', time: t3, sessionId: 's-c', model: 'deepseek-chat', usage: { inputTokens: 100, outputTokens: 50 } }),
+      ].join('\n') + '\n')
+      await writeFile(join(dir, 'sessions.json'), JSON.stringify({
+        's-a': { title: 'A', cwd: '/repo/a' },
+        's-b': { title: 'B', cwd: '/repo/b' },
+        's-c': { title: 'C' },
+      }))
+
+      const route = createStatsRoute(() => dir, {
+        providerNames: async () => ({ 'ds-main': 'DeepSeek Official', zhipu: 'Zhipu Plan' }),
+      })
+
+      const readJson = async (query: string) => {
+        const { res, captured } = fakeResponse()
+        await route.handler(fakeRequest({ url: `${STATS_PATH}${query}` }), res)
+        expect(captured.status).toBe(200)
+        return JSON.parse(captured.body) as {
+          total: { requests: number; inputTokens: number; outputTokens: number }
+          byModel: Array<{ model: string }>
+          byProvider: Array<{ provider: string }>
+          sessionRows: Array<{ sessionId: string }>
+          projectRows: Array<{ name: string }>
+          availableProviders?: Array<{ id: string; name?: string }>
+        }
+      }
+
+      // 1. Filtered to smaller named provider: totals/tables narrow, availableProviders retains all ordered by token usage desc with missing last.
+      const filteredMain = await readJson('?provider=ds-main')
+      expect(filteredMain.total.requests).toBe(1)
+      expect(filteredMain.total.inputTokens).toBe(1000)
+      expect(filteredMain.byModel.map(r => r.model)).toEqual(['deepseek-chat'])
+      expect(filteredMain.byProvider.map(r => r.provider)).toEqual(['ds-main'])
+      expect(filteredMain.sessionRows.map(r => r.sessionId)).toEqual(['s-a'])
+      expect(filteredMain.projectRows.map(r => r.name)).toEqual(['a'])
+      expect(filteredMain.availableProviders).toEqual([
+        { id: 'zhipu', name: 'Zhipu Plan' },
+        { id: 'ds-main', name: 'DeepSeek Official' },
+        { id: MISSING_PROVIDER_KEY },
+      ])
+
+      // 2. Filtered to MISSING_PROVIDER_KEY: only records lacking provider survive.
+      const filteredMissing = await readJson(`?provider=${encodeURIComponent(MISSING_PROVIDER_KEY)}`)
+      expect(filteredMissing.total.requests).toBe(1)
+      expect(filteredMissing.total.inputTokens).toBe(100)
+      expect(filteredMissing.byProvider.map(r => r.provider)).toEqual([''])
+      expect(filteredMissing.sessionRows.map(r => r.sessionId)).toEqual(['s-c'])
+      expect(filteredMissing.availableProviders).toHaveLength(3)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

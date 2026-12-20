@@ -490,5 +490,12 @@ describe('narrow viewport (<= 390px) clamping & layout', () => {
 
     const statCardCss = readClientCss('StatCard.module.css')
     expect(statCardCss).not.toContain('backdrop-filter')
+
+    const sectionCss = readClientCss('TokenUsageSection.module.css')
+    expect(sectionCss).toMatch(/@container\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.filters[\s\S]*?flex-wrap:\s*wrap;/s)
+
+    const usageRowsCss = readClientCss('UsageRows.module.css')
+    expect(usageRowsCss).toMatch(/\.rowWithSwitch\s*\{[\s\S]*?flex-wrap:\s*wrap;/s)
+    expect(usageRowsCss).toMatch(/\.searchInput\s*\{[\s\S]*?min-width:\s*0;/s)
   })
 })

@@ -1718,6 +1718,17 @@ export interface StatsCostTotalsFields extends StatsPricingStatusFields {
   usdExchangeRate: number
 }
 
+/** Sentinel query value representing records without a provider route key. */
+export const MISSING_PROVIDER_KEY = '__missing__'
+
+/** One provider filter candidate returned on whole-scope stats payloads. */
+export interface AvailableProviderOption {
+  /** Provider route key, or {@link MISSING_PROVIDER_KEY} for unattributed records. */
+  id: string
+  /** Latest display name when known from the host registry. */
+  name?: string
+}
+
 /** Whole-log analytics payload (`fields=full`, no session selector). */
 type CostedSummaryWire = Omit<CostedSummary, 'bySession'>
 export type WholeStatsPayload = CostedSummaryWire & {
@@ -1727,6 +1738,9 @@ export type WholeStatsPayload = CostedSummaryWire & {
   sessionRows: readonly SessionUsageRow[]
   /** Complete project aggregates, independent of the session top-N cut. */
   projectRows: readonly ProjectUsageRow[]
+  /** Provider filter options ordered by pre-provider-filter token usage
+   * descending, including {@link MISSING_PROVIDER_KEY} when present. */
+  availableProviders?: readonly AvailableProviderOption[]
   /** The display currency the page converts cost figures into. Amounts on
    * the wire (totalCost, byModel[].cost, pricing rates) remain RMB. */
   currency: DisplayCurrency

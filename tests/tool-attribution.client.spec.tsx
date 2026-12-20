@@ -11,15 +11,17 @@
  *    and verifies English locale parity with zero Chinese or sensitive text.
  */
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { ContextHealthCard } from '../src/client/ContextHealthCard.tsx'
 import { GlobalContextHealthPanel } from '../src/client/GlobalContextHealthPanel.tsx'
+import { ToolAttributionPanel } from '../src/client/ToolAttributionPanel.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import type {
   GlobalContextHealthOverview,
   SessionContextHealthSnapshot,
+  ToolAttributionItem,
 } from '../src/wire.ts'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
@@ -658,5 +660,73 @@ describe('Tool / MCP Token Attribution Client UI', () => {
     expect(toolsToggle.textContent).toContain('Tool attribution (9)')
     expect(within(panel).getByText('Tool / MCP context re-reads')).toBeTruthy()
     expect(within(panel).getByText('By source')).toBeTruthy()
+  })
+
+  it('renders 0% bar width for zero rereadTokens and closes detail popover on capture-phase external scroll only', () => {
+    const zeroItems: ToolAttributionItem[] = [
+      {
+        toolName: 'read_file',
+        sourceKind: 'builtin',
+        calls: 2,
+        rereadTokens: 1000,
+        rereadCost: 0.01,
+        totalOutTokens: 500,
+        avgOutTokens: 250,
+        peakOutTokens: 300,
+        avgRetainedTurns: 2,
+        sizeBuckets: [2, 0, 0, 0],
+      },
+      {
+        toolName: 'zero_tool',
+        sourceKind: 'builtin',
+        calls: 1,
+        rereadTokens: 0,
+        rereadCost: 0,
+        totalOutTokens: 100,
+        avgOutTokens: 100,
+        peakOutTokens: 100,
+        avgRetainedTurns: 0,
+        sizeBuckets: [1, 0, 0, 0],
+      },
+    ]
+
+    const { container } = render(
+      <ToolAttributionPanel
+        variant="session"
+        items={zeroItems}
+        rereadTokens={1000}
+        currency="CNY"
+        t={tZh}
+      />,
+    )
+
+    const zeroRow = container.querySelector('[data-tool-attr-row="tool:zero_tool"]') as HTMLElement
+    const zeroFill = zeroRow.querySelector('[class*="barFill"]') as HTMLElement
+    expect(zeroFill.style.width).toBe('0%')
+
+    const activeRow = container.querySelector('[data-tool-attr-row="tool:read_file"]') as HTMLElement
+    const activeFill = activeRow.querySelector('[class*="barFill"]') as HTMLElement
+    expect(activeFill.style.width).toBe('100%')
+
+    // Open popover and confirm internal scroll does not dismiss it.
+    fireEvent.click(activeRow)
+    const dialog = document.querySelector('[data-tool-attr-dialog]') as HTMLElement
+    expect(dialog).toBeTruthy()
+    act(() => {
+      dialog.dispatchEvent(new Event('scroll', { bubbles: false }))
+    })
+    expect(document.querySelector('[data-tool-attr-dialog]')).toBeTruthy()
+
+    // Non-bubbling scroll on a nested external container must still close via capture phase.
+    const nestedScroller = document.createElement('div')
+    document.body.appendChild(nestedScroller)
+    try {
+      act(() => {
+        nestedScroller.dispatchEvent(new Event('scroll', { bubbles: false }))
+      })
+      expect(document.querySelector('[data-tool-attr-dialog]')).toBeNull()
+    } finally {
+      nestedScroller.remove()
+    }
   })
 })

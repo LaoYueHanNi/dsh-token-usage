@@ -323,10 +323,31 @@ export interface RequestImageCompressionOptions {
  * profiles without an attachment store stay unaffected, and restores the exact
  * own-property / prototype state of `readImageRequest` when disposed.
  */
+/** Bounded LRU capacity for per-session image compression dedupe sets. */
+export const REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX = 500
+
 export function mountRequestImageCompression(options: RequestImageCompressionOptions): void {
   const { ctx, isEnabled, getPolicy, compressionLog, logger } = options
   const streamContext = new AsyncLocalStorage<ActiveStreamContext>()
   const recordedBySession = new Map<string, Set<string>>()
+  const getRecordedSession = (sessionId: string): Set<string> | undefined => {
+    const existing = recordedBySession.get(sessionId)
+    if (existing === undefined) return undefined
+    recordedBySession.delete(sessionId)
+    recordedBySession.set(sessionId, existing)
+    return existing
+  }
+  const setRecordedSession = (sessionId: string, seen: Set<string>): void => {
+    if (recordedBySession.has(sessionId)) {
+      recordedBySession.delete(sessionId)
+    }
+    recordedBySession.set(sessionId, seen)
+    while (recordedBySession.size > REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX) {
+      const oldestKey = recordedBySession.keys().next().value
+      if (oldestKey === undefined) break
+      recordedBySession.delete(oldestKey)
+    }
+  }
 
   const recordCompressionIfNeeded = (
     ref: ImageAttachmentRefLike,
@@ -365,13 +386,13 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
 
     const sessions = (ctx as unknown as { sessions?: SessionRegistryLike }).sessions
     const session = sessions?.get?.(active.sessionId)
-    let seen = recordedBySession.get(active.sessionId)
+    let seen = getRecordedSession(active.sessionId)
     const key = dedupeKey(attachmentId, variantId)
     let isFirstInSession = seen?.has(key) !== true
     if (isFirstInSession && session !== undefined && sessionAlreadyRecorded(session, attachmentId, variantId)) {
       if (seen === undefined) {
         seen = new Set<string>()
-        recordedBySession.set(active.sessionId, seen)
+        setRecordedSession(active.sessionId, seen)
       }
       seen.add(key)
       isFirstInSession = false
@@ -380,7 +401,7 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
     if (isFirstInSession && session !== undefined && typeof session.append === 'function') {
       if (seen === undefined) {
         seen = new Set<string>()
-        recordedBySession.set(active.sessionId, seen)
+        setRecordedSession(active.sessionId, seen)
       }
       seen.add(key)
       const payload: ImageCompressedEventData = {

@@ -362,7 +362,7 @@ function ToolDetailPopover({
     estimatedHeight: 280,
     constrainHeight: true,
     maxHeightCap: 440,
-    onOutsideScroll: 'reposition',
+    onOutsideScroll: 'close',
     dismissOnOutsidePointer: true,
     restoreFocusOnDismiss: true,
     onDismiss: onClose,
@@ -866,7 +866,7 @@ export function ToolAttributionPanel(props: ToolAttributionPanelProps): ReactNod
                   <div className={styles['rankList']} role="list" aria-label={t('toolAttr.title')}>
                     {renderedRows.map((row, index) => {
                       const rank = index + 1
-                      const barPct = maxRereadTokens > 0
+                      const barPct = maxRereadTokens > 0 && row.rereadTokens > 0
                         ? Math.max(3, Math.min(100, Math.round((row.rereadTokens / maxRereadTokens) * 100)))
                         : 0
                       const sharePct = shareDenominator > 0

@@ -4,7 +4,7 @@
  * resolveCurrentProvider.
  */
 import { describe, expect, it } from 'vitest'
-import { ProviderTracker, resolveCurrentProvider } from '../src/quota/provider-tracking.ts'
+import { PROVIDER_TRACKER_MAX_SESSIONS, ProviderTracker, resolveCurrentProvider } from '../src/quota/provider-tracking.ts'
 
 describe('ProviderTracker', () => {
   it('keeps the latest sighting per session', () => {
@@ -27,6 +27,22 @@ describe('ProviderTracker', () => {
     tracker.observe('', 'zai-coding-cn', 'glm', 1)
     tracker.observe('s1', '', 'glm', 1)
     expect(tracker.sightingOf('s1')).toBeUndefined()
+  })
+
+  it('bounds tracked sessions to 500 entries using LRU eviction', () => {
+    expect(PROVIDER_TRACKER_MAX_SESSIONS).toBe(500)
+    const tracker = new ProviderTracker()
+    for (let i = 0; i < 500; i += 1) {
+      tracker.observe(`s-${i}`, `provider-${i}`, `model-${i}`, i)
+    }
+    // Reading s-0 refreshes its recency, so s-1 becomes the oldest entry.
+    expect(tracker.sightingOf('s-0')?.provider).toBe('provider-0')
+
+    tracker.observe('s-500', 'provider-500', 'model-500', 500)
+    // s-0 survives eviction.
+    expect(tracker.sightingOf('s-0')?.provider).toBe('provider-0')
+    // s-1 was evicted and falls back to the latest global sighting.
+    expect(tracker.sightingOf('s-1')?.provider).toBe('provider-500')
   })
 })
 

@@ -904,8 +904,11 @@ function renderCard3Spend(
   const peakTitle = spend.peakSpendIsReference
     ? (lang === 'zh' ? '参考价值最高日' : 'Peak Value Day')
     : (lang === 'zh' ? '消费最高日' : 'Peak Spend Day')
+  const dualPeakX = lang === 'zh'
+    ? (spend.peakSpendIsReference ? 168 : 144)
+    : 162
   const dualPeakBadge = peak?.sameAsOtherPeak === true
-    ? renderPill(lang === 'zh' ? 156 : 162, 95, lang === 'zh' ? '同日双峰' : 'Dual Peak', {
+    ? renderPill(dualPeakX, 95, lang === 'zh' ? '同日双峰' : 'Dual Peak', {
       bg: theme.surface,
       border: theme.border,
       color: theme.textSecondary,

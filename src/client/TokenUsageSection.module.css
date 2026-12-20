@@ -339,7 +339,7 @@
   background: var(--dsw-interactive-bg-hover);
 }
 
-@container (max-width: 480px) {
+@container (max-width: 640px) {
   .filters {
     flex-wrap: wrap;
   }

@@ -143,6 +143,7 @@ import {
 } from './UsageRailView.tsx'
 import { UsageView } from './UsageView.tsx'
 import { USAGE_RAIL_TAB_ID, UsageDockController } from './usage-dock.ts'
+import { clearUsageViewCache } from './usage-view-cache.ts'
 import { updateUiPrefs } from './ui-prefs.ts'
 import { en, NS, zh } from './locales.ts'
 
@@ -778,9 +779,18 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   })
 
   ctx.effect(() => {
-    const unsubPricing = pricingRegionRef?.subscribe(() => { void alertsController.refreshFromServer() })
-    const unsubBudget = budgetRef?.subscribe(() => { void alertsController.refreshFromServer() })
-    const unsubExcluded = excludedProvidersRef?.subscribe(() => { void alertsController.refreshFromServer() })
+    const unsubPricing = pricingRegionRef?.subscribe(() => {
+      clearUsageViewCache()
+      void alertsController.refreshFromServer()
+    })
+    const unsubBudget = budgetRef?.subscribe(() => {
+      clearUsageViewCache()
+      void alertsController.refreshFromServer()
+    })
+    const unsubExcluded = excludedProvidersRef?.subscribe(() => {
+      clearUsageViewCache()
+      void alertsController.refreshFromServer()
+    })
     return () => {
       unsubPricing?.()
       unsubBudget?.()
@@ -1132,7 +1142,10 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   ctx.effect(() => {
     const unsubPinned = pinnedRef?.subscribe(syncEntries)
     const unsubSection = sectionRef?.subscribe(syncEntries)
-    const unsubContextHealth = contextHealthRef?.subscribe(notifyContextHealth)
+    const unsubContextHealth = contextHealthRef?.subscribe(() => {
+      clearUsageViewCache()
+      notifyContextHealth()
+    })
     const fallbackToTarget = pinnedRef === undefined || sectionRef === undefined
     if (fallbackToTarget) targetListeners.add(syncEntries)
     targetListeners.add(notifyContextHealth)

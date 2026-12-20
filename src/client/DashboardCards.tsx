@@ -12,7 +12,7 @@
 import type { RefObject } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ActivityInsights, AuxSummary, CostState, CostedModelRow, CostedProviderRow, PricingTable, SessionUsageRow, WebSearchSummary } from '../wire.ts'
+import type { ActivityInsights, AuxSummary, CostState, CostedModelRow, CostedProviderRow, ModelResolution, PricingTable, SessionUsageRow, WebSearchSummary } from '../wire.ts'
 import { ActivityInsightsCard } from './ActivityInsightsCard.tsx'
 import { OverheadRows } from './OverheadRows.tsx'
 import { UsageRows, RowSortControl, PerfToggle, AbnormalFilterToggle } from './UsageRows.tsx'
@@ -61,6 +61,12 @@ export interface DashboardCardsProps {
   providerRows: readonly CostedProviderRow[]
   /** Route key → display name for the provider rows. */
   providerNames: Readonly<Record<string, string>> | undefined
+  /** Active provider filter value ('' = all providers). */
+  selectedProvider?: string | undefined
+  /** Toggle page-wide provider filter from a provider row. */
+  onToggleProvider?: ((provider: string) => void) | undefined
+  /** Optional model resolutions so inline model search matches raw aliases. */
+  modelResolutions?: readonly ModelResolution[] | undefined
   providerSort: RowSort
   onProviderSortChange: (next: RowSort) => void
   sessionSort: RowSort
@@ -113,6 +119,9 @@ export function DashboardCards({
   onModelPerfToggle,
   providerRows,
   providerNames,
+  selectedProvider,
+  onToggleProvider,
+  modelResolutions,
   providerSort,
   onProviderSortChange,
   sessionSort,
@@ -251,6 +260,7 @@ export function DashboardCards({
           sort={modelSort}
           perfView={modelPerfView}
           pricing={pricing}
+          modelResolutions={modelResolutions}
           costState={costState}
           view={view}
           t={t}
@@ -295,6 +305,8 @@ export function DashboardCards({
           kind="provider"
           providerRows={providerRows}
           providerNames={providerNames}
+          selectedProvider={selectedProvider}
+          onToggleProvider={onToggleProvider}
           sort={providerSort}
           costState={costState}
           view={view}

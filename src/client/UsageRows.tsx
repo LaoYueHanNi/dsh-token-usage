@@ -26,8 +26,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
-import { hasReliableContextLoss, MIN_PERF_SAMPLES, sortSessionRowsByLoss } from '../wire.ts'
+import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, ModelResolution, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
+import { hasReliableContextLoss, MIN_PERF_SAMPLES, MISSING_PROVIDER_KEY, sortSessionRowsByLoss } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { ExcludedCostValue } from './ExcludedCostText.tsx'
 import { dayKeyOf, totalTokens } from './day.ts'
@@ -260,6 +260,12 @@ export interface UsageRowsProps {
   /** Provider rows only: the route-key → display-name registry; a key
    * without an entry falls back to the key itself. */
   providerNames?: Readonly<Record<string, string>> | undefined
+  /** Provider rows only: active provider filter value ('' = all providers). */
+  selectedProvider?: string | undefined
+  /** Provider rows only: Ctrl+click or row action button toggles provider filter. */
+  onToggleProvider?: ((provider: string) => void) | undefined
+  /** Model rows only: resolution entries so inline search matches raw aliases too. */
+  modelResolutions?: readonly ModelResolution[] | undefined
   /** The controlled sort pick (see {@link RowSort}); the default depends
    * on the kind — `tokens` on project/model, `cost` on session. Ignored
    * while `perfView` is set. */
@@ -309,6 +315,9 @@ export function UsageRows({
   sessionRows,
   providerRows,
   providerNames,
+  selectedProvider,
+  onToggleProvider,
+  modelResolutions,
   sort,
   perfView,
   pricing,
@@ -325,6 +334,7 @@ export function UsageRows({
   onToggleProviderCost,
 }: UsageRowsProps): ReactNode {
   const ctrlHeld = useCtrlHeld()
+  const [searchQuery, setSearchQuery] = useState('')
   const [pendingProviders, setPendingProviders] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const [optimisticExcluded, setOptimisticExcluded] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const mountedRef = useRef(true)
@@ -404,16 +414,88 @@ export function UsageRows({
     return row.cost > 0 ? row.cost : (row.excludedCost ?? 0)
   }
 
+  useEffect(() => {
+    setSearchQuery('')
+  }, [kind])
+
+  const modelAliasMap = useMemo(() => {
+    const map = new Map<string, Set<string>>()
+    if (modelResolutions === undefined) return map
+    const add = (key: string, alias: string): void => {
+      if (key === '' || alias === '') return
+      const lowerKey = key.toLowerCase()
+      let set = map.get(lowerKey)
+      if (set === undefined) {
+        set = new Set()
+        map.set(lowerKey, set)
+      }
+      set.add(alias.toLowerCase())
+    }
+    for (const res of modelResolutions) {
+      if (res.modelId !== undefined && res.modelId !== '') {
+        add(res.modelId, res.rawName)
+        add(res.rawName, res.modelId)
+      }
+    }
+    return map
+  }, [modelResolutions])
+
+  const normalizedQuery = searchQuery.trim().toLowerCase()
+  const isSearchableKind = kind === 'session' || kind === 'model' || kind === 'project'
+  const baseRowCount = kind === 'project'
+    ? (projectRows?.length ?? 0)
+    : kind === 'model'
+      ? (modelRows?.length ?? 0)
+      : kind === 'session'
+        ? (sessionRows?.length ?? 0)
+        : (providerRows?.length ?? 0)
+  const showSearch = isSearchableKind && (baseRowCount >= 6 || searchQuery !== '')
+
+  const matchesSearch = (row: ProjectUsageRow | CostedModelRow | SessionUsageRow | CostedProviderRow): boolean => {
+    if (normalizedQuery === '') return true
+    if (kind === 'session') {
+      const s = row as SessionUsageRow
+      const projectTail = s.cwd === undefined ? t('session.untitledDir') : dirTailOf(belongedCwdOf(s.cwd))
+      return [
+        s.title,
+        s.sessionId,
+        s.cwd,
+        projectTail,
+        s.modelSummary,
+        s.rawModelSummary,
+      ].some(val => val !== undefined && val.toLowerCase().includes(normalizedQuery))
+    }
+    if (kind === 'model') {
+      const m = row as CostedModelRow
+      if (m.model.toLowerCase().includes(normalizedQuery)) return true
+      const aliases = modelAliasMap.get(m.model.toLowerCase())
+      if (aliases !== undefined) {
+        for (const alias of aliases) {
+          if (alias.includes(normalizedQuery)) return true
+        }
+      }
+      return false
+    }
+    if (kind === 'project') {
+      const p = row as ProjectUsageRow
+      const displayName = p.name === '' ? t('session.untitledDir') : p.name
+      return displayName.toLowerCase().includes(normalizedQuery)
+        || (p.cwd !== undefined && p.cwd.toLowerCase().includes(normalizedQuery))
+    }
+    return true
+  }
+
   const rows = useMemo<readonly (ProjectUsageRow | CostedModelRow | SessionUsageRow | CostedProviderRow)[]>(() => {
     const base = kind === 'project' ? projectRows : kind === 'model' ? modelRows : kind === 'session' ? sessionRows : providerRows
     if (base === undefined) return []
     if (kind === 'session') {
-      const source = onlyAbnormal === true
+      const abnormalFiltered = onlyAbnormal === true
         ? (base as readonly SessionUsageRow[]).filter(row => {
           const level = row.contextHealth?.healthLevel
           return level === 'warn' || level === 'critical'
         })
         : base as readonly SessionUsageRow[]
+      const source = normalizedQuery === '' ? abnormalFiltered : abnormalFiltered.filter(matchesSearch)
       if (active === 'cost') return source
       if (active === 'loss') return sortSessionRowsByLoss(source, displayCurrency)
       const sessions = [...source]
@@ -422,8 +504,9 @@ export function UsageRows({
         : (left, right) => totalTokens(right.totals) - totalTokens(left.totals) || (left.sessionId < right.sessionId ? -1 : 1))
     }
     if (kind === 'project') {
-      if (active === 'tokens') return base
-      return [...(base as readonly ProjectUsageRow[])].sort((left, right) => right.cost - left.cost || (left.name < right.name ? -1 : 1))
+      const filtered = normalizedQuery === '' ? (base as readonly ProjectUsageRow[]) : (base as readonly ProjectUsageRow[]).filter(matchesSearch)
+      if (active === 'tokens') return filtered
+      return [...filtered].sort((left, right) => right.cost - left.cost || (left.name < right.name ? -1 : 1))
     }
     if (kind === 'provider') {
       // Providers arrive request-count descending with the unattributed
@@ -437,7 +520,7 @@ export function UsageRows({
             : totalTokens(right.totals) - totalTokens(left.totals))
           || (left.provider < right.provider ? -1 : 1))
     }
-    const models = [...base] as CostedModelRow[]
+    const models = (normalizedQuery === '' ? [...base] : (base as readonly CostedModelRow[]).filter(matchesSearch)) as CostedModelRow[]
     if (perfMode) {
       // Speed ranking over the streaming samples. A row without enough
       // samples (or any timing) cannot rank honestly, so it sinks below
@@ -457,7 +540,7 @@ export function UsageRows({
     return models.sort(active === 'tokens'
       ? (left, right) => totalTokens(right.totals) - totalTokens(left.totals) || (left.model < right.model ? -1 : 1)
       : (left, right) => right.cost - left.cost || (left.model < right.model ? -1 : 1))
-  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode, onlyAbnormal, displayCurrency, optimisticExcluded, pendingProviders])
+  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode, onlyAbnormal, displayCurrency, optimisticExcluded, pendingProviders, normalizedQuery, modelAliasMap, t])
 
   // The bar scale: the tallest row of the *rendered* set is 100%,
   // measured in the active unit — a cost-sorted list bars by cost, the
@@ -546,10 +629,71 @@ export function UsageRows({
     : kind === 'model' ? t('byModel.title')
       : kind === 'session' ? t('bySession.title') : t('byProvider.title')
 
+  const searchPlaceholder = kind === 'session'
+    ? t('listSearch.placeholder.session')
+    : kind === 'model'
+      ? t('listSearch.placeholder.model')
+      : t('listSearch.placeholder.project')
+
   return (
-    <div className={styles['rows']} ref={scrollRef} onScroll={handleScroll} role="list" aria-label={ariaLabel}>
+    <div className={styles['rowsWrap']}>
+      {showSearch
+        ? (
+          <div className={styles['searchBar']}>
+            <svg className={styles['searchIcon']} viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="M10.5 10.5L14 14" />
+            </svg>
+            <input
+              type="text"
+              role="searchbox"
+              className={styles['searchInput']}
+              value={searchQuery}
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
+              onChange={event => setSearchQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && searchQuery !== '') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setSearchQuery('')
+                }
+              }}
+            />
+            {searchQuery !== ''
+              ? (
+                <button
+                  type="button"
+                  className={styles['searchClear']}
+                  aria-label={t('listSearch.clearAria')}
+                  title={t('listSearch.clearAria')}
+                  onClick={() => setSearchQuery('')}
+                >
+                  ×
+                </button>
+              )
+              : null}
+          </div>
+        )
+        : null}
+      <div className={styles['rows']} ref={scrollRef} onScroll={handleScroll} role="list" aria-label={ariaLabel}>
         {rows.length === 0
-          ? <div className={styles['empty']}>{kind === 'session' && onlyAbnormal === true ? t('session.health.emptyAbnormal') : t('chart.empty')}</div>
+          ? (
+            normalizedQuery !== ''
+              ? (
+                <div className={styles['searchEmpty']}>
+                  <span>{t('listSearch.empty', { query: searchQuery.trim() })}</span>
+                  <button
+                    type="button"
+                    className={styles['searchEmptyClear']}
+                    onClick={() => setSearchQuery('')}
+                  >
+                    {t('listSearch.clear')}
+                  </button>
+                </div>
+              )
+              : <div className={styles['empty']}>{kind === 'session' && onlyAbnormal === true ? t('session.health.emptyAbnormal') : t('chart.empty')}</div>
+          )
           : rows.map(row => {
             if (kind === 'project') {
               const project = row as ProjectUsageRow
@@ -657,42 +801,85 @@ export function UsageRows({
             if (kind === 'provider') {
               const provider = row as CostedProviderRow
               const unattributed = provider.provider === ''
+              const filterKey = unattributed ? MISSING_PROVIDER_KEY : provider.provider
+              const isSelected = selectedProvider !== undefined && selectedProvider !== '' && selectedProvider === filterKey
+              const filterJump = ctrlHeld && onToggleProvider !== undefined
               const displayName = unattributed
                 ? t('byProvider.unattributed')
                 : localizedProviderLabel(provider.provider, providerNames?.[provider.provider], t)
+              const showFilterBtn = onToggleProvider !== undefined
               const showSwitch = !unattributed && onToggleProviderCost !== undefined
+              const hasExtras = showSwitch || showFilterBtn
               const costExcluded = providerCostExcluded(provider)
               const included = !costExcluded
               const isPending = pendingProviders.has(provider.provider)
               const effectiveExcludedCost = provider.excludedCost ?? (costExcluded && provider.cost > 0 ? provider.cost : undefined)
               const effectiveDisplayCost = costExcluded ? 0 : (provider.cost > 0 ? provider.cost : (provider.excludedCost ?? 0))
+              const rowClassName = [
+                styles['row'],
+                hasExtras ? styles['rowWithSwitch'] : '',
+                isSelected ? styles['rowSelected'] : '',
+              ].filter(Boolean).join(' ')
               return (
                 <div
-                  className={showSwitch ? `${styles['row']} ${styles['rowWithSwitch']}` : styles['row']}
+                  className={rowClassName}
                   role="listitem"
+                  data-provider-row={filterKey}
+                  data-selected={isSelected ? 'true' : undefined}
                   key={unattributed ? '\u0000' : provider.provider}
                 >
                   <span
                     className={unattributed ? `${styles['rowName']} ${styles['nameDim']}` : styles['rowName']}
-                    title={unattributed ? undefined : provider.provider}
+                    title={filterJump ? t('provider.ctrlHint') : (unattributed ? undefined : provider.provider)}
                   >
                     <span className={styles['nameLine']}>
                       {unattributed
                         ? (
                           <span className={styles['hintWrap']}>
                             <HoverHint label={unattributedTooltip(t)} side="bottom">
-                              <span
-                                className={styles['nameText']}
-                                aria-label={t('byProvider.unattributed')}
-                                tabIndex={0}
-                              >
-                                {t('byProvider.unattributed')}
-                                <span className={styles['nameHint']} aria-hidden={true}>?</span>
-                              </span>
+                              {filterJump
+                                ? (
+                                  <button
+                                    type="button"
+                                    className={`${styles['nameText']} ${styles['jumpable']}`}
+                                    aria-label={t('provider.ctrlHint')}
+                                    onClick={event => {
+                                      event.preventDefault()
+                                      onToggleProvider?.(filterKey)
+                                    }}
+                                  >
+                                    {t('byProvider.unattributed')}
+                                    <span className={styles['nameHint']} aria-hidden={true}>?</span>
+                                  </button>
+                                )
+                                : (
+                                  <span
+                                    className={styles['nameText']}
+                                    aria-label={t('byProvider.unattributed')}
+                                    tabIndex={0}
+                                  >
+                                    {t('byProvider.unattributed')}
+                                    <span className={styles['nameHint']} aria-hidden={true}>?</span>
+                                  </span>
+                                )}
                             </HoverHint>
                           </span>
                         )
-                        : <span className={styles['nameText']}>{displayName}</span>}
+                        : filterJump
+                          ? (
+                            <button
+                              type="button"
+                              className={`${styles['nameText']} ${styles['jumpable']}`}
+                              aria-label={t('provider.ctrlHint')}
+                              onClick={event => {
+                                event.preventDefault()
+                                onToggleProvider?.(filterKey)
+                              }}
+                            >
+                              {displayName}
+                            </button>
+                          )
+                          : <span className={styles['nameText']}>{displayName}</span>}
                     </span>
                   </span>
                   <span className={styles['track']}>
@@ -735,6 +922,21 @@ export function UsageRows({
                           {t('providerCost.toggleLabel')}
                         </span>
                       </label>
+                    )
+                    : null}
+                  {showFilterBtn
+                    ? (
+                      <button
+                        type="button"
+                        className={isSelected ? `${styles['filterRowBtn']} ${styles['filterRowBtnActive']}` : styles['filterRowBtn']}
+                        aria-pressed={isSelected}
+                        aria-label={isSelected
+                          ? t('provider.clearFilterAria', { provider: displayName })
+                          : t('provider.filterAria', { provider: displayName })}
+                        onClick={() => onToggleProvider?.(filterKey)}
+                      >
+                        {isSelected ? t('provider.filteredBtn') : t('provider.filterBtn')}
+                      </button>
                     )
                     : null}
                 </div>
@@ -827,5 +1029,6 @@ export function UsageRows({
             )
           })}
       </div>
+    </div>
   )
 }

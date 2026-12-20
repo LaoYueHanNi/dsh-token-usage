@@ -47,8 +47,12 @@ export interface BillShareModalProps {
   project: string
   /** Active model filter ('' = all models). */
   model: string
+  /** Active provider filter ('' = all providers). */
+  provider?: string | undefined
   /** Display label for the active project filter, when one is applied. */
   projectLabel?: string | undefined
+  /** Display label for the active provider filter, when one is applied. */
+  providerLabel?: string | undefined
   /** Display currency view of the stats page that opened the dialog. */
   view: CurrencyView
   onClose: () => void
@@ -125,7 +129,9 @@ export function BillShareModal({
   initialTo,
   project,
   model,
+  provider = '',
   projectLabel,
+  providerLabel,
   view,
   onClose,
   t,
@@ -196,7 +202,7 @@ export function BillShareModal({
   const rangeDays = billShareDays(from, to)
   const tooLong = rangeDays > BILL_SHARE_MAX_DAYS
   const rangeUsable = rangeDays > 0 && !tooLong
-  const requestKey = `${from}|${to}|${project}|${model}|${includeExcluded ? '1' : '0'}`
+  const requestKey = `${from}|${to}|${project}|${model}|${provider}|${includeExcluded ? '1' : '0'}`
 
   useEffect(() => {
     if (!rangeUsable) {
@@ -211,6 +217,7 @@ export function BillShareModal({
         to,
         ...(project !== '' ? { project } : {}),
         ...(model !== '' ? { model } : {}),
+        ...(provider !== '' ? { provider } : {}),
         ...(includeExcluded ? { includeExcluded: true } : {}),
       },
       { signal: controller.signal },
@@ -339,6 +346,9 @@ export function BillShareModal({
     filterBits.push(t('billShare.filters.project', { name: projectLabel ?? project }))
   }
   if (model !== '') filterBits.push(t('billShare.filters.model', { name: model }))
+  if (provider !== '') {
+    filterBits.push(t('billShare.filters.provider', { name: providerLabel ?? provider }))
+  }
   const subtitle = t('billShare.subtitle', {
     range: compactBillShareRange(from, to),
     days: String(rangeDays),

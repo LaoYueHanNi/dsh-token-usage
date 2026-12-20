@@ -14,7 +14,7 @@ import type { MigrationProgress } from './migrate.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { readPricingContext } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
-import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildSessionRows, buildSubagentRoster, filterSummary, requestSeriesSplitOf, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
+import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildSessionRows, buildSubagentRoster, dayRangeFilter, filterRecordsByRange, filterSummary, requestSeriesSplitOf, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
 import type { RateResolver } from './stats.ts'
 import { createMetaStoreReader, isValidDayRange, loadAlertsStatsBase, loadCostedStats } from './stats-query.ts'
 import { buildSessionRequestDetails } from './session-request-details.ts'
@@ -40,8 +40,8 @@ import {
   evaluateCacheCollapseAlert,
   resolveAlertsConfig,
 } from './alerts.ts'
-import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, PRICING_PATH, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, STATS_PATH } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -63,6 +63,9 @@ export { PRICING_PATH } from './wire.ts'
 
 /** Sentinel query value representing sessions without a working directory. */
 export { UNTITLED_PROJECT_KEY } from './stats-query.ts'
+
+/** Sentinel query value representing records without a provider route key. */
+export { MISSING_PROVIDER_KEY } from './wire.ts'
 
 /**
  * One filter dimension of the stats request: undefined when absent or blank,
@@ -523,7 +526,7 @@ function childBreakdown(
     // sessionStats projection for long-finished subagents.
     const timing = aggregateRequestTiming(scoped)
     const summary = attachCosts(
-      { ...filterSummary({ dataDir, ...(costState === 'history-incomplete' ? summaryForSessions(fallback, group.sessionIds) : summarizeRecords(scoped, resolve)) }, filter.from, filter.to, filter.model, canonical), costState },
+      { ...filterSummary({ dataDir, ...(costState === 'history-incomplete' ? summaryForSessions(fallback, group.sessionIds) : summarizeRecords(scoped, resolve)) }, filter.from, filter.to, filter.model, canonical, filter.provider), costState },
       pricing,
       canonical,
       context,
@@ -813,6 +816,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           ...(filter.from !== undefined ? { from: filter.from } : {}),
           ...(filter.to !== undefined ? { to: filter.to } : {}),
           ...(filter.model !== undefined ? { model: filter.model } : {}),
+          ...(!isProvidersOnly && filter.provider !== undefined ? { provider: filter.provider } : {}),
           ...(!isProvidersOnly && filter.project !== undefined ? { project: filter.project } : {}),
           ...(!isProvidersOnly && filter.root !== undefined ? { root: filter.root } : {}),
           scope: isProvidersOnly ? 'self' : filter.scope,
@@ -1126,10 +1130,17 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return activePeakScheduleOf(modelId, rules, asOf)
           })()
           : undefined
+        const availableProviders: AvailableProviderOption[] = loaded.availableProviders.map(item => {
+          if (item.id === MISSING_PROVIDER_KEY) return item
+          const name = providerNames?.[item.id]
+          return name !== undefined && name !== '' ? { id: item.id, name } : item
+        })
         const activity = scoped === undefined
           ? computeActivityInsights({
-            records: allRecords ?? [],
-            wholeByDay: whole.byDay,
+            records: filter.provider !== undefined
+              ? filterRecordsByRange(allRecords ?? [], undefined, dayRangeFilter(undefined, undefined, undefined, undefined, filter.provider))
+              : (allRecords ?? []),
+            wholeByDay: filter.provider !== undefined ? summary.byDay : whole.byDay,
             meta,
             pricing: context,
             nowMs: asOf,
@@ -1178,6 +1189,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             scope: 'whole' as const,
             sessionRows: sessionRows ?? [],
             projectRows: projectRowsOf(allSessionRows ?? []),
+            availableProviders,
             currency,
             usdExchangeRate,
             ...(providerNames !== undefined ? { providerNames } : {}),

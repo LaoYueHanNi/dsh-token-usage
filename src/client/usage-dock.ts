@@ -424,7 +424,15 @@ export class UsageDockController implements UsageViewStateStore {
 
   /** Cache the latest runtime `tab.id` observed inside a mounted `betterSidebar` tab. */
   registerBetterSidebarTabId(sessionId: SessionId, tabId: string): void {
-    if (tabId !== '') this.betterSidebarTabIds.set(sessionId, tabId)
+    if (!isValidSessionId(sessionId) || tabId === '') return
+    // A shared global rail tab reuses the same runtime tab.id across session switches;
+    // keep the reverse lookup pointed at the session currently displayed in that tab.
+    for (const [sid, existingTabId] of this.betterSidebarTabIds) {
+      if (sid !== sessionId && existingTabId === tabId) {
+        this.betterSidebarTabIds.delete(sid)
+      }
+    }
+    this.betterSidebarTabIds.set(sessionId, tabId)
   }
 
   /**
@@ -538,6 +546,18 @@ export class UsageDockController implements UsageViewStateStore {
       return
     }
     if (current === 'closed') {
+      this.setDockState(sessionId, 'inline')
+    }
+  }
+
+  /**
+   * Called when a passive shared right-sidebar rail stops displaying `sessionId`
+   * (on session switch or unmount): returns `'rail'` sessions to `'inline'`
+   * while preserving explicit `'closed'` states set by close handlers or fallbacks.
+   */
+  onRailReleased(sessionId: SessionId): void {
+    if (this.disposed || !isValidSessionId(sessionId) || this.expandingSessions.has(sessionId)) return
+    if (this.getDockState(sessionId) === 'rail') {
       this.setDockState(sessionId, 'inline')
     }
   }

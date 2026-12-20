@@ -552,6 +552,23 @@ function latestGlowClassOf(detail: RequestDetailView): string {
   return ''
 }
 
+type PoolHistoryFilter = 'all' | 'failed' | 'low-cache'
+
+/** Minimum prompt tokens required before classifying a non-failed request as low-cache. */
+const LOW_CACHE_MIN_PROMPT_TOKENS = 2_000
+/** Cache-hit threshold (ratio in `[0, 1]`) below which a non-failed request counts as low-cache. */
+const LOW_CACHE_RATE_THRESHOLD = 0.3
+
+function isLowCacheHistoryRow(detail: RequestDetailView): boolean {
+  if (detail.state === 'failed') return false
+  const promptTokens = (detail.inputTokens ?? 0) + (detail.cacheReadTokens ?? 0)
+  if (promptTokens < LOW_CACHE_MIN_PROMPT_TOKENS) return false
+  const rate = detail.cache.rate !== undefined
+    ? detail.cache.rate
+    : (detail.cacheReadTokens ?? 0) / promptTokens
+  return rate < LOW_CACHE_RATE_THRESHOLD
+}
+
 /**
  * Both request-pool sections: the latest panel and the history table. The
  * panel renders even for an empty pool (the empty prompt) — a session with
@@ -562,6 +579,24 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
   const { items, limit, activeCount } = details
   const latest = items[0]
   const history = items.slice(1)
+  const [historyFilter, setHistoryFilter] = useState<PoolHistoryFilter>('all')
+  useEffect(() => {
+    setHistoryFilter('all')
+  }, [focusId])
+  const failedHistoryCount = history.reduce((sum, item) => sum + (item.state === 'failed' ? 1 : 0), 0)
+  const lowCacheHistoryCount = history.reduce((sum, item) => sum + (isLowCacheHistoryRow(item) ? 1 : 0), 0)
+  const hasQuickFilter = failedHistoryCount > 0 || lowCacheHistoryCount > 0
+  const effectiveFilter: PoolHistoryFilter =
+    historyFilter === 'failed' && failedHistoryCount > 0
+      ? 'failed'
+      : historyFilter === 'low-cache' && lowCacheHistoryCount > 0
+        ? 'low-cache'
+        : 'all'
+  const filteredHistory = effectiveFilter === 'failed'
+    ? history.filter(item => item.state === 'failed')
+    : effectiveFilter === 'low-cache'
+      ? history.filter(isLowCacheHistoryRow)
+      : history
   const showCacheWrite = items.some(item => item.cacheWriteTokens !== undefined)
   const colFloors = showCacheWrite ? [...POOL_COL_FLOORS, POOL_COL_FLOOR_CACHE_WRITE] : POOL_COL_FLOORS
   const roiByAttempt = new Map<string, CompactionRoiRecord>()
@@ -755,10 +790,44 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
   const poolTable = (
     <section className={sectionClass} aria-label={t('pool.title')}>
       <div className={styles['poolHead']}>
-        <h3 className={styles['subtitle']}>
-          {t('pool.title')}
-          <span className={styles['poolContext']}> {t('pool.historyCount', { count: String(history.length) })}</span>
-        </h3>
+        <div className={styles['poolHeadLeft']}>
+          <h3 className={styles['subtitle']}>
+            {t('pool.title')}
+            <span className={styles['poolContext']}> {t('pool.historyCount', { count: String(history.length) })}</span>
+          </h3>
+          {hasQuickFilter && (
+            <div className={styles['poolQuickFilter']} role="group" aria-label={t('pool.filter.label')} data-pool-filter="true">
+              <button
+                type="button"
+                className={effectiveFilter === 'all' ? `${styles['poolFilterBtn']} ${styles['poolFilterBtnActive']}` : styles['poolFilterBtn']}
+                aria-pressed={effectiveFilter === 'all'}
+                onClick={() => setHistoryFilter('all')}
+              >
+                {t('pool.filter.all')}
+              </button>
+              {failedHistoryCount > 0 && (
+                <button
+                  type="button"
+                  className={effectiveFilter === 'failed' ? `${styles['poolFilterBtn']} ${styles['poolFilterBtnActive']}` : styles['poolFilterBtn']}
+                  aria-pressed={effectiveFilter === 'failed'}
+                  onClick={() => setHistoryFilter('failed')}
+                >
+                  {t('pool.filter.failed', { count: String(failedHistoryCount) })}
+                </button>
+              )}
+              {lowCacheHistoryCount > 0 && (
+                <button
+                  type="button"
+                  className={effectiveFilter === 'low-cache' ? `${styles['poolFilterBtn']} ${styles['poolFilterBtnActive']}` : styles['poolFilterBtn']}
+                  aria-pressed={effectiveFilter === 'low-cache'}
+                  onClick={() => setHistoryFilter('low-cache')}
+                >
+                  {t('pool.filter.lowCache', { count: String(lowCacheHistoryCount) })}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
         <span className={styles['poolContext']}>
           <span>{t('pool.newest')}</span>{' · '}<span>{t('pool.count', { count: String(items.length), limit: String(limit) })}</span>
           {beyond > 0 ? ` · ${t('pool.activeBeyond', { count: String(beyond) })}` : ''}
@@ -799,7 +868,7 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
                   </tr>
                 </thead>
                 <tbody>
-                  {history.map(detail => (
+                  {filteredHistory.map(detail => (
                     <PoolRow
                       key={detail.id}
                       detail={detail}

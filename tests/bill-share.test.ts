@@ -364,4 +364,39 @@ describe('bill-share route', () => {
       expect(captured.status).toBe(401)
     }
   })
+
+  it('filters current and previous ranges by provider and MISSING_PROVIDER_KEY', async () => {
+    const dir = await seedBillData()
+    const { appendFile } = await import('node:fs/promises')
+    const missingTime = Date.UTC(2026, 2, 11, 13, 0, 0)
+    await appendFile(
+      join(dir, `usage-${localDayKey(missingTime)}.jsonl`),
+      `${JSON.stringify({
+        requestId: 'bill-missing',
+        time: missingTime,
+        sessionId: 'root-missing',
+        model: 'deepseek-chat',
+        usage: { inputTokens: 100_000, outputTokens: 0 },
+      })}\n`,
+      'utf8',
+    )
+
+    const bySub = await fetchBillShare(dir, 'from=2026-03-10&to=2026-03-11&provider=sub-flat')
+    expect(bySub.status).toBe(200)
+    expect(bySub.payload.requests).toBe(1)
+    expect(bySub.payload.models.map(row => row.model)).toEqual(['deepseek-reasoner'])
+    expect(bySub.payload.previousCost).toBeNull()
+
+    const byBilled = await fetchBillShare(dir, 'from=2026-03-10&to=2026-03-11&provider=ds-billed')
+    expect(byBilled.status).toBe(200)
+    expect(byBilled.payload.requests).toBe(2)
+    expect(byBilled.payload.models.map(row => row.model)).toEqual(['deepseek-chat'])
+    expect(byBilled.payload.previousCost).not.toBeNull()
+
+    const byMissing = await fetchBillShare(dir, 'from=2026-03-10&to=2026-03-11&provider=__missing__')
+    expect(byMissing.status).toBe(200)
+    expect(byMissing.payload.requests).toBe(1)
+    expect(byMissing.payload.totalTokens).toBe(100_000)
+    expect(byMissing.payload.previousCost).toBeNull()
+  })
 })

@@ -66,7 +66,7 @@ import type {
   UsageWebRow,
   WebSearchSummary,
 } from './wire.ts'
-import { isProviderCostExcluded, UNPRICED_KEY } from './wire.ts'
+import { isProviderCostExcluded, MISSING_PROVIDER_KEY, UNPRICED_KEY } from './wire.ts'
 import { mergeAuxDetails } from './trend-bucket.ts'
 
 /** Bounded recent window length: only the newest records cross the wire. */
@@ -571,6 +571,8 @@ export interface DayRangeFilter {
   model?: string
   /** Alias → modelId map; when present, `model` matches the whole priced family. */
   canonical?: ReadonlyMap<string, string>
+  /** Selected provider route key (or {@link MISSING_PROVIDER_KEY}); undefined matches any provider. */
+  provider?: string
 }
 
 /**
@@ -587,6 +589,20 @@ function matchesModel(
 }
 
 /**
+ * Whether a record or cell provider route key matches the selected provider
+ * filter. Empty / undefined selects all providers; {@link MISSING_PROVIDER_KEY}
+ * selects records lacking a provider route key.
+ */
+export function matchesProvider(
+  recordProvider: string | undefined,
+  selected: string | undefined,
+): boolean {
+  if (selected === undefined || selected === '') return true
+  if (selected === MISSING_PROVIDER_KEY) return recordProvider === undefined || recordProvider === ''
+  return recordProvider === selected
+}
+
+/**
  * Derive the half-open day-range bounds from optional `YYYY-MM-DD` keys. A
  * missing key leaves that side unbounded; the upper bound inherits the day's
  * full millisecond span (the day-key convention used everywhere else).
@@ -594,6 +610,7 @@ function matchesModel(
  * @param to - last day key (`YYYY-MM-DD`), inclusive.
  * @param model - selected model id (or alias); undefined matches any model.
  * @param canonical - alias → modelId map so a priced family matches as one.
+ * @param provider - selected provider route key (or {@link MISSING_PROVIDER_KEY}); undefined matches any provider.
  * @returns the bounds (every field may be undefined).
  */
 export function dayRangeFilter(
@@ -601,23 +618,25 @@ export function dayRangeFilter(
   to?: string,
   model?: string,
   canonical?: ReadonlyMap<string, string>,
+  provider?: string,
 ): DayRangeFilter {
   const filter: DayRangeFilter = {}
   if (from !== undefined && from !== '') filter.start = dayStart(from)
   if (to !== undefined && to !== '') filter.end = dayStart(to) + 86_399_999
   if (model !== undefined && model !== '') filter.model = model
   if (canonical !== undefined) filter.canonical = canonical
+  if (provider !== undefined && provider !== '') filter.provider = provider
   return filter
 }
 
 /**
  * Combine a day-range filter with a session-id filter. The session ids are
  * applied first (cheap, preroll), the day-range second (per-record); the
- * model id, if any, is per-record too. Returns the records passing both.
+ * model id and provider key, if any, are per-record too. Returns the records passing all.
  * @param records - parsed records in chronological order.
  * @param sessions - the session ids whose records stay; undefined skips that
  * dimension.
- * @param range - the day-range + model filter; undefined skips every dimension.
+ * @param range - the day-range + model + provider filter; undefined skips every dimension.
  */
 export function filterRecordsByRange(
   records: readonly UsageRecord[],
@@ -625,14 +644,15 @@ export function filterRecordsByRange(
   range: DayRangeFilter = {},
 ): UsageRecord[] {
   const wanted = sessions !== undefined ? new Set(sessions) : undefined
-  const { start, end, model, canonical } = range
+  const { start, end, model, canonical, provider } = range
   return records.filter(record =>
     (wanted === undefined || wanted.has(record.sessionId))
     && (start === undefined || record.time >= start)
     && (end === undefined || record.time <= end)
     // The model filter matches the effective name (response model first),
     // the same key every aggregated dimension groups under.
-    && matchesModel(effectiveModelOf(record), model, canonical))
+    && matchesModel(effectiveModelOf(record), model, canonical)
+    && matchesProvider(record.provider, provider))
 }
 
 /**
@@ -985,17 +1005,21 @@ export function filterSummary(
   to?: string,
   model?: string,
   canonical?: ReadonlyMap<string, string>,
+  provider?: string,
 ): TokenSummary & { dataDir: string } {
-  if (from === undefined && to === undefined && model === undefined) return summary
+  const activeProvider = provider !== undefined && provider !== '' ? provider : undefined
+  if (from === undefined && to === undefined && model === undefined && activeProvider === undefined) return summary
   const rows = summary.rateRows.filter(row =>
     (from === undefined || row.day >= from)
     && (to === undefined || row.day <= to)
-    && matchesModel(row.model, model, canonical))
+    && matchesModel(row.model, model, canonical)
+    && matchesProvider(row.provider, activeProvider))
   // Hour rows filter on their day prefix (the `YYYY-MM-DD` part of the key).
   const matchesHour = (row: UsageHourRow): boolean =>
     (from === undefined || row.hour.slice(0, 10) >= from)
     && (to === undefined || row.hour.slice(0, 10) <= to)
     && matchesModel(row.model, model, canonical)
+    && matchesProvider(row.provider, activeProvider)
   const byHour = summary.byHour.filter(matchesHour)
   const hourRateRows = summary.hourRateRows?.filter(matchesHour)
   // Session cells keep the same granule the rate rows carry (day × model ×
@@ -1004,20 +1028,24 @@ export function filterSummary(
   const bySession = summary.bySession.filter(row =>
     (from === undefined || row.day >= from)
     && (to === undefined || row.day <= to)
-    && matchesModel(row.model, model, canonical))
-  // The auxiliary cells follow the same date/model filter as the rate rows:
-  // a model filter selects the bypass calls that ran on that model too, so
+    && matchesModel(row.model, model, canonical)
+    && matchesProvider(row.provider, activeProvider))
+  // The auxiliary cells follow the same date/model/provider filter as the rate rows:
+  // a filter selects the bypass calls that ran on that slice too, so
   // the runtime-overhead block reconciles with the filtered totals.
   const auxRows = summary.auxRows.filter(row =>
     (from === undefined || row.day >= from)
     && (to === undefined || row.day <= to)
-    && matchesModel(row.model, model, canonical))
-  // Web-search cells follow the same date/model filter, so the runtime-overhead
-  // row reconciles with the filtered totals.
-  const webRows = (summary.webRows ?? []).filter(row =>
-    (from === undefined || row.day >= from)
-    && (to === undefined || row.day <= to)
-    && matchesModel(row.model, model, canonical))
+    && matchesModel(row.model, model, canonical)
+    && matchesProvider(row.provider, activeProvider))
+  // Web-search cells carry no provider route key; when filtering by a specific
+  // provider, omit unattributed web rows so counts do not leak across providers.
+  const webRows = activeProvider !== undefined
+    ? []
+    : (summary.webRows ?? []).filter(row =>
+      (from === undefined || row.day >= from)
+      && (to === undefined || row.day <= to)
+      && matchesModel(row.model, model, canonical))
   const total = emptyTotals()
   const days = new Map<string, UsageTotals>()
   const models = new Map<string, UsageTotals>()
@@ -1032,12 +1060,12 @@ export function filterSummary(
       addTotals(perModel, row.totals)
       models.set(row.model, perModel)
     }
-    const provider = row.provider ?? ''
-    const perProvider = providers.get(provider) ?? emptyTotals()
+    const rowProvider = row.provider ?? ''
+    const perProvider = providers.get(rowProvider) ?? emptyTotals()
     addTotals(perProvider, row.totals)
-    providers.set(provider, perProvider)
+    providers.set(rowProvider, perProvider)
   }
-  const recent = filterRecordsByRange(summary.recent, undefined, dayRangeFilter(from, to, model, canonical))
+  const recent = filterRecordsByRange(summary.recent, undefined, dayRangeFilter(from, to, model, canonical, activeProvider))
   return { dataDir: summary.dataDir, total, byDay: dayRows(days), byHour,
     ...(hourRateRows !== undefined ? { hourRateRows } : {}), byModel: modelRows(models), byProvider: providerRows(providers), rateRows: rateRowsSorted(rows), auxRows: auxRowsSorted(auxRows), webRows: webRowsSorted(webRows), bySession, recent }
 }

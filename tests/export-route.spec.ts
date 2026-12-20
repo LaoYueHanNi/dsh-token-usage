@@ -366,4 +366,36 @@ describe('createExportRoute', () => {
     const restoredDaily = await fetchCsv(`${EXPORT_PATH}?kind=daily&lang=en`)
     expect(restoredDaily[1]).toBe(`${day},3,0,2650000,2100000,0,0,550000,0.0,80.0,10.0000`)
   })
+
+  it('filters CSV exports by provider and MISSING_PROVIDER_KEY across summary and records views', async () => {
+    const dir = await seedFixtureDir()
+    const route = createExportRoute(() => dir, {
+      currency: () => 'CNY',
+      providerNames: async () => ({ 'ds-main': 'DeepSeek Main' }),
+    })
+
+    const fetchCsv = async (url: string): Promise<string[]> => {
+      const { res, captured } = fakeResponse()
+      await route.handler(fakeRequest({ url }), res)
+      expect(captured.status).toBe(200)
+      return captured.body.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
+    }
+
+    const mainProviderRows = await fetchCsv(`${EXPORT_PATH}?kind=provider&lang=en&provider=ds-main`)
+    expect(mainProviderRows).toHaveLength(2)
+    expect(mainProviderRows[1]).toContain('DeepSeek Main,ds-main,')
+
+    const mainRecords = await fetchCsv(`${EXPORT_PATH}?kind=records&lang=en&provider=ds-main`)
+    expect(mainRecords).toHaveLength(3)
+    expect(mainRecords.some(line => line.includes('unpriced-model'))).toBe(false)
+
+    const missingRecords = await fetchCsv(`${EXPORT_PATH}?kind=records&lang=en&provider=__missing__`)
+    expect(missingRecords).toHaveLength(2)
+    expect(missingRecords[1]).toContain(',unpriced-model,')
+    expect(missingRecords.some(line => line.includes('ds-main'))).toBe(false)
+
+    const missingDaily = await fetchCsv(`${EXPORT_PATH}?kind=daily&lang=en&provider=__missing__`)
+    expect(missingDaily).toHaveLength(2)
+    expect(missingDaily[1]).toContain(',1,0,150,')
+  })
 })

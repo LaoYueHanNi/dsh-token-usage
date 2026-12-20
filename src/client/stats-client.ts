@@ -25,6 +25,7 @@ import {
   type AnnualReportPrivacy,
   type AssociationStorageError,
   type AuxSummary,
+  type AvailableProviderOption,
   type BillShareSummary,
   type BucketCosts,
   type BudgetSnapshot,
@@ -73,6 +74,7 @@ export type StatsQueryRequest =
     to?: string | undefined
     model?: string | undefined
     project?: string | undefined
+    provider?: string | undefined
   }
   | { intent: 'providers' }
   | { intent: 'alerts'; root?: string | undefined; model?: string | undefined; provider?: string | undefined }
@@ -177,6 +179,13 @@ function isCostedProviderRow(value: unknown): value is CostedProviderRow {
     && typeof value['provider'] === 'string'
     && isUsageTotals(value['totals'])
     && isFiniteNumber(value['cost'])
+}
+
+function isAvailableProviderOption(value: unknown): value is AvailableProviderOption {
+  return isPlainObject(value)
+    && typeof value['id'] === 'string'
+    && value['id'] !== ''
+    && (value['name'] === undefined || typeof value['name'] === 'string')
 }
 
 function isUsageDayRow(value: unknown): value is UsageDayRow {
@@ -289,6 +298,7 @@ export function statsQueryUrl(request: StatsQueryRequest): string {
       if (request.to !== undefined && request.to !== '') params.set('to', request.to)
       if (request.project !== undefined && request.project !== '') params.set('project', request.project)
       if (request.model !== undefined && request.model !== '') params.set('model', request.model)
+      if (request.provider !== undefined && request.provider !== '') params.set('provider', request.provider)
       const qs = params.toString()
       return qs === '' ? STATS_PATH : `${STATS_PATH}?${qs}`
     }
@@ -322,6 +332,10 @@ export function decodeProvidersStats(value: unknown): ProvidersStatsPayload {
     }
   }
   const providerNames = decodeProviderNamesMap(value['providerNames'])
+  const availableProviders = value['availableProviders'] === undefined
+    ? undefined
+    : decodeCheckedArray(value['availableProviders'], isAvailableProviderOption, false)
+  if (availableProviders === null) throw invalidResponse('whole', 'invalid availableProviders')
   const activeProviders = Array.isArray(value['activeProviders'])
     ? [...new Set(value['activeProviders'].filter((item): item is string => typeof item === 'string' && item !== ''))]
     : undefined
@@ -610,6 +624,10 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     throw invalidResponse('whole', 'invalid providerNames')
   }
   const providerNames = decodeProviderNamesMap(value['providerNames'])
+  const availableProviders = value['availableProviders'] === undefined
+    ? undefined
+    : decodeCheckedArray(value['availableProviders'], isAvailableProviderOption, false)
+  if (availableProviders === null) throw invalidResponse('whole', 'invalid availableProviders')
   const rawContextHealthOverview = decodeOptionalObject<GlobalContextHealthOverview>(value['contextHealthOverview'])
   if (rawContextHealthOverview === null) throw invalidResponse('whole', 'invalid contextHealthOverview')
   let contextHealthOverview: GlobalContextHealthOverview | undefined
@@ -666,6 +684,7 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
       ? { pricingUnavailableReason: value['pricingUnavailableReason'] as PricingUnavailableReason }
       : {}),
     ...(providerNames !== undefined ? { providerNames } : {}),
+    ...(availableProviders !== undefined ? { availableProviders } : {}),
     ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
     ...(budget !== undefined ? { budget } : {}),
     ...(activity !== undefined ? { activity } : {}),
@@ -808,6 +827,7 @@ export interface BillShareQuery {
   to: string
   project?: string | undefined
   model?: string | undefined
+  provider?: string | undefined
   includeExcluded?: boolean | undefined
 }
 
@@ -816,6 +836,7 @@ export function billShareUrl(query: BillShareQuery): string {
   const params = new URLSearchParams({ from: query.from, to: query.to })
   if (query.project !== undefined && query.project !== '') params.set('project', query.project)
   if (query.model !== undefined && query.model !== '') params.set('model', query.model)
+  if (query.provider !== undefined && query.provider !== '') params.set('provider', query.provider)
   if (query.includeExcluded === true) params.set('includeExcluded', '1')
   return `${BILL_SHARE_PATH}?${params.toString()}`
 }

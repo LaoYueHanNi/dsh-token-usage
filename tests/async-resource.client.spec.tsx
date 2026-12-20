@@ -116,3 +116,48 @@ it('returns immediately to loading when calling internal retry() from an error s
   await act(async () => { resolveRetry('recovered via retry()') })
   expect(result.current[0]).toEqual({ status: 'ready', value: 'recovered via retry()' })
 })
+
+it('resets immediately to loading on scopeKey change when resetOnScopeChange is true, while keeping same-key refreshes silent', async () => {
+  let resolveRefresh!: (value: string) => void
+  let resolveB!: (value: string) => void
+  const { result, rerender } = renderHook(({ scope, tick }) => useAsyncResource(
+    () => {
+      if (scope === 'A' && tick === 0) return Promise.resolve('data A')
+      if (scope === 'A' && tick === 1) return new Promise<string>(resolve => { resolveRefresh = resolve })
+      return new Promise<string>(resolve => { resolveB = resolve })
+    },
+    [tick],
+    { scopeKey: scope, silentAfterFirst: true, resetOnScopeChange: true, retryToken: 0 },
+  ), { initialProps: { scope: 'A', tick: 0 } })
+
+  await waitFor(() => expect(result.current[0]).toEqual({ status: 'ready', value: 'data A' }))
+
+  // Same scopeKey refresh keeps the ready snapshot on screen (silent).
+  rerender({ scope: 'A', tick: 1 })
+  expect(result.current[0]).toEqual({ status: 'ready', value: 'data A' })
+  await act(async () => { resolveRefresh('data A refreshed') })
+  expect(result.current[0]).toEqual({ status: 'ready', value: 'data A refreshed' })
+
+  // Switching scopeKey drops A immediately on the synchronous render before B resolves.
+  rerender({ scope: 'B', tick: 1 })
+  expect(result.current[0]).toEqual({ status: 'loading' })
+  await act(async () => { resolveB('data B') })
+  expect(result.current[0]).toEqual({ status: 'ready', value: 'data B' })
+})
+
+it('keeps prior ready data across scopeKey switch when resetOnScopeChange is omitted (default silent semantics)', async () => {
+  let resolveB!: (value: string) => void
+  const { result, rerender } = renderHook(({ scope }) => useAsyncResource(
+    () => scope === 'A'
+      ? Promise.resolve('data A')
+      : new Promise<string>(resolve => { resolveB = resolve }),
+    [],
+    { scopeKey: scope, silentAfterFirst: true, retryToken: 0 },
+  ), { initialProps: { scope: 'A' } })
+
+  await waitFor(() => expect(result.current[0]).toEqual({ status: 'ready', value: 'data A' }))
+  rerender({ scope: 'B' })
+  expect(result.current[0]).toEqual({ status: 'ready', value: 'data A' })
+  await act(async () => { resolveB('data B') })
+  expect(result.current[0]).toEqual({ status: 'ready', value: 'data B' })
+})

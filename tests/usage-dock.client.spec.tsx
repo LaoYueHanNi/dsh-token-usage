@@ -814,7 +814,8 @@ describe('UsageView & UsageRailView cross-dock state preservation', () => {
     expect(controller.getDockState('s1' as SessionId)).toBe('closed')
     expect(controller.getDockState('bs-runtime-42' as SessionId)).toBe('inline')
 
-    // 3. Shared betterSidebar rail without explicit sessionId prop must not force another session to chat on switch.
+    // 3. Shared betterSidebar rail without explicit sessionId prop releases the previous session,
+    // claims the new active session to prevent inline + rail duplication, and maps onClose(tabId) to the active session.
     let activeKey: string | undefined = 's-a'
     const keyListeners = new Set<() => void>()
     const openViewA = vi.fn()
@@ -842,16 +843,103 @@ describe('UsageView & UsageRailView cross-dock state preservation', () => {
       t,
     })
 
-    render(<PassiveBetterComp tab={{ id: 'bs-shared-1' }} />)
+    const sharedRail = render(<PassiveBetterComp tab={{ id: 'bs-shared-1' }} />)
     expect(openViewA).toHaveBeenCalledWith('chat', '')
     expect(controller.getDockState('s-a' as SessionId)).toBe('rail')
+    expect(controller.getDockState('s-b' as SessionId)).toBe('inline')
 
     act(() => {
       activeKey = 's-b'
       for (const listener of keyListeners) listener()
     })
+    expect(openViewB).toHaveBeenCalledWith('chat', '')
+    expect(controller.getDockState('s-a' as SessionId)).toBe('inline')
+    expect(controller.getDockState('s-b' as SessionId)).toBe('rail')
+
+    // Closing the shared runtime tab id must resolve to the currently displayed session (s-b), not stale s-a.
+    bsOnClose?.('bs-shared-1', undefined)
+    expect(controller.getDockState('s-b' as SessionId)).toBe('closed')
+    expect(controller.getDockState('s-a' as SessionId)).toBe('inline')
+
+    // Unmounting after an explicit close must preserve `'closed'`.
+    sharedRail.unmount()
+    expect(controller.getDockState('s-b' as SessionId)).toBe('closed')
+
+    controller.dispose()
+  })
+
+  it('keeps main and rail strictly mutually exclusive across A -> B -> A -> unmount in passiveSessionFollow mode', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(SUMMARY), { status: 200 })))
+    const sessionKit = makeSessionStateHook<SessionListState>(SESSION_STATE)
+    const useProjection = makeUseProjection(undefined)
+    const controller = new UsageDockController()
+    const sidA = 'session-a' as SessionId
+    const sidB = 'session-b' as SessionId
+    const openViewA = vi.fn()
+    const openViewB = vi.fn()
+
+    controller.onInlineMounted(sidA, openViewA)
+    controller.onInlineMounted(sidB, openViewB)
+
+    // Before the rail is opened/mounted, neither session is claimed.
+    expect(controller.getDockState(sidA)).toBe('inline')
+    expect(controller.getDockState(sidB)).toBe('inline')
+    expect(openViewA).not.toHaveBeenCalled()
     expect(openViewB).not.toHaveBeenCalled()
-    expect(controller.getDockState('s-b' as SessionId)).toBe('inline')
+
+    // 1. Mount passive rail on session A -> A in rail (main switched to chat), B stays inline.
+    const rail = render(
+      <UsageRailView
+        sessionId={sidA}
+        useSessions={sessionKit.hook}
+        useProjection={useProjection}
+        dockController={controller}
+        passiveSessionFollow={true}
+        t={t}
+      />,
+    )
+    expect(controller.getDockState(sidA)).toBe('rail')
+    expect(controller.getDockState(sidB)).toBe('inline')
+    expect(openViewA).toHaveBeenCalledTimes(1)
+    expect(openViewA).toHaveBeenLastCalledWith('chat', '')
+    expect(openViewB).not.toHaveBeenCalled()
+
+    // 2. Switch to session B while rail stays mounted -> A released to inline, B claimed by rail.
+    rail.rerender(
+      <UsageRailView
+        sessionId={sidB}
+        useSessions={sessionKit.hook}
+        useProjection={useProjection}
+        dockController={controller}
+        passiveSessionFollow={true}
+        t={t}
+      />,
+    )
+    expect(controller.getDockState(sidA)).toBe('inline')
+    expect(controller.getDockState(sidB)).toBe('rail')
+    expect(openViewB).toHaveBeenCalledTimes(1)
+    expect(openViewB).toHaveBeenLastCalledWith('chat', '')
+
+    // 3. Switch back to session A -> B released to inline, A reclaimed by rail.
+    rail.rerender(
+      <UsageRailView
+        sessionId={sidA}
+        useSessions={sessionKit.hook}
+        useProjection={useProjection}
+        dockController={controller}
+        passiveSessionFollow={true}
+        t={t}
+      />,
+    )
+    expect(controller.getDockState(sidA)).toBe('rail')
+    expect(controller.getDockState(sidB)).toBe('inline')
+    expect(openViewA).toHaveBeenCalledTimes(2)
+    expect(openViewA).toHaveBeenLastCalledWith('chat', '')
+
+    // 4. Unmount rail without explicit close -> active session A returns cleanly to inline.
+    rail.unmount()
+    expect(controller.getDockState(sidA)).toBe('inline')
+    expect(controller.getDockState(sidB)).toBe('inline')
 
     controller.dispose()
   })

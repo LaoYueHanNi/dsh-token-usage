@@ -8,7 +8,7 @@
  * @module token-usage/client/UsageRailView
  */
 
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ISessions, SessionListState, SessionSnapshot, UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
@@ -48,8 +48,9 @@ export interface UsageRailViewProps {
   readonly dockController: UsageDockController
   /**
    * When true, `sessionId` is derived passively from the active conversation in a shared
-   * global rail (no explicit per-session prop from host): only claim `'rail'` on initial mount,
-   * so switching to another conversation does not force its main tab back to `'chat'`.
+   * global rail (no explicit per-session prop from host): claims `'rail'` for the active
+   * session and releases the previous session back to `'inline'` on session switch or unmount,
+   * keeping main and rail mutually exclusive while never affecting sessions when the rail is closed.
    */
   readonly passiveSessionFollow?: boolean | undefined
   readonly t: TranslateNS<'token-usage'>
@@ -80,17 +81,13 @@ export function UsageRailView({
     }
   }, [dockController, sessionId, tabId, validSessionId])
 
-  const initialMountClaimedRef = useRef(false)
   useEffect(() => {
     if (!validSessionId) return
-    if (passiveSessionFollow === true) {
-      if (!initialMountClaimedRef.current) {
-        initialMountClaimedRef.current = true
-        dockController.onRailMounted(sessionId)
-      }
-      return
-    }
     dockController.onRailMounted(sessionId)
+    if (passiveSessionFollow !== true) return
+    return () => {
+      dockController.onRailReleased(sessionId)
+    }
   }, [dockController, sessionId, validSessionId, passiveSessionFollow])
 
   const handleExpand = useCallback((): void => {

@@ -30,6 +30,10 @@ export type AsyncResource<T> =
  * @param options.silentAfterFirst - when true, the first fetch goes to
  * `loading` and subsequent refreshes keep the prior `value` on screen
  * until the new one lands.
+ * @param options.resetOnScopeChange - when true, changing `scopeKey`
+ * resets to `loading` immediately (even in `silentAfterFirst` mode) so a
+ * prior scope's `ready` snapshot is never projected onto the new scope;
+ * same-`scopeKey` refreshes still stay silent. Defaults to `false`.
  * @param options.scopeKey - the data range the on-screen snapshot belongs
  * to (e.g. the scoped session ids). A snapshot is only kept WITHIN the
  * range that produced it: while a new range's fetch is in flight the old
@@ -45,9 +49,10 @@ export type AsyncResource<T> =
 export function useAsyncResource<T>(
   fetcher: (signal: AbortSignal) => Promise<T>,
   deps: ReadonlyArray<unknown>,
-  options: { silentAfterFirst?: boolean; retryToken: number; scopeKey?: string },
+  options: { silentAfterFirst?: boolean; resetOnScopeChange?: boolean; retryToken: number; scopeKey?: string },
 ): [AsyncResource<T>, () => void] {
   const silent = options.silentAfterFirst === true
+  const resetOnScopeChange = options.resetOnScopeChange === true
   // Internal retry counter — kept in state so a stable callback can bump
   // it via React's setter and trigger a re-run through the effect's deps.
   const [retryTick, setRetryTick] = useState(0)
@@ -77,10 +82,12 @@ export function useAsyncResource<T>(
     const requestRetryToken = options.retryToken
     const requestRetryTick = retryTick
     // Silent mode: keep the prior `ready` value on screen (with its original
-    // `scopeKey`) while refetching. The very first attempt and any retry or
-    // scope switch leaving a non-`ready` state reset to `loading`.
+    // `scopeKey`) while refetching the same scope. When `resetOnScopeChange`
+    // is enabled, switching `scopeKey` resets to `loading` immediately so the
+    // previous scope's snapshot never leaks into the new scope.
     setEntry(prev => {
-      if (!silent || prev.resource.status !== 'ready') {
+      const scopeChanged = resetOnScopeChange && prev.scopeKey !== requestScope
+      if (!silent || prev.resource.status !== 'ready' || scopeChanged) {
         if (
           prev.resource.status === 'loading'
           && prev.scopeKey === requestScope
@@ -129,16 +136,18 @@ export function useAsyncResource<T>(
     // caller passes a fresh closure each render, and the token counters
     // are the only legitimate triggers for a refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, options.retryToken, retryTick, silent, options.scopeKey])
+  }, [...deps, options.retryToken, retryTick, silent, resetOnScopeChange, options.scopeKey])
 
   // Never project a previous scope/retry attempt's `error` into a newly
-  // switched scope or retry cycle even on the synchronous render before effect runs.
-  const effectiveState: AsyncResource<T> = entry.resource.status === 'error'
-    && (
-      entry.scopeKey !== options.scopeKey
-      || entry.retryToken !== options.retryToken
-      || entry.retryTick !== retryTick
-    )
+  // switched scope or retry cycle even on the synchronous render before effect
+  // runs. When `resetOnScopeChange` is enabled, also avoid projecting a prior
+  // scope's `ready` value into the new scope before the effect runs.
+  const isStaleScope = entry.scopeKey !== options.scopeKey
+  const isStaleRetry = entry.retryToken !== options.retryToken || entry.retryTick !== retryTick
+  const effectiveState: AsyncResource<T> = (
+    (entry.resource.status === 'error' && (isStaleScope || isStaleRetry))
+    || (resetOnScopeChange && isStaleScope && entry.resource.status !== 'loading')
+  )
     ? { status: 'loading' }
     : entry.resource
 

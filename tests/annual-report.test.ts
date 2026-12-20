@@ -847,4 +847,38 @@ describe('computeAnnualReport', () => {
     const en = renderAnnualShareSvg(report, { layout: 'single', cardIndex: 1, lang: 'en', theme }).svg
     expect(en).toContain('2 others')
   })
+
+  it('positions the zh dual-peak badge clear of the reference peak title on Card 3', () => {
+    const pricing = makeRichPricing()
+    const report = computeAnnualReport({
+      year: 2026,
+      records: [
+        makeRecord({
+          time: localTime(2026, 4, 2, 10, 0),
+          model: 'deepseek-chat',
+          provider: 'sub-plan',
+          usage: { inputTokens: 100_000, outputTokens: 20_000 },
+        }),
+      ],
+      meta: new Map(),
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+      excludedCostProviders: new Set(['sub-plan']),
+      now: new Date(2026, 5, 1),
+    })
+
+    expect(report.spend.peakSpendIsReference).toBe(true)
+    expect(report.spend.peakSpendDay?.sameAsOtherPeak).toBe(true)
+
+    const theme = resolveAnnualShareTheme()
+    const svg = renderAnnualShareSvg(report, { layout: 'single', cardIndex: 2, lang: 'zh', theme }).svg
+    expect(svg).toContain('参考价值最高日')
+    expect(svg).toContain('同日双峰')
+    const match = svg.match(/<rect x="(\d+(?:\.\d+)?)" y="95"[^>]*\/><text[^>]*>同日双峰<\/text>/)
+    expect(match).not.toBeNull()
+    const badgeX = Number(match![1])
+    // Title starts at x=54 with 7 CJK glyphs (~91px wide -> right edge ~145px); badge must leave clear gap.
+    expect(badgeX).toBeGreaterThanOrEqual(168)
+  })
 })

@@ -15,6 +15,8 @@ import {
   attachCosts,
   buildLineageIndex,
   buildSummary,
+  dayRangeFilter,
+  filterRecordsByRange,
   filterRecordsBySessions,
   filterSummary,
   lineageRootOf,
@@ -26,11 +28,14 @@ import {
 } from './stats.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import {
+  MISSING_PROVIDER_KEY,
   UNPRICED_KEY,
+  type AvailableProviderOption,
   type ChildGroup,
   type CostedSummary,
   type StatsScope,
   type TokenSummary,
+  type UsageProviderRow,
   type UsageSessionRow,
 } from './wire.ts'
 
@@ -166,6 +171,7 @@ export interface LoadCostedStatsOptions {
   from?: string
   to?: string
   model?: string
+  provider?: string
   project?: string
   root?: string
   scope?: StatsScope
@@ -192,6 +198,8 @@ export interface LoadedCostedStats {
     contextHealthBySession?: Record<string, import('./wire.ts').ContextHealthRollupSummary>
   }
   summary: CostedSummary
+  /** Provider filter options ordered by pre-provider-filter token usage descending. */
+  availableProviders: AvailableProviderOption[]
   sessionIds: readonly string[]
   childGroups: readonly ChildGroup[]
   allRecords: UsageRecord[] | undefined
@@ -242,10 +250,12 @@ export async function loadAlertsStatsBase(options: LoadCostedStatsOptions): Prom
   throwIfAborted(signal)
   const resolve = createPricingRateResolver(context)
 
+  const activeProvider = options.provider !== undefined && options.provider !== '' ? options.provider : undefined
   const shouldReadRecords = options.needAllRecords === true
     || sessionIds.length > 0
     || childGroups.length > 0
     || options.project !== undefined
+    || activeProvider !== undefined
   const allRecords = shouldReadRecords
     ? await readCachedRecords(dataDir, undefined, logger)
     : undefined
@@ -276,8 +286,25 @@ export async function loadAlertsStatsBase(options: LoadCostedStatsOptions): Prom
   }
 }
 
+function providerUsageTokens(row: UsageProviderRow): number {
+  return row.totals.inputTokens
+    + row.totals.outputTokens
+    + row.totals.cacheReadTokens
+    + row.totals.cacheWriteTokens
+}
+
+function buildAvailableProviders(rows: readonly UsageProviderRow[]): AvailableProviderOption[] {
+  return [...rows]
+    .sort((left, right) =>
+      (left.provider === '' ? 1 : 0) - (right.provider === '' ? 1 : 0)
+        || providerUsageTokens(right) - providerUsageTokens(left)
+        || right.totals.requests - left.totals.requests
+        || left.provider.localeCompare(right.provider))
+    .map(row => ({ id: row.provider === '' ? MISSING_PROVIDER_KEY : row.provider }))
+}
+
 /**
- * Load metadata, pricing context, raw/rollup usage, apply scope/project/date/model
+ * Load metadata, pricing context, raw/rollup usage, apply scope/project/date/model/provider
  * filters, and attach costs using the canonical stats-route semantics.
  * @param options - query and cancellation options.
  * @returns resolved metadata, pricing context, whole summary, and filtered costed summary.
@@ -286,6 +313,7 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
   const baseLoaded = await loadAlertsStatsBase(options)
   const { dataDir, meta, context, resolve, whole, sessionIds, allRecords, scoped } = baseLoaded
   const { table: pricing, canonical } = context
+  const activeProvider = options.provider !== undefined && options.provider !== '' ? options.provider : undefined
 
   let base: TokenSummary & { dataDir: string; costState?: CostedSummary['costState'] }
   let projectSessionIds: readonly string[] | undefined
@@ -308,9 +336,32 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
     base = whole
   }
 
+  // Derive provider filter candidates before applying the provider filter so
+  // selecting one provider never collapses the dropdown to a single option.
+  const preProvider = filterSummary(base, options.from, options.to, options.model, canonical)
+  const availableProviders = buildAvailableProviders(preProvider.byProvider)
+
+  let filteredBase: TokenSummary & { dataDir: string; costState?: CostedSummary['costState'] } = base
+  if (activeProvider !== undefined && whole.costState !== 'history-incomplete' && allRecords !== undefined) {
+    const scopeRecords = scoped !== undefined
+      ? scoped
+      : projectSessionIds !== undefined
+        ? filterRecordsBySessions(allRecords, projectSessionIds)
+        : allRecords
+    const providerRecords = filterRecordsByRange(
+      scopeRecords,
+      undefined,
+      dayRangeFilter(undefined, undefined, undefined, undefined, activeProvider),
+    )
+    filteredBase = {
+      dataDir,
+      ...summarizeRecords(providerRecords, resolve),
+    }
+  }
+
   const summary = attachCosts(
     {
-      ...filterSummary(base, options.from, options.to, options.model, canonical),
+      ...filterSummary(filteredBase, options.from, options.to, options.model, canonical, activeProvider),
       ...(whole.costState !== undefined ? { costState: whole.costState } : {}),
     },
     pricing,
@@ -322,6 +373,7 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
   return {
     ...baseLoaded,
     summary,
+    availableProviders,
     projectSessionIds,
   }
 }

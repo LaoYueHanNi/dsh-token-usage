@@ -3,7 +3,7 @@
  * covers acceptance matrix T1–T7 plus event-stream extraction, streaming LRU
  * cache stability, and stats-route `fields=session` wiring.
  */
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -2023,5 +2023,98 @@ describe('R2-a: second-level context composition breakdown', () => {
     expect(shortSnap.triggerReason).toBe('healthy')
     expect(shortSnap.axes.rot.basis).toBe('user-turn')
     expect(shortSnap.axes.rot.staleCount).toBe(0)
+  })
+
+  it('skips redundant readHostProjection calls on the liveSeq fast-path cache hit', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-context-health-fastpath-'))
+    try {
+      const meta = new SessionMetaStore(dir)
+      const events: SessionEventLike[] = [
+        { seq: 0, type: 'user/message', surfaceOp: 'append', data: { role: 'user', source: { kind: 'user' }, content: 'hi' } },
+        {
+          seq: 1,
+          type: 'assistant/message',
+          surfaceOp: 'append',
+          data: {
+            message: { id: 'm1', source: { kind: 'model', provider: 'deepseek', model: 'deepseek-chat' } },
+            usage: { inputTokens: 12_000, outputTokens: 200 },
+          },
+        },
+      ]
+      const records: UsageRecord[] = [
+        { requestId: 'm1', time: 1_700_000_001_000, sessionId: 'sess-fast', model: 'deepseek-chat', provider: 'deepseek', usage: { inputTokens: 12_000, outputTokens: 200 } },
+      ]
+      const pricing = {
+        available: true,
+        fingerprint: 'p-fast',
+        usdExchangeRate: 7,
+        ratesForModel: () => undefined,
+      } as const
+      const liveSession = {
+        id: 'sess-fast',
+        seq: events.length,
+        eventAt: (i: number) => events[i],
+        requestHeader: () => ({ config: { provider: 'deepseek', model: 'deepseek-chat', maxTokens: 8_192 } }),
+      } as unknown as Session
+
+      let pressureCalls = 0
+      let snapshotCalls = 0
+      const ctx = {
+        sessions: { list: () => [liveSession] },
+        get: (name: string) => {
+          if (name === 'tokenMeter') {
+            return {
+              contextPressure: () => {
+                pressureCalls += 1
+                return { pressureTokens: 12_000, contextWindow: 128_000 }
+              },
+            }
+          }
+          if (name === 'sessionProjections') {
+            return {
+              snapshot: () => {
+                snapshotCalls += 1
+                return { asOfSeq: events.length - 1, values: {} }
+              },
+            }
+          }
+          return undefined
+        },
+      } as unknown as Context
+
+      const service = new ContextHealthService({
+        ctx,
+        currentDir: () => dir,
+        currentMeta: () => meta,
+        currency: () => 'CNY',
+        config: () => undefined,
+        isSessionStreaming: () => false,
+      })
+
+      const first = await service.getSnapshot({
+        sessionId: 'sess-fast',
+        records,
+        pricing,
+        currency: 'CNY',
+        costState: 'ready',
+      })
+      expect(first).toBeDefined()
+      expect(pressureCalls).toBe(1)
+      expect(snapshotCalls).toBe(1)
+
+      // Same liveSeq, records, pricing, and compaction policy -> fast path skips readHostProjection.
+      const second = await service.getSnapshot({
+        sessionId: 'sess-fast',
+        records,
+        pricing,
+        currency: 'CNY',
+        costState: 'ready',
+      })
+      expect(second).toBeDefined()
+      expect(pressureCalls).toBe(1)
+      expect(snapshotCalls).toBe(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

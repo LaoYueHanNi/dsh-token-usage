@@ -773,6 +773,7 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
     (activeSeriesData?.some(point =>
       (point.failures ?? 0) > 0
       || (point.compactions ?? 0) > 0
+      || (point.imageCompressions?.length ?? 0) > 0
       || (canPlotCost && (point.peakCost ?? 0) > 0)
       || (point.auxDetails !== undefined && point.auxDetails.length > 0)
       || (point.advisories !== undefined && point.advisories.length > 0),
@@ -1299,6 +1300,8 @@ export function UsageView({
     [viewStateStore, sessionId],
   )
 
+  const prevSessionIdRef = useRef(sessionId)
+  const isLocalSessionSwitch = viewStateStore === undefined && prevSessionIdRef.current !== sessionId
   const {
     scope,
     chartMode,
@@ -1307,8 +1310,9 @@ export function UsageView({
     includeAux,
     hiddenBuckets,
     selectedModel,
-    focusId,
+    focusId: controlFocusId,
   } = controlState
+  const focusId = isLocalSessionSwitch ? sessionId : controlFocusId
 
   const setScope = useCallback((next: UsageScope): void => {
     updateControl({ scope: next })
@@ -1347,7 +1351,6 @@ export function UsageView({
 
   // Reset local control focus when switching conversations without a lifted store;
   // lifted stores already preserve independent per-session control state.
-  const prevSessionIdRef = useRef(sessionId)
   useEffect(() => {
     if (prevSessionIdRef.current === sessionId) return
     prevSessionIdRef.current = sessionId
@@ -1578,7 +1581,7 @@ export function UsageView({
         })
     },
     [debouncedFreshnessKey, retryToken, pollTick, effectiveContextHealthEnabled],
-    { silentAfterFirst: true, retryToken, scopeKey },
+    { silentAfterFirst: true, resetOnScopeChange: true, retryToken, scopeKey },
   )
   // A range switch or cache invalidation seeds freshness from any valid cached
   // snapshot of the target range (so a failed background refresh stamps
@@ -1589,13 +1592,9 @@ export function UsageView({
     pendingEdgeRefreshRef.current = false
   }, [scopeKey, initialCache])
 
-  const liveReadySummary = summaryState.status === 'ready' ? summaryState.value.summary : undefined
   const hasLiveForScope = summaryState.status === 'ready' && summaryState.value.scopeKey === scopeKey
-  const displaySummary: SessionDetailStatsPayload | undefined = hasLiveForScope
-    ? summaryState.value.summary
-    : initialCache !== undefined
-      ? initialCache.summary
-      : liveReadySummary
+  const liveReadySummary = hasLiveForScope ? summaryState.value.summary : undefined
+  const displaySummary: SessionDetailStatsPayload | undefined = liveReadySummary ?? initialCache?.summary
   const hasDisplaySummary = displaySummary !== undefined
   const isPlaceholder = !hasDisplaySummary && summaryState.status === 'loading'
   const [revealScope, setRevealScope] = useState<string | null>(null)

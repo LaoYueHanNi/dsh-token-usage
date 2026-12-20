@@ -637,3 +637,131 @@ describe('toggleExcludedCostProvider serialized queue & inheritance', () => {
     expect(inherited.setLog).toEqual([{ field: 'excludedCostProviders', value: [] }])
   })
 })
+
+describe('UsageRows provider filter & inline quick search', () => {
+  afterEach(() => { cleanup() })
+
+  it('toggles provider filter via row button and Ctrl+click, including missing provider', () => {
+    const onToggleProvider = vi.fn()
+    const providers: CostedProviderRow[] = [
+      { provider: 'ds-main', totals: totals(100, 10), cost: 1 },
+      { provider: '', totals: totals(50, 5), cost: 0 },
+    ]
+    render(
+      <UsageRows
+        kind="provider"
+        providerRows={providers}
+        providerNames={{ 'ds-main': 'DeepSeek Official' }}
+        selectedProvider="ds-main"
+        onToggleProvider={onToggleProvider}
+        costState="ready"
+        view={VIEW}
+        t={t}
+      />,
+    )
+
+    const activeBtn = screen.getByRole('button', {
+      name: zh['provider.clearFilterAria'].replace('{provider}', 'DeepSeek Official'),
+    })
+    expect(activeBtn.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(activeBtn)
+    expect(onToggleProvider).toHaveBeenCalledWith('ds-main')
+
+    const missingBtn = screen.getByRole('button', {
+      name: zh['provider.filterAria'].replace('{provider}', zh['byProvider.unattributed']),
+    })
+    fireEvent.click(missingBtn)
+    expect(onToggleProvider).toHaveBeenCalledWith('__missing__')
+
+    fireEvent.keyDown(window, { key: 'Control' })
+    const ctrlBtn = screen.getAllByRole('button', { name: zh['provider.ctrlHint'] })[0]!
+    fireEvent.click(ctrlBtn)
+    expect(onToggleProvider).toHaveBeenCalledTimes(3)
+  })
+
+  it('hides search bar when items < 6 and filters case-insensitively when items >= 6', () => {
+    const fewSessions = Array.from({ length: 5 }, (_, i) => session({ sessionId: `s-${i}`, title: `Chat ${i}` }))
+    const { unmount } = render(
+      <UsageRows kind="session" sessionRows={fewSessions} costState="ready" view={VIEW} t={t} />,
+    )
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    unmount()
+
+    const manySessions = Array.from({ length: 6 }, (_, i) =>
+      session({
+        sessionId: i === 2 ? 'sess-xyz-99' : `sess-${i}`,
+        title: i === 1 ? 'Refactor Auth Flow' : `Session ${i}`,
+        cwd: i === 3 ? '/work/alpha-repo' : '/work/other',
+        modelSummary: i === 4 ? 'claude-sonnet-4' : 'deepseek-chat',
+      }),
+    )
+    render(<UsageRows kind="session" sessionRows={manySessions} costState="ready" view={VIEW} t={t} />)
+
+    const box = screen.getByRole('searchbox', { name: zh['listSearch.placeholder.session'] })
+    // Match title (case-insensitive)
+    fireEvent.change(box, { target: { value: 'REFACTOR' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('Refactor Auth Flow')).toBeTruthy()
+    // Match ID
+    fireEvent.change(box, { target: { value: 'xyz-99' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    // Match project tail
+    fireEvent.change(box, { target: { value: 'ALPHA-REPO' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    // Match model
+    fireEvent.change(box, { target: { value: 'SONNET' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    // Empty match state + clear button
+    fireEvent.change(box, { target: { value: 'no-such-item' } })
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
+    expect(screen.getByText(zh['listSearch.empty'].replace('{query}', 'no-such-item'))).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: zh['listSearch.clear'] }))
+    expect(screen.getAllByRole('listitem')).toHaveLength(6)
+    // Escape clears search
+    fireEvent.change(box, { target: { value: 'refactor' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(screen.getAllByRole('listitem')).toHaveLength(6)
+  })
+
+  it('matches model aliases and project paths via inline search', () => {
+    const manyModels: CostedModelRow[] = Array.from({ length: 6 }, (_, i) => ({
+      model: i === 0 ? 'deepseek-v4-pro' : `model-${i}`,
+      totals: totals(100 + i, 10),
+      cost: 1,
+    }))
+    const { unmount } = render(
+      <UsageRows
+        kind="model"
+        modelRows={manyModels}
+        modelResolutions={[
+          { rawName: 'ds-pro-alias', status: 'matched', modelId: 'deepseek-v4-pro', strippedPrefix: false, candidates: [] },
+        ]}
+        costState="ready"
+        view={VIEW}
+        t={t}
+      />,
+    )
+    const modelBox = screen.getByRole('searchbox', { name: zh['listSearch.placeholder.model'] })
+    fireEvent.change(modelBox, { target: { value: 'DS-PRO-ALIAS' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('deepseek-v4-pro')).toBeTruthy()
+    // Clear via × button
+    fireEvent.click(screen.getByRole('button', { name: zh['listSearch.clearAria'] }))
+    expect(screen.getAllByRole('listitem')).toHaveLength(6)
+    unmount()
+
+    const manyProjects: ProjectUsageRow[] = Array.from({ length: 6 }, (_, i) => ({
+      name: `proj-${i}`,
+      cwd: i === 5 ? '/Users/dev/secret-workspace' : `/Users/dev/p-${i}`,
+      sessionCount: 1,
+      totals: totals(100, 10),
+      cost: 1,
+    }))
+    render(<UsageRows kind="project" projectRows={manyProjects} costState="ready" view={VIEW} t={t} />)
+    const projBox = screen.getByRole('searchbox', { name: zh['listSearch.placeholder.project'] })
+    fireEvent.change(projBox, { target: { value: 'SECRET-WORKSPACE' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('proj-5')).toBeTruthy()
+  })
+})
