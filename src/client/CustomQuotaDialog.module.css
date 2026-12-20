@@ -3,10 +3,6 @@
  * PricingDialog.module.css; tokens only, no literal colors. */
 
 dialog.dialog {
-  width: min(440px, calc(100vw - 40px));
-}
-
-dialog.dialogExpanded {
   width: min(580px, calc(100vw - 40px));
 }
 
@@ -58,12 +54,6 @@ dialog.dialogExpanded {
   background: var(--dsw-alias-bg-layer-3);
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 6px;
-}
-
-.layoutCompact {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
 }
 
 .layoutSplit {
@@ -192,17 +182,6 @@ dialog.dialogExpanded {
   border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
-.manualRow {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-
-.manualRow .input {
-  flex: 1;
-  min-width: 0;
-}
-
 .editor {
   display: flex;
   flex-direction: column;
@@ -232,6 +211,12 @@ dialog.dialogExpanded {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.editorProviderNamePlaceholder {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .editorProviderKeyRow {

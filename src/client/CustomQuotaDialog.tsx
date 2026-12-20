@@ -4,8 +4,8 @@
  *
  * Follows the plugin's compact dialog design: explanatory copy stays tucked
  * inside shared `HoverHint` `?` badges rather than inline helper paragraphs,
- * and the dialog scales its width/layout to match active content density
- * (compact single column when idle, expanded split view when editing a rule).
+ * and the dialog uses a single unified split layout matching the rule editor
+ * whether or not a provider has been selected yet.
  *
  * @module token-usage/client/CustomQuotaDialog
  */
@@ -141,14 +141,16 @@ function buildNewDraft(
   templates: readonly CustomQuotaTemplateDescriptor[],
   option?: CustomQuotaProviderOption,
 ): EditorDraft {
-  const initialTemplateId = option?.suggestedTemplate ?? templates[0]?.id ?? 'volcengine-coding-plan'
-  const template = templates.find(item => item.id === initialTemplateId) ?? templates[0]
+  const suggestedId = option?.suggestedTemplate
+  const suggestedTemplate = suggestedId !== undefined
+    ? templates.find(item => item.id === suggestedId)
+    : undefined
   return {
     provider,
     isNew: true,
-    template: template?.id ?? initialTemplateId,
+    template: suggestedTemplate?.id ?? '',
     enabled: true,
-    params: defaultParamsOf(template, option?.suggestedParams),
+    params: suggestedTemplate !== undefined ? defaultParamsOf(suggestedTemplate, option?.suggestedParams) : {},
     secrets: {},
   }
 }
@@ -159,6 +161,7 @@ export function CustomQuotaDialog({
   t,
 }: CustomQuotaDialogProps): ReactNode {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const closeBtnRef = useRef<HTMLButtonElement>(null)
   const backdropPress = useRef(false)
   const mounted = useRef(true)
   const onConfigChangedRef = useRef(onConfigChanged)
@@ -173,7 +176,6 @@ export function CustomQuotaDialog({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [payload, setPayload] = useState<CustomQuotaConfigPayload | null>(null)
   const [draft, setDraft] = useState<EditorDraft | null>(null)
-  const [manualProvider, setManualProvider] = useState('')
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -191,9 +193,12 @@ export function CustomQuotaDialog({
     if (typeof dialog.showModal === 'function' && !dialog.open) {
       dialog.showModal()
     }
+    // Land initial focus on the Close button instead of the title's HelpBadge,
+    // preventing the tooltip from popping open immediately on dialog entry.
+    closeBtnRef.current?.focus({ preventScroll: true })
     return () => {
       if (dialog.open) dialog.close()
-      opener.current?.focus()
+      if (opener.current?.isConnected) opener.current.focus()
     }
   }, [])
 
@@ -265,7 +270,7 @@ export function CustomQuotaDialog({
   }, [okPayload, entryMap])
 
   const activeTemplate = useMemo(() => {
-    if (okPayload === null || draft === null) return undefined
+    if (okPayload === null || draft === null || draft.template === '') return undefined
     return okPayload.templates.find(item => item.id === draft.template)
   }, [okPayload, draft])
 
@@ -290,13 +295,23 @@ export function CustomQuotaDialog({
     }
     const option = providerMap.get(trimmed)
     setDraft(buildNewDraft(trimmed, okPayload.templates, option))
-    setManualProvider('')
     setTestResult(null)
     setFeedback(null)
   }
 
   const changeTemplate = (nextTemplateId: string): void => {
     if (draft === null || okPayload === null) return
+    if (nextTemplateId === '') {
+      setDraft({
+        ...draft,
+        template: '',
+        params: {},
+        secrets: {},
+      })
+      setTestResult(null)
+      setFeedback(null)
+      return
+    }
     const nextTemplate = okPayload.templates.find(item => item.id === nextTemplateId)
     const option = providerMap.get(draft.provider)
     setDraft({
@@ -329,7 +344,7 @@ export function CustomQuotaDialog({
   }, [draft, activeTemplate, activeSavedEntry])
 
   const handleTest = async (): Promise<void> => {
-    if (draft === null || testing || saving || deleting) return
+    if (draft === null || draft.template === '' || testing || saving || deleting) return
     setTesting(true)
     setTestResult(null)
     setFeedback(null)
@@ -375,7 +390,7 @@ export function CustomQuotaDialog({
   }
 
   const handleSave = async (): Promise<void> => {
-    if (draft === null || okPayload === null || saving || deleting || testing) return
+    if (draft === null || draft.template === '' || okPayload === null || saving || deleting || testing) return
     if (!okPayload.settingsWritable) return
     if (hasTypedSecrets && !okPayload.credentialsWritable) {
       setFeedback({ kind: 'error', message: t('customQuota.credentialsUnwritable') })
@@ -433,9 +448,14 @@ export function CustomQuotaDialog({
   const handleDelete = async (): Promise<void> => {
     if (draft === null || okPayload === null || deleting || saving || testing) return
     if (draft.isNew) {
-      setDraft(null)
-      setTestResult(null)
-      setFeedback(null)
+      const firstEntry = okPayload.entries[0]
+      if (firstEntry !== undefined) {
+        selectExistingEntry(firstEntry)
+      } else {
+        setDraft(null)
+        setTestResult(null)
+        setFeedback(null)
+      }
       return
     }
     setDeleting(true)
@@ -480,12 +500,30 @@ export function CustomQuotaDialog({
 
   const settingsReadOnly = okPayload !== null && !okPayload.settingsWritable
   const credentialsReadOnly = okPayload !== null && !okPayload.credentialsWritable
-  const expanded = okPayload !== null && draft !== null
+  const selectedNewProvider = draft?.isNew === true ? draft.provider : ''
+  const showVolcengineTip = draft !== null && draft.template.startsWith('volcengine-')
+  const hasTemplateSelected = draft !== null && draft.template !== ''
+  const providerSelectOptions = [
+    { value: '', label: t('customQuota.selectProviderPlaceholder') },
+    ...unconfiguredActiveProviders.map(item => ({
+      value: item.provider,
+      label: item.suggestedTemplate !== undefined
+        ? `${labelForProvider(item.provider)} · ${templateDisplayName(item.suggestedTemplate, t)}`
+        : labelForProvider(item.provider),
+    })),
+  ]
+  const templateSelectOptions = [
+    { value: '', label: t('customQuota.selectTemplatePlaceholder') },
+    ...(okPayload?.templates ?? []).map(item => ({
+      value: item.id,
+      label: templateDisplayName(item.id, t),
+    })),
+  ]
 
   return (
     <dialog
       ref={dialogRef}
-      className={expanded ? `${shared.dialog} ${css.dialog} ${css.dialogExpanded}` : `${shared.dialog} ${css.dialog}`}
+      className={`${shared.dialog} ${css.dialog}`}
       aria-labelledby="custom-quota-dialog-title"
       onCancel={event => {
         event.preventDefault()
@@ -507,6 +545,7 @@ export function CustomQuotaDialog({
           <HelpBadge label={t('customQuota.dialogHint')} ariaLabel={t('card.hintBadgeAria')} />
         </span>
         <button
+          ref={closeBtnRef}
           type="button"
           className={shared.dialogClose}
           aria-label={t('customQuota.close')}
@@ -540,7 +579,7 @@ export function CustomQuotaDialog({
                   {credentialsReadOnly
                     ? <p className={css.note} role="status">{t('customQuota.credentialsUnwritable')}</p>
                     : null}
-                  <div className={expanded ? css.layoutSplit : css.layoutCompact}>
+                  <div className={css.layoutSplit}>
                     <div className={css.sidebar}>
                       <span className={css.sidebarGroupTitle}>{t('customQuota.configuredList')}</span>
                       <div className={css.entryList}>
@@ -567,7 +606,187 @@ export function CustomQuotaDialog({
                           })}
                       </div>
 
-                      {!expanded && feedback !== null
+                      <div className={css.addBlock}>
+                        <span className={css.sidebarGroupTitle}>{t('customQuota.addProvider')}</span>
+                        {unconfiguredActiveProviders.length > 0
+                          ? (
+                            <MenuSelect
+                              id="custom-quota-provider-select"
+                              ariaLabel={t('customQuota.selectProviderAria')}
+                              value={selectedNewProvider}
+                              disabled={settingsReadOnly}
+                              fullWidth
+                              portal
+                              options={providerSelectOptions}
+                              onChange={next => {
+                                if (next !== '') startAddingProvider(next)
+                              }}
+                            />
+                          )
+                          : (
+                            <p className={css.emptyLine}>
+                              {t(okPayload.entries.length === 0 ? 'customQuota.noActiveProviders' : 'customQuota.noMoreProviders')}
+                            </p>
+                          )}
+                      </div>
+                    </div>
+
+                    <div className={css.editor}>
+                      <div className={css.editorHeader}>
+                        <div className={css.editorIdentity}>
+                          {draft !== null
+                            ? (
+                              <>
+                                <span className={css.editorProviderName}>{labelForProvider(draft.provider)}</span>
+                                <span className={css.editorProviderKeyRow}>
+                                  <span className={css.editorProviderKey}>{draft.provider}</span>
+                                  {activeProviderOption?.baseUrl !== undefined
+                                    ? (
+                                      <HelpBadge
+                                        label={t('customQuota.detectedBaseUrl', { baseUrl: activeProviderOption.baseUrl })}
+                                        ariaLabel={t('card.hintBadgeAria')}
+                                      />
+                                    )
+                                    : null}
+                                </span>
+                              </>
+                            )
+                            : (
+                              <span className={css.editorProviderNamePlaceholder}>
+                                {t('customQuota.selectProviderHeading')}
+                              </span>
+                            )}
+                        </div>
+                        <div className={css.toggleWrap}>
+                          <span aria-hidden="true">{t('customQuota.enabledToggle')}</span>
+                          <Switch
+                            checked={draft?.enabled ?? false}
+                            label={t('customQuota.enabledToggle')}
+                            disabled={draft === null || settingsReadOnly || saving || deleting}
+                            onChange={checked => {
+                              setDraft(prev => prev === null ? null : { ...prev, enabled: checked })
+                              setFeedback(null)
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className={css.field}>
+                        <span className={css.titleWithHint}>
+                          <label className={css.fieldLabel} htmlFor="custom-quota-template-select">
+                            {t('customQuota.templateLabel')}
+                          </label>
+                          {showVolcengineTip
+                            ? <HelpBadge label={t('customQuota.volcengineSecurityTip')} ariaLabel={t('card.hintBadgeAria')} />
+                            : null}
+                        </span>
+                        <MenuSelect
+                          id="custom-quota-template-select"
+                          ariaLabel={t('customQuota.templateLabel')}
+                          value={draft?.template ?? ''}
+                          disabled={draft === null || settingsReadOnly || saving || deleting}
+                          fullWidth
+                          portal
+                          options={templateSelectOptions}
+                          onChange={changeTemplate}
+                        />
+                      </div>
+
+                      {draft !== null && activeTemplate?.secretFields.map(field => {
+                        const savedSameTemplate = activeSavedEntry !== undefined && activeSavedEntry.template === draft.template
+                        const configured = savedSameTemplate && activeSavedEntry.secretsConfigured[field.key] === true
+                        return (
+                          <div key={field.key} className={css.field}>
+                            <div className={css.fieldLabelRow}>
+                              <label className={css.fieldLabel} htmlFor={`custom-quota-secret-${field.key}`}>
+                                {fieldLabel(field.key, t)}
+                              </label>
+                              {configured ? <span className={css.savedBadge}>{t('customQuota.secretSavedBadge')}</span> : null}
+                            </div>
+                            <input
+                              id={`custom-quota-secret-${field.key}`}
+                              type="password"
+                              autoComplete="off"
+                              spellCheck={false}
+                              className={css.input}
+                              value={draft.secrets[field.key] ?? ''}
+                              placeholder={t(configured ? 'customQuota.secretPlaceholderSaved' : 'customQuota.secretPlaceholderNew')}
+                              disabled={settingsReadOnly || credentialsReadOnly || saving || deleting}
+                              onChange={event => {
+                                const nextVal = event.target.value
+                                setDraft(prev => prev === null ? null : {
+                                  ...prev,
+                                  secrets: { ...prev.secrets, [field.key]: nextVal },
+                                })
+                                setTestResult(null)
+                                setFeedback(null)
+                              }}
+                            />
+                          </div>
+                        )
+                      })}
+
+                      {draft !== null && activeTemplate?.paramFields.map(field => (
+                        <div key={field.key} className={css.field}>
+                          <label className={css.fieldLabel} htmlFor={`custom-quota-param-${field.key}`}>
+                            {fieldLabel(field.key, t)}
+                          </label>
+                          <input
+                            id={`custom-quota-param-${field.key}`}
+                            type="text"
+                            spellCheck={false}
+                            className={css.input}
+                            value={draft.params[field.key] ?? ''}
+                            placeholder={field.defaultValue ?? ''}
+                            disabled={settingsReadOnly || saving || deleting}
+                            onChange={event => {
+                              const nextVal = event.target.value
+                              setDraft(prev => prev === null ? null : {
+                                ...prev,
+                                params: { ...prev.params, [field.key]: nextVal },
+                              })
+                              setTestResult(null)
+                              setFeedback(null)
+                            }}
+                          />
+                        </div>
+                      ))}
+
+                      {testResult !== null
+                        ? (
+                          <div
+                            className={`${css.testBox} ${testResult.status === 'ok' ? css.testBoxOk : css.testBoxErr}`}
+                            role="status"
+                          >
+                            {testResult.status === 'ok'
+                              ? (
+                                <>
+                                  <span className={css.testTitle}>
+                                    {testResult.planTier !== undefined
+                                      ? t('customQuota.testOkWithTier', { tier: testResult.planTier })
+                                      : t('customQuota.testOk')}
+                                  </span>
+                                  <div className={css.testWindows}>
+                                    {testResult.windows.map((win, idx) => (
+                                      <span key={`${win.tier}-${String(idx)}`} className={css.testWindowPill}>
+                                        {windowTierLabel(win.tier, win.name, t)}
+                                        {win.usedPercent !== undefined ? ` ${formatQuotaPercent(win.usedPercent)}` : ''}
+                                        {win.resetAt !== undefined ? ` · ${formatQuotaClock(win.resetAt)}` : ''}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </>
+                              )
+                              : (
+                                <span className={css.testErrorText}>
+                                  {errorText(testResult.error, t)}
+                                </span>
+                              )}
+                          </div>
+                        )
+                        : null}
+
+                      {feedback !== null
                         ? (
                           <p
                             className={`${css.feedback} ${feedback.kind === 'error' ? css.feedbackError : css.feedbackOk}`}
@@ -578,220 +797,10 @@ export function CustomQuotaDialog({
                         )
                         : null}
 
-                      <div className={css.addBlock}>
-                        <span className={css.sidebarGroupTitle}>{t('customQuota.addProvider')}</span>
-                        {unconfiguredActiveProviders.length > 0
-                          ? (
-                            <MenuSelect
-                              id="custom-quota-provider-select"
-                              ariaLabel={t('customQuota.selectProviderAria')}
-                              value=""
-                              disabled={settingsReadOnly}
-                              fullWidth
-                              options={[
-                                { value: '', label: t('customQuota.selectProviderPlaceholder') },
-                                ...unconfiguredActiveProviders.map(item => ({
-                                  value: item.provider,
-                                  label: item.suggestedTemplate !== undefined
-                                    ? `${labelForProvider(item.provider)} · ${templateDisplayName(item.suggestedTemplate, t)}`
-                                    : labelForProvider(item.provider),
-                                })),
-                              ]}
-                              onChange={next => {
-                                if (next !== '') startAddingProvider(next)
-                              }}
-                            />
-                          )
-                          : null}
-
-                        <div className={css.manualRow}>
-                          <input
-                            type="text"
-                            className={css.input}
-                            placeholder={t('customQuota.manualProviderPlaceholder')}
-                            aria-label={t('customQuota.manualProviderPlaceholder')}
-                            value={manualProvider}
-                            disabled={settingsReadOnly}
-                            onChange={event => { setManualProvider(event.target.value) }}
-                            onKeyDown={event => {
-                              if (event.key === 'Enter') {
-                                event.preventDefault()
-                                startAddingProvider(manualProvider)
-                              }
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className={css.btn}
-                            disabled={settingsReadOnly || manualProvider.trim() === ''}
-                            onClick={() => { startAddingProvider(manualProvider) }}
-                          >
-                            {t('customQuota.addButton')}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {draft !== null
-                      ? (
-                        <div className={css.editor}>
-                          <div className={css.editorHeader}>
-                            <div className={css.editorIdentity}>
-                              <span className={css.editorProviderName}>{labelForProvider(draft.provider)}</span>
-                              <span className={css.editorProviderKeyRow}>
-                                <span className={css.editorProviderKey}>{draft.provider}</span>
-                                {activeProviderOption?.baseUrl !== undefined
-                                  ? (
-                                    <HelpBadge
-                                      label={t('customQuota.detectedBaseUrl', { baseUrl: activeProviderOption.baseUrl })}
-                                      ariaLabel={t('card.hintBadgeAria')}
-                                    />
-                                  )
-                                  : null}
-                              </span>
-                            </div>
-                            <div className={css.toggleWrap}>
-                              <span aria-hidden="true">{t('customQuota.enabledToggle')}</span>
-                              <Switch
-                                checked={draft.enabled}
-                                label={t('customQuota.enabledToggle')}
-                                disabled={settingsReadOnly || saving || deleting}
-                                onChange={checked => {
-                                  setDraft(prev => prev === null ? null : { ...prev, enabled: checked })
-                                  setFeedback(null)
-                                }}
-                              />
-                            </div>
-                          </div>
-
-                          <div className={css.field}>
-                            <span className={css.titleWithHint}>
-                              <label className={css.fieldLabel} htmlFor="custom-quota-template-select">
-                                {t('customQuota.templateLabel')}
-                              </label>
-                              <HelpBadge label={t('customQuota.volcengineSecurityTip')} ariaLabel={t('card.hintBadgeAria')} />
-                            </span>
-                            <MenuSelect
-                              id="custom-quota-template-select"
-                              ariaLabel={t('customQuota.templateLabel')}
-                              value={draft.template}
-                              disabled={settingsReadOnly || saving || deleting}
-                              fullWidth
-                              options={okPayload.templates.map(item => ({
-                                value: item.id,
-                                label: templateDisplayName(item.id, t),
-                              }))}
-                              onChange={changeTemplate}
-                            />
-                          </div>
-
-                          {activeTemplate?.secretFields.map(field => {
-                            const savedSameTemplate = activeSavedEntry !== undefined && activeSavedEntry.template === draft.template
-                            const configured = savedSameTemplate && activeSavedEntry.secretsConfigured[field.key] === true
-                            return (
-                              <div key={field.key} className={css.field}>
-                                <div className={css.fieldLabelRow}>
-                                  <label className={css.fieldLabel} htmlFor={`custom-quota-secret-${field.key}`}>
-                                    {fieldLabel(field.key, t)}
-                                  </label>
-                                  {configured ? <span className={css.savedBadge}>{t('customQuota.secretSavedBadge')}</span> : null}
-                                </div>
-                                <input
-                                  id={`custom-quota-secret-${field.key}`}
-                                  type="password"
-                                  autoComplete="off"
-                                  spellCheck={false}
-                                  className={css.input}
-                                  value={draft.secrets[field.key] ?? ''}
-                                  placeholder={t(configured ? 'customQuota.secretPlaceholderSaved' : 'customQuota.secretPlaceholderNew')}
-                                  disabled={settingsReadOnly || credentialsReadOnly || saving || deleting}
-                                  onChange={event => {
-                                    const nextVal = event.target.value
-                                    setDraft(prev => prev === null ? null : {
-                                      ...prev,
-                                      secrets: { ...prev.secrets, [field.key]: nextVal },
-                                    })
-                                    setTestResult(null)
-                                    setFeedback(null)
-                                  }}
-                                />
-                              </div>
-                            )
-                          })}
-
-                          {activeTemplate?.paramFields.map(field => (
-                            <div key={field.key} className={css.field}>
-                              <label className={css.fieldLabel} htmlFor={`custom-quota-param-${field.key}`}>
-                                {fieldLabel(field.key, t)}
-                              </label>
-                              <input
-                                id={`custom-quota-param-${field.key}`}
-                                type="text"
-                                spellCheck={false}
-                                className={css.input}
-                                value={draft.params[field.key] ?? ''}
-                                placeholder={field.defaultValue ?? ''}
-                                disabled={settingsReadOnly || saving || deleting}
-                                onChange={event => {
-                                  const nextVal = event.target.value
-                                  setDraft(prev => prev === null ? null : {
-                                    ...prev,
-                                    params: { ...prev.params, [field.key]: nextVal },
-                                  })
-                                  setTestResult(null)
-                                  setFeedback(null)
-                                }}
-                              />
-                            </div>
-                          ))}
-
-                          {testResult !== null
+                      <div className={css.actions}>
+                        <div className={css.actionsLeft}>
+                          {draft !== null
                             ? (
-                              <div
-                                className={`${css.testBox} ${testResult.status === 'ok' ? css.testBoxOk : css.testBoxErr}`}
-                                role="status"
-                              >
-                                {testResult.status === 'ok'
-                                  ? (
-                                    <>
-                                      <span className={css.testTitle}>
-                                        {testResult.planTier !== undefined
-                                          ? t('customQuota.testOkWithTier', { tier: testResult.planTier })
-                                          : t('customQuota.testOk')}
-                                      </span>
-                                      <div className={css.testWindows}>
-                                        {testResult.windows.map((win, idx) => (
-                                          <span key={`${win.tier}-${String(idx)}`} className={css.testWindowPill}>
-                                            {windowTierLabel(win.tier, win.name, t)}
-                                            {win.usedPercent !== undefined ? ` ${formatQuotaPercent(win.usedPercent)}` : ''}
-                                            {win.resetAt !== undefined ? ` · ${formatQuotaClock(win.resetAt)}` : ''}
-                                          </span>
-                                        ))}
-                                      </div>
-                                    </>
-                                  )
-                                  : (
-                                    <span className={css.testErrorText}>
-                                      {errorText(testResult.error, t)}
-                                    </span>
-                                  )}
-                              </div>
-                            )
-                            : null}
-
-                          {feedback !== null
-                            ? (
-                              <p
-                                className={`${css.feedback} ${feedback.kind === 'error' ? css.feedbackError : css.feedbackOk}`}
-                                role={feedback.kind === 'error' ? 'alert' : 'status'}
-                              >
-                                {feedback.message}
-                              </p>
-                            )
-                            : null}
-
-                          <div className={css.actions}>
-                            <div className={css.actionsLeft}>
                               <button
                                 type="button"
                                 className={`${css.btn} ${css.btnDanger}`}
@@ -802,29 +811,29 @@ export function CustomQuotaDialog({
                                   ? 'customQuota.cancelDraft'
                                   : deleting ? 'customQuota.deleting' : 'customQuota.deleteRule')}
                               </button>
-                            </div>
-                            <div className={css.actionsRight}>
-                              <button
-                                type="button"
-                                className={css.btn}
-                                disabled={!hasEnoughSecretsToTest || testing || saving || deleting}
-                                onClick={() => { void handleTest() }}
-                              >
-                                {t(testing ? 'customQuota.testing' : 'customQuota.testConnection')}
-                              </button>
-                              <button
-                                type="button"
-                                className={`${css.btn} ${css.btnPrimary}`}
-                                disabled={settingsReadOnly || saving || deleting || testing || (hasTypedSecrets && credentialsReadOnly)}
-                                onClick={() => { void handleSave() }}
-                              >
-                                {t(saving ? 'customQuota.saving' : 'customQuota.saveRule')}
-                              </button>
-                            </div>
-                          </div>
+                            )
+                            : null}
                         </div>
-                      )
-                      : null}
+                        <div className={css.actionsRight}>
+                          <button
+                            type="button"
+                            className={css.btn}
+                            disabled={!hasTemplateSelected || !hasEnoughSecretsToTest || testing || saving || deleting}
+                            onClick={() => { void handleTest() }}
+                          >
+                            {t(testing ? 'customQuota.testing' : 'customQuota.testConnection')}
+                          </button>
+                          <button
+                            type="button"
+                            className={`${css.btn} ${css.btnPrimary}`}
+                            disabled={!hasTemplateSelected || settingsReadOnly || saving || deleting || testing || (hasTypedSecrets && credentialsReadOnly)}
+                            onClick={() => { void handleSave() }}
+                          >
+                            {t(saving ? 'customQuota.saving' : 'customQuota.saveRule')}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </>
               )

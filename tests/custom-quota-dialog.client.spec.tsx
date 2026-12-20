@@ -182,14 +182,24 @@ describe('CustomQuotaDialog', () => {
     const onConfigChanged = vi.fn()
     render(<CustomQuotaDialog onConfigChanged={onConfigChanged} onClose={() => {}} t={t} />)
 
-    // Wait for active providers to load, then pick Ark Coding Plan via manual input or dropdown.
+    // Wait for active providers to load; manual route-key input must be absent
+    // and the unified split editor renders its placeholder state immediately.
     await waitFor(() => {
-      expect(screen.getByPlaceholderText(zh['customQuota.manualProviderPlaceholder'])).toBeTruthy()
+      expect(screen.getByRole('button', { name: zh['customQuota.selectProviderAria'] })).toBeTruthy()
     })
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByText(zh['customQuota.selectProviderHeading'])).toBeTruthy()
+    expect(screen.getByRole('button', { name: zh['customQuota.templateLabel'] }).textContent)
+      .toBe(zh['customQuota.selectTemplatePlaceholder'])
+    // Initial focus lands on Close rather than the HelpBadge so the tooltip does not auto-open.
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: zh['customQuota.close'] }))
+    expect(screen.queryByRole('tooltip')).toBeNull()
 
-    // Select active provider via dropdown button (MenuSelect opens a listbox).
+    // Select active provider via portaled dropdown button (MenuSelect opens a listbox).
     fireEvent.click(screen.getByRole('button', { name: zh['customQuota.selectProviderAria'] }))
     fireEvent.click(screen.getByRole('option', { name: /Ark Coding Plan/ }))
+    expect(screen.getByRole('button', { name: zh['customQuota.selectProviderAria'] }).textContent)
+      .toContain('Ark Coding Plan')
 
     // Fill draft AK / SK before saving.
     const akInput = screen.getByLabelText(zh['customQuota.field.accessKeyId']) as HTMLInputElement
@@ -258,5 +268,48 @@ describe('CustomQuotaDialog', () => {
     })
     await new Promise(resolve => { setTimeout(resolve, 40) })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the query template unselected for non-suggested providers until the user picks one', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      status: 'ok',
+      settingsWritable: true,
+      credentialsWritable: true,
+      templates: TEMPLATES,
+      providers: [
+        {
+          provider: 'magpie',
+          displayName: 'Magpie',
+          baseUrl: 'http://127.0.0.1:3425/v1',
+        },
+      ],
+      entries: [],
+    } satisfies CustomQuotaConfigPayload), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<CustomQuotaDialog onClose={() => {}} t={t} />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: zh['customQuota.selectProviderAria'] })).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: zh['customQuota.selectProviderAria'] }))
+    fireEvent.click(screen.getByRole('option', { name: 'Magpie' }))
+
+    // Left dropdown reflects the selected new provider; template stays on placeholder.
+    expect(screen.getByRole('button', { name: zh['customQuota.selectProviderAria'] }).textContent).toBe('Magpie')
+    expect(screen.getByRole('button', { name: zh['customQuota.templateLabel'] }).textContent)
+      .toBe(zh['customQuota.selectTemplatePlaceholder'])
+    expect(screen.queryByLabelText(zh['customQuota.field.accessKeyId'])).toBeNull()
+    expect((screen.getByRole('button', { name: zh['customQuota.saveRule'] }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: zh['customQuota.testConnection'] }) as HTMLButtonElement).disabled).toBe(true)
+
+    // Pick a template explicitly -> template fields appear with default region and Save enables.
+    fireEvent.click(screen.getByRole('button', { name: zh['customQuota.templateLabel'] }))
+    fireEvent.click(screen.getByRole('option', { name: zh['customQuota.template.volcengineCodingPlan'] }))
+
+    expect(screen.getByLabelText(zh['customQuota.field.accessKeyId'])).toBeTruthy()
+    expect((screen.getByLabelText(zh['customQuota.field.region']) as HTMLInputElement).value).toBe('cn-beijing')
+    expect((screen.getByRole('button', { name: zh['customQuota.saveRule'] }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: zh['customQuota.testConnection'] }) as HTMLButtonElement).disabled).toBe(true)
   })
 })

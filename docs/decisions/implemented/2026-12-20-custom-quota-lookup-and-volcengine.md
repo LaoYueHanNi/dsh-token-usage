@@ -28,14 +28,14 @@ Status: implemented
    - `GET /token-usage/quota/custom` 仅返回当前在 DSH 模型配置中生效的 provider（基于 `llm` 活跃目录且以 `skipSecret: true` 仅读 `displayName`/`baseUrl`，不读取账单历史也不触碰推理密钥）。
    - `POST /token-usage/quota/custom/test` 支持在保存前直接测试表单草稿（留空字段自动回退读取已存密钥），仅在 Host 内存签名试调，不落盘、不污染查询缓存。
 4. **插件设置内聚 UI**：
-   - 在 [src/client/TokenUsageCard.tsx](../../../src/client/TokenUsageCard.tsx) 新增「自定义配额查询」摘要区块，打开 [src/client/CustomQuotaDialog.tsx](../../../src/client/CustomQuotaDialog.tsx)（左栏已配规则 + 生效供应商选择器与手动键兜底，右栏启用开关 + 模板下拉 + 动态参数/只写密码框 + 即时测试连接与结果预览 + 保存/删除规则）。
+   - 在 [src/client/TokenUsageCard.tsx](../../../src/client/TokenUsageCard.tsx) 新增「自定义配额查询」摘要区块，打开 [src/client/CustomQuotaDialog.tsx](../../../src/client/CustomQuotaDialog.tsx)（统一双栏布局：左栏已配规则 + 生效供应商选择器，右栏启用开关 + 模板下拉 + 动态参数/只写密码框 + 即时测试连接与结果预览 + 保存/删除规则）。
 
 ## Alternatives considered
 
 - **把 AK/SK 环境变量名放进裸 `schemastery` 配置、让用户去外部改环境变量**：需要用户自行在宿主环境或模型配置外折腾环境变量，且不支持多账号按 provider 精细绑定，无法在插件设置内一站式完成配置与联调测试。
 - **按厂商全局配置一套 AK/SK 而非按 Provider 绑定模板**：当用户配置多个火山方舟账号或使用自定义中转域名时无法区分归属，也难以平滑扩展到其他需要定制查询参数的供应商。
 - **自研本地密钥加密文件**：既重复造轮子又引入密钥派生与跨平台文件权限维护面；直接复用 DSH 官方 `ctx.credentials` Record 槽位即可继承宿主统一的安全边界。
-- **从账单日志历史枚举可选供应商**：用户刚在 DSH 模型设置中配好火山方舟、尚未产生账单记录时无法在列表里找到该供应商；只读当前在 DSH 模型配置中生效的 provider（辅以手动输入兜底）更准确且无历史噪音。
+- **从账单日志历史枚举可选供应商**：用户刚在 DSH 模型设置中配好火山方舟、尚未产生账单记录时无法在列表里找到该供应商；只读当前在 DSH 模型配置中生效的 provider 更准确且无历史噪音（也不提供易误填的手动路由键输入框）。
 
 ## Consequences
 
