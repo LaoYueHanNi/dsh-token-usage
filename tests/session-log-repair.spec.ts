@@ -4,16 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as zlib from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
-import {
-  buildSessionHeader,
-  checkSessionLog,
-  KNOWN_SESSION_EVENT_TYPES,
-  type SessionEvent,
-  type SessionId,
-} from '@deepseek-ai/dsh-session'
+import * as dshSession from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import {
   IGNORABLE_REPAIR_BACKUP_SUFFIX,
   repairLegacyImageCompressedSessionLogs,
+  splitZstdFrames,
 } from '../src/context-health/session-log-repair.ts'
 import type { ImageCompressionLogRecord } from '../src/context-health/image-compression-log.ts'
 import { IMAGE_COMPRESSED_EVENT_TYPE } from '../src/context-health/request-image-compression.ts'
@@ -39,12 +35,23 @@ function makeLedgerRecord(sessionId: string): ImageCompressionLogRecord {
   }
 }
 
+const KNOWN_TYPES: ReadonlySet<string> = (
+  dshSession as unknown as { KNOWN_SESSION_EVENT_TYPES?: ReadonlySet<string> }
+).KNOWN_SESSION_EVENT_TYPES ?? new Set(['user/message', 'assistant/message'])
+
 function hostWouldRejectLog(events: readonly { type: string; ignorable?: boolean }[]): boolean {
-  return events.some(e => !KNOWN_SESSION_EVENT_TYPES.has(e.type) && e.ignorable !== true)
+  return events.some(e => !KNOWN_TYPES.has(e.type) && e.ignorable !== true)
 }
 
 function buildLegacySessionLines(sessionId: string, withIgnorable: boolean): { headerLine: string; eventLines: string[] } {
-  const header = buildSessionHeader(sessionId as SessionId, { createdAt: 1_700_000_000_000 })
+  const buildHeaderFn = (
+    dshSession as unknown as {
+      buildSessionHeader?: (id: SessionId, opts: { createdAt: number }) => unknown
+    }
+  ).buildSessionHeader
+  const header = typeof buildHeaderFn === 'function'
+    ? buildHeaderFn(sessionId as SessionId, { createdAt: 1_700_000_000_000 })
+    : { version: 4, sessionId, createdAt: 1_700_000_000_000 }
   const headerLine = JSON.stringify(header)
   const userLine = JSON.stringify({
     seq: 0,
@@ -128,12 +135,16 @@ describe('repairLegacyImageCompressedSessionLogs', () => {
     try {
       await mkdir(sessionDir, { recursive: true })
       const { headerLine, eventLines } = buildLegacySessionLines(sessionId, false)
-      const rawJsonl = [headerLine, ...eventLines].join('\n') + '\n'
       const originalEvents = eventLines.map(line => JSON.parse(line) as { type: string; ignorable?: boolean })
       // Confirm the fixture triggers the exact host rejection condition before repair.
       expect(hostWouldRejectLog(originalEvents)).toBe(true)
 
-      const compressed = zlib.zstdCompressSync(Buffer.from(rawJsonl, 'utf8'))
+      // Multi-frame DSH `.jsonl.zstd` fixture (frame 1 = header, frame 2 = events)
+      // to cover Node 22 where single-shot zstdDecompress stops after frame 1.
+      const compressed = Buffer.concat([
+        zlib.zstdCompressSync(Buffer.from(`${headerLine}\n`, 'utf8')),
+        zlib.zstdCompressSync(Buffer.from(`${eventLines.join('\n')}\n`, 'utf8')),
+      ])
       await writeFile(logPath, compressed)
 
       const first = await repairLegacyImageCompressedSessionLogs({
@@ -187,8 +198,12 @@ describe('repairLegacyImageCompressedSessionLogs', () => {
       expect(frame1Text).toBe(`${headerLine}\n`)
       expect(frame1Text.indexOf('\n')).toBe(frame1Text.length - 1)
 
-      // Repaired file decompresses cleanly, preserves untouched lines byte-for-byte, and ends with `\n`.
-      const repairedRaw = zlib.zstdDecompressSync(repairedBytes).toString('utf8')
+      // Repaired file decompresses cleanly across all frames (Node 22 & 26), preserves untouched lines byte-for-byte, and ends with `\n`.
+      const splitFrames = splitZstdFrames(repairedBytes)
+      expect(splitFrames).toHaveLength(2)
+      const repairedRaw = Buffer.concat(
+        splitFrames!.map(frame => zlib.zstdDecompressSync(frame)),
+      ).toString('utf8')
       expect(repairedRaw.endsWith('\n')).toBe(true)
       const repairedLines = repairedRaw.slice(0, -1).split('\n')
       expect(repairedLines).toHaveLength(4)
@@ -196,7 +211,7 @@ describe('repairLegacyImageCompressedSessionLogs', () => {
       expect(repairedLines[1]).toBe(eventLines[0])
       expect(repairedLines[3]).toBe(eventLines[2])
 
-      const parsedHeader = JSON.parse(repairedLines[0]!) as ReturnType<typeof buildSessionHeader>
+      const parsedHeader = JSON.parse(repairedLines[0]!) as Record<string, unknown>
       const parsedEvents = repairedLines.slice(1).map(l => JSON.parse(l) as SessionEvent)
       expect(parsedEvents[1]).toMatchObject({
         seq: 1,
@@ -205,9 +220,22 @@ describe('repairLegacyImageCompressedSessionLogs', () => {
       })
       expect(hostWouldRejectLog(parsedEvents as unknown as readonly { type: string; ignorable?: boolean }[])).toBe(false)
 
-      // Must pass @deepseek-ai/dsh-session's strict `checkSessionLog`.
-      const checked = checkSessionLog(sessionId as SessionId, parsedHeader, parsedEvents, undefined, 'restore')
-      expect(checked.events).toHaveLength(3)
+      // Must pass @deepseek-ai/dsh-session's strict `checkSessionLog` when available (DSH 0.3.x+).
+      const checkLogFn = (
+        dshSession as unknown as {
+          checkSessionLog?: (
+            id: SessionId,
+            header: unknown,
+            events: readonly SessionEvent[],
+            opts: undefined,
+            mode: 'restore',
+          ) => { events: readonly SessionEvent[] }
+        }
+      ).checkSessionLog
+      if (typeof checkLogFn === 'function') {
+        const checked = checkLogFn(sessionId as SessionId, parsedHeader, parsedEvents, undefined, 'restore')
+        expect(checked.events).toHaveLength(3)
+      }
 
       // Second run is strictly idempotent.
       const second = await repairLegacyImageCompressedSessionLogs({

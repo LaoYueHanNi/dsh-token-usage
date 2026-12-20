@@ -125,10 +125,24 @@ describe('DSH 0.3.0-rc.4 compatibility: peerDependencies semver matrix, deepseek
       }
     }
 
+    // All `@deepseek-ai/dsh-*` devDependencies must stay aligned on one exact version
+    // within our declared peer range (allows CI's 0.2.1-rc.3 floor matrix rewrite).
+    const devDshVersions = new Set<string>()
     for (const [name, ver] of Object.entries(pkg.devDependencies)) {
       if (name.startsWith('@deepseek-ai/dsh-')) {
-        expect(ver, `${name} devDependency should track 0.3.0-rc.4`).toBe('0.3.0-rc.4')
+        devDshVersions.add(ver)
+        const peerRange = pkg.peerDependencies[name]
+        if (peerRange !== undefined) {
+          expect(satisfiesPlainSemver(ver, peerRange), `${name} devDependency ${ver} should satisfy ${peerRange}`).toBe(true)
+        }
       }
+    }
+    expect(devDshVersions.size, 'all @deepseek-ai/dsh-* devDependencies should pin the same host version').toBe(1)
+    const pinnedHost = [...devDshVersions][0]
+    if (process.env['CI'] === 'true') {
+      expect(['0.2.1-rc.3', '0.3.0-rc.4']).toContain(pinnedHost)
+    } else {
+      expect(pinnedHost).toBe('0.3.0-rc.4')
     }
   })
   it('prefers ctx.deepseekAuth api-key authorization for deepseek-official and falls back cleanly when absent', async () => {

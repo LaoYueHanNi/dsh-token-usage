@@ -27,9 +27,88 @@ import { IMAGE_COMPRESSED_EVENT_TYPE } from './request-image-compression.ts'
 export const IGNORABLE_REPAIR_BACKUP_SUFFIX = '.pre-ignorable-repair.bak'
 
 const CANDIDATE_LOG_FILES = ['session.v4.jsonl.zstd', 'session.v4.jsonl'] as const
+const ZSTD_MAGIC = 0xFD2FB528
+const ZSTD_SKIPPABLE_MAGIC_MASK = 0xFFFFFFF0
+const ZSTD_SKIPPABLE_MAGIC_BASE = 0x184D2A50
 
 type ZstdDecompress = (input: zlib.InputType) => Promise<Buffer>
 type ZstdCompress = (input: zlib.InputType, options?: Record<string, unknown>) => Promise<Buffer>
+
+/**
+ * Split a concatenated RFC 8878 Zstandard byte stream into individual frame
+ * slices (skipping skippable frames). Node 22's single-shot `zlib.zstdDecompress`
+ * stops after the first frame, so DSH's append-framed `.jsonl.zstd` logs MUST
+ * be split and decompressed frame by frame to stay compatible across Node 22–26.
+ */
+export function splitZstdFrames(buf: Buffer): readonly Buffer[] | undefined {
+  if (buf.length === 0) return []
+  const frames: Buffer[] = []
+  let offset = 0
+  while (offset < buf.length) {
+    if (offset + 4 > buf.length) return undefined
+    const magic = buf.readUInt32LE(offset)
+    if ((magic & ZSTD_SKIPPABLE_MAGIC_MASK) === ZSTD_SKIPPABLE_MAGIC_BASE) {
+      if (offset + 8 > buf.length) return undefined
+      const skipSize = buf.readUInt32LE(offset + 4)
+      offset += 8 + skipSize
+      if (offset > buf.length) return undefined
+      continue
+    }
+    if (magic !== ZSTD_MAGIC) return undefined
+    const start = offset
+    offset += 4
+    if (offset >= buf.length) return undefined
+    const descriptor = buf.readUInt8(offset++)
+    const contentSizeFlag = descriptor >>> 6
+    const singleSegment = (descriptor & 32) !== 0
+    const checksum = (descriptor & 4) !== 0
+    const dictFlag = descriptor & 3
+    const dictBytes = dictFlag === 3 ? 4 : dictFlag
+    const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : (1 << contentSizeFlag)
+    offset += (singleSegment ? 0 : 1) + dictBytes + contentSizeBytes
+    if (offset > buf.length) return undefined
+    for (;;) {
+      if (offset + 3 > buf.length) return undefined
+      const blockHeader = buf.readUIntLE(offset, 3)
+      offset += 3
+      const lastBlock = (blockHeader & 1) !== 0
+      const blockType = (blockHeader >>> 1) & 3
+      if (blockType === 3) return undefined
+      const blockSize = blockHeader >>> 3
+      offset += blockType === 1 ? 1 : blockSize
+      if (offset > buf.length) return undefined
+      if (lastBlock) break
+    }
+    if (checksum) {
+      offset += 4
+      if (offset > buf.length) return undefined
+    }
+    frames.push(buf.subarray(start, offset))
+  }
+  return frames
+}
+
+/** Decompress a single- or multi-frame Zstandard buffer across all Node 22+ runtimes. */
+export async function decompressZstdMultiFrame(
+  buf: Buffer,
+  rawDecompress: ZstdDecompress,
+): Promise<Buffer> {
+  const frames = splitZstdFrames(buf)
+  if (frames === undefined) {
+    return rawDecompress(buf)
+  }
+  if (frames.length === 0) {
+    return Buffer.alloc(0)
+  }
+  if (frames.length === 1) {
+    return rawDecompress(frames[0]!)
+  }
+  const chunks: Buffer[] = []
+  for (const frame of frames) {
+    chunks.push(await rawDecompress(frame))
+  }
+  return Buffer.concat(chunks)
+}
 
 function resolveZstdTransforms(): { decompress: ZstdDecompress; compress: ZstdCompress } | undefined {
   const mod = zlib as unknown as {
@@ -47,9 +126,13 @@ function resolveZstdTransforms(): { decompress: ZstdDecompress; compress: ZstdCo
   const compressOptions = typeof checksumFlag === 'number'
     ? { params: { [checksumFlag]: 1 } }
     : undefined
+  const rawDecompress = promisify(mod.zstdDecompress) as ZstdDecompress
   const rawCompress = promisify(mod.zstdCompress) as ZstdCompress
   return {
-    decompress: promisify(mod.zstdDecompress) as ZstdDecompress,
+    decompress: (input: zlib.InputType) => {
+      const buf = Buffer.isBuffer(input) ? input : Buffer.from(input as Uint8Array)
+      return decompressZstdMultiFrame(buf, rawDecompress)
+    },
     compress: (input: zlib.InputType) => (
       compressOptions !== undefined ? rawCompress(input, compressOptions) : rawCompress(input)
     ),
