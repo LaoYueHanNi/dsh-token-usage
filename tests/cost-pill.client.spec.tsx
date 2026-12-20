@@ -1037,4 +1037,108 @@ describe('CostPill', () => {
     await act(async () => { await Promise.resolve() })
     expect(getUsageViewCache('session-a', 'tree')).toBeUndefined()
   })
+
+  it('follows the composer modelDirectory selection for provider budget alerts while keeping global exceeded visible', async () => {
+    let currentSelection: { provider: string; model?: string } | null = { provider: 'provider-a', model: 'model-a' }
+    const listeners = new Set<() => void>()
+    const setSelection = (next: { provider: string; model?: string } | null): void => {
+      currentSelection = next
+      for (const listener of listeners) listener()
+    }
+    const modelDirectory = {
+      service: {
+        directoryFor: () => ({
+          store: {
+            getSnapshot: () => ({ current: currentSelection }),
+            subscribe: (fn: () => void) => {
+              listeners.add(fn)
+              return () => { listeners.delete(fn) }
+            },
+          },
+        }),
+      },
+    }
+
+    const providerOnlyBudget = {
+      currency: 'CNY' as const,
+      warnRatio: 0.8,
+      hardBlock: false,
+      costReady: true,
+      periods: [],
+      overall: null,
+      blocked: false,
+      providers: [
+        {
+          provider: 'provider-a',
+          displayName: 'Provider A',
+          warnRatio: 0.8,
+          hardBlock: true,
+          excludedFromCost: false,
+          periods: [{ period: 'daily' as const, key: '2026-12-16', limit: 20, spent: 25, ratio: 1.25, level: 'exceeded' as const }],
+          overall: 'exceeded' as const,
+          blocked: true,
+        },
+        {
+          provider: 'provider-b',
+          displayName: 'Provider B',
+          warnRatio: 0.8,
+          hardBlock: false,
+          excludedFromCost: false,
+          periods: [{ period: 'daily' as const, key: '2026-12-16', limit: 50, spent: 10, ratio: 0.2, level: 'ok' as const }],
+          overall: 'ok' as const,
+          blocked: false,
+        },
+      ],
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      ...TREE_SUMMARY,
+      activeProvider: 'provider-a',
+      budget: providerOnlyBudget,
+    })))
+
+    const { container } = render(
+      <CostPill {...propsOf('session-a', SOLO_BY_ID)} modelDirectory={modelDirectory} />,
+    )
+    const pill = await screen.findByRole('button')
+    expect(container.querySelector('[data-budget-state="exceeded"]')).not.toBeNull()
+    expect(pill.getAttribute('title')).toContain('Provider A')
+    expect(pill.getAttribute('title')).toContain(t('pill.budget.exceeded'))
+
+    // Switch composer model chip to healthy provider-b -> dot clears immediately
+    // even though the last persisted record (activeProvider) is still provider-a.
+    act(() => { setSelection({ provider: 'provider-b', model: 'model-b' }) })
+    expect(container.querySelector('[data-budget-state]')).toBeNull()
+    expect(pill.className).not.toContain('pillExceeded')
+    fireEvent.click(pill)
+    const panel = await screen.findByRole('dialog')
+    expect(panel.querySelector('[data-budget-provider-header="provider-b"]')).not.toBeNull()
+    expect(panel.querySelector('[data-budget-provider-header="provider-a"]')).toBeNull()
+
+    // Clearing selection falls back to activeProvider (provider-a).
+    act(() => { setSelection(null) })
+    expect(container.querySelector('[data-budget-state="exceeded"]')).not.toBeNull()
+
+    // When global budget itself is exceeded, switching to healthy provider-b keeps exceeded visible.
+    cleanup()
+    clearUsageViewCache()
+    currentSelection = { provider: 'provider-b', model: 'model-b' }
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      ...TREE_SUMMARY,
+      activeProvider: 'provider-a',
+      budget: {
+        ...providerOnlyBudget,
+        periods: [{ period: 'daily' as const, key: '2026-12-16', limit: 10, spent: 12, ratio: 1.2, level: 'exceeded' as const }],
+        overall: 'exceeded' as const,
+        blocked: true,
+      },
+    })))
+    const res2 = render(
+      <CostPill {...propsOf('session-b', SOLO_BY_ID)} modelDirectory={modelDirectory} />,
+    )
+    const pill2 = await screen.findByRole('button')
+    expect(res2.container.querySelector('[data-budget-state="exceeded"]')).not.toBeNull()
+    expect(pill2.className).toContain('pillExceeded')
+    expect(pill2.getAttribute('title')).toContain(t('pill.budget.exceeded'))
+  })
 })

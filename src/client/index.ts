@@ -781,6 +781,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       id: 'token-usage-cost',
       order: 10,
       locale: NS,
+      inject: () => ({ modelDirectory }),
     }, CostPill)
     const disposeImageComp = ctx.slots.register({
       name: 'conversation.composer.dock',

@@ -101,6 +101,14 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   discardRef.current = props.discard
   useEffect(() => () => { discardRef.current() }, [])
 
+  // Track the last committed pricingRegion so an unsaved region switch draft
+  // can surface a gentle notice inside the budget management dialog.
+  const committedRegionRef = useRef<string>(state.fields.pricingRegion)
+  if (state.available && !state.textDirty) {
+    committedRegionRef.current = state.fields.pricingRegion
+  }
+  const regionDraftPending = state.available && state.textDirty && state.fields.pricingRegion !== committedRegionRef.current
+
   if (!state.available) return null
   if (props.view === 'summary') {
     return <span className={css.description}>{t('card.description')}</span>
@@ -545,6 +553,8 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                   providerBudgets={state.budget.providerBudgets}
                   excludedCostProviders={state.excludedCostProviders}
                   locked={lockInput}
+                  readOnly={!state.writable}
+                  regionDraftPending={regionDraftPending}
                   onSaveBudget={nextBudget => props.saveBudget?.(nextBudget) ?? Promise.resolve(false)}
                   onClose={() => { setProviderBudgetDialogOpen(false) }}
                   t={t}

@@ -54,6 +54,7 @@ import { hasModelAssociation, ModelAssociationBadge, PricingAssociationProvider,
 import { KPI_ICONS } from './StatCard.tsx'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { getPricingRevision, usePricingAssociationRefresh } from './pricing-associations.ts'
+import type { ModelDirectoryHandle, ModelSelectionSource } from './QuotaButton.tsx'
 import { buildChildIndex, buildStatsFreshnessKey, subtreeIds } from './session-stats.ts'
 import { getCostPillSelfCache, getUsageViewCache, setCostPillSelfCache, setUsageViewCache } from './usage-view-cache.ts'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
@@ -87,6 +88,8 @@ export type CostPillProps =
   & {
     /** Optional wall-clock override (epoch ms) for deterministic tests. */
     nowMs?: number | undefined
+    /** Optional model-directory holder so budget alerts follow the composer chip live. */
+    modelDirectory?: ModelDirectoryHandle | undefined
   }
 
 /** Format a positive countdown duration compactly (`<1m`, `27m`, `1h 12m`, `2d 3h`). */
@@ -197,7 +200,7 @@ export function splitUsage(
  * @param props - framework session id, the session-list mirror, and the locale seat.
  * @returns the pill (plus its open detail panel), or null when empty/unavailable.
  */
-export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: CostPillProps): ReactNode | null {
+export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDirectory, t }: CostPillProps): ReactNode | null {
   const rootRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const costRef = useRef<HTMLSpanElement>(null)
@@ -208,6 +211,32 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
   usePricingAssociationRefresh(() => {
     setAssociationTick(tick => tick + 1)
   })
+
+  // Follow the composer model chip's live selection so switching from an
+  // over-budget provider A to a healthy provider B clears A's dot immediately
+  // before the next request lands (while global alerts stay visible).
+  const modelService = modelDirectory?.service
+  const readChipSelection = (): { provider: string; model?: string } | undefined => {
+    if (sessionId === '' || modelService === undefined) return undefined
+    try {
+      return modelService.directoryFor(sessionId).store.getSnapshot().current ?? undefined
+    } catch {
+      return undefined
+    }
+  }
+  const [chipSelection, setChipSelection] = useState(readChipSelection)
+  useEffect(() => {
+    setChipSelection(readChipSelection())
+    if (sessionId === '' || modelService === undefined) return
+    let directory: ReturnType<ModelSelectionSource['directoryFor']> | undefined
+    try {
+      directory = modelService.directoryFor(sessionId)
+    } catch {
+      return
+    }
+    return directory.store.subscribe(() => { setChipSelection(readChipSelection()) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, modelService])
 
   // Same membership as the Usage tab's "with subagents" scope: the active
   // session plus every origin=subagent descendant. An ordinary fork is not
@@ -371,7 +400,12 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     ? t('pill.costWithSubs', { value: costText })
     : t('pill.cost', { value: costText })
   const budget = summary.budget
-  const activeProviderKey = summary.activeProvider ?? detail?.byProvider?.find(row => row.provider !== '')?.provider
+  const selectedProvider = chipSelection?.provider !== undefined && chipSelection.provider !== ''
+    ? chipSelection.provider
+    : undefined
+  const activeProviderKey = selectedProvider
+    ?? summary.activeProvider
+    ?? detail?.byProvider?.find(row => row.provider !== '')?.provider
   const activeProviderBudget = activeProviderKey !== undefined
     ? budget?.providers?.find(item => item.provider === activeProviderKey)
     : undefined
@@ -390,6 +424,16 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
     : budgetAlertState === 'warn'
       ? t('pill.budget.warn')
       : null
+  const budgetTriggeredByProviderOnly = budgetAlertState !== null
+    && budget?.overall !== budgetAlertState
+    && activeProviderBudget?.overall === budgetAlertState
+  const budgetTitleLabel = budgetStateLabel !== null && budgetTriggeredByProviderOnly && activeProviderBudget !== undefined
+    ? `${localizedProviderLabel(
+        activeProviderBudget.provider,
+        activeProviderBudget.displayName ?? detail?.providerNames?.[activeProviderBudget.provider],
+        t,
+      )} · ${budgetStateLabel}`
+    : budgetStateLabel
   const ariaLabelParts = [
     baseAriaLabel,
     peakStatus !== undefined ? t(peakStatus.isPeak ? 'pill.peak.ariaPeak' : 'pill.peak.ariaOffPeak') : null,
@@ -403,7 +447,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, t }: Co
         t('panel.peak.tzHint'),
       ]
     : []
-  const pillTitleParts = [...peakTitleParts, budgetStateLabel]
+  const pillTitleParts = [...peakTitleParts, budgetTitleLabel]
     .filter((part): part is string => part !== null && part !== '')
   const pillTitle = pillTitleParts.length > 0 ? pillTitleParts.join(' · ') : undefined
 

@@ -917,6 +917,7 @@ describe('Per-provider spending budget UI & dialog', () => {
         expect(screen.getByText('智谱 GLM')).toBeTruthy()
       })
       expect(screen.getByText(t('card.providerBudgets.excludedBadge'))).toBeTruthy()
+      expect(document.querySelector('[data-provider-budget-row="glm"]')!.className).toContain('rowExcluded')
 
       const glmDaily = document.querySelector('[data-provider-budget-daily="glm"]') as HTMLInputElement
       const saveBtn = document.querySelector('[data-provider-budget-save]') as HTMLButtonElement
@@ -999,8 +1000,13 @@ describe('Per-provider spending budget UI & dialog', () => {
       // Unconfigured historical provider is not shown at all.
       expect(document.querySelector('[data-provider-budget-row="old-unused"]')).toBeNull()
       expect(document.querySelector('[data-provider-budget-retired-row="old-unused"]')).toBeNull()
-      // Configured historical provider appears in the read-only retired section below.
+      // Configured historical provider starts collapsed under the retired section header.
       expect(document.querySelector('[data-provider-budget-row="old-configured"]')).toBeNull()
+      expect(document.querySelector('[data-provider-budget-retired-row="old-configured"]')).toBeNull()
+      const retiredHeader = document.querySelector('[data-provider-budget-retired-header]') as HTMLButtonElement
+      expect(retiredHeader.getAttribute('aria-expanded')).toBe('false')
+      fireEvent.click(retiredHeader)
+      expect(retiredHeader.getAttribute('aria-expanded')).toBe('true')
       expect(document.querySelector('[data-provider-budget-retired-row="old-configured"]')).not.toBeNull()
 
       // Mark retired config for removal and save.
@@ -1014,5 +1020,420 @@ describe('Per-provider spending budget UI & dialog', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('clears both CNY and USD limits when clearing global or provider entries and surfaces other-currency badges', async () => {
+    if (typeof HTMLDialogElement !== 'undefined') {
+      HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+      HTMLDialogElement.prototype.close = function () {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        scope: 'whole',
+        byProvider: [
+          { provider: 'glm', totals: { requests: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
+          { provider: 'usd-only', totals: { requests: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
+        ],
+        providerNames: { glm: '智谱 GLM', 'usd-only': 'USD Provider' },
+        activeProviders: ['glm', 'usd-only'],
+      }),
+    })))
+
+    const onSaveBudget = vi.fn(async () => true)
+    try {
+      render(
+        <ProviderBudgetDialog
+          currency="CNY"
+          globalLimits={{
+            daily: { cny: 20, usd: 5 },
+            monthly: { cny: 200, usd: 60 },
+            warnRatio: 0.85,
+            hardBlock: true,
+          }}
+          providerBudgets={{
+            glm: { daily: { cny: 10, usd: 2 }, monthly: { usd: 20 }, hardBlock: true },
+            'usd-only': { monthly: { usd: 15 } },
+          }}
+          excludedCostProviders={[]}
+          locked={false}
+          onSaveBudget={onSaveBudget}
+          onClose={() => {}}
+          t={t}
+        />,
+      )
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-provider-budget-row="glm"]')).not.toBeNull()
+        expect(document.querySelector('[data-provider-budget-row="usd-only"]')).not.toBeNull()
+      })
+
+      // Other-currency badges are visible for global, dual-currency, and USD-only provider entries.
+      const globalBadge = document.querySelector('[data-budget-global-other-currency="USD"]')!
+      expect(globalBadge.textContent).toBe(t('card.providerBudgets.otherCurrencyBadge', { currency: 'USD' }))
+      expect(document.querySelector('[data-provider-budget-other-currency="glm"]')).not.toBeNull()
+      expect(document.querySelector('[data-provider-budget-other-currency="usd-only"]')).not.toBeNull()
+
+      // Footer recognizes both providers (including the USD-only entry hidden from CNY inputs).
+      expect(document.body.textContent).toContain(
+        t('card.providerBudgets.summaryConfigured', { count: '2', names: '智谱 GLM, USD Provider' }),
+      )
+
+      // Clear buttons clearly state they clear both currencies.
+      const globalClear = document.querySelector('[data-budget-global-clear]') as HTMLButtonElement
+      expect(globalClear.getAttribute('title')).toBe(t('card.providerBudgets.clearBothTitle', { currency: 'USD' }))
+      const glmClear = document.querySelector('[data-provider-budget-clear="glm"]') as HTMLButtonElement
+      expect(glmClear.getAttribute('title')).toBe(t('card.providerBudgets.clearBothTitle', { currency: 'USD' }))
+      const usdOnlyClear = document.querySelector('[data-provider-budget-clear="usd-only"]') as HTMLButtonElement
+      expect(usdOnlyClear.getAttribute('title')).toBe(t('card.providerBudgets.clearBothTitle', { currency: 'USD' }))
+
+      // Clearing global + both providers removes CNY and USD values completely.
+      fireEvent.click(globalClear)
+      fireEvent.click(glmClear)
+      fireEvent.click(usdOnlyClear)
+
+      expect(document.querySelector('[data-budget-global-other-currency]')).toBeNull()
+      expect(document.querySelector('[data-provider-budget-other-currency="glm"]')).toBeNull()
+      expect(document.querySelector('[data-provider-budget-other-currency="usd-only"]')).toBeNull()
+      expect(document.body.textContent).toContain(t('card.providerBudgets.summaryNone'))
+
+      fireEvent.click(document.querySelector('[data-provider-budget-save]')!)
+      await waitFor(() => {
+        expect(onSaveBudget).toHaveBeenCalledWith(undefined)
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('disables provider policy selector without positive limits, avoids false configured highlight, and enables once a limit is entered', async () => {
+    if (typeof HTMLDialogElement !== 'undefined') {
+      HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+      HTMLDialogElement.prototype.close = function () {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        scope: 'whole',
+        byProvider: [
+          { provider: 'glm', totals: { requests: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
+        ],
+        providerNames: { glm: '智谱 GLM' },
+        activeProviders: ['glm'],
+      }),
+    })))
+
+    const onSaveBudget = vi.fn(async () => true)
+    try {
+      render(
+        <ProviderBudgetDialog
+          currency="CNY"
+          globalLimits={{}}
+          providerBudgets={{}}
+          excludedCostProviders={[]}
+          locked={false}
+          onSaveBudget={onSaveBudget}
+          onClose={() => {}}
+          t={t}
+        />,
+      )
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-provider-budget-row="glm"]')).not.toBeNull()
+      })
+
+      const row = document.querySelector('[data-provider-budget-row="glm"]')!
+      const policyWrap = document.querySelector('[data-provider-budget-policy="glm"]')!
+      const policyBtn = () => policyWrap.querySelector('button') as HTMLButtonElement
+      const dailyInput = document.querySelector('[data-provider-budget-daily="glm"]') as HTMLInputElement
+
+      // No limit: policy disabled with tooltip, row not highlighted, footer shows none configured.
+      expect(policyBtn().disabled).toBe(true)
+      expect(policyWrap.getAttribute('title')).toBe(t('card.providerBudgets.policyRequiresLimit'))
+      expect(row.className).not.toContain('rowConfigured')
+      expect(document.body.textContent).toContain(t('card.providerBudgets.summaryNone'))
+
+      // Non-positive values ('0', '-5') keep policy disabled and do not highlight as configured.
+      for (const nonPositive of ['0', '-5']) {
+        fireEvent.change(dailyInput, { target: { value: nonPositive } })
+        expect(policyBtn().disabled).toBe(true)
+        expect(row.className).not.toContain('rowConfigured')
+        expect(document.body.textContent).toContain(t('card.providerBudgets.summaryNone'))
+      }
+
+      // Global policy toggled without global limits surfaces an explanatory hint.
+      const globalPolicyWrap = document.querySelector('[data-budget-global-policy]')!
+      fireEvent.click(globalPolicyWrap.querySelector('button')!)
+      fireEvent.click(screen.getByRole('option', { name: t('card.providerBudgets.policyBlock') }))
+      expect(document.querySelector('[data-budget-global-policy-hint]')?.textContent).toBe(
+        t('card.budget.globalPolicyRequiresLimit'),
+      )
+      // Reset global policy back to warn so saved payload stays minimal.
+      fireEvent.click(globalPolicyWrap.querySelector('button')!)
+      fireEvent.click(screen.getByRole('option', { name: t('card.providerBudgets.policyWarnOnly') }))
+      expect(document.querySelector('[data-budget-global-policy-hint]')).toBeNull()
+
+      // Entering a positive limit immediately enables the provider policy selector and saves cleanly.
+      fireEvent.change(dailyInput, { target: { value: '40' } })
+      expect(policyBtn().disabled).toBe(false)
+      expect(policyWrap.getAttribute('title')).toBeNull()
+      expect(row.className).toContain('rowConfigured')
+
+      fireEvent.click(policyBtn())
+      fireEvent.click(screen.getByRole('option', { name: t('card.providerBudgets.policyBlock') }))
+      fireEvent.click(document.querySelector('[data-provider-budget-save]')!)
+
+      await waitFor(() => {
+        expect(onSaveBudget).toHaveBeenCalledWith({
+          providers: { glm: { daily: { cny: 40 }, hardBlock: true } },
+        })
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('supports readOnly mode and regionDraftPending notice in ProviderBudgetDialog', async () => {
+    if (typeof HTMLDialogElement !== 'undefined') {
+      HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+      HTMLDialogElement.prototype.close = function () {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        scope: 'whole',
+        byProvider: [
+          { provider: 'glm', totals: { requests: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
+        ],
+        providerNames: { glm: '智谱 GLM' },
+        activeProviders: ['glm'],
+      }),
+    })))
+
+    try {
+      render(
+        <ProviderBudgetDialog
+          currency="USD"
+          globalLimits={{ daily: { usd: 20 } }}
+          providerBudgets={{ glm: { daily: { usd: 10 } } }}
+          excludedCostProviders={[]}
+          locked={false}
+          readOnly={true}
+          regionDraftPending={true}
+          onSaveBudget={vi.fn(async () => true)}
+          onClose={() => {}}
+          t={t}
+        />,
+      )
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-provider-budget-row="glm"]')).not.toBeNull()
+      })
+      expect(document.querySelector('[data-provider-budget-readonly="true"]')?.textContent).toBe(t('card.readOnly'))
+      expect(document.querySelector('[data-provider-budget-region-pending="true"]')?.textContent).toContain('USD')
+      expect((document.querySelector('[data-budget-global-daily]') as HTMLInputElement).disabled).toBe(true)
+      expect((document.querySelector('[data-provider-budget-daily="glm"]') as HTMLInputElement).disabled).toBe(true)
+      expect(document.querySelector('[data-provider-budget-save]')).toBeNull()
+      const footer = document.querySelector('[data-provider-budget-dialog] [class*="footer"]') as HTMLElement
+      expect(within(footer).getByRole('button', { name: t('card.excludedProviders.close') })).toBeTruthy()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('auto-expands conflicting retired rows when lowering global caps and clamps active + retired limits cleanly', async () => {
+    if (typeof HTMLDialogElement !== 'undefined') {
+      HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+      HTMLDialogElement.prototype.close = function () {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        scope: 'whole',
+        byProvider: [
+          { provider: 'glm', totals: { requests: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
+          { provider: 'legacy', totals: { requests: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
+        ],
+        providerNames: { glm: '智谱 GLM', legacy: '旧中转' },
+        activeProviders: ['glm'],
+      }),
+    })))
+
+    const onSaveBudget = vi.fn(async () => true)
+    try {
+      render(
+        <ProviderBudgetDialog
+          currency="CNY"
+          globalLimits={{ daily: { cny: 100 }, monthly: { cny: 1000 } }}
+          providerBudgets={{
+            glm: { daily: { cny: 60 }, monthly: { cny: 500 } },
+            legacy: { daily: { cny: 80, usd: 15 }, monthly: { cny: 400 }, hardBlock: true },
+          }}
+          excludedCostProviders={['legacy']}
+          locked={false}
+          onSaveBudget={onSaveBudget}
+          onClose={() => {}}
+          t={t}
+        />,
+      )
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-provider-budget-row="glm"]')).not.toBeNull()
+      })
+      // Initially no conflict -> retired section stays collapsed.
+      expect(document.querySelector('[data-provider-budget-retired-row="legacy"]')).toBeNull()
+      expect(document.querySelector('[data-budget-conflict-bar]')).toBeNull()
+
+      // Lower global daily cap to 50 -> both glm (60) and retired legacy (80) conflict.
+      fireEvent.change(document.querySelector('[data-budget-global-daily]')!, { target: { value: '50' } })
+      await waitFor(() => {
+        const retiredRow = document.querySelector('[data-provider-budget-retired-row="legacy"]')
+        expect(retiredRow).not.toBeNull()
+        expect(retiredRow!.className).toContain('retiredRowInvalid')
+        expect(retiredRow!.className).toContain('retiredRowExcluded')
+      })
+      expect(document.querySelector('[data-provider-budget-excluded="legacy"]')?.textContent).toBe(
+        t('card.providerBudgets.excludedBadge'),
+      )
+      expect((document.querySelector('[data-provider-budget-save]') as HTMLButtonElement).disabled).toBe(true)
+
+      // One-click clamp brings active and retired CNY daily limits down to 50 while preserving USD & monthly.
+      fireEvent.click(document.querySelector('[data-budget-clamp-providers]')!)
+      expect(document.querySelector('[data-budget-conflict-bar]')).toBeNull()
+      expect((document.querySelector('[data-provider-budget-daily="glm"]') as HTMLInputElement).value).toBe('50')
+      expect((document.querySelector('[data-provider-budget-save]') as HTMLButtonElement).disabled).toBe(false)
+
+      fireEvent.click(document.querySelector('[data-provider-budget-save]')!)
+      await waitFor(() => {
+        expect(onSaveBudget).toHaveBeenCalledWith({
+          daily: { cny: 50 },
+          monthly: { cny: 1000 },
+          providers: {
+            glm: { daily: { cny: 50 }, monthly: { cny: 500 } },
+            legacy: { daily: { cny: 50, usd: 15 }, monthly: { cny: 400 }, hardBlock: true },
+          },
+        })
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('collapses 4+ provider budget pills in BudgetBar by priority into +N with hover/click overflow popover', async () => {
+    const onOpenSettings = vi.fn()
+    const manyProvidersBudget: BudgetSnapshot = {
+      currency: 'CNY',
+      warnRatio: 0.8,
+      hardBlock: false,
+      costReady: true,
+      periods: [],
+      overall: null,
+      blocked: false,
+      providers: [
+        {
+          provider: 'low-ok',
+          displayName: 'Low OK',
+          warnRatio: 0.8,
+          hardBlock: false,
+          excludedFromCost: false,
+          periods: [{ period: 'daily', key: '2026-12-16', limit: 100, spent: 5, ratio: 0.05, level: 'ok' }],
+          overall: 'ok',
+          blocked: false,
+        },
+        {
+          provider: 'excluded-p',
+          displayName: 'Excluded P',
+          warnRatio: 0.8,
+          hardBlock: false,
+          excludedFromCost: true,
+          periods: [{ period: 'daily', key: '2026-12-16', limit: 100, spent: 0, ratio: 0, level: 'ok' }],
+          overall: 'ok',
+          blocked: false,
+        },
+        {
+          provider: 'mid-ok',
+          displayName: 'Mid OK',
+          warnRatio: 0.8,
+          hardBlock: false,
+          excludedFromCost: false,
+          periods: [{ period: 'daily', key: '2026-12-16', limit: 100, spent: 40, ratio: 0.4, level: 'ok' }],
+          overall: 'ok',
+          blocked: false,
+        },
+        {
+          provider: 'warn-p',
+          displayName: 'Warn P',
+          warnRatio: 0.8,
+          hardBlock: false,
+          excludedFromCost: false,
+          periods: [{ period: 'daily', key: '2026-12-16', limit: 100, spent: 85, ratio: 0.85, level: 'warn' }],
+          overall: 'warn',
+          blocked: false,
+        },
+        {
+          provider: 'exceeded-p',
+          displayName: 'Exceeded P',
+          warnRatio: 0.8,
+          hardBlock: true,
+          excludedFromCost: false,
+          periods: [{ period: 'daily', key: '2026-12-16', limit: 100, spent: 120, ratio: 1.2, level: 'exceeded' }],
+          overall: 'exceeded',
+          blocked: true,
+        },
+      ],
+    }
+
+    const { container } = render(
+      <BudgetBar budget={manyProvidersBudget} onOpenSettings={onOpenSettings} t={t} />,
+    )
+    const inlinePills = Array.from(container.querySelectorAll('[data-budget-provider]')).map(el =>
+      el.getAttribute('data-budget-provider'),
+    )
+    expect(inlinePills).toEqual(['exceeded-p', 'warn-p', 'mid-ok'])
+
+    const moreBtn = container.querySelector('[data-budget-providers-more]') as HTMLButtonElement
+    expect(moreBtn).not.toBeNull()
+    expect(moreBtn.textContent).toBe('+2')
+
+    // Hover opens the overflow popover showing remaining 2 providers.
+    fireEvent.mouseEnter(moreBtn)
+    const panel = await screen.findByRole('dialog')
+    expect(within(panel).getByText('Low OK')).toBeTruthy()
+    expect(within(panel).getByText('Excluded P')).toBeTruthy()
+    expect(within(panel).queryByText('Exceeded P')).toBeNull()
+
+    // Escape closes the popover.
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    // Click pins the popover open; outside pointer closes it.
+    fireEvent.click(moreBtn)
+    const pinnedPanel = await screen.findByRole('dialog')
+    expect(pinnedPanel.querySelector('[data-budget-provider-overflow-item="low-ok"]')).not.toBeNull()
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    // Reopen and click an item triggers onOpenSettings and closes popover.
+    fireEvent.click(moreBtn)
+    const reopenPanel = await screen.findByRole('dialog')
+    fireEvent.click(reopenPanel.querySelector('[data-budget-provider-overflow-item="low-ok"]')!)
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

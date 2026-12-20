@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import {
+  assertObjectJsonSchema,
   ToolArgsError,
   validateJsonSchemaValue,
+  type JsonSchemaNode,
   type ToolDefinition,
   type ToolRunContext,
 } from '@deepseek-ai/dsh-tools'
@@ -180,8 +182,27 @@ async function seedToolDataDir(): Promise<{ dir: string; nowMs: number }> {
   return { dir, nowMs: todayPeakMs }
 }
 
+function assertStrictObjectClosure(node: JsonSchemaNode, path = '$'): void {
+  if (node.oneOf !== undefined) {
+    node.oneOf.forEach((branch, index) => {
+      assertStrictObjectClosure(branch, `${path}.oneOf[${String(index)}]`)
+    })
+  }
+  if (node.type === 'object') {
+    expect(node.additionalProperties, `${path} must set additionalProperties: false`).toBe(false)
+    for (const [key, child] of Object.entries(node.properties ?? {})) {
+      assertStrictObjectClosure(child, `${path}.${key}`)
+    }
+  }
+  if (node.type === 'array' && node.items !== undefined) {
+    assertStrictObjectClosure(node.items, `${path}[]`)
+  }
+}
+
 function assertValidOutput(tool: ToolDefinition, value: unknown): void {
-  const violations = validateJsonSchemaValue(tool.output.schema, value, '')
+  assertObjectJsonSchema(tool.output.schema)
+  assertStrictObjectClosure(tool.output.schema)
+  const violations = validateJsonSchemaValue(tool.output.schema, value, '$')
   expect(violations).toEqual([])
 }
 
@@ -506,5 +527,108 @@ describe('token_usage_stats agent tool', () => {
     assertValidOutput(tool, clean)
     expect('excludedProviders' in clean).toBe(false)
     expect((clean.totals as Record<string, unknown>).excludedCost).toBeUndefined()
+  })
+
+  it('declares budget.providers strictly in outputSchema and validates provider budget payloads recursively', async () => {
+    const { dir, nowMs } = await seedToolDataDir()
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      currency: () => 'CNY',
+      providerNames: async () => ({ 'ds-main': 'DeepSeek Official' }),
+      budgetConfig: () => ({
+        daily: { cny: 20 },
+        monthly: { cny: 200 },
+        warnRatio: 0.8,
+        hardBlock: false,
+        providers: {
+          'ds-main': {
+            daily: { cny: 5 },
+            monthly: { cny: 50 },
+            hardBlock: true,
+          },
+          'ds-alt': {
+            daily: { cny: 10 },
+            hardBlock: false,
+          },
+        },
+      }),
+      excludedCostProviders: () => new Set(['ds-alt']),
+      now: () => nowMs,
+    })
+
+    const res = await tool.execute({ range: 'today' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, res)
+    expect(res.budget).toMatchObject({
+      hardBlock: false,
+      costReady: true,
+      daily: { spent: 6, limit: 20, ratio: 0.3, status: 'ok' },
+      monthly: { spent: 6.4, limit: 200, ratio: 0.032, status: 'ok' },
+      providers: [
+        {
+          provider: 'ds-alt',
+          hardBlock: false,
+          excludedFromCost: true,
+          overall: 'ok',
+          blocked: false,
+          daily: { spent: 0, limit: 10, ratio: 0, status: 'ok' },
+        },
+        {
+          provider: 'ds-main',
+          displayName: 'DeepSeek Official',
+          hardBlock: true,
+          excludedFromCost: false,
+          overall: 'exceeded',
+          blocked: true,
+          daily: { spent: 6, limit: 5, ratio: 1.2, status: 'exceeded' },
+          monthly: { spent: 6, limit: 50, ratio: 0.12, status: 'ok' },
+        },
+      ],
+    })
+    const providers = (res.budget as { providers: Array<Record<string, unknown>> }).providers
+    expect('displayName' in providers[0]!).toBe(false)
+    expect('monthly' in providers[0]!).toBe(false)
+
+    // pricing-unavailable: nullable overall & period fields stay strictly schema-valid
+    const emptyDir = await mkdtemp(join(tmpdir(), 'token-usage-tool-prov-noprice-'))
+    const unreadyTool = createTokenUsageStatsTool({
+      dir: () => emptyDir,
+      currency: () => 'CNY',
+      providerNames: async () => ({ 'ds-main': 'DeepSeek Official' }),
+      budgetConfig: () => ({
+        providers: {
+          'ds-main': {
+            daily: { cny: 5 },
+            monthly: { cny: 50 },
+            hardBlock: true,
+          },
+        },
+      }),
+      now: () => nowMs,
+    })
+    const unready = await unreadyTool.execute({}, makeExec()) as Record<string, unknown>
+    assertValidOutput(unreadyTool, unready)
+    expect(unready.budget).toMatchObject({
+      hardBlock: false,
+      costReady: false,
+      providers: [
+        {
+          provider: 'ds-main',
+          displayName: 'DeepSeek Official',
+          hardBlock: true,
+          excludedFromCost: false,
+          overall: null,
+          blocked: false,
+          daily: { spent: null, limit: 5, ratio: null, status: null },
+          monthly: { spent: null, limit: 50, ratio: null, status: null },
+        },
+      ],
+    })
+
+    // Reject an undeclared field under budget.providers[0] to confirm strict additionalProperties: false enforcement
+    const withExtra = structuredClone(res) as { budget: { providers: Array<Record<string, unknown>> } }
+    withExtra.budget.providers[0]!.unexpected = true
+    expect(validateJsonSchemaValue(tool.output.schema, withExtra, '$')).toContain(
+      '"$.budget.providers[0].unexpected" is not a declared property (additionalProperties: false)',
+    )
   })
 })

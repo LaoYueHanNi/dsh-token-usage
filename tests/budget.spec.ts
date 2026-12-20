@@ -15,6 +15,7 @@ import {
   hasConfiguredBudget,
   localDayAndMonthKeys,
   reapplyBudgetConfig,
+  reapplyBudgetConfigPartial,
   resolveBudgetLimit,
   validateBudgetConfig,
 } from '../src/budget.ts'
@@ -1256,5 +1257,135 @@ describe('Per-provider spending budget', () => {
     }
     expect(reapplyBudgetConfig(guard.getSnapshot()!, addedMonthConfig, nowMs)).toBeUndefined()
     expect(month).toMatch(/^\d{4}-\d{2}$/)
+  })
+
+  it('keeps global and cached provider hard-blocks active when a new uncached provider budget is added', async () => {
+    const nowMs = new Date(2026, 11, 16, 12, 0).getTime()
+    const { day } = localDayAndMonthKeys(nowMs)
+
+    let phase: 'initial' | 'refreshed' = 'initial'
+    const evaluate = vi.fn(async (): Promise<BudgetSnapshot> => {
+      if (phase === 'initial') {
+        return {
+          currency: 'CNY',
+          warnRatio: 0.8,
+          hardBlock: true,
+          costReady: true,
+          periods: [{ period: 'daily', key: day, limit: 20, spent: 25, ratio: 1.25, level: 'exceeded' }],
+          overall: 'exceeded',
+          blocked: true,
+          providers: [
+            {
+              provider: 'provider-a',
+              displayName: 'Provider A',
+              warnRatio: 0.8,
+              hardBlock: true,
+              excludedFromCost: false,
+              periods: [{ period: 'daily', key: day, limit: 10, spent: 15, ratio: 1.5, level: 'exceeded' }],
+              overall: 'exceeded',
+              blocked: true,
+            },
+          ],
+        }
+      }
+      return {
+        currency: 'CNY',
+        warnRatio: 0.8,
+        hardBlock: true,
+        costReady: true,
+        periods: [{ period: 'daily', key: day, limit: 20, spent: 25, ratio: 1.25, level: 'exceeded' }],
+        overall: 'exceeded',
+        blocked: true,
+        providers: [
+          {
+            provider: 'provider-a',
+            displayName: 'Provider A',
+            warnRatio: 0.8,
+            hardBlock: true,
+            excludedFromCost: false,
+            periods: [{ period: 'daily', key: day, limit: 10, spent: 15, ratio: 1.5, level: 'exceeded' }],
+            overall: 'exceeded',
+            blocked: true,
+          },
+          {
+            provider: 'provider-b',
+            displayName: 'Provider B',
+            warnRatio: 0.8,
+            hardBlock: true,
+            excludedFromCost: false,
+            periods: [{ period: 'daily', key: day, limit: 8, spent: 10, ratio: 1.25, level: 'exceeded' }],
+            overall: 'exceeded',
+            blocked: true,
+          },
+        ],
+      }
+    })
+
+    let activeConfig: BudgetConfig = {
+      daily: { cny: 20 },
+      hardBlock: true,
+      providers: {
+        'provider-a': { daily: { cny: 10 } },
+      },
+    }
+
+    const guard = new BudgetGuard({
+      dir: () => '/tmp/unused',
+      config: () => activeConfig,
+      currency: () => 'CNY',
+      now: () => nowMs,
+      evaluate,
+    })
+
+    guard.scheduleRefresh()
+    await guard.waitForIdle()
+    expect(evaluate).toHaveBeenCalledTimes(1)
+
+    // Hot-update adds an uncached provider-b budget while global daily cap is exceeded.
+    phase = 'refreshed'
+    activeConfig = {
+      daily: { cny: 20 },
+      hardBlock: true,
+      providers: {
+        'provider-a': { daily: { cny: 10 } },
+        'provider-b': { daily: { cny: 8 } },
+      },
+    }
+
+    const partial = reapplyBudgetConfigPartial(guard.getSnapshot()!, activeConfig, nowMs)
+    expect(partial?.needsRefresh).toBe(true)
+    expect(partial?.snapshot.blocked).toBe(true)
+    expect(partial?.snapshot.providers?.map(p => p.provider)).toEqual(['provider-a'])
+
+    const scheduleSpy = vi.spyOn(guard, 'scheduleRefresh')
+
+    // Synchronous checkBlock MUST NOT fail open for global, provider-a, or other providers.
+    const globalVerdict = guard.checkBlock(activeConfig, 'CNY', nowMs)
+    expect(globalVerdict?.provider).toBeUndefined()
+    expect(globalVerdict?.message).toContain('今日已用 ¥25.00 / ¥20.00')
+    expect((createBudgetExceededError(globalVerdict!.message) as LlmError).code).toBe(BUDGET_EXCEEDED_CODE)
+
+    const otherProviderVerdict = guard.checkBlock(activeConfig, 'CNY', nowMs, 'provider-b')
+    expect(otherProviderVerdict?.provider).toBeUndefined()
+    expect(otherProviderVerdict?.message).toContain('今日已用 ¥25.00 / ¥20.00')
+
+    const thirdProviderVerdict = guard.checkBlock(activeConfig, 'CNY', nowMs, 'provider-c')
+    expect(thirdProviderVerdict?.provider).toBeUndefined()
+    expect(thirdProviderVerdict?.message).toContain('今日已用 ¥25.00 / ¥20.00')
+
+    const cachedProviderVerdict = guard.checkBlock(activeConfig, 'CNY', nowMs, 'provider-a')
+    expect(cachedProviderVerdict?.provider?.provider).toBe('provider-a')
+    expect(cachedProviderVerdict?.message).toContain('Provider A')
+
+    // Asynchronous refresh was triggered to populate provider-b.
+    expect(scheduleSpy).toHaveBeenCalled()
+    await guard.waitForIdle()
+    expect(evaluate).toHaveBeenCalledTimes(2)
+
+    // After refresh settles, provider-b is enforced with provider attribution.
+    const refreshedProviderBVerdict = guard.checkBlock(activeConfig, 'CNY', nowMs, 'provider-b')
+    expect(refreshedProviderBVerdict?.provider?.provider).toBe('provider-b')
+    expect(refreshedProviderBVerdict?.message).toContain('Provider B')
+    expect(refreshedProviderBVerdict?.message).toContain('今日已用 ¥10.00 / ¥8.00')
   })
 })

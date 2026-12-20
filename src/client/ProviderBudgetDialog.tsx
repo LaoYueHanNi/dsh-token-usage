@@ -37,6 +37,10 @@ export interface ProviderBudgetDialogProps {
   excludedCostProviders: readonly string[]
   /** Whether edits are locked (read-only host document or active migration). */
   locked: boolean
+  /** Whether the settings document is read-only (shows notice and hides save). */
+  readOnly?: boolean
+  /** Whether the parent card has an unsaved `pricingRegion` draft change. */
+  regionDraftPending?: boolean
   /** Commit the full per-provider budget map immediately (legacy callback). */
   onSave?: (nextProviders: Readonly<Record<string, ProviderBudgetConfig>>) => Promise<boolean>
   /** Commit the complete spending budget (global + per-provider) immediately. */
@@ -53,6 +57,7 @@ interface RowDraft {
   dailyText: string
   monthlyText: string
   policy: PolicyMode
+  clearedOther: boolean
 }
 
 interface LedgerProvidersState {
@@ -70,8 +75,28 @@ function currencySymbolOf(currency: DisplayCurrency): string {
   return currency === 'USD' ? '$' : '￥'
 }
 
+function isPositiveAmount(amount: number | undefined): amount is number {
+  return typeof amount === 'number' && Number.isFinite(amount) && amount > 0
+}
+
 function formatLimitText(amount: number | undefined): string {
-  return typeof amount === 'number' && Number.isFinite(amount) && amount > 0 ? String(amount) : ''
+  return isPositiveAmount(amount) ? String(amount) : ''
+}
+
+function formatPeriodSummary(
+  daily: number | undefined,
+  monthly: number | undefined,
+  symbol: string,
+  t: TranslateNS<'token-usage'>,
+): string {
+  const parts: string[] = []
+  if (isPositiveAmount(daily)) {
+    parts.push(t('card.budget.summaryDaily', { limit: `${symbol}${String(daily)}` }))
+  }
+  if (isPositiveAmount(monthly)) {
+    parts.push(t('card.budget.summaryMonthly', { limit: `${symbol}${String(monthly)}` }))
+  }
+  return parts.join(' · ')
 }
 
 function formatWarnPctText(ratio: number | undefined): string {
@@ -124,11 +149,14 @@ export function ProviderBudgetDialog({
   providerBudgets,
   excludedCostProviders,
   locked,
+  readOnly,
+  regionDraftPending,
   onSave,
   onSaveBudget,
   onClose,
   t,
 }: ProviderBudgetDialogProps): ReactNode {
+  const effectiveLocked = locked || readOnly === true
   const dialogRef = useRef<HTMLDialogElement>(null)
   const backdropPress = useRef(false)
   const mounted = useRef(true)
@@ -141,6 +169,9 @@ export function ProviderBudgetDialog({
 
   const currencyKey = currencyKeyOf(currency)
   const currencySymbol = currencySymbolOf(currency)
+  const otherKey: 'cny' | 'usd' = currencyKey === 'usd' ? 'cny' : 'usd'
+  const otherCurrencyLabel = otherKey === 'usd' ? 'USD' : 'CNY'
+  const otherCurrencySymbol = otherKey === 'usd' ? '$' : '￥'
   const warnPctDefault = Math.round(BUDGET_WARN_RATIO_DEFAULT * 100)
   const warnPctMin = Math.round(BUDGET_WARN_RATIO_MIN * 100)
   const warnPctMax = Math.round(BUDGET_WARN_RATIO_MAX * 100)
@@ -149,6 +180,7 @@ export function ProviderBudgetDialog({
   const [globalMonthlyText, setGlobalMonthlyText] = useState(() => formatLimitText(globalLimits.monthly?.[currencyKey]))
   const [globalWarnPctText, setGlobalWarnPctText] = useState(() => formatWarnPctText(globalLimits.warnRatio))
   const [globalHardBlock, setGlobalHardBlock] = useState(() => globalLimits.hardBlock === true)
+  const [globalClearedOther, setGlobalClearedOther] = useState(false)
 
   const globalDailyParsed = useMemo(() => parseLimitField(globalDailyText, undefined), [globalDailyText])
   const globalMonthlyParsed = useMemo(() => parseLimitField(globalMonthlyText, undefined), [globalMonthlyText])
@@ -159,10 +191,18 @@ export function ProviderBudgetDialog({
   const globalInvalid = globalDailyParsed.kind === 'invalidSyntax'
     || globalMonthlyParsed.kind === 'invalidSyntax'
     || globalWarnParsed.kind === 'invalid'
+  const globalOtherSummary = globalClearedOther
+    ? ''
+    : formatPeriodSummary(globalLimits.daily?.[otherKey], globalLimits.monthly?.[otherKey], otherCurrencySymbol, t)
+  const hasGlobalOther = globalOtherSummary !== ''
+  const hasGlobalLimits = globalDailyParsed.kind === 'value'
+    || globalMonthlyParsed.kind === 'value'
+    || hasGlobalOther
   const hasGlobalValue = globalDailyText.trim() !== ''
     || globalMonthlyText.trim() !== ''
     || globalWarnPctText.trim() !== ''
     || globalHardBlock
+    || hasGlobalOther
 
   const excludedSet = useMemo(() => new Set(excludedCostProviders), [excludedCostProviders])
 
@@ -174,6 +214,8 @@ export function ProviderBudgetDialog({
   })
   const [query, setQuery] = useState('')
   const [removedRetired, setRemovedRetired] = useState<readonly string[]>([])
+  const [retiredExpanded, setRetiredExpanded] = useState(false)
+  const [retiredOverrides, setRetiredOverrides] = useState<Record<string, ProviderBudgetConfig>>({})
   const [drafts, setDrafts] = useState<Record<string, RowDraft>>(() => {
     const initial: Record<string, RowDraft> = {}
     for (const [key, entry] of Object.entries(providerBudgets)) {
@@ -181,6 +223,7 @@ export function ProviderBudgetDialog({
         dailyText: formatLimitText(entry.daily?.[currencyKey]),
         monthlyText: formatLimitText(entry.monthly?.[currencyKey]),
         policy: policyOf(entry),
+        clearedOther: false,
       }
     }
     return initial
@@ -277,11 +320,20 @@ export function ProviderBudgetDialog({
       dailyText: formatLimitText(entry?.daily?.[currencyKey]),
       monthlyText: formatLimitText(entry?.monthly?.[currencyKey]),
       policy: policyOf(entry),
+      clearedOther: false,
     }
   }
 
+  const otherSummaryOf = (entry: ProviderBudgetConfig | undefined, clearedOther: boolean): string => {
+    if (clearedOther) return ''
+    return formatPeriodSummary(entry?.daily?.[otherKey], entry?.monthly?.[otherKey], otherCurrencySymbol, t)
+  }
+
+  const effectiveRetiredEntry = (key: string): ProviderBudgetConfig | undefined =>
+    retiredOverrides[key] ?? providerBudgets[key]
+
   const updateRow = (key: string, patch: Partial<RowDraft>): void => {
-    if (locked || savingRef.current) return
+    if (effectiveLocked || savingRef.current) return
     setDrafts(prev => ({
       ...prev,
       [key]: { ...rowDraftOf(key), ...patch },
@@ -290,11 +342,11 @@ export function ProviderBudgetDialog({
   }
 
   const clearRow = (key: string): void => {
-    updateRow(key, { dailyText: '', monthlyText: '', policy: 'follow' })
+    updateRow(key, { dailyText: '', monthlyText: '', policy: 'follow', clearedOther: true })
   }
 
   const toggleRetiredRemoval = (key: string): void => {
-    if (locked || savingRef.current) return
+    if (effectiveLocked || savingRef.current) return
     setRemovedRetired(prev => (prev.includes(key) ? prev.filter(item => item !== key) : [...prev, key]))
     setSaveFailed(false)
   }
@@ -304,15 +356,19 @@ export function ProviderBudgetDialog({
       dailyError: string | undefined
       monthlyError: string | undefined
     }>()
+    const conflictKeys: string[] = []
+    const retiredConflictKeys: string[] = []
     let anyInvalid = false
     for (const key of activeKeys) {
       const row = rowDraftOf(key)
       const d = parseLimitField(row.dailyText, globalDailyCap)
       const m = parseLimitField(row.monthlyText, globalMonthlyCap)
       let dailyError: string | undefined
+      let hasExceeds = false
       if (d.kind === 'invalidSyntax') {
         dailyError = t('card.providerBudgets.invalidNumber')
       } else if (d.kind === 'exceedsGlobal') {
+        hasExceeds = true
         dailyError = t('card.providerBudgets.exceedsGlobalDaily', {
           limit: `${currencySymbol}${String(d.limit)}`,
         })
@@ -321,16 +377,18 @@ export function ProviderBudgetDialog({
       if (m.kind === 'invalidSyntax') {
         monthlyError = t('card.providerBudgets.invalidNumber')
       } else if (m.kind === 'exceedsGlobal') {
+        hasExceeds = true
         monthlyError = t('card.providerBudgets.exceedsGlobalMonthly', {
           limit: `${currencySymbol}${String(m.limit)}`,
         })
       }
       if (dailyError !== undefined || monthlyError !== undefined) anyInvalid = true
+      if (hasExceeds) conflictKeys.push(key)
       map.set(key, { dailyError, monthlyError })
     }
     for (const key of retiredKeys) {
       if (removedRetiredSet.has(key)) continue
-      const entry = providerBudgets[key]
+      const entry = retiredOverrides[key] ?? providerBudgets[key]
       const d = parseLimitField(formatLimitText(entry?.daily?.[currencyKey]), globalDailyCap)
       const m = parseLimitField(formatLimitText(entry?.monthly?.[currencyKey]), globalMonthlyCap)
       const dailyError = d.kind === 'exceedsGlobal'
@@ -339,16 +397,70 @@ export function ProviderBudgetDialog({
       const monthlyError = m.kind === 'exceedsGlobal'
         ? t('card.providerBudgets.exceedsGlobalMonthly', { limit: `${currencySymbol}${String(m.limit)}` })
         : undefined
-      if (dailyError !== undefined || monthlyError !== undefined) anyInvalid = true
+      if (dailyError !== undefined || monthlyError !== undefined) {
+        anyInvalid = true
+        conflictKeys.push(key)
+        retiredConflictKeys.push(key)
+      }
       map.set(key, { dailyError, monthlyError })
     }
-    return { map, anyInvalid }
+    return { map, anyInvalid, conflictKeys, retiredConflictKeys }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKeys, retiredKeys, removedRetiredSet, drafts, providerBudgets, globalDailyCap, globalMonthlyCap, currencyKey, currencySymbol, t])
+  }, [activeKeys, retiredKeys, removedRetiredSet, retiredOverrides, drafts, providerBudgets, globalDailyCap, globalMonthlyCap, currencyKey, currencySymbol, t])
+
+  // Auto-expand retired section whenever any non-removed historical config exceeds global caps.
+  useEffect(() => {
+    if (rowValidations.retiredConflictKeys.length > 0) {
+      setRetiredExpanded(true)
+    }
+  }, [rowValidations.retiredConflictKeys.length])
+
+  const clampProvidersToGlobal = (): void => {
+    if (effectiveLocked || savingRef.current) return
+    if (globalDailyCap === undefined && globalMonthlyCap === undefined) return
+    const nextDraftPatches: Record<string, RowDraft> = {}
+    for (const key of activeKeys) {
+      const row = rowDraftOf(key)
+      const d = parseLimitField(row.dailyText, globalDailyCap)
+      const m = parseLimitField(row.monthlyText, globalMonthlyCap)
+      if (d.kind === 'exceedsGlobal' || m.kind === 'exceedsGlobal') {
+        nextDraftPatches[key] = {
+          ...row,
+          dailyText: d.kind === 'exceedsGlobal' ? String(d.limit) : row.dailyText,
+          monthlyText: m.kind === 'exceedsGlobal' ? String(m.limit) : row.monthlyText,
+        }
+      }
+    }
+    if (Object.keys(nextDraftPatches).length > 0) {
+      setDrafts(prev => ({ ...prev, ...nextDraftPatches }))
+    }
+    const nextRetiredPatches: Record<string, ProviderBudgetConfig> = {}
+    for (const key of retiredKeys) {
+      if (removedRetiredSet.has(key)) continue
+      const entry = retiredOverrides[key] ?? providerBudgets[key]
+      if (entry === undefined) continue
+      const d = parseLimitField(formatLimitText(entry.daily?.[currencyKey]), globalDailyCap)
+      const m = parseLimitField(formatLimitText(entry.monthly?.[currencyKey]), globalMonthlyCap)
+      if (d.kind === 'exceedsGlobal' || m.kind === 'exceedsGlobal') {
+        nextRetiredPatches[key] = {
+          ...entry,
+          ...(d.kind === 'exceedsGlobal' && entry.daily !== undefined
+            ? { daily: { ...entry.daily, [currencyKey]: d.limit } }
+            : {}),
+          ...(m.kind === 'exceedsGlobal' && entry.monthly !== undefined
+            ? { monthly: { ...entry.monthly, [currencyKey]: m.limit } }
+            : {}),
+        }
+      }
+    }
+    if (Object.keys(nextRetiredPatches).length > 0) {
+      setRetiredOverrides(prev => ({ ...prev, ...nextRetiredPatches }))
+    }
+    setSaveFailed(false)
+  }
 
   const buildNextProviders = (): Record<string, ProviderBudgetConfig> => {
     const out: Record<string, ProviderBudgetConfig> = {}
-    const otherKey: 'cny' | 'usd' = currencyKey === 'usd' ? 'cny' : 'usd'
     for (const key of activeKeys) {
       const prev = providerBudgets[key]
       const row = rowDraftOf(key)
@@ -356,13 +468,13 @@ export function ProviderBudgetDialog({
       const m = parseLimitField(row.monthlyText, globalMonthlyCap)
 
       const nextDaily: { cny?: number; usd?: number } = {}
-      if (typeof prev?.daily?.[otherKey] === 'number' && prev.daily[otherKey] > 0) {
+      if (!row.clearedOther && isPositiveAmount(prev?.daily?.[otherKey])) {
         nextDaily[otherKey] = prev.daily[otherKey]
       }
       if (d.kind === 'value') nextDaily[currencyKey] = d.value
 
       const nextMonthly: { cny?: number; usd?: number } = {}
-      if (typeof prev?.monthly?.[otherKey] === 'number' && prev.monthly[otherKey] > 0) {
+      if (!row.clearedOther && isPositiveAmount(prev?.monthly?.[otherKey])) {
         nextMonthly[otherKey] = prev.monthly[otherKey]
       }
       if (m.kind === 'value') nextMonthly[currencyKey] = m.value
@@ -383,25 +495,24 @@ export function ProviderBudgetDialog({
     }
     for (const key of retiredKeys) {
       if (removedRetiredSet.has(key)) continue
-      const prev = providerBudgets[key]
+      const prev = effectiveRetiredEntry(key)
       if (prev !== undefined) out[key] = prev
     }
     return out
   }
 
   const buildNextBudget = (): BudgetConfig | undefined => {
-    const otherKey: 'cny' | 'usd' = currencyKey === 'usd' ? 'cny' : 'usd'
     const next: BudgetConfig = {}
 
     const nextDaily: { cny?: number; usd?: number } = {}
-    if (typeof globalLimits.daily?.[otherKey] === 'number' && globalLimits.daily[otherKey] > 0) {
+    if (!globalClearedOther && isPositiveAmount(globalLimits.daily?.[otherKey])) {
       nextDaily[otherKey] = globalLimits.daily[otherKey]
     }
     if (globalDailyParsed.kind === 'value') nextDaily[currencyKey] = globalDailyParsed.value
     if (nextDaily.cny !== undefined || nextDaily.usd !== undefined) next.daily = nextDaily
 
     const nextMonthly: { cny?: number; usd?: number } = {}
-    if (typeof globalLimits.monthly?.[otherKey] === 'number' && globalLimits.monthly[otherKey] > 0) {
+    if (!globalClearedOther && isPositiveAmount(globalLimits.monthly?.[otherKey])) {
       nextMonthly[otherKey] = globalLimits.monthly[otherKey]
     }
     if (globalMonthlyParsed.kind === 'value') nextMonthly[currencyKey] = globalMonthlyParsed.value
@@ -429,7 +540,12 @@ export function ProviderBudgetDialog({
   }
 
   const handleSave = async (): Promise<void> => {
-    if (locked || globalInvalid || rowValidations.anyInvalid || savingRef.current) return
+    if (effectiveLocked || globalInvalid || savingRef.current) return
+    if (rowValidations.retiredConflictKeys.length > 0) {
+      setRetiredExpanded(true)
+      return
+    }
+    if (rowValidations.anyInvalid) return
     savingRef.current = true
     setSaving(true)
     setSaveFailed(false)
@@ -461,11 +577,12 @@ export function ProviderBudgetDialog({
   }
 
   const clearGlobal = (): void => {
-    if (locked || savingRef.current) return
+    if (effectiveLocked || savingRef.current) return
     setGlobalDailyText('')
     setGlobalMonthlyText('')
     setGlobalWarnPctText('')
     setGlobalHardBlock(false)
+    setGlobalClearedOther(true)
     setSaveFailed(false)
   }
 
@@ -478,26 +595,25 @@ export function ProviderBudgetDialog({
     const out: string[] = []
     for (const key of activeKeys) {
       const row = rowDraftOf(key)
-      if (row.dailyText.trim() !== '' || row.monthlyText.trim() !== '') out.push(key)
+      const d = parseLimitField(row.dailyText, undefined)
+      const m = parseLimitField(row.monthlyText, undefined)
+      const hasOther = otherSummaryOf(providerBudgets[key], row.clearedOther) !== ''
+      if (d.kind === 'value' || m.kind === 'value' || hasOther) out.push(key)
     }
     for (const key of retiredKeys) {
       if (!removedRetiredSet.has(key)) out.push(key)
     }
     return out
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKeys, retiredKeys, removedRetiredSet, drafts, providerBudgets])
+  }, [activeKeys, retiredKeys, removedRetiredSet, drafts, providerBudgets, otherKey, otherCurrencySymbol, t])
 
   const formatRetiredSummary = (entry: ProviderBudgetConfig | undefined): string => {
     if (entry === undefined) return ''
     const parts: string[] = []
-    const d = entry.daily?.[currencyKey]
-    const m = entry.monthly?.[currencyKey]
-    if (typeof d === 'number' && Number.isFinite(d) && d > 0) {
-      parts.push(t('card.budget.summaryDaily', { limit: `${currencySymbol}${String(d)}` }))
-    }
-    if (typeof m === 'number' && Number.isFinite(m) && m > 0) {
-      parts.push(t('card.budget.summaryMonthly', { limit: `${currencySymbol}${String(m)}` }))
-    }
+    const currentSummary = formatPeriodSummary(entry.daily?.[currencyKey], entry.monthly?.[currencyKey], currencySymbol, t)
+    const otherSummary = formatPeriodSummary(entry.daily?.[otherKey], entry.monthly?.[otherKey], otherCurrencySymbol, t)
+    if (currentSummary !== '') parts.push(currentSummary)
+    if (otherSummary !== '') parts.push(otherSummary)
     if (entry.hardBlock === true) parts.push(t('card.providerBudgets.policyBlock'))
     else if (entry.hardBlock === false) parts.push(t('card.providerBudgets.policyWarnOnly'))
     return parts.join(' · ')
@@ -544,6 +660,16 @@ export function ProviderBudgetDialog({
         </div>
 
         <div className={css.toolbar}>
+          {readOnly === true && (
+            <p className={css.readOnlyNote} role="status" data-provider-budget-readonly="true">
+              {t('card.readOnly')}
+            </p>
+          )}
+          {regionDraftPending === true && (
+            <p className={css.infoNote} role="status" data-provider-budget-region-pending="true">
+              {t('card.providerBudgets.regionDraftPending', { currency })}
+            </p>
+          )}
           <div
             className={`${css.globalCard} ${globalInvalid ? css.globalCardInvalid : ''}`}
             data-provider-budget-global-section
@@ -552,12 +678,31 @@ export function ProviderBudgetDialog({
               <div className={css.globalTitleRow}>
                 <span className={css.sectionTitle}>{t('card.budget.globalSectionTitle')}</span>
                 <span className={css.currencyTag}>{currency}</span>
+                {hasGlobalOther && (
+                  <span
+                    className={css.excludedBadge}
+                    title={t('card.providerBudgets.otherCurrencyHint', {
+                      currency: otherCurrencyLabel,
+                      summary: globalOtherSummary,
+                    })}
+                    data-budget-global-other-currency={otherCurrencyLabel}
+                  >
+                    {t('card.providerBudgets.otherCurrencyBadge', { currency: otherCurrencyLabel })}
+                  </span>
+                )}
               </div>
               {hasGlobalValue && (
                 <button
                   type="button"
                   className={css.globalResetBtn}
-                  disabled={locked || saving}
+                  title={hasGlobalOther
+                    ? t('card.providerBudgets.clearBothTitle', { currency: otherCurrencyLabel })
+                    : t('card.providerBudgets.clearRow')}
+                  aria-label={hasGlobalOther
+                    ? t('card.providerBudgets.clearBothTitle', { currency: otherCurrencyLabel })
+                    : t('card.providerBudgets.clearRow')}
+                  disabled={effectiveLocked || saving}
+                  data-budget-global-clear
                   onClick={clearGlobal}
                 >
                   {t('card.providerBudgets.clearRow')}
@@ -576,7 +721,7 @@ export function ProviderBudgetDialog({
                     className={`${css.input} ${globalDailyParsed.kind === 'invalidSyntax' ? css.inputInvalid : ''}`}
                     placeholder={t('card.budget.placeholder')}
                     value={globalDailyText}
-                    disabled={locked || saving}
+                    disabled={effectiveLocked || saving}
                     data-budget-global-daily
                     onChange={event => { setGlobalDailyText(event.target.value); setSaveFailed(false) }}
                   />
@@ -593,7 +738,7 @@ export function ProviderBudgetDialog({
                     className={`${css.input} ${globalMonthlyParsed.kind === 'invalidSyntax' ? css.inputInvalid : ''}`}
                     placeholder={t('card.budget.placeholder')}
                     value={globalMonthlyText}
-                    disabled={locked || saving}
+                    disabled={effectiveLocked || saving}
                     data-budget-global-monthly
                     onChange={event => { setGlobalMonthlyText(event.target.value); setSaveFailed(false) }}
                   />
@@ -609,7 +754,7 @@ export function ProviderBudgetDialog({
                     className={`${css.input} ${css.inputWarn} ${globalWarnParsed.kind === 'invalid' ? css.inputInvalid : ''}`}
                     placeholder={String(warnPctDefault)}
                     value={globalWarnPctText}
-                    disabled={locked || saving}
+                    disabled={effectiveLocked || saving}
                     data-budget-global-warn
                     onChange={event => { setGlobalWarnPctText(event.target.value); setSaveFailed(false) }}
                   />
@@ -626,7 +771,7 @@ export function ProviderBudgetDialog({
                     id="budget-global-policy"
                     value={globalHardBlock ? 'block' : 'warn'}
                     fullWidth
-                    disabled={locked || saving}
+                    disabled={effectiveLocked || saving}
                     ariaLabel={t('card.providerBudgets.policyLabel')}
                     options={[
                       { value: 'warn', label: t('card.providerBudgets.policyWarnOnly') },
@@ -648,6 +793,30 @@ export function ProviderBudgetDialog({
                     {t('card.budget.warnInvalid', { min: String(warnPctMin), max: String(warnPctMax) })}
                   </span>
                 )}
+              </div>
+            )}
+            {!globalInvalid && rowValidations.conflictKeys.length > 0 && (
+              <div className={css.conflictBar} role="alert" data-budget-conflict-bar>
+                <span className={css.conflictText}>
+                  {t('card.providerBudgets.globalConflictSummary', { count: String(rowValidations.conflictKeys.length) })}
+                  {rowValidations.retiredConflictKeys.length > 0
+                    ? ` · ${t('card.providerBudgets.retiredConflictHint', { count: String(rowValidations.retiredConflictKeys.length) })}`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  className={css.clampBtn}
+                  disabled={effectiveLocked || saving}
+                  data-budget-clamp-providers
+                  onClick={clampProvidersToGlobal}
+                >
+                  {t('card.providerBudgets.clampToGlobal')}
+                </button>
+              </div>
+            )}
+            {!globalInvalid && !hasGlobalLimits && (globalWarnParsed.kind === 'value' || globalHardBlock) && (
+              <div className={css.rowErrors} data-budget-global-policy-hint>
+                <span className={css.globalFieldLabel}>{t('card.budget.globalPolicyRequiresLimit')}</span>
               </div>
             )}
           </div>
@@ -710,13 +879,24 @@ export function ProviderBudgetDialog({
             const validation = rowValidations.map.get(key)
             const label = localizedProviderLabel(key, ledger.names[key], t)
             const isExcluded = excludedSet.has(key)
-            const hasValue = row.dailyText.trim() !== '' || row.monthlyText.trim() !== '' || row.policy !== 'follow'
+            const otherSummary = otherSummaryOf(providerBudgets[key], row.clearedOther)
+            const hasOther = otherSummary !== ''
+            const dailyParsed = parseLimitField(row.dailyText, undefined)
+            const monthlyParsed = parseLimitField(row.monthlyText, undefined)
+            const hasPositiveLimit = dailyParsed.kind === 'value' || monthlyParsed.kind === 'value' || hasOther
+            const hasValue = hasPositiveLimit
+            const canClear = row.dailyText.trim() !== '' || row.monthlyText.trim() !== '' || hasOther
+            const policyDisabledHint = hasPositiveLimit ? undefined : t('card.providerBudgets.policyRequiresLimit')
+            const clearLabel = hasOther
+              ? t('card.providerBudgets.clearBothTitle', { currency: otherCurrencyLabel })
+              : t('card.providerBudgets.clearRow')
             const hasError = validation?.dailyError !== undefined || validation?.monthlyError !== undefined
             const rowClass = [
               css.row,
+              isExcluded ? css.rowExcluded : '',
               hasError ? css.rowInvalid : hasValue ? css.rowConfigured : '',
             ].filter(Boolean).join(' ')
-            const showMeta = label !== key || isExcluded
+            const showMeta = label !== key || isExcluded || hasOther
             return (
               <div key={key} className={rowClass} data-provider-budget-row={key}>
                 <div className={css.rowIdentity}>
@@ -729,6 +909,18 @@ export function ProviderBudgetDialog({
                       {isExcluded && (
                         <span className={css.excludedBadge} data-provider-budget-excluded={key}>
                           {t('card.providerBudgets.excludedBadge')}
+                        </span>
+                      )}
+                      {hasOther && (
+                        <span
+                          className={css.excludedBadge}
+                          title={t('card.providerBudgets.otherCurrencyHint', {
+                            currency: otherCurrencyLabel,
+                            summary: otherSummary,
+                          })}
+                          data-provider-budget-other-currency={key}
+                        >
+                          {t('card.providerBudgets.otherCurrencyBadge', { currency: otherCurrencyLabel })}
                         </span>
                       )}
                     </div>
@@ -744,7 +936,7 @@ export function ProviderBudgetDialog({
                     placeholder={t('card.budget.placeholder')}
                     aria-label={`${label} ${periodLabel('daily')}`}
                     value={row.dailyText}
-                    disabled={locked || saving}
+                    disabled={effectiveLocked || saving}
                     data-provider-budget-daily={key}
                     onChange={event => updateRow(key, { dailyText: event.target.value })}
                   />
@@ -759,19 +951,25 @@ export function ProviderBudgetDialog({
                     placeholder={t('card.budget.placeholder')}
                     aria-label={`${label} ${periodLabel('monthly')}`}
                     value={row.monthlyText}
-                    disabled={locked || saving}
+                    disabled={effectiveLocked || saving}
                     data-provider-budget-monthly={key}
                     onChange={event => updateRow(key, { monthlyText: event.target.value })}
                   />
                 </span>
 
-                <div className={css.policyCell} data-provider-budget-policy={key}>
+                <div
+                  className={css.policyCell}
+                  data-provider-budget-policy={key}
+                  title={policyDisabledHint}
+                >
                   <MenuSelect
                     id={`provider-budget-policy-${key}`}
-                    value={row.policy}
+                    value={hasPositiveLimit ? row.policy : 'follow'}
                     fullWidth
-                    disabled={locked || saving}
-                    ariaLabel={`${label} ${t('card.providerBudgets.policyLabel')}`}
+                    disabled={effectiveLocked || saving || !hasPositiveLimit}
+                    ariaLabel={policyDisabledHint !== undefined
+                      ? `${label} ${t('card.providerBudgets.policyLabel')} (${policyDisabledHint})`
+                      : `${label} ${t('card.providerBudgets.policyLabel')}`}
                     options={[
                       { value: 'follow', label: t('card.providerBudgets.policyFollow') },
                       { value: 'block', label: t('card.providerBudgets.policyBlock') },
@@ -782,13 +980,14 @@ export function ProviderBudgetDialog({
                 </div>
 
                 <div className={css.clearCell}>
-                  {hasValue && (
+                  {canClear && (
                     <button
                       type="button"
                       className={css.clearBtn}
-                      title={t('card.providerBudgets.clearRow')}
-                      aria-label={`${t('card.providerBudgets.clearRow')} ${label}`}
-                      disabled={locked || saving}
+                      title={clearLabel}
+                      aria-label={`${clearLabel} ${label}`}
+                      disabled={effectiveLocked || saving}
+                      data-provider-budget-clear={key}
                       onClick={() => clearRow(key)}
                     >
                       <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -819,16 +1018,43 @@ export function ProviderBudgetDialog({
 
           {retiredKeys.length > 0 && (
             <div className={css.retiredSection} data-provider-budget-retired-section>
-              <span className={css.retiredTitle}>{t('card.providerBudgets.retiredTitle')}</span>
-              {retiredKeys.map(key => {
-                const entry = providerBudgets[key]
+              <button
+                type="button"
+                className={css.retiredHeaderBtn}
+                aria-expanded={retiredExpanded}
+                data-provider-budget-retired-header
+                onClick={() => { setRetiredExpanded(prev => !prev) }}
+              >
+                <svg
+                  className={`${css.retiredChevron} ${retiredExpanded ? css.retiredChevronOpen : ''}`}
+                  width="12"
+                  height="12"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span className={css.retiredTitle}>
+                  {t('card.providerBudgets.retiredToggle', { count: String(retiredKeys.length) })}
+                </span>
+                {rowValidations.retiredConflictKeys.length > 0 && (
+                  <span className={css.retiredConflictBadge} data-provider-budget-retired-conflict-badge>
+                    {t('card.providerBudgets.retiredConflictHint', { count: String(rowValidations.retiredConflictKeys.length) })}
+                  </span>
+                )}
+              </button>
+              {retiredExpanded && retiredKeys.map(key => {
+                const entry = effectiveRetiredEntry(key)
                 const label = localizedProviderLabel(key, ledger.names[key], t)
                 const isRemoved = removedRetiredSet.has(key)
+                const isExcluded = excludedSet.has(key)
                 const validation = rowValidations.map.get(key)
                 const hasError = !isRemoved && (validation?.dailyError !== undefined || validation?.monthlyError !== undefined)
                 const summary = formatRetiredSummary(entry)
                 const rowClass = [
                   css.retiredRow,
+                  isExcluded ? css.retiredRowExcluded : '',
                   hasError ? css.retiredRowInvalid : '',
                   isRemoved ? css.retiredRowRemoved : '',
                 ].filter(Boolean).join(' ')
@@ -840,6 +1066,11 @@ export function ProviderBudgetDialog({
                           {label}
                         </span>
                         {label !== key && <span className={css.providerKey}>{key}</span>}
+                        {isExcluded && (
+                          <span className={css.excludedBadge} data-provider-budget-excluded={key}>
+                            {t('card.providerBudgets.excludedBadge')}
+                          </span>
+                        )}
                         {summary !== '' && (
                           <span className={`${css.retiredSummary} ${isRemoved ? css.retiredRemovedText : ''}`}>
                             {summary}
@@ -863,7 +1094,7 @@ export function ProviderBudgetDialog({
                     <button
                       type="button"
                       className={css.retiredActionBtn}
-                      disabled={locked || saving}
+                      disabled={effectiveLocked || saving}
                       data-provider-budget-retired-toggle={key}
                       onClick={() => toggleRetiredRemoval(key)}
                     >
@@ -890,25 +1121,37 @@ export function ProviderBudgetDialog({
                 : t('card.providerBudgets.summaryNone')}
             </span>
           )}
-          <div className={css.actions}>
-            <button
-              type="button"
-              className={css.cancelBtn}
-              onClick={closeDialog}
-              disabled={saving}
-            >
-              {t('card.excludedProviders.cancel')}
-            </button>
-            <button
-              type="button"
-              className={css.saveBtn}
-              disabled={locked || saving || globalInvalid || rowValidations.anyInvalid}
-              data-provider-budget-save
-              onClick={() => { void handleSave() }}
-            >
-              {saving ? t('card.excludedProviders.saving') : t('card.excludedProviders.save')}
-            </button>
-          </div>
+          {effectiveLocked ? (
+            <div className={css.actions}>
+              <button
+                type="button"
+                className={css.cancelBtn}
+                onClick={closeDialog}
+              >
+                {t('card.excludedProviders.close')}
+              </button>
+            </div>
+          ) : (
+            <div className={css.actions}>
+              <button
+                type="button"
+                className={css.cancelBtn}
+                onClick={closeDialog}
+                disabled={saving}
+              >
+                {t('card.excludedProviders.cancel')}
+              </button>
+              <button
+                type="button"
+                className={css.saveBtn}
+                disabled={saving || globalInvalid || rowValidations.anyInvalid}
+                data-provider-budget-save
+                onClick={() => { void handleSave() }}
+              >
+                {saving ? t('card.excludedProviders.saving') : t('card.excludedProviders.save')}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </dialog>

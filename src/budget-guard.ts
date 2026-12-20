@@ -13,7 +13,7 @@ import {
   hasAnyConfiguredBudget,
   hasAnyHardBlockEnabled,
   localDayAndMonthKeys,
-  reapplyBudgetConfig,
+  reapplyBudgetConfigPartial,
 } from './budget.ts'
 import { evaluateGlobalBudget } from './budget-summary.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
@@ -234,11 +234,15 @@ export class BudgetGuard {
     if (!cached.snapshot.costReady) {
       return undefined
     }
-    const effective = reapplyBudgetConfig(cached.snapshot, config, nowMs)
-    if (effective === undefined) {
+    const reapplied = reapplyBudgetConfigPartial(cached.snapshot, config, nowMs)
+    if (reapplied === undefined) {
       this.scheduleRefresh()
       return undefined
     }
+    if (reapplied.needsRefresh) {
+      this.scheduleRefresh()
+    }
+    const effective = reapplied.snapshot
     if (provider !== undefined && provider !== '') {
       const providerStatus = effective.providers?.find(item => item.provider === provider)
       if (providerStatus !== undefined && providerStatus.blocked) {

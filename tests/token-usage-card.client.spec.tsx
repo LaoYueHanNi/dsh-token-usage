@@ -1187,4 +1187,61 @@ describe('TokenUsageCard', () => {
       window.removeEventListener('token-usage:pricing-table-changed', onChanged)
     }
   })
+
+  it('passes readOnly, excludedCostProviders, and unsaved pricingRegion draft pending notice to ProviderBudgetDialog', async () => {
+    const statsProvidersUrl = STATS_PATH + encodeStatsQuery({ fields: 'providers' })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === statsProvidersUrl) {
+        return Response.json({
+          scope: 'whole',
+          byProvider: [
+            { provider: 'glm', totals: { requests: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0.1 },
+          ],
+          providerNames: { glm: '智谱 GLM' },
+          activeProviders: ['glm'],
+        })
+      }
+      return Response.json({})
+    }))
+
+    // 1. Read-only mode passes readOnly=true and excludedCostProviders to ProviderBudgetDialog.
+    const readOnlyScope = new FakeScope({
+      ...ready({
+        value: {
+          pricingRegion: 'domestic',
+          excludedCostProviders: ['glm'],
+          budget: { daily: { cny: 20 } },
+        },
+      }),
+      writable: false,
+    })
+    render(<TokenUsageCard {...propsOf(readOnlyScope, async () => null, tWithVars)} view="page" />)
+    fireEvent.click(document.querySelector('[data-provider-budgets-manage]')!)
+    const roDialog = document.querySelector('[data-provider-budget-dialog="true"]') as HTMLDialogElement
+    await waitFor(() => {
+      expect(within(roDialog).getByText('智谱 GLM')).toBeTruthy()
+    })
+    expect(roDialog.querySelector('[data-provider-budget-readonly="true"]')?.textContent).toBe(t('card.readOnly'))
+    expect(roDialog.querySelector('[data-provider-budget-excluded="glm"]')?.textContent).toBe(
+      t('card.providerBudgets.excludedBadge'),
+    )
+    expect(roDialog.querySelector('[data-provider-budget-save]')).toBeNull()
+    expect(roDialog.querySelector('[data-provider-budget-region-pending="true"]')).toBeNull()
+
+    // 2. Unsaved pricingRegion draft surfaces regionDraftPending notice naming the edited currency.
+    cleanup()
+    const writableScope = new FakeScope(ready({
+      value: { pricingRegion: 'domestic', budget: { daily: { cny: 20 } } },
+    }))
+    render(<TokenUsageCard {...propsOf(writableScope, async () => null, tWithVars)} view="page" />)
+    fireEvent.click(screen.getByLabelText('定价区域'))
+    fireEvent.click(screen.getByRole('option', { name: t('card.region.overseas') }))
+    fireEvent.click(document.querySelector('[data-provider-budgets-manage]')!)
+    const pendingDialog = document.querySelector('[data-provider-budget-dialog="true"]') as HTMLDialogElement
+    await waitFor(() => {
+      expect(pendingDialog.querySelector('[data-provider-budget-region-pending="true"]')).not.toBeNull()
+    })
+    expect(pendingDialog.querySelector('[data-provider-budget-region-pending="true"]')?.textContent).toContain('USD')
+    expect(pendingDialog.querySelector('[data-provider-budget-readonly="true"]')).toBeNull()
+  })
 })

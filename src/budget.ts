@@ -488,22 +488,36 @@ export function evaluateBudgetSnapshot(input: EvaluateBudgetInput): BudgetSnapsh
   }
 }
 
+/** Result of partial synchronous re-evaluation against updated budget config. */
+export interface ReapplyBudgetResult {
+  /** Re-evaluated snapshot containing all cached global and provider periods. */
+  snapshot: BudgetSnapshot
+  /** True when the updated config enables at least one period or provider missing from cache. */
+  needsRefresh: boolean
+}
+
 /**
- * Synchronously re-evaluate a cached {@link BudgetSnapshot} against updated
- * `nextConfig` using the cached `spent` amounts for the same currency and
- * current period keys. Returns `undefined` (fail-open) if pricing was not
- * ready, a period key has expired, `nextConfig` has no positive limits for
- * `snapshot.currency`, or `nextConfig` enables a global/provider period whose
- * `spent` is missing from `snapshot`.
+ * Synchronously re-evaluate as many periods and providers from a cached
+ * {@link BudgetSnapshot} as possible against updated `nextConfig`, reusing
+ * cached `spent` amounts for the same currency and current period keys.
+ *
+ * Unlike {@link reapplyBudgetConfig}, newly added providers or periods that are
+ * missing from `snapshot` do not discard already-cached global or provider
+ * statuses; instead, `needsRefresh` is set to `true` so the caller can trigger
+ * an asynchronous refresh while continuing to enforce cached hard-blocks.
+ *
+ * Returns `undefined` when pricing was not ready, a cached period key has
+ * expired, `nextConfig` has no positive limits for `snapshot.currency`, or no
+ * configured period can be evaluated from `snapshot`.
  * @param snapshot - previously evaluated snapshot.
  * @param nextConfig - latest budget configuration.
  * @param nowMs - wall-clock timestamp (defaults to `Date.now()`).
  */
-export function reapplyBudgetConfig(
+export function reapplyBudgetConfigPartial(
   snapshot: BudgetSnapshot,
   nextConfig: BudgetConfig | undefined,
   nowMs: number = Date.now(),
-): BudgetSnapshot | undefined {
+): ReapplyBudgetResult | undefined {
   if (!snapshot.costReady) return undefined
   const { day, month } = localDayAndMonthKeys(nowMs)
   for (const period of snapshot.periods) {
@@ -527,22 +541,32 @@ export function reapplyBudgetConfig(
   const warnRatio = resolveWarnRatio(nextConfig)
   const hardBlock = nextConfig?.hardBlock === true
   const periods: BudgetPeriodStatus[] = []
+  let needsRefresh = false
 
   if (dailyLimit !== undefined) {
     const cachedDaily = snapshot.periods.find(p => p.period === 'daily' && p.key === day)
-    if (cachedDaily === undefined || cachedDaily.spent === null) return undefined
-    periods.push(buildReadyPeriod('daily', day, dailyLimit, cachedDaily.spent, warnRatio))
+    if (cachedDaily === undefined || cachedDaily.spent === null) {
+      needsRefresh = true
+    } else {
+      periods.push(buildReadyPeriod('daily', day, dailyLimit, cachedDaily.spent, warnRatio))
+    }
   }
   if (monthlyLimit !== undefined) {
     const cachedMonthly = snapshot.periods.find(p => p.period === 'monthly' && p.key === month)
-    if (cachedMonthly === undefined || cachedMonthly.spent === null) return undefined
-    periods.push(buildReadyPeriod('monthly', month, monthlyLimit, cachedMonthly.spent, warnRatio))
+    if (cachedMonthly === undefined || cachedMonthly.spent === null) {
+      needsRefresh = true
+    } else {
+      periods.push(buildReadyPeriod('monthly', month, monthlyLimit, cachedMonthly.spent, warnRatio))
+    }
   }
 
   const providers: ProviderBudgetStatus[] = []
   for (const provider of providerKeys) {
     const cachedProvider = snapshot.providers?.find(p => p.provider === provider)
-    if (cachedProvider === undefined) return undefined
+    if (cachedProvider === undefined) {
+      needsRefresh = true
+      continue
+    }
     const providerCfg = nextConfig?.providers?.[provider]
     const pDailyLimit = resolveProviderBudgetLimit(nextConfig, provider, 'daily', snapshot.currency)
     const pMonthlyLimit = resolveProviderBudgetLimit(nextConfig, provider, 'monthly', snapshot.currency)
@@ -552,14 +576,22 @@ export function reapplyBudgetConfig(
 
     if (pDailyLimit !== undefined) {
       const cachedDaily = cachedProvider.periods.find(p => p.period === 'daily' && p.key === day)
-      if (cachedDaily === undefined || cachedDaily.spent === null) return undefined
-      pPeriods.push(buildReadyPeriod('daily', day, pDailyLimit, cachedDaily.spent, pWarnRatio))
+      if (cachedDaily === undefined || cachedDaily.spent === null) {
+        needsRefresh = true
+      } else {
+        pPeriods.push(buildReadyPeriod('daily', day, pDailyLimit, cachedDaily.spent, pWarnRatio))
+      }
     }
     if (pMonthlyLimit !== undefined) {
       const cachedMonthly = cachedProvider.periods.find(p => p.period === 'monthly' && p.key === month)
-      if (cachedMonthly === undefined || cachedMonthly.spent === null) return undefined
-      pPeriods.push(buildReadyPeriod('monthly', month, pMonthlyLimit, cachedMonthly.spent, pWarnRatio))
+      if (cachedMonthly === undefined || cachedMonthly.spent === null) {
+        needsRefresh = true
+      } else {
+        pPeriods.push(buildReadyPeriod('monthly', month, pMonthlyLimit, cachedMonthly.spent, pWarnRatio))
+      }
     }
+
+    if (pPeriods.length === 0) continue
 
     const pOverall = overallLevelOf(pPeriods)
     providers.push({
@@ -574,17 +606,45 @@ export function reapplyBudgetConfig(
     })
   }
 
+  if (periods.length === 0 && providers.length === 0) {
+    return undefined
+  }
+
   const overall = overallLevelOf(periods)
   return {
-    currency: snapshot.currency,
-    warnRatio,
-    hardBlock,
-    costReady: true,
-    periods,
-    overall,
-    blocked: hardBlock && overall === 'exceeded',
-    ...(providers.length > 0 ? { providers } : {}),
+    snapshot: {
+      currency: snapshot.currency,
+      warnRatio,
+      hardBlock,
+      costReady: true,
+      periods,
+      overall,
+      blocked: hardBlock && overall === 'exceeded',
+      ...(providers.length > 0 ? { providers } : {}),
+    },
+    needsRefresh,
   }
+}
+
+/**
+ * Synchronously re-evaluate a cached {@link BudgetSnapshot} against updated
+ * `nextConfig` using the cached `spent` amounts for the same currency and
+ * current period keys. Returns `undefined` (fail-open) if pricing was not
+ * ready, a period key has expired, `nextConfig` has no positive limits for
+ * `snapshot.currency`, or `nextConfig` enables a global/provider period whose
+ * `spent` is missing from `snapshot`.
+ * @param snapshot - previously evaluated snapshot.
+ * @param nextConfig - latest budget configuration.
+ * @param nowMs - wall-clock timestamp (defaults to `Date.now()`).
+ */
+export function reapplyBudgetConfig(
+  snapshot: BudgetSnapshot,
+  nextConfig: BudgetConfig | undefined,
+  nowMs: number = Date.now(),
+): BudgetSnapshot | undefined {
+  const result = reapplyBudgetConfigPartial(snapshot, nextConfig, nowMs)
+  if (result === undefined || result.needsRefresh) return undefined
+  return result.snapshot
 }
 
 function formatAmount(amount: number, currency: DisplayCurrency): string {

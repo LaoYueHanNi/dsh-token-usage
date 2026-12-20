@@ -225,6 +225,81 @@
   opacity: 0.85;
 }
 
+.providerMorePill {
+  font-weight: 600;
+  padding: 2px 7px;
+}
+
+.overflowPanel {
+  position: fixed;
+  z-index: 1200;
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 24px));
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-3);
+  box-shadow: var(--dsw-shadow-lv3);
+  font-variant-numeric: tabular-nums;
+}
+
+.overflowTitle {
+  padding: 2px 6px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.overflowList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.overflowRow {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.14s ease;
+}
+
+.overflowRow:hover {
+  background: var(--dsw-interactive-bg-hover);
+}
+
+.overflowRow:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, var(--dsw-alias-border-l2));
+  outline-offset: -1px;
+}
+
+.overflowRowName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.overflowRowMeta {
+  flex: none;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
 .adjustBtn {
   appearance: none;
   margin-left: auto;

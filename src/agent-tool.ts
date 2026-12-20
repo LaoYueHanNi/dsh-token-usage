@@ -191,6 +191,13 @@ function formatBudgetPeriod(period: BudgetPeriodStatus) {
   }
 }
 
+const BUDGET_LEVEL_SCHEMA = {
+  oneOf: [
+    { type: 'string', enum: ['ok', 'warn', 'exceeded'] },
+    { type: 'null' },
+  ],
+} as const
+
 const BUDGET_PERIOD_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -198,13 +205,7 @@ const BUDGET_PERIOD_SCHEMA = {
     spent: { oneOf: [{ type: 'number' }, { type: 'null' }], required: true },
     limit: { type: 'number', required: true },
     ratio: { oneOf: [{ type: 'number' }, { type: 'null' }], required: true },
-    status: {
-      oneOf: [
-        { type: 'string', enum: ['ok', 'warn', 'exceeded'] },
-        { type: 'null' },
-      ],
-      required: true,
-    },
+    status: { ...BUDGET_LEVEL_SCHEMA, required: true },
   },
 } as const
 
@@ -310,6 +311,23 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
               costReady: { type: 'boolean', required: true },
               daily: BUDGET_PERIOD_SCHEMA,
               monthly: BUDGET_PERIOD_SCHEMA,
+              providers: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    provider: { type: 'string', required: true },
+                    displayName: { type: 'string' },
+                    hardBlock: { type: 'boolean', required: true },
+                    excludedFromCost: { type: 'boolean', required: true },
+                    overall: { ...BUDGET_LEVEL_SCHEMA, required: true },
+                    blocked: { type: 'boolean', required: true },
+                    daily: BUDGET_PERIOD_SCHEMA,
+                    monthly: BUDGET_PERIOD_SCHEMA,
+                  },
+                },
+              },
             },
           },
           contextHealth: {
