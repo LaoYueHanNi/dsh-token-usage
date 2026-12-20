@@ -158,6 +158,7 @@ export function ProactiveAlertsDialog({
   t,
 }: ProactiveAlertsDialogProps): ReactNode {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const closeBtnRef = useRef<HTMLButtonElement>(null)
   const backdropPress = useRef(false)
   const mounted = useRef(true)
   const savingRef = useRef(false)
@@ -187,6 +188,9 @@ export function ProactiveAlertsDialog({
     mounted.current = true
     const dialog = dialogRef.current
     if (dialog !== null && !dialog.open) dialog.showModal()
+    // Land initial focus on the Close button instead of the title's AlertHint,
+    // preventing the tooltip from popping open immediately on dialog entry.
+    closeBtnRef.current?.focus({ preventScroll: true })
     setMutedCategories(ledgerRef.current?.listMutedToday() ?? [])
     const onStorage = (event: StorageEvent): void => {
       if (event.key !== ALERTS_LEDGER_STORAGE_KEY && event.key !== null) return
@@ -348,6 +352,7 @@ export function ProactiveAlertsDialog({
           <AlertHint label={t('card.alerts.hint')} ariaLabel={t('card.hintBadgeAria')} />
         </span>
         <button
+          ref={closeBtnRef}
           type="button"
           className={shared.dialogClose}
           aria-label={t('card.alerts.close')}
