@@ -16,6 +16,7 @@ import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-settings'
+import type {} from '../context-health/contract.ts'
 import { isOwnSessionEvent } from '../sync.ts'
 import { connectionAdmissionOf } from '../route-admission.ts'
 import type { QuotaOverviewPayload, QuotaPayload } from '../wire.ts'
@@ -283,5 +284,17 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     webCtx.effect(() => webCtx.webServer.register(
       createQuotaOverviewRoute(options => quotaService.snapshotAll(options), { admission }),
     ), 'token-usage-quota: overview route')
+  })
+
+  // Optional one-way read-only bridge for the main plugin's `token_usage_stats`
+  // agent tool. Kept outside static `inject` so the quota sub-component still
+  // runs cleanly standalone and never exposes credentials to the main plugin.
+  ctx.inject(['tokenUsageCore'], (coreCtx) => {
+    coreCtx.effect(() => coreCtx.tokenUsageCore.registerQuotaProvider({
+      getOverview: options => quotaService.snapshotAll({
+        forceRefresh: false,
+        ...(options?.provider !== undefined ? { provider: options.provider } : {}),
+      }),
+    }), 'token-usage-quota: core bridge')
   })
 }

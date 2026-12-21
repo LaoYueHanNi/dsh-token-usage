@@ -69,6 +69,7 @@ import { WORKING_SET_GRACE_MAX, WORKING_SET_GRACE_MIN } from './context-health.t
 import type {
   ContextHealthProvider,
   LegacyContextHealthConfig,
+  QuotaSnapshotProvider,
   TokenUsageCoreService,
 } from './context-health/contract.ts'
 import type { UsageRecord } from './usage-record.ts'
@@ -591,6 +592,10 @@ class TokenUsageCoreHostService extends Service implements TokenUsageCoreService
     return this.impl.registerContextHealthProvider(provider)
   }
 
+  registerQuotaProvider(provider: QuotaSnapshotProvider): () => void {
+    return this.impl.registerQuotaProvider(provider)
+  }
+
   onInvalidated(listener: () => void): () => void {
     return this.impl.onInvalidated(listener)
   }
@@ -652,6 +657,7 @@ export function apply(ctx: Context, config: Config = {}) {
   // fiber first and falls back to the apply argument only off-fiber.
   const currentConfig = (): Config => (ctx.fiber?.config as Config | undefined) ?? config
   let contextHealthProvider: ContextHealthProvider | undefined
+  let quotaProvider: QuotaSnapshotProvider | undefined
   const invalidationListeners = new Set<() => void>()
   const notifyInvalidated = (): void => {
     contextHealthProvider?.clear()
@@ -1174,6 +1180,14 @@ export function apply(ctx: Context, config: Config = {}) {
       return () => {
         if (contextHealthProvider === provider) {
           contextHealthProvider = undefined
+        }
+      }
+    },
+    registerQuotaProvider: (provider: QuotaSnapshotProvider) => {
+      quotaProvider = provider
+      return () => {
+        if (quotaProvider === provider) {
+          quotaProvider = undefined
         }
       }
     },
@@ -1856,6 +1870,9 @@ export function apply(ctx: Context, config: Config = {}) {
       providerCostMultipliers: effectiveProviderCostMultipliers,
       contextHealthEnabled: isContextHealthEnabled,
       contextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),
+      quotaOverview: options => quotaProvider !== undefined
+        ? quotaProvider.getOverview(options)
+        : Promise.resolve({ status: 'disabled', intervalSec: 60 }),
       logger,
     })
     const sync = (): void => {

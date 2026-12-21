@@ -25,6 +25,7 @@ import type {
   DisplayCurrency,
   GlobalAdvisoryOverview,
   GlobalImageCompressionOverview,
+  QuotaOverviewPayload,
   SessionContextHealthSnapshot,
 } from '../wire.ts'
 import type { ContextAdvisoryRecord } from './advisory-log.ts'
@@ -166,6 +167,15 @@ export interface ContextHealthProvider {
   clear(): void
 }
 
+/**
+ * Hot-pluggable read-only quota provider registered by `token-usage-quota`
+ * into `tokenUsageCore`. Never exposes credentials to the main component.
+ */
+export interface QuotaSnapshotProvider {
+  /** Read aggregated quota overview across configured providers (optionally scoped to one route). */
+  getOverview(options?: { provider?: string }): Promise<QuotaOverviewPayload>
+}
+
 /** Legacy main-entry context-health configuration bridged for seamless upgrades. */
 export interface LegacyContextHealthConfig {
   enabled?: boolean
@@ -202,6 +212,12 @@ export interface TokenUsageCoreService {
    * the registered provider.
    */
   registerContextHealthProvider(provider: ContextHealthProvider): () => void
+  /**
+   * Register the active {@link QuotaSnapshotProvider}. Follows Cordis
+   * registration-as-effect discipline and returns a disposer that removes only
+   * the registered provider.
+   */
+  registerQuotaProvider(provider: QuotaSnapshotProvider): () => void
   /**
    * Subscribe to main-plugin cache invalidations (directory relocation, preset
    * switches, HMR reloads, or legacy config updates). Returns a disposer.

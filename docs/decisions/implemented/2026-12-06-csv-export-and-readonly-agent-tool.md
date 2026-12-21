@@ -26,7 +26,7 @@ Status: implemented
 3. **默认关闭、可热插拔的只读 Agent 工具 `token_usage_stats`（[src/agent-tool.ts](../../../src/agent-tool.ts)、[src/index.ts](../../../src/index.ts)、[src/client/card-form.ts](../../../src/client/card-form.ts)、[src/client/TokenUsageCard.tsx](../../../src/client/TokenUsageCard.tsx)）**：
    - `Config` 新增 `.volatile()` 布尔字段 `agentToolEnabled`（默认 `false`），在插件配置卡的复选框区暴露开关并支持继承层覆盖语义。
    - 顶层 `export const inject` 保持不变，通过 `ctx.inject(['tools'], ...)` 可选接入宿主 `@deepseek-ai/dsh-tools`（按 [DR: 官方 @deepseek-ai/* 运行时依赖改声明为 peerDependencies](../implemented/2026-08-27-official-deps-as-peer.md) 纳入 `peerDependencies`）；在顶层 `ctx.on('loader/volatile-update', ...)` 驱动 `syncAgentTool()` 同步调用 `register()` / `dispose()`，且工具不声明 `guidance`，注销后下一 step 发往模型的 `request.tools` 完全移除该 Schema（零额外 Token 开销，无 retirement 提示注入）。
-   - `token_usage_stats` 由 `defineTool` 定义，标记 `isConcurrencySafe: () => true`、`timeoutMs: 10_000` 并转发 `exec.signal`；支持 `range`、`from` / `to`、`groupBy`、`scope`（`global` / `current_session`，自动读取 `exec.agent.id`）、`sessionId` 与 `limit`（`1..20`，默认 `10`），仅返回经过 `output.schema` 强校验的紧凑统计 JSON（汇总 Token/费用/缓存命中率/峰时占比、预算水位、单会话简要上下文健康指标及分组 Top-N），绝不接触原文与凭据。
+   - `token_usage_stats` 由 `defineTool` 定义，标记 `isConcurrencySafe: () => true`、`timeoutMs: 10_000` 并转发 `exec.signal`；支持 `range`、`from` / `to`、`groupBy`、`scope`（`global` / `current_session`，自动读取 `exec.agent.id`）、`sessionId`、`limit`（`1..20`，默认 `10`）以及后续扩展的 `project` / `provider` / `model` 过滤、工具重读与只读配额查询（详见 [DR: `token_usage_stats` Agent 工具扩展配额余量、工具重读与多维过滤](./2026-12-21-agent-tool-quota-reread-and-filters.md)），仅返回经过 `output.schema` 强校验的紧凑统计 JSON，绝不接触原文与凭据。
 
 ## Alternatives considered
 

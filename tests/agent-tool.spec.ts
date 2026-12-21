@@ -13,7 +13,8 @@ import {
 } from '@deepseek-ai/dsh-tools'
 import { createTokenUsageStatsTool, TOKEN_USAGE_STATS_TOOL_NAME } from '../src/agent-tool.ts'
 import * as plugin from '../src/index.ts'
-import type { SessionContextHealthSnapshot } from '../src/wire.ts'
+import * as quotaPlugin from '../src/quota/plugin.ts'
+import type { QuotaOverviewPayload, SessionContextHealthSnapshot } from '../src/wire.ts'
 
 class MockSessions extends Service {
   constructor(ctx: Context) {
@@ -630,5 +631,616 @@ describe('token_usage_stats agent tool', () => {
     expect(validateJsonSchemaValue(tool.output.schema, withExtra, '$')).toContain(
       '"$.budget.providers[0].unexpected" is not a declared property (additionalProperties: false)',
     )
+  })
+
+  it('validates and applies project, provider, and model filters accurately', async () => {
+    const { dir, nowMs } = await seedToolDataDir()
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      currency: () => 'CNY',
+      now: () => nowMs,
+    })
+
+    // Validation guards
+    await expect(tool.execute({ project: '   ' }, makeExec())).rejects.toMatchObject({
+      violations: ['project must be a non-empty string'],
+    })
+    await expect(tool.execute({ provider: '' }, makeExec())).rejects.toMatchObject({
+      violations: ['provider must be a non-empty string'],
+    })
+    await expect(tool.execute({ model: '  ' }, makeExec())).rejects.toMatchObject({
+      violations: ['model must be a non-empty string'],
+    })
+    await expect(
+      tool.execute({ scope: 'current_session', project: 'proj-alpha' }, makeExec({ agentId: 'sess-a' })),
+    ).rejects.toMatchObject({
+      violations: ['project filter is only supported when scope is global'],
+    })
+
+    // Filter by project (includes subagent subtree of sess-a)
+    const byProject = await tool.execute({ range: 'today', project: 'proj-alpha' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, byProject)
+    expect(byProject).toMatchObject({
+      filters: { project: 'proj-alpha' },
+      totals: { requests: 2, cost: 6, peakCost: 2.5 },
+    })
+
+    // Filter by untitled project (__untitled__) across all time
+    const untitled = await tool.execute({ range: 'all', project: '__untitled__' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, untitled)
+    expect(untitled).toMatchObject({
+      filters: { project: '__untitled__' },
+      totals: { requests: 1, totalTokens: 400_000 },
+    })
+
+    // Filter by provider + canonical model alias resolution (ds-alias folds into deepseek-chat)
+    const byProviderModel = await tool.execute(
+      { range: 'today', provider: 'ds-main', model: 'deepseek-chat', groupBy: 'model' },
+      makeExec(),
+    ) as Record<string, unknown>
+    assertValidOutput(tool, byProviderModel)
+    expect(byProviderModel).toMatchObject({
+      filters: { provider: 'ds-main', model: 'deepseek-chat' },
+      totals: { requests: 2, cost: 6 },
+      groups: [{ key: 'deepseek-chat', requests: 2, cost: 6 }],
+    })
+
+    // Filter by missing provider (__missing__)
+    const missingProvider = await tool.execute({ range: 'all', provider: '__missing__' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, missingProvider)
+    expect(missingProvider).toMatchObject({
+      filters: { provider: '__missing__' },
+      totals: { requests: 2 },
+    })
+
+    // presentCall echoes active filters concisely
+    const callView = tool.presentCall?.({ range: '7d', groupBy: 'model', project: 'proj-alpha', provider: 'ds-main' })
+    expect(callView?.title).toContain('project=proj-alpha')
+    expect(callView?.title).toContain('provider=ds-main')
+  })
+
+  it('queries sanitized provider quotas only when requested, respects filters/limits, and degrades safely', async () => {
+    const { dir, nowMs } = await seedToolDataDir()
+    const quotaPayload: QuotaOverviewPayload = {
+      status: 'ok',
+      fetchedAt: nowMs,
+      intervalSec: 60,
+      items: [
+        {
+          status: 'ok',
+          provider: 'zai-coding-cn',
+          providerName: '智谱 GLM',
+          adapterId: 'zhipu',
+          fetchedAt: nowMs,
+          intervalSec: 60,
+          planTier: 'Max',
+          mergedProviders: ['zai-anthropic'],
+          windows: [
+            { tier: 'five_hour', usedPercent: 32.5, remainingPercent: 67.5, resetAt: nowMs + 3_600_000, pool: 'internal-pool' },
+            { tier: 'weekly', usedPercent: 18, resetAt: nowMs + 86_400_000 },
+          ],
+        },
+        {
+          status: 'ok',
+          provider: 'deepseek-official',
+          providerName: 'DeepSeek API',
+          adapterId: 'deepseek-balance',
+          fetchedAt: nowMs,
+          intervalSec: 60,
+          windows: [
+            { tier: 'balance', remainingValue: 42.56789, unit: 'cny', balanceKind: 'recharge' },
+          ],
+        },
+        {
+          status: 'error',
+          provider: 'openrouter',
+          providerName: 'OpenRouter',
+          adapterId: 'openrouter',
+          fetchedAt: nowMs,
+          intervalSec: 60,
+          error: {
+            kind: 'auth',
+            reason: 'unauthorized',
+            httpStatus: 401,
+            message: 'secret upstream body with sk-12345',
+            providerCode: 'ERR_RAW_KEY',
+            credentialEnv: 'OPENROUTER_API_KEY',
+          },
+        },
+      ],
+    }
+    const quotaSpy = vi.fn(async (_opts?: { provider?: string }) => quotaPayload)
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      currency: () => 'CNY',
+      quotaOverview: quotaSpy,
+      now: () => nowMs,
+    })
+
+    // 1. Default summary call must NOT invoke quotaOverview
+    const plain = await tool.execute({ range: 'today' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, plain)
+    expect(quotaSpy).not.toHaveBeenCalled()
+    expect('quota' in plain).toBe(false)
+
+    // 2. groupBy='quota' with limit=2 truncates, strips pool & error secrets, omits groups
+    const quotaOnly = await tool.execute({ groupBy: 'quota', limit: 2 }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, quotaOnly)
+    expect(quotaSpy).toHaveBeenCalledTimes(1)
+    expect(quotaSpy).toHaveBeenLastCalledWith(undefined)
+    expect('groups' in quotaOnly).toBe(false)
+    expect(quotaOnly.quota).toEqual({
+      status: 'ok',
+      fetchedAt: nowMs,
+      totalItems: 3,
+      truncated: true,
+      items: [
+        {
+          provider: 'zai-coding-cn',
+          label: '智谱 GLM',
+          adapterId: 'zhipu',
+          planTier: 'Max',
+          mergedProviders: ['zai-anthropic'],
+          status: 'ok',
+          fetchedAt: nowMs,
+          windows: [
+            { tier: 'five_hour', usedPercent: 32.5, remainingPercent: 67.5, resetAt: nowMs + 3_600_000 },
+            { tier: 'weekly', usedPercent: 18, resetAt: nowMs + 86_400_000 },
+          ],
+        },
+        {
+          provider: 'deepseek-official',
+          label: 'DeepSeek API',
+          adapterId: 'deepseek-balance',
+          status: 'ok',
+          fetchedAt: nowMs,
+          windows: [
+            { tier: 'balance', remainingValue: 42.5679, unit: 'cny', balanceKind: 'recharge' },
+          ],
+        },
+      ],
+    })
+    const meta = tool.output.presentationMeta?.({ groupBy: 'quota' }, quotaOnly as never)
+    expect(tool.presentResult?.({ groupBy: 'quota' }, { content: [], isError: false, meta })?.title)
+      .toBe('Provider quotas: 2 configured')
+
+    // 3. Error item exposes only normalized kind/reason/httpStatus — never raw message/credentialEnv
+    const allQuotas = await tool.execute({ groupBy: 'quota', limit: 10 }, makeExec()) as {
+      quota: { items: Array<Record<string, unknown>> }
+    }
+    assertValidOutput(tool, allQuotas)
+    const errItem = allQuotas.quota.items.find(item => item.provider === 'openrouter')!
+    expect(errItem).toEqual({
+      provider: 'openrouter',
+      label: 'OpenRouter',
+      adapterId: 'openrouter',
+      status: 'error',
+      fetchedAt: nowMs,
+      errorKind: 'auth',
+      errorReason: 'unauthorized',
+      httpStatus: 401,
+    })
+    expect(JSON.stringify(allQuotas)).not.toContain('sk-12345')
+    expect(JSON.stringify(allQuotas)).not.toContain('OPENROUTER_API_KEY')
+    expect(JSON.stringify(allQuotas)).not.toContain('internal-pool')
+
+    // 4. Provider filter narrows quota lookup (including mergedProviders match) and includeQuota combines with groups
+    const mergedFilter = await tool.execute(
+      { range: 'today', groupBy: 'provider', provider: 'zai-anthropic', includeQuota: true },
+      makeExec(),
+    ) as { groups: unknown[]; quota: { items: Array<{ provider: string }>; totalItems: number } }
+    assertValidOutput(tool, mergedFilter)
+    expect(quotaSpy).toHaveBeenLastCalledWith({ provider: 'zai-anthropic' })
+    expect(mergedFilter.quota.totalItems).toBe(1)
+    expect(mergedFilter.quota.items[0]!.provider).toBe('zai-coding-cn')
+
+    // 5. Missing-provider sentinel short-circuits quota lookup without hitting quotaOverview
+    const callsBefore = quotaSpy.mock.calls.length
+    const missingQuota = await tool.execute({ groupBy: 'quota', provider: '__missing__' }, makeExec()) as {
+      quota: { status: string; items: unknown[]; totalItems: number; truncated: boolean }
+    }
+    assertValidOutput(tool, missingQuota)
+    expect(quotaSpy.mock.calls.length).toBe(callsBefore)
+    expect(missingQuota.quota).toEqual({
+      status: 'ok',
+      fetchedAt: nowMs,
+      items: [],
+      totalItems: 0,
+      truncated: false,
+    })
+
+    // 6. Disabled & unavailable fallback + abort propagation
+    const disabledTool = createTokenUsageStatsTool({ dir: () => dir, now: () => nowMs })
+    const disabledRes = await disabledTool.execute({ groupBy: 'quota' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(disabledTool, disabledRes)
+    expect(disabledRes.quota).toEqual({ status: 'disabled' })
+
+    const failingTool = createTokenUsageStatsTool({
+      dir: () => dir,
+      now: () => nowMs,
+      quotaOverview: async () => { throw new Error('network boom') },
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+    const unavailableRes = await failingTool.execute({ groupBy: 'quota' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(failingTool, unavailableRes)
+    expect(unavailableRes.quota).toEqual({ status: 'unavailable' })
+
+    const ac = new AbortController()
+    const abortingTool = createTokenUsageStatsTool({
+      dir: () => dir,
+      now: () => nowMs,
+      quotaOverview: async () => {
+        ac.abort(new Error('quota aborted'))
+        throw new Error('aborted')
+      },
+    })
+    await expect(abortingTool.execute({ groupBy: 'quota' }, makeExec({ signal: ac.signal }))).rejects.toThrow('quota aborted')
+  })
+
+  it('returns sanitized global and single-session tool_reread attribution respecting date slices, currency, and opt-in gate', async () => {
+    const { dir, nowMs } = await seedToolDataDir()
+    // Seed persisted contextHealth.toolAttribution with multi-day byDay slices in sessions.json
+    await writeFile(join(dir, 'sessions.json'), JSON.stringify({
+      'sess-a': {
+        title: 'Main Alpha',
+        cwd: 'D:/Code/proj-alpha',
+        contextHealth: {
+          version: 1,
+          scannedAt: nowMs,
+          healthLevel: 'warn',
+          peakContextTokens: 80_000,
+          avoidableWaste: 1.2,
+          currency: 'CNY',
+          prefixRetention: 0.72,
+          staleDragCost: 0.8,
+          effectivePressure: 0.65,
+          toolAttribution: {
+            version: 1,
+            totalCalls: 5,
+            totalOutTokens: 30_000,
+            rereadTokens: 120_000,
+            rereadCost: 0.8,
+            tools: [
+              {
+                toolName: 'mcp_github__search_code',
+                sourceKind: 'mcp',
+                sourceId: 'mcp:github',
+                sourceName: 'MCP · github',
+                serverName: 'github',
+                calls: 3,
+                schemaTokens: 1_200,
+                totalOutTokens: 24_000,
+                peakOutTokens: 12_000,
+                retainedTurnsSum: 15,
+                peakRetainedTurns: 7,
+                rereadTokens: 100_000,
+                peakRereadTokens: 60_000,
+                rereadCost: 0.64,
+                sizeBuckets: [0, 1, 2, 0],
+              },
+              {
+                toolName: 'read_file',
+                sourceKind: 'builtin',
+                sourceId: 'builtin',
+                sourceName: 'builtin',
+                calls: 2,
+                totalOutTokens: 6_000,
+                peakOutTokens: 4_000,
+                retainedTurnsSum: 6,
+                peakRetainedTurns: 4,
+                rereadTokens: 20_000,
+                peakRereadTokens: 12_000,
+                rereadCost: 0.16,
+                sizeBuckets: [1, 1, 0, 0],
+              },
+            ],
+            byDay: {
+              '2026-12-06': {
+                totalCalls: 3,
+                totalOutTokens: 20_000,
+                rereadTokens: 80_000,
+                rereadCost: 0.48,
+                tools: [
+                  {
+                    toolName: 'mcp_github__search_code',
+                    sourceKind: 'mcp',
+                    sourceId: 'mcp:github',
+                    sourceName: 'MCP · github',
+                    serverName: 'github',
+                    calls: 2,
+                    schemaTokens: 1_200,
+                    totalOutTokens: 16_000,
+                    peakOutTokens: 10_000,
+                    retainedTurnsSum: 10,
+                    peakRetainedTurns: 6,
+                    rereadTokens: 70_000,
+                    peakRereadTokens: 45_000,
+                    rereadCost: 0.4,
+                    sizeBuckets: [0, 1, 1, 0],
+                  },
+                  {
+                    toolName: 'read_file',
+                    sourceKind: 'builtin',
+                    sourceId: 'builtin',
+                    sourceName: 'builtin',
+                    calls: 1,
+                    totalOutTokens: 4_000,
+                    peakOutTokens: 4_000,
+                    retainedTurnsSum: 3,
+                    peakRetainedTurns: 3,
+                    rereadTokens: 10_000,
+                    peakRereadTokens: 10_000,
+                    rereadCost: 0.08,
+                    sizeBuckets: [0, 1, 0, 0],
+                  },
+                ],
+              },
+              '2026-12-04': {
+                totalCalls: 2,
+                totalOutTokens: 10_000,
+                rereadTokens: 40_000,
+                rereadCost: 0.32,
+                tools: [
+                  {
+                    toolName: 'mcp_github__search_code',
+                    sourceKind: 'mcp',
+                    sourceId: 'mcp:github',
+                    sourceName: 'MCP · github',
+                    serverName: 'github',
+                    calls: 1,
+                    totalOutTokens: 8_000,
+                    peakOutTokens: 8_000,
+                    retainedTurnsSum: 5,
+                    rereadTokens: 30_000,
+                    rereadCost: 0.24,
+                    sizeBuckets: [0, 0, 1, 0],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+      'sess-a-child': { parentSession: 'sess-a', origin: 'subagent' },
+      'sess-b': { title: 'Beta Work', cwd: 'D:/Code/proj-beta' },
+      'sess-c': { title: 'Gamma Work', cwd: 'D:/Code/proj-gamma' },
+      'sess-old': { title: 'Old Archive' },
+    }))
+
+    const sessionHealthSpy = vi.fn(async (): Promise<SessionContextHealthSnapshot> => ({
+      sessionId: 'sess-a',
+      computedAt: nowMs,
+      lastSeq: 20,
+      isStreamingStale: false,
+      currency: 'CNY',
+      pricingReliable: true,
+      level: 'warn',
+      materialityGateApplied: false,
+      triggerReason: 'axis-rot',
+      composition: {
+        source: 'official-projection',
+        contextWindow: 128_000,
+        activeTokens: 64_000,
+        compactionTriggerTokens: 96_000,
+        compactionHeadroomTokens: 20_000,
+        outputReserveTokens: 8_192,
+        buckets: {
+          systemAndToolsDefTokens: 10_000,
+          conversationAndInjectedTokens: 40_000,
+          activeReasoningTokens: 4_000,
+          toolCallsAndResultsTokens: 10_000,
+        },
+      },
+      avoidableWaste: { total: 0.8, shareOfSessionCost: 0.13, cacheWasteCost: 0.1, staleDragCost: 0.7, failedRetryCost: 0 },
+      economics: { turnFloorCost: 0.1, tokensToTrigger: 32_000, estimatedTurnsToTrigger: 8, breakEvenTurns: 4, breakEvenBreakdown: null },
+      axes: {
+        locality: { level: 'ok', steadyTurnCount: 5, recentAvgPrefixRetention: 0.9, cacheWasteCost: 0.1 },
+        rot: { level: 'warn', graceTurnsTau: 3, staleCount: 2, staleTokens: 8_000, rotRatio: 0.125, staleTaxRatio: 0.2, staleDragCost: 0.7, topStaleItems: [] },
+        pressure: { level: 'ok', effectivePressure: 0.667, latestCompactionPageFaults: 0 },
+      },
+      compactionRois: [],
+      toolAttribution: {
+        totalCalls: 2,
+        totalOutTokens: 18_000,
+        rereadTokens: 72_000,
+        rereadCost: 0.42,
+        items: [
+          {
+            toolName: 'mcp_github__search_code',
+            sourceKind: 'mcp',
+            sourceId: 'mcp:github',
+            sourceName: 'MCP · github',
+            serverName: 'github',
+            calls: 2,
+            schemaTokens: 1_200,
+            totalOutTokens: 18_000,
+            avgOutTokens: 9_000,
+            peakOutTokens: 11_000,
+            retainedTurnsSum: 8,
+            avgRetainedTurns: 4,
+            peakRetainedTurns: 5,
+            rereadTokens: 72_000,
+            peakRereadTokens: 44_000,
+            rereadCost: 0.42,
+            sizeBuckets: [0, 1, 1, 0],
+            topCalls: [{ turnNumber: 2, seq: 10, callId: 'secret-call-id', outTokens: 11_000, retainedTurns: 5, rereadTokens: 44_000, rereadCost: 0.26 }],
+          },
+        ],
+      },
+    }))
+
+    let healthEnabled = false
+    let currency: 'CNY' | 'USD' = 'CNY'
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      currency: () => currency,
+      contextHealthEnabled: () => healthEnabled,
+      contextHealth: sessionHealthSpy,
+      now: () => nowMs,
+    })
+
+    // 1. Disabled gate returns status='disabled' in both global & session scope
+    const disabledGlobal = await tool.execute({ groupBy: 'tool_reread' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, disabledGlobal)
+    expect(disabledGlobal.toolReread).toEqual({ status: 'disabled' })
+    expect(sessionHealthSpy).not.toHaveBeenCalled()
+
+    // 2. Global scope respects date-sliced byDay (today only) and limit truncation
+    healthEnabled = true
+    const globalToday = await tool.execute({ range: 'today', groupBy: 'tool_reread', limit: 1 }, makeExec()) as {
+      toolReread: {
+        status: string
+        scannedSessions: number
+        totalCalls: number
+        totalRereadTokens: number
+        totalRereadCost: number
+        totalItems: number
+        truncated: boolean
+        items: Array<Record<string, unknown>>
+      }
+    }
+    assertValidOutput(tool, globalToday)
+    expect(globalToday.toolReread).toMatchObject({
+      status: 'ok',
+      scannedSessions: 1,
+      totalCalls: 3,
+      totalRereadTokens: 80_000,
+      totalRereadCost: 0.48,
+      totalItems: 2,
+      truncated: true,
+      items: [
+        {
+          toolName: 'mcp_github__search_code',
+          sourceKind: 'mcp',
+          sourceId: 'mcp:github',
+          sourceName: 'MCP · github',
+          serverName: 'github',
+          calls: 2,
+          schemaTokens: 1_200,
+          rereadTokens: 70_000,
+          rereadCost: 0.4,
+        },
+      ],
+    })
+    const meta = tool.output.presentationMeta?.({ groupBy: 'tool_reread' }, globalToday as never)
+    expect(tool.presentResult?.({ groupBy: 'tool_reread' }, { content: [], isError: false, meta })?.title)
+      .toBe('Tool re-reads: 1 tools, 80000 reread tokens')
+
+    // 3. USD currency converts global rereadCost cleanly, and project filter excludes non-matching sessions
+    currency = 'USD'
+    const globalUsd = await tool.execute({ range: 'today', groupBy: 'tool_reread', project: 'proj-alpha' }, makeExec()) as {
+      toolReread: { totalRereadCost: number; items: Array<{ rereadCost: number }> }
+    }
+    assertValidOutput(tool, globalUsd)
+    expect(globalUsd.toolReread.totalRereadCost).toBe(0.06) // 0.48 / 8
+    expect(globalUsd.toolReread.items[0]!.rereadCost).toBe(0.05) // 0.4 / 8
+
+    const emptyProject = await tool.execute({ range: 'today', groupBy: 'tool_reread', project: 'proj-beta' }, makeExec()) as {
+      toolReread: { status: string; totalCalls: number; items: unknown[] }
+    }
+    assertValidOutput(tool, emptyProject)
+    expect(emptyProject.toolReread).toMatchObject({ status: 'ok', totalCalls: 0, items: [] })
+
+    // 4. current_session reuses single contextHealth snapshot once and never emits topCalls/callId
+    currency = 'CNY'
+    const sessionReread = await tool.execute(
+      { scope: 'current_session', groupBy: 'tool_reread', range: 'today' },
+      makeExec({ agentId: 'sess-a' }),
+    ) as { toolReread: Record<string, unknown>; contextHealth: Record<string, unknown> }
+    assertValidOutput(tool, sessionReread)
+    expect(sessionHealthSpy).toHaveBeenCalledTimes(1)
+    expect(sessionReread.contextHealth).toMatchObject({ status: 'warn' })
+    expect(sessionReread.toolReread).toMatchObject({
+      status: 'ok',
+      totalCalls: 2,
+      totalOutTokens: 18_000,
+      totalRereadTokens: 72_000,
+      totalRereadCost: 0.42,
+      totalItems: 1,
+      truncated: false,
+    })
+    expect(JSON.stringify(sessionReread)).not.toContain('secret-call-id')
+  })
+
+  it('bridges token-usage-quota into token_usage_stats via tokenUsageCore and falls back to disabled when unloaded', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'token-usage-tool-quota-bridge-'))
+    vi.stubEnv('DSH_HOME', home)
+    vi.stubEnv('DEEPSEEK_API_KEY', 'sk-test-never-leaked')
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
+      if (url.includes('api.deepseek.com/user/balance')) {
+        return new Response(JSON.stringify({
+          is_available: true,
+          balance_infos: [{ currency: 'CNY', total_balance: '88.50', granted_balance: '0.00', topped_up_balance: '88.50' }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('', { status: 404 })
+    }))
+
+    class MockSettings extends Service {
+      constructor(c: Context) {
+        super(c, 'settings')
+      }
+
+      describe() {
+        return [{ ns: 'llm-deepseek', value: { apiKeyEnv: 'DEEPSEEK_API_KEY', baseURL: 'https://api.deepseek.com' } }]
+      }
+
+      configure() {
+        return () => {}
+      }
+    }
+
+    class MockLlm extends Service {
+      constructor(c: Context) {
+        super(c, 'llm')
+      }
+
+      listProviders() {
+        return [{ provider: 'deepseek-official' }]
+      }
+
+      listConfigurableProviders() {
+        return [{ provider: 'deepseek-official', settingsNs: 'llm-deepseek', settingsPath: [], displayName: 'DeepSeek', declared: true }]
+      }
+    }
+
+    ctx = new Context()
+    await ctx.plugin(MockSessions)
+    await ctx.plugin(MockSessionPersistence)
+    await ctx.plugin(MockTools)
+    await ctx.plugin(MockSettings)
+    await ctx.plugin(MockLlm)
+    await ctx.plugin(plugin, { agentToolEnabled: true })
+
+    const tools = ctx.get('tools') as unknown as MockTools
+    const tool = tools.definitions.get(TOKEN_USAGE_STATS_TOOL_NAME)!
+    expect(tool).toBeDefined()
+
+    // Before quota sub-component mounts -> disabled
+    const beforeQuota = await tool.execute({ groupBy: 'quota' }, makeExec()) as { quota: { status: string } }
+    assertValidOutput(tool, beforeQuota)
+    expect(beforeQuota.quota).toEqual({ status: 'disabled' })
+
+    // Mount quota sub-component -> bridged cleanly through tokenUsageCore
+    await ctx.plugin(quotaPlugin, { enabled: true })
+    const liveQuota = await tool.execute({ groupBy: 'quota' }, makeExec()) as {
+      quota: { status: string; items: Array<{ provider: string; status: string; windows?: Array<{ remainingValue?: number }> }> }
+    }
+    assertValidOutput(tool, liveQuota)
+    expect(liveQuota.quota.status).toBe('ok')
+    expect(liveQuota.quota.items.length).toBe(1)
+    expect(liveQuota.quota.items[0]).toMatchObject({
+      provider: 'deepseek-official',
+      status: 'ok',
+      windows: [{ tier: 'balance', remainingValue: 88.5, unit: 'cny' }],
+    })
+    expect(JSON.stringify(liveQuota)).not.toContain('sk-test-never-leaked')
+
+    // Unload quota sub-component -> disposer resets bridge back to disabled
+    ctx.registry.delete(quotaPlugin)
+    const afterUnload = await tool.execute({ groupBy: 'quota' }, makeExec()) as { quota: { status: string } }
+    assertValidOutput(tool, afterUnload)
+    expect(afterUnload.quota).toEqual({ status: 'disabled' })
   })
 })
