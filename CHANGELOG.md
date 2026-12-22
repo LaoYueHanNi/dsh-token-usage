@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [0.5.7-alpha.1] - 2026-12-22
+
+### 新增功能
+
+- **插件内双路线两步确认自更新徽章与更新通道设置**：
+  - 检测到 npm 新版本时在用量看板与设置面板头部展示紧凑更新徽章，点击一次进入确认态（支持失焦/`Escape`/取消防误触），二次点击调用 DSH 宿主插件管理器精准升级至目标版本，并带 3 分钟无响应超时兜底；宿主不支持或为本地路径/非 registry 安装时优雅退化为只读「请在插件页更新」提示。
+  - Host 侧 `GET /token-usage/update-check` 采用内存缓存与失败退避节流、离线静默降级，严格按 SemVer 2.0.0 比较且绝不降级；自动识别 `latest` / `alpha` / `next` 路线并防范 `alpha` 标签倒挂，同时在设置卡片底部新增「更新通道（自动跟随 / 正式版 / 预览版 alpha）」配置项。
+- **智谱 GLM 重置卡库存展示与临期自动使用**：
+  - 在智谱 GLM 配额卡片与输入栏弹窗展示 5 小时/周重置卡库存、过期倒计时与近 24 小时状态提示（查询失败静默降级，不影响主额度展示）。
+  - 在订阅额度面板的智谱卡片底部提供「重置卡自动使用」开关与提前量设置（默认关闭），内置周卡优先选卡、严格正整数 `recordId` 寻址、兑付前二次库存确认、退避上限与跨进程文件锁保护。
+
 ## [0.5.6] - 2026-12-22
 
 ### 新增功能
@@ -828,7 +839,9 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.7-alpha.1...HEAD
+[0.5.7-alpha.1]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.6...v0.5.7-alpha.1
+[0.5.6]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.2...v0.5.3
