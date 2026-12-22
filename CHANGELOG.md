@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.5.7-alpha.2] - 2026-12-22
+
+### 变更与维护
+
+- 发布 `0.5.7-alpha.2` 预览版本，用于端到端验证插件内两步确认自更新链路（`alpha` 通道在线升级与宿主 `updateBundle` 协同）。
+
 ## [0.5.7-alpha.1] - 2026-12-22
 
 ### 新增功能
@@ -839,7 +845,8 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.7-alpha.1...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.7-alpha.2...HEAD
+[0.5.7-alpha.2]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.7-alpha.1...v0.5.7-alpha.2
 [0.5.7-alpha.1]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.6...v0.5.7-alpha.1
 [0.5.6]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.4...v0.5.5
