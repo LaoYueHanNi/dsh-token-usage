@@ -30,7 +30,7 @@ Status: implemented
 
 2. **Client 侧宿主能力探测与精确版本更新（`src/client/update-client.ts`）**：
    - 通过可选子 fiber `ctx.inject(['remote.pluginManager'])` 获取宿主 `pluginManager` 远程服务（兼容 Cordis 4.2 子服务隔离，且在不含该服务的旧宿主中不阻塞插件加载），利用 `listBundles` 与 `updateBundle` 探测宿主能力及本包安装来源：仅当 `bundle.installed === true`、`bundle.update === 'registry'`、`bundle.readOnlyReason === undefined` 且 `source` 非本地路径时启用插件内自更新；否则优雅退化为只读提示，不渲染不可用按钮。
-   - 执行更新时显式调用 `updateBundle('@laoyuehanni/dsh-token-usage', candidateVersion)` 传递精确目标版本号，避免 `alpha` 用户在仍有更新的 alpha 版本时被意外切回默认 tag。
+   - 执行更新时显式调用 `updateBundle('@laoyuehanni/dsh-token-usage', candidateVersion, {})` 传递精确目标版本号及空选项对象（满足 DSH `typert` 客户端代理的 3 参数强校验），避免 `alpha` 用户在仍有更新的 alpha 版本时被意外切回默认 tag。
 
 3. **插件头部两步确认徽章（`src/client/UpdateBadge.tsx`）**：
    - 挂载在 `TokenUsageSection` 头部（覆盖主页面 `UsagePanelPage` 与设置面板 `settings.section`），保持紧凑克制，遵循 `--dsw-*` 主题令牌；解释性文案（版本对照、`alpha`/`next` 转正说明、退化原因）收敛至 `HoverHint`，成功/失败/退化结果常驻。

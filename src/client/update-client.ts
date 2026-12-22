@@ -183,7 +183,8 @@ export interface HostPluginUpdaterOptions {
 /**
  * Create a DSH host `pluginManager` adapter from a client context.
  * Probes `listBundles` / `updateBundle` availability and install source, and
- * passes the exact target version to `updateBundle(name, version)`.
+ * passes all 3 positional arguments (`name`, exact `version`, `{}`) required by
+ * DSH's `typert` client proxy for `pluginManager/updateBundle`.
  */
 export function createHostPluginUpdater(
   ctx: unknown,
@@ -238,7 +239,8 @@ export function createHostPluginUpdater(
         return { ok: false, error: 'host pluginManager.updateBundle unavailable' }
       }
       try {
-        const res = await pm.updateBundle(bundleName, targetVersion)
+        // DSH typert client proxy validates exact arity (3 args: name, version, options).
+        const res = await pm.updateBundle(bundleName, targetVersion, {})
         if (res?.ok !== true) {
           return { ok: false, error: formatRemoteError(res?.error, 'updateBundle failed') }
         }

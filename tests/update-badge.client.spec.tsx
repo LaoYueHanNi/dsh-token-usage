@@ -120,7 +120,7 @@ describe('createHostPluginUpdater', () => {
 
     expect(await updater.probe()).toEqual({ canSelfUpdate: true })
     expect(await updater.update('0.6.0-alpha.2')).toEqual({ ok: true, restartRequired: true })
-    expect(updateBundle).toHaveBeenCalledWith(PLUGIN_BUNDLE_NAME, '0.6.0-alpha.2')
+    expect(updateBundle).toHaveBeenCalledWith(PLUGIN_BUNDLE_NAME, '0.6.0-alpha.2', {})
   })
 
   it('extracts readable failure reasons from ChangeResult and remote errors', async () => {
