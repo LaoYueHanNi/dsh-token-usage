@@ -1333,4 +1333,25 @@ describe('TokenUsageCard', () => {
       expect(within(section).getByText('已设 1 家供应商不计入费用')).toBeTruthy()
     })
   })
+
+  it('keeps updateChannel as the last setting block before footer and saves changes', async () => {
+    const scope = new FakeScope(ready({ value: {}, user: {} }))
+    render(<TokenUsageCard {...propsOf(scope, async () => null, tWithVars)} view="page" />)
+    const section = document.querySelector('[data-update-channel-section="true"]') as HTMLElement
+    expect(section).toBeTruthy()
+    // Must remain the last setting item right before the save/discard footer.
+    const nextSibling = section.nextElementSibling as HTMLElement | null
+    expect(nextSibling).toBeTruthy()
+    expect(within(nextSibling!).getByRole('button', { name: '保存' })).toBeTruthy()
+
+    const selectBtn = within(section).getByRole('button', { name: '更新通道' })
+    expect(selectBtn.textContent).toContain('自动（按当前版本）')
+
+    fireEvent.click(selectBtn)
+    fireEvent.click(screen.getByRole('option', { name: '包含预览版 (alpha)' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(scope.set).toHaveBeenCalledWith('updateChannel', 'alpha')
+    })
+  })
 })

@@ -133,6 +133,7 @@ import { QuotaButton, type ModelSelectionSource } from './QuotaButton.tsx'
 import { TokenUsageCard } from './TokenUsageCard.tsx'
 import { TokenUsageSection } from './TokenUsageSection.tsx'
 import { UsagePanelPage } from './UsagePanelPage.tsx'
+import { createHostPluginUpdater, type PluginManagerRemoteLike } from './update-client.ts'
 import { createElement } from 'react'
 import { IconGaugeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
@@ -476,6 +477,31 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     },
   }
 
+  let injectedPluginManager: PluginManagerRemoteLike | undefined
+  const pluginManagerListeners = new Set<() => void>()
+  const notifyPluginManagerChange = (): void => {
+    for (const listener of [...pluginManagerListeners]) listener()
+  }
+  ctx.inject(['remote.pluginManager' as never], (pmCtx) => {
+    pmCtx.effect(() => {
+      const remote = (pmCtx.get?.('remote') as { pluginManager?: PluginManagerRemoteLike } | undefined)
+        ?? (pmCtx as unknown as { remote?: { pluginManager?: PluginManagerRemoteLike } }).remote
+      injectedPluginManager = remote?.pluginManager
+      notifyPluginManagerChange()
+      return () => {
+        injectedPluginManager = undefined
+        notifyPluginManagerChange()
+      }
+    }, 'token-usage: remote.pluginManager seam')
+  })
+  const pluginUpdater = createHostPluginUpdater(ctx, {
+    getPluginManager: () => injectedPluginManager,
+    subscribe: (listener) => {
+      pluginManagerListeners.add(listener)
+      return () => { pluginManagerListeners.delete(listener) }
+    },
+  })
+
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: USAGE_PANEL_ID,
@@ -486,6 +512,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       openPluginSettings,
       configTarget: dynamicTarget,
       contextHealthFeature,
+      pluginUpdater,
       returnToConversation: () => selectMainPanel(null),
     }),
   }, UsagePanelPage))
@@ -1105,7 +1132,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
           order: 50,
           label: () => t('nav.label'),
           locale: NS,
-          inject: () => ({ sessionListed, openSession, openPluginSettings, configTarget: dynamicTarget }),
+          inject: () => ({ sessionListed, openSession, openPluginSettings, configTarget: dynamicTarget, pluginUpdater }),
         }, TokenUsageSection)
       } catch {
         settingsSectionDisposer = undefined

@@ -48,10 +48,20 @@ import { excludedCostProvidersChanged, peakRulesChanged, pricingTableChanged, pr
 /** Window event emitted when proactive-alert settings commit cleanly through CardForm. */
 export const ALERTS_CONFIG_CHANGED_EVENT = 'token-usage:alerts-config-changed'
 
+/** Window event emitted when the update-channel preference commits cleanly through CardForm. */
+export const UPDATE_CHANNEL_CHANGED_EVENT = 'token-usage:update-channel-changed'
+
 /** Notify mounted proactive-alert monitors that persisted alert settings changed. */
 export function alertsConfigChanged(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(ALERTS_CONFIG_CHANGED_EVENT))
+  }
+}
+
+/** Notify mounted update badges that the preferred update channel changed. */
+export function updateChannelChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(UPDATE_CHANNEL_CHANGED_EVENT))
   }
 }
 
@@ -142,7 +152,7 @@ export function createFallbackTarget<T = SectionValue>(): CardFormTarget<T> {
 }
 
 /** The fields this card edits. */
-export const CARD_FIELDS = ['path', 'pricingRegion'] as const
+export const CARD_FIELDS = ['path', 'pricingRegion', 'updateChannel'] as const
 
 /** One editable field of the token-usage settings section. */
 export type CardField = typeof CARD_FIELDS[number]
@@ -151,6 +161,7 @@ export type CardField = typeof CARD_FIELDS[number]
 export interface SectionValue {
   path?: string
   pricingRegion?: string
+  updateChannel?: string
   sidebarPinned?: boolean
   settingsSectionEnabled?: boolean
   contextHealthEnabled?: boolean
@@ -1528,6 +1539,9 @@ export class CardForm {
     }
     if (landed && alertsEval.dirty) {
       alertsConfigChanged()
+    }
+    if (landed && intended.some(([field]) => field === 'updateChannel')) {
+      updateChannelChanged()
     }
     this.publish()
   }

@@ -942,6 +942,32 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 )
                 : null}
             </div>
+            {/*
+             * 布局约定（强制）：「更新通道」必须始终保持为设置卡片的最后一个设置项。
+             * 后续新增任何设置项时，请务必插入到此区块之前，不要放到此项之后。
+             */}
+            <div className={css.budgetSection} data-update-channel-section="true">
+              <div className={css.labelRow}>
+                <label className={css.fieldLabel} htmlFor="token-usage-card-update-channel">
+                  {t('card.updateChannel.label')}
+                </label>
+                <SettingHint label={t('card.updateChannel.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                {state.overridden.updateChannel ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+              </div>
+              <MenuSelect
+                id="token-usage-card-update-channel"
+                ariaLabel={t('card.updateChannel.label')}
+                value={state.fields.updateChannel === 'auto' ? '' : state.fields.updateChannel}
+                disabled={lockInput}
+                fullWidth
+                options={[
+                  { value: '', label: t('card.updateChannel.auto') },
+                  { value: 'latest', label: t('card.updateChannel.latest') },
+                  { value: 'alpha', label: t('card.updateChannel.alpha') },
+                ]}
+                onChange={next => { props.editField('updateChannel', next) }}
+              />
+            </div>
             <div className={css.footer}>
               {state.failed
                 ? (

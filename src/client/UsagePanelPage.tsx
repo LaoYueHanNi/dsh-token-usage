@@ -19,6 +19,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 // Type-only: pulls the `main` keyed SlotMap key (declared by ui-layout).
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { CardFormTarget, ContextHealthFeatureSource, SectionValue } from './card-form.ts'
+import type { PluginUpdater } from './update-client.ts'
 import { TokenUsageSection } from './TokenUsageSection.tsx'
 import css from './UsagePanelPage.module.css'
 
@@ -38,6 +39,8 @@ export type UsagePanelPageProps =
     contextHealthEnabled?: boolean
     /** Live-subscribed Beta Context Checkup feature source injected by the client plugin entry. */
     contextHealthFeature?: ContextHealthFeatureSource
+    /** Host plugin manager updater bridge for the header self-update badge. */
+    pluginUpdater?: PluginUpdater
   }
 
 /**
@@ -58,6 +61,7 @@ export function UsagePanelPage({
   returnToConversation,
   contextHealthEnabled,
   contextHealthFeature,
+  pluginUpdater,
 }: UsagePanelPageProps): ReactNode {
   return (
     <div className={css.page}>
@@ -73,6 +77,7 @@ export function UsagePanelPage({
             configTarget={configTarget}
             contextHealthEnabled={contextHealthEnabled}
             contextHealthFeature={contextHealthFeature}
+            pluginUpdater={pluginUpdater}
           />
         </div>
       </div>

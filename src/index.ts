@@ -63,6 +63,8 @@ import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, c
 import { createExportRoute } from './export-route.ts'
 import { createAnnualReportRoute } from './annual-report-route.ts'
 import { createBillShareRoute } from './bill-share-route.ts'
+import { createUpdateChecker } from './update-check.ts'
+import { createUpdateCheckRoute } from './update-check-route.ts'
 import { createTokenUsageStatsTool } from './agent-tool.ts'
 import { connectionAdmissionOf } from './route-admission.ts'
 import { patchRollupContextHealth } from './rollup.ts'
@@ -95,7 +97,7 @@ import {
   normalizeProviderCostMultipliers, providerCostMultiplierMap, providerCostMultipliersEqual,
   validateProviderCostMultipliers,
   resolveRequestPoolLimit,
-  type AlertsConfig, type BudgetConfig, type ContextHealthConfig, type ContextHealthRollupSummary, type CostState, type DirectoryGuardView, type DisplayCurrency, type FullSyncView, type PeakRuleOverride,
+  type AlertsConfig, type BudgetConfig, type ContextHealthConfig, type ContextHealthRollupSummary, type CostState, type DirectoryGuardView, type DisplayCurrency, type FullSyncView, type PeakRuleOverride, type UpdateChannelPreference,
 } from './wire.ts'
 
 /**
@@ -190,6 +192,10 @@ export interface Config {
    * and spending budget threshold crossings). Volatile so settings saves apply
    * live without a reload. */
   alerts?: Volatile<AlertsConfig | undefined> | AlertsConfig
+  /** Preferred update channel for the in-plugin update badge (`auto` by default,
+   * following the installed version track; `latest` for stable only; `alpha` to
+   * include alpha previews). Volatile so settings saves apply live without a reload. */
+  updateChannel?: Volatile<UpdateChannelPreference | undefined> | UpdateChannelPreference
 }
 
 /** Composition knobs of the quota feature (cordis.yml level). */
@@ -299,6 +305,7 @@ export const Config: z<any> = z.object({
       enabled: z.boolean(),
     }),
   }).volatile(),
+  updateChannel: z.union([z.const('auto'), z.const('latest'), z.const('alpha')]).volatile(),
 })
 
 /** Reject stale or misspelled config keys before defaults can hide them. */
@@ -317,7 +324,8 @@ export function validateConfig(config: Config): void {
     && key !== 'excludedCostProviders'
     && key !== 'providerCostMultipliers'
     && key !== 'peakRules'
-    && key !== 'alerts')
+    && key !== 'alerts'
+    && key !== 'updateChannel')
   if (unknown !== undefined) {
     throw new Error(`TokenUsageConfig: unknown key "${unknown}"`)
   }
@@ -455,6 +463,10 @@ export function validateConfig(config: Config): void {
   }
   validateProviderCostMultipliers(readVolatile(config.providerCostMultipliers))
   validatePeakRulesConfig(readVolatile(config.peakRules))
+  const updateChannel = readVolatile(config.updateChannel)
+  if (updateChannel !== undefined && updateChannel !== 'auto' && updateChannel !== 'latest' && updateChannel !== 'alpha') {
+    throw new Error('TokenUsageConfig: "updateChannel" must be "auto", "latest", or "alpha"')
+  }
 }
 
 /**
@@ -639,6 +651,10 @@ export function apply(ctx: Context, config: Config = {}) {
   // The plugin's named logger: every diagnostic joins the framework's log
   // pipeline instead of raw console output (the Cordis logging service).
   const logger = ctx.logger('token-usage')
+  const updateChecker = createUpdateChecker({
+    logger,
+    updateChannel: () => readVolatile(currentConfig().updateChannel) ?? 'auto',
+  })
   if (config.quota !== undefined) {
     logger.warn(
       '[token-usage] config.quota on the main entry is deprecated and has no effect; '
@@ -1905,6 +1921,9 @@ export function apply(ctx: Context, config: Config = {}) {
           logger,
         }),
       ), 'token-usage: bill share route')
+      webCtx.effect(() => webCtx.webServer.register(
+        createUpdateCheckRoute(updateChecker, { admission, logger }),
+      ), 'token-usage: update check route')
     })
 
     logger.info(`[token-usage] plugin loaded (data dir: ${dir})`)

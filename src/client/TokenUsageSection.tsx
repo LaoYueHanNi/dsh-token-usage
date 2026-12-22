@@ -30,6 +30,8 @@ import {
 } from './annual-window.ts'
 import { AnnualReportButton } from './AnnualReportButton.tsx'
 import { AnnualReportModal } from './AnnualReportModal.tsx'
+import { UpdateBadge } from './UpdateBadge.tsx'
+import type { PluginUpdater } from './update-client.ts'
 import { BillShareModal } from './BillShareModal.tsx'
 import {
   toggleExcludedCostProvider,
@@ -367,6 +369,7 @@ export function TokenUsageSection({
   variant,
   contextHealthEnabled,
   contextHealthFeature,
+  pluginUpdater,
 }: {
   t: TranslateNS<'token-usage'>
   /** Dismiss the hosting surface after a successful session jump. */
@@ -384,6 +387,8 @@ export function TokenUsageSection({
   contextHealthEnabled?: boolean | undefined
   /** Live-subscribed Beta Context Checkup feature source injected by the client plugin entry. */
   contextHealthFeature?: ContextHealthFeatureSource | undefined
+  /** Host plugin manager updater bridge for the header self-update badge. */
+  pluginUpdater?: PluginUpdater | undefined
 }): ReactNode {
   const [subscribedContextHealth, setSubscribedContextHealth] = useState(
     () => contextHealthFeature?.getSnapshot() ?? false,
@@ -828,21 +833,31 @@ export function TokenUsageSection({
             {t('page.view.quota')}
           </button>
         </div>
-        {annualYear !== null && annualPayload !== null && annualPayload.hasData && (
+        {(pluginUpdater !== undefined || (annualYear !== null && annualPayload !== null && annualPayload.hasData)) && (
           <div className={styles['pageHeaderActions']}>
-            <AnnualReportButton
-              year={annualYear}
-              label={t('annual.entry.label', { year: String(annualYear) })}
-              tooltip={t('annual.entry.tooltip', { year: String(annualYear) })}
-              unseen={annualUnseen}
-              loading={annualLoading}
-              onClick={handleOpenAnnualReport}
-            />
+            {pluginUpdater !== undefined && <UpdateBadge t={t} updater={pluginUpdater} />}
+            {annualYear !== null && annualPayload !== null && annualPayload.hasData && (
+              <AnnualReportButton
+                year={annualYear}
+                label={t('annual.entry.label', { year: String(annualYear) })}
+                tooltip={t('annual.entry.tooltip', { year: String(annualYear) })}
+                unseen={annualUnseen}
+                loading={annualLoading}
+                onClick={handleOpenAnnualReport}
+              />
+            )}
           </div>
         )}
       </div>
     )
-    : <h2 className={styles['title']}>{t('nav.label')}</h2>
+    : pluginUpdater !== undefined
+      ? (
+        <div className={styles['head']}>
+          <h2 className={styles['title']}>{t('nav.label')}</h2>
+          <UpdateBadge t={t} updater={pluginUpdater} />
+        </div>
+      )
+      : <h2 className={styles['title']}>{t('nav.label')}</h2>
 
   const annualModal = variant === 'page' && annualModalOpen && annualYear !== null
     ? (

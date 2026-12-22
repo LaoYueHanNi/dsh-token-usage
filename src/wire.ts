@@ -4178,3 +4178,34 @@ export function applyBillSharePrivacy(
     peakDay: summary.peakDay === null ? null : { ...summary.peakDay, cost: zero(summary.peakDay.cost) },
   }
 }
+
+/** HTTP path serving the host-side plugin update check snapshot. */
+export const UPDATE_CHECK_PATH = '/token-usage/update-check'
+
+/** Release channel derived from a package version or npm dist-tag. */
+export type ReleaseChannel = 'latest' | 'alpha' | 'next'
+
+/**
+ * User-configurable update channel preference stored in plugin settings:
+ * - `'auto'` (default): follow the track inferred from the installed version
+ * - `'latest'`: stable releases only (never suggests prereleases, never downgrades)
+ * - `'alpha'`: include `alpha` previews alongside `latest` (higher semver wins, never downgrades)
+ */
+export type UpdateChannelPreference = 'auto' | 'latest' | 'alpha'
+
+/**
+ * Minimal update-check metadata served by `GET /token-usage/update-check`.
+ * Exposes only the version/channel facts needed by the header update badge.
+ */
+export interface UpdateCheckPayload {
+  /** Currently running package.json version. */
+  readonly currentVersion: string
+  /** Release track inferred from `currentVersion`. */
+  readonly currentChannel: ReleaseChannel
+  /** Upgrade target version when a strictly newer candidate exists, else `null`. */
+  readonly candidateVersion: string | null
+  /** Target channel of `candidateVersion` (e.g. `'latest'` when an alpha track graduates), else `null`. */
+  readonly targetChannel: ReleaseChannel | null
+  /** Epoch milliseconds when this check snapshot was produced. */
+  readonly checkedAt: number
+}

@@ -17,6 +17,7 @@ import {
   createPricingRoute, createPricingSyncRoute, createStatsRoute, routeRejection,
 } from '../src/stats-route.ts'
 import { createExportRoute } from '../src/export-route.ts'
+import { createUpdateCheckRoute } from '../src/update-check-route.ts'
 import { createCustomQuotaConfigRoute, createCustomQuotaTestRoute, createGlmAutoRedeemConfigRoute, createQuotaRoute } from '../src/quota/quota-route.ts'
 import { createPricingAssociationsRoute } from '../src/pricing-associations-route.ts'
 import type { PricingAssociationService } from '../src/pricing-association-service.ts'
@@ -25,7 +26,7 @@ import * as plugin from '../src/index.ts'
 import * as quotaPlugin from '../src/quota/plugin.ts'
 import {
   ANNUAL_REPORT_PATH, ASSOCIATIONS_PATH, BILL_SHARE_PATH, CUSTOM_PRICING_PATH, DIR_GUARD_PATH, EXPORT_PATH,
-  FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, PRICING_SYNC_PATH, STATS_PATH,
+  FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, PRICING_SYNC_PATH, STATS_PATH, UPDATE_CHECK_PATH,
 } from '../src/wire.ts'
 import { QUOTA_CUSTOM_CONFIG_PATH, QUOTA_CUSTOM_TEST_PATH, QUOTA_GLM_AUTO_REDEEM_PATH, QUOTA_PATH, QUOTAS_PATH } from '../src/quota/quota-route.ts'
 import { MockConnection, OWNER_PEER_VERDICT } from './helpers.ts'
@@ -66,7 +67,7 @@ const admitting: RouteAdmission = () => undefined
 /** Every route path the two plugin entries register. */
 const ALL_PATHS = [
   STATS_PATH, EXPORT_PATH, ANNUAL_REPORT_PATH, BILL_SHARE_PATH, MIGRATION_PATH, DIR_GUARD_PATH, FULL_SYNC_PATH,
-  PRICING_PATH, PRICING_SYNC_PATH, ASSOCIATIONS_PATH, CUSTOM_PRICING_PATH, QUOTA_PATH, QUOTAS_PATH,
+  PRICING_PATH, PRICING_SYNC_PATH, ASSOCIATIONS_PATH, CUSTOM_PRICING_PATH, UPDATE_CHECK_PATH, QUOTA_PATH, QUOTAS_PATH,
   QUOTA_CUSTOM_CONFIG_PATH, QUOTA_CUSTOM_TEST_PATH, QUOTA_GLM_AUTO_REDEEM_PATH,
 ]
 
@@ -349,6 +350,7 @@ describe('routes keep both fences for a host-admitted request', () => {
       { route: createQuotaRoute(async () => ({ status: 'no-provider', intervalSec: 60 }), { admission }), method: 'GET' },
       { route: createCustomQuotaConfigRoute({ getConfig: async () => ({ status: 'disabled' }) }, { admission }), method: 'GET' },
       { route: createGlmAutoRedeemConfigRoute({ getConfig: async () => ({ status: 'disabled' }) }, { admission }), method: 'GET' },
+      { route: createUpdateCheckRoute(async () => ({ currentVersion: '0.5.6', currentChannel: 'latest', candidateVersion: null, targetChannel: null, checkedAt: 0 }), { admission }), method: 'GET' },
     ]
   }
 
