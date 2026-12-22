@@ -951,15 +951,21 @@ export function TokenUsageSection({
   const webCalls = state.value.web?.calls ?? 0
   // Merge daily peak slots across models actually used in the active window so
   // single-day 24h charts highlight peak hours only for peak-priced workloads.
+  // Prefer server-resolved `activePeakSlots` (provider + model override aware);
+  // fall back to client-side pricing table lookup only for older host payloads.
   const activePeakSlots: DailySlot[] = []
   if (state.value.costState === 'ready') {
-    const nowMs = Date.now()
-    for (const row of state.value.byModel) {
-      if (row.allCostExcluded === true) continue
-      const rules = state.value.pricing[row.model]
-      if (rules === undefined) continue
-      const schedule = activePeakScheduleOf(row.model, rules, nowMs)
-      if (schedule !== undefined) activePeakSlots.push(...schedule.slots)
+    if (state.value.activePeakSlots !== undefined) {
+      activePeakSlots.push(...state.value.activePeakSlots)
+    } else {
+      const nowMs = Date.now()
+      for (const row of state.value.byModel) {
+        if (row.allCostExcluded === true) continue
+        const rules = state.value.pricing[row.model]
+        if (rules === undefined) continue
+        const schedule = activePeakScheduleOf(row.model, rules, nowMs)
+        if (schedule !== undefined) activePeakSlots.push(...schedule.slots)
+      }
     }
   }
   return (

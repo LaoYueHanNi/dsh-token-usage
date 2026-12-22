@@ -36,6 +36,7 @@ import {
   type BudgetPeriodStatus,
   type CostedSummary,
   type DisplayCurrency,
+  type PeakRuleOverride,
   type QuotaOverviewItem,
   type QuotaOverviewPayload,
   type QuotaTier,
@@ -84,6 +85,8 @@ export interface TokenUsageToolOptions {
   excludedCostProviders?: () => ReadonlySet<string>
   /** Reads the custom billing multipliers per provider route key. */
   providerCostMultipliers?: () => ReadonlyMap<string, number>
+  /** Reads the active user peak-pricing overrides. */
+  peakRules?: () => readonly PeakRuleOverride[]
   /** Whether single-session & global context health reporting is enabled. */
   contextHealthEnabled?: () => boolean
   /** Single-session runtime context health snapshot provider. */
@@ -866,6 +869,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
       const dataDir = options.dir()
       const excludedCostProviders = options.excludedCostProviders?.()
       const providerCostMultipliers = options.providerCostMultipliers?.()
+      const peakRules = options.peakRules?.()
       const loaded = await loadCostedStats({
         dataDir,
         isCurrentDir: () => options.dir() === dataDir,
@@ -878,6 +882,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         ...(targetSessionId !== undefined ? { root: targetSessionId, scope: 'subtree' as const } : {}),
         ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
         ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
+        ...(peakRules !== undefined ? { peakRules } : {}),
         nowMs,
         logger,
         signal: exec.signal,

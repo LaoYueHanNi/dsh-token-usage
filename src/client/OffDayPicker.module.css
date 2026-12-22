@@ -1,0 +1,104 @@
+/* Floating multi-day off-peak calendar popover extending DateRangePicker's
+ * shared calendar grid tokens. */
+
+.wrapper {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.trigger {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  background-color: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.trigger:hover:not(:disabled),
+.trigger[aria-expanded='true'] {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-label-dimmed);
+}
+
+.trigger:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.trigger:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.calendarIcon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.panel {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  width: 266px;
+  max-width: calc(100vw - 20px);
+  padding: 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-shadow-lv3);
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: left;
+  cursor: default;
+}
+
+.dayPicked {
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 15%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 50%, transparent);
+  font-weight: 600;
+}
+
+.dayPicked:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 22%, transparent);
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.doneBtn {
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-brand-primary);
+  cursor: pointer;
+}
+
+.doneBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}

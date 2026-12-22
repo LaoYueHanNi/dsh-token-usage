@@ -43,7 +43,7 @@ import type {} from '@deepseek-ai/dsh-session-stats/client'
 // Type-only: pulls the `conversation.composer.dock` SlotMap key.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { BudgetLevel, CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, SessionChipStatsPayload, SessionDetailStatsPayload } from '../wire.ts'
-import { localDayKey, localWeekday, peakScheduleStatus } from '../wire.ts'
+import { formatUtcOffset, localDayKey, localWeekday, peakScheduleStatus, SLOT_TZ_OFFSET_HOURS, slotTzOffsetHours } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import { fetchStats } from './stats-client.ts'
 import { totalTokens } from './day.ts'
@@ -130,30 +130,33 @@ function formatTransitionClock(
   transition: PeakScheduleTransition,
   nowMs: number,
   t: TranslateNS<'token-usage'>,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
 ): string {
   const clock = formatSlotMinute(transition.minuteOfDay)
+  const tzSuffix = tzOffsetHours !== SLOT_TZ_OFFSET_HOURS ? ` (${formatUtcOffset(tzOffsetHours)})` : ''
   // Across 6+ day holiday breaks (e.g. National Day / Spring Festival), a bare
   // weekday label would be ambiguous with this week's same weekday; show MM-DD.
   if (transition.deltaMs >= 6 * 86_400_000) {
-    const md = localDayKey(Math.floor(transition.atMs / 1000)).slice(5)
-    return `${md} ${clock}`
+    const md = localDayKey(Math.floor(transition.atMs / 1000), tzOffsetHours).slice(5)
+    return `${md} ${clock}${tzSuffix}`
   }
-  const todayWeekday = localWeekday(Math.floor(nowMs / 1000))
+  const todayWeekday = localWeekday(Math.floor(nowMs / 1000), tzOffsetHours)
   if (transition.weekday !== todayWeekday || transition.deltaMs >= 20 * 3_600_000) {
     const dayKey = WEEKDAY_KEYS[transition.weekday - 1]
-    if (dayKey !== undefined) return `${t(dayKey)} ${clock}`
+    if (dayKey !== undefined) return `${t(dayKey)} ${clock}${tzSuffix}`
   }
-  return clock
+  return `${clock}${tzSuffix}`
 }
 
 function peakTransitionSummary(
   status: PeakScheduleStatus,
   nowMs: number,
   t: TranslateNS<'token-usage'>,
+  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
 ): string | null {
   const next = status.nextTransition
   if (next === undefined) return null
-  const time = formatTransitionClock(next, nowMs, t)
+  const time = formatTransitionClock(next, nowMs, t, tzOffsetHours)
   const head = next.toPeak ? t('panel.peak.toPeak', { time }) : t('panel.peak.toOffPeak', { time })
   if (next.deltaMs < 24 * 3_600_000) {
     return `${head} · ${t('panel.peak.remaining', { duration: formatPeakCountdown(next.deltaMs) })}`
@@ -377,11 +380,14 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   if (summary === null || summary.total.requests === 0) return null
 
   const effectiveNowMs = nowMs ?? clockMs
+  const peakTz = peakSchedule !== undefined
+    ? (peakSchedule.tzOffsetHours ?? slotTzOffsetHours(peakSchedule.slots[0], SLOT_TZ_OFFSET_HOURS))
+    : SLOT_TZ_OFFSET_HOURS
   const peakStatus = peakSchedule !== undefined && costsAvailable(summary.costState)
     ? peakScheduleStatus(peakSchedule, effectiveNowMs)
     : undefined
   const peakTransitionText = peakStatus !== undefined
-    ? peakTransitionSummary(peakStatus, effectiveNowMs, t)
+    ? peakTransitionSummary(peakStatus, effectiveNowMs, t, peakTz)
     : null
   const view = currencyViewOf(summary)
   const costText = costsAvailable(summary.costState) ? formatCost(summary.totalCost, view) : '—'

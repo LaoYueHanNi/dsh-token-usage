@@ -743,7 +743,7 @@ export function requestSeriesSplitOf(
         cost = 0
         costBuckets = { inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheWriteCost: 0 }
       } else {
-        const rules = rawModel !== '' ? pricing.ratesForModel(rawModel) : undefined
+        const rules = rawModel !== '' ? pricing.ratesForModel(rawModel, record.provider) : undefined
         if (rules !== undefined && usage !== undefined) {
           const contextTokens = inputTokens + cacheReadTokens + cacheWriteTokens
           const resolved = resolveRate(rules, record.time, contextTokens)
@@ -1180,8 +1180,8 @@ export function attachCosts(
   const costState = requestedCostState === 'ready' && summary.byHour.length > 0 && !summary.hourRateRows?.length
     ? 'history-incomplete'
     : requestedCostState
-  const rulesOf = (name: string): ModelRates | undefined => costState !== 'ready' ? undefined
-    : context !== undefined ? context.ratesForModel(name) : pricing[name]
+  const rulesOf = (name: string, provider?: string): ModelRates | undefined => costState !== 'ready' ? undefined
+    : context !== undefined ? context.ratesForModel(name, provider) : pricing[name]
   const costs = new Map<string, number>()
   const modelExcludedCosts = new Map<string, number>()
   const pricedExcludedModelKeys = new Set<string>()
@@ -1205,7 +1205,7 @@ export function attachCosts(
   for (const row of summary.rateRows) {
     const provider = row.provider ?? ''
     const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
-    const rules = rulesOf(row.model)
+    const rules = rulesOf(row.model, row.provider)
     const canonicalModelKey = row.model !== '' ? modelKey(canonicalName(row.model, canonical)) : ''
     if (excluded) {
       excludedProvidersInWindow.add(provider)
@@ -1255,7 +1255,7 @@ export function attachCosts(
     if (isProviderCostExcluded(row.provider, excludedCostProviders)) {
       return { ...row, cost: 0 }
     }
-    const rules = rulesOf(row.model)
+    const rules = rulesOf(row.model, row.provider)
     const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
     return {
       ...row,
@@ -1279,7 +1279,7 @@ export function attachCosts(
   for (const row of summary.auxRows ?? []) {
     addTotals(auxTotals, row.totals)
     const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
-    const rules = excluded ? undefined : rulesOf(row.model)
+    const rules = excluded ? undefined : rulesOf(row.model, row.provider)
     const multiplier = excluded ? 0 : resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
     const cost = rules === undefined ? 0 : totalBucketCost(scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier))
     auxTotalCost += cost
@@ -1422,7 +1422,7 @@ export function attachCosts(
       const cell = hourlyCosts.get(key) ?? { buckets: emptyBucketCosts(), peakCost: 0 }
       hourlyCosts.set(key, cell)
       if (isProviderCostExcluded(row.provider, excludedCostProviders)) continue
-      const rules = rulesOf(row.model)
+      const rules = rulesOf(row.model, row.provider)
       if (rules === undefined) continue
       const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
       const buckets = scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier)

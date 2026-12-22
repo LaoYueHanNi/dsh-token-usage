@@ -177,7 +177,7 @@ export function computeBillShare(input: ComputeBillShareInput): BillShareSummary
     if (usage === undefined) continue
     const rawModel = effectiveModelOf(record)
     if (rawModel === '') continue
-    const rules = pricing.ratesForModel(rawModel)
+    const rules = pricing.ratesForModel(rawModel, record.provider)
     if (rules === undefined) continue
 
     const inputTokens = usage.inputTokens

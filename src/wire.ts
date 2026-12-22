@@ -870,7 +870,44 @@ export interface DailySlot {
   offDays?: string[]
   /** Expanded `YYYY-MM-DD` dates bypassing `daysOfWeek` from the referenced calendar. */
   workDays?: string[]
+  /** Optional fixed UTC offset in hours (e.g. `0`, `8`, `5.5`, `-5`) governing
+   * this slot's windows and dates; absent defaults to {@link SLOT_TZ_OFFSET_HOURS} (UTC+8). */
+  tzOffsetHours?: number
   rates: ModelPricing
+}
+
+/** One user-configured peak window inside a day (outside = off-peak). */
+export interface PeakRuleWindow {
+  /** Inclusive start minute in `[0, 1439]`. */
+  startMinute: number
+  /** Exclusive end minute in `[1, 1440]`; when `startMinute > endMinute`, treated as cross-midnight and split on resolution. */
+  endMinute: number
+}
+
+/** User-configured scoped override for peak pricing windows, UTC offset, and off-peak dates. */
+export interface PeakRuleOverride {
+  /** Stable rule identifier unique within `peakRules`. */
+  id: string
+  /** Optional provider route key; omitted matches all providers. */
+  provider?: string
+  /** Optional model identifier (canonical modelId or raw name, case-insensitive); omitted matches all models. */
+  model?: string
+  /** Optional fixed UTC offset in hours within `[-12, 14]` (15-minute increments); omitted inherits official UTC+8. */
+  tzOffsetHours?: number
+  /** Peak-only daily time windows; omitted inherits official model windows. */
+  windows?: PeakRuleWindow[]
+  /** ISO weekdays `1..7` on which peak applies; omitted inherits official weekdays. */
+  daysOfWeek?: number[]
+  /** Whether to inherit cloud calendar `offDays`/`workDays` (defaults to `true`). */
+  inheritOfficialCalendar?: boolean
+  /** Additional full-day off-peak dates (`YYYY-MM-DD`). */
+  offDays?: string[]
+  /** Optional explicit workday overrides (`YYYY-MM-DD`). */
+  workDays?: string[]
+  /** Optional custom peak multiplier applied to base rates (`[0.01, 20]`); omitted retains official peak slot prices. */
+  peakMultiplier?: number
+  /** Keep rule stored without applying it. */
+  disabled?: boolean
 }
 
 /** A context tier: the rates that apply once the context reaches the threshold. */
@@ -968,6 +1005,27 @@ export function slotAppliesOnDay(slot: DailySlot, dayKey: string, weekday: numbe
   return days === undefined || days.length === 0 || days.includes(weekday)
 }
 
+/** Resolve the effective UTC offset (hours) of one slot, falling back to `fallback`. */
+export function slotTzOffsetHours(
+  slot: { readonly tzOffsetHours?: number } | undefined,
+  fallback: number = SLOT_TZ_OFFSET_HOURS,
+): number {
+  const value = slot?.tzOffsetHours
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+/** Format a UTC offset in hours as `UTC+8`, `UTC+0`, `UTC-5`, `UTC+5:30`. */
+export function formatUtcOffset(tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS): string {
+  const safe = Number.isFinite(tzOffsetHours) ? tzOffsetHours : SLOT_TZ_OFFSET_HOURS
+  const sign = safe >= 0 ? '+' : '-'
+  const totalMinutes = Math.round(Math.abs(safe) * 60)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  return minutes === 0
+    ? `UTC${sign}${String(hours)}`
+    : `UTC${sign}${String(hours)}:${String(minutes).padStart(2, '0')}`
+}
+
 /** Whether any slot in `slots` applies on the UTC+offset calendar day containing `epochSeconds`. */
 export function scheduleAppliesOnEpochDay(
   slots: readonly DailySlot[],
@@ -975,9 +1033,13 @@ export function scheduleAppliesOnEpochDay(
   tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
 ): boolean {
   if (slots.length === 0) return false
-  const dayKey = localDayKey(epochSeconds, tzOffsetHours)
-  const weekday = localWeekday(epochSeconds, tzOffsetHours)
-  return slots.some(slot => slotAppliesOnDay(slot, dayKey, weekday))
+  for (const slot of slots) {
+    const tz = slotTzOffsetHours(slot, tzOffsetHours)
+    const dayKey = localDayKey(epochSeconds, tz)
+    const weekday = localWeekday(epochSeconds, tz)
+    if (slotAppliesOnDay(slot, dayKey, weekday)) return true
+  }
+  return false
 }
 
 /**
@@ -985,10 +1047,11 @@ export function scheduleAppliesOnEpochDay(
  * offset-adjusted minute and its date filter (`offDays` > `workDays` > `daysOfWeek`,
  * absent = every day) allows the matching calendar day; -1 when off-peak. Slots
  * skipped on the date check do not stop the search, so a weekend or public holiday
- * inside a weekday-only window still bills off-peak.
+ * inside a weekday-only window still bills off-peak. Each slot honors its own
+ * `tzOffsetHours` when set, falling back to `tzOffsetHours` (UTC+8).
  * @param slots - candidate peak slots on the resolved rate node.
  * @param epochSeconds - request or wall-clock Unix seconds.
- * @param tzOffsetHours - UTC offset in hours (defaults to {@link SLOT_TZ_OFFSET_HOURS}).
+ * @param tzOffsetHours - default UTC offset in hours (defaults to {@link SLOT_TZ_OFFSET_HOURS}).
  * @returns matching slot index, or -1 when off-peak.
  */
 export function matchingDailySlot(
@@ -997,11 +1060,19 @@ export function matchingDailySlot(
   tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
 ): number {
   if (slots === undefined || slots.length === 0) return -1
-  const minute = localMinuteOfDay(epochSeconds, tzOffsetHours)
-  const weekday = localWeekday(epochSeconds, tzOffsetHours)
-  const dayKey = localDayKey(epochSeconds, tzOffsetHours)
+  let cachedTz: number | undefined
+  let minute = 0
+  let weekday = 1
+  let dayKey = ''
   for (let index = 0; index < slots.length; index++) {
     const slot = slots[index]!
+    const tz = slotTzOffsetHours(slot, tzOffsetHours)
+    if (cachedTz !== tz) {
+      cachedTz = tz
+      minute = localMinuteOfDay(epochSeconds, tz)
+      weekday = localWeekday(epochSeconds, tz)
+      dayKey = localDayKey(epochSeconds, tz)
+    }
     if (!slotAppliesOnDay(slot, dayKey, weekday)) continue
     for (const window of slot.windows) {
       if (window.startMinute <= minute && minute < window.endMinute) return index
@@ -1018,9 +1089,13 @@ export function matchingDailySlot(
 export interface ActivePeakSchedule {
   /** Canonical model id (or effective model name) owning this schedule. */
   model: string
+  /** Optional provider route key when resolved under a provider-scoped context/override. */
+  provider?: string
+  /** Effective UTC offset (hours) for display/countdowns; absent defaults to UTC+8. */
+  tzOffsetHours?: number
   /** Active rate node's off-peak base prices, used to compute the peak multiplier. */
   base: ModelPricing
-  /** Active rate node's daily peak slots (defined in Beijing time, UTC+8). */
+  /** Active rate node's daily peak slots. */
   slots: DailySlot[]
 }
 
@@ -1085,6 +1160,7 @@ export function activePeakScheduleOf(
   model: string,
   rules: ModelRates,
   nowMs: number,
+  provider?: string,
 ): ActivePeakSchedule | undefined {
   if (rules.base === undefined) return undefined
   const sec = Math.floor(nowMs / 1000)
@@ -1107,13 +1183,20 @@ export function activePeakScheduleOf(
     }
   }
   if (slots.length === 0) return undefined
-  return { model, base, slots: [...slots] }
+  const tzOffsetHours = slots[0]?.tzOffsetHours
+  return {
+    model,
+    ...(provider !== undefined && provider !== '' ? { provider } : {}),
+    ...(tzOffsetHours !== undefined ? { tzOffsetHours } : {}),
+    base,
+    slots: [...slots],
+  }
 }
 
 /**
  * Expand `slots` into sorted, merged epoch-ms spans intersecting `[startMs, endMs)`.
- * Uses exact UTC-offset calendar arithmetic so callers in any host timezone
- * see identical peak windows.
+ * Each slot uses its own `tzOffsetHours` (falling back to `tzOffsetHours`, default UTC+8),
+ * so callers in any host timezone and charts mixing different rule timezones merge cleanly.
  */
 export function peakWindowsInEpochSpan(
   slots: readonly DailySlot[],
@@ -1124,14 +1207,15 @@ export function peakWindowsInEpochSpan(
   if (slots.length === 0 || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
     return []
   }
-  const offsetSec = tzOffsetHours * 3600
-  const startDay = Math.floor((Math.floor(startMs / 1000) + offsetSec) / 86400)
-  const endDay = Math.floor((Math.ceil(endMs / 1000) + offsetSec) / 86400)
   const raw: PeakEpochSpan[] = []
-  for (let day = startDay; day <= endDay; day++) {
-    const weekday = (((day + 3) % 7) + 7) % 7 + 1
-    const dayKey = dayKeyFromLocalDayNumber(day)
-    for (const slot of slots) {
+  for (const slot of slots) {
+    const tz = slotTzOffsetHours(slot, tzOffsetHours)
+    const offsetSec = tz * 3600
+    const startDay = Math.floor((Math.floor(startMs / 1000) + offsetSec) / 86400)
+    const endDay = Math.floor((Math.ceil(endMs / 1000) + offsetSec) / 86400)
+    for (let day = startDay; day <= endDay; day++) {
+      const weekday = (((day + 3) % 7) + 7) % 7 + 1
+      const dayKey = dayKeyFromLocalDayNumber(day)
       if (!slotAppliesOnDay(slot, dayKey, weekday)) continue
       for (const win of slot.windows) {
         if (win.endMinute <= win.startMinute) continue
@@ -1159,9 +1243,9 @@ export function peakWindowsInEpochSpan(
 }
 
 /**
- * Project Beijing-time (or `tzOffsetHours`) peak slots onto one host-local
- * calendar day (`YYYY-MM-DD`) as fractional minute intervals in `[0, 1440]`.
- * Aligns 24-hour trend chart peak bands across all host timezones (and DST).
+ * Project peak slots onto one host-local calendar day (`YYYY-MM-DD`) as
+ * fractional minute intervals in `[0, 1440]`. Aligns 24-hour trend chart peak
+ * bands across all host timezones (and DST).
  */
 export function peakWindowsOnLocalDay(
   slots: readonly DailySlot[],
@@ -1189,21 +1273,23 @@ export function peakWindowsOnLocalDay(
 export function peakScheduleStatus(
   schedule: ActivePeakSchedule,
   nowMs: number,
-  tzOffsetHours: number = SLOT_TZ_OFFSET_HOURS,
+  tzOffsetHours?: number,
 ): PeakScheduleStatus {
+  const defaultTz = tzOffsetHours ?? schedule.tzOffsetHours ?? slotTzOffsetHours(schedule.slots[0], SLOT_TZ_OFFSET_HOURS)
   const horizonEnd = nowMs + 15 * 86_400_000
-  const spans = peakWindowsInEpochSpan(schedule.slots, nowMs - 86_400_000, horizonEnd, tzOffsetHours)
+  const spans = peakWindowsInEpochSpan(schedule.slots, nowMs - 86_400_000, horizonEnd, defaultTz)
   const activeSpan = spans.find(span => span.startMs <= nowMs && nowMs < span.endMs)
-  const slotIndex = matchingDailySlot(schedule.slots, Math.floor(nowMs / 1000), tzOffsetHours)
+  const slotIndex = matchingDailySlot(schedule.slots, Math.floor(nowMs / 1000), defaultTz)
   if (activeSpan !== undefined) {
     const slot = slotIndex >= 0 ? schedule.slots[slotIndex] : schedule.slots[0]
+    const activeTz = slotTzOffsetHours(slot, defaultTz)
     const multiplier = slot !== undefined ? peakMultiplierOf(slot.rates, schedule.base) : undefined
     const transition: PeakScheduleTransition | undefined = activeSpan.endMs < horizonEnd
       ? {
           atMs: activeSpan.endMs,
           toPeak: false,
-          minuteOfDay: localMinuteOfDay(Math.floor(activeSpan.endMs / 1000), tzOffsetHours),
-          weekday: localWeekday(Math.floor(activeSpan.endMs / 1000), tzOffsetHours),
+          minuteOfDay: localMinuteOfDay(Math.floor(activeSpan.endMs / 1000), activeTz),
+          weekday: localWeekday(Math.floor(activeSpan.endMs / 1000), activeTz),
           deltaMs: Math.max(0, activeSpan.endMs - nowMs),
         }
       : undefined
@@ -1216,16 +1302,17 @@ export function peakScheduleStatus(
   }
   const nextSpan = spans.find(span => span.startMs > nowMs)
   const nextSlotIdx = nextSpan !== undefined
-    ? matchingDailySlot(schedule.slots, Math.floor(nextSpan.startMs / 1000), tzOffsetHours)
+    ? matchingDailySlot(schedule.slots, Math.floor(nextSpan.startMs / 1000), defaultTz)
     : -1
   const nextSlot = nextSlotIdx >= 0 ? schedule.slots[nextSlotIdx] : schedule.slots[0]
+  const nextTz = slotTzOffsetHours(nextSlot, defaultTz)
   const multiplier = nextSlot !== undefined ? peakMultiplierOf(nextSlot.rates, schedule.base) : undefined
   const transition: PeakScheduleTransition | undefined = nextSpan !== undefined
     ? {
         atMs: nextSpan.startMs,
         toPeak: true,
-        minuteOfDay: localMinuteOfDay(Math.floor(nextSpan.startMs / 1000), tzOffsetHours),
-        weekday: localWeekday(Math.floor(nextSpan.startMs / 1000), tzOffsetHours),
+        minuteOfDay: localMinuteOfDay(Math.floor(nextSpan.startMs / 1000), nextTz),
+        weekday: localWeekday(Math.floor(nextSpan.startMs / 1000), nextTz),
         deltaMs: Math.max(0, nextSpan.startMs - nowMs),
       }
     : undefined
@@ -1933,6 +2020,10 @@ export type WholeStatsPayload = CostedSummaryWire & {
    * affinity, weekday/weekend and subagent delegation); absent on session/chip
    * reads and older host payloads. */
   activity?: ActivityInsights
+  /** Effective daily peak slots resolved for the active whole-scope filter
+   * window (honoring `(provider, model)` peak overrides); absent when flat-rate
+   * or on legacy host payloads. */
+  activePeakSlots?: readonly DailySlot[]
 }
 
 /** Client-decoded whole-log payload preserving the legacy fallback when an

@@ -21,7 +21,7 @@ import {
 } from './stats-query.ts'
 import { dayRangeFilter, filterRecordsByRange } from './stats.ts'
 import { REFUSAL_HEADERS, refusalText, routeRejection } from './stats-route.ts'
-import { BILL_SHARE_MAX_DAYS, BILL_SHARE_PATH, type BillShareSummary } from './wire.ts'
+import { BILL_SHARE_MAX_DAYS, BILL_SHARE_PATH, type BillShareSummary, type PeakRuleOverride } from './wire.ts'
 
 export { BILL_SHARE_PATH } from './wire.ts'
 
@@ -33,6 +33,8 @@ export interface BillShareRouteOptions {
   excludedCostProviders?: () => ReadonlySet<string>
   /** Reads the custom billing multipliers per provider route key. */
   providerCostMultipliers?: () => ReadonlyMap<string, number>
+  /** Reads the active user peak-pricing overrides. */
+  peakRules?: () => readonly PeakRuleOverride[]
   /** Clock for the previous-range window and `generatedAt`; defaults to now. */
   now?: () => Date
   /** Diagnostic sink; defaults to console. */
@@ -103,12 +105,14 @@ async function loadBillShare(
     ? undefined
     : options.excludedCostProviders?.()
   const providerCostMultipliers = options.providerCostMultipliers?.()
+  const peakRules = options.peakRules?.()
   const shared = {
     dataDir,
     isCurrentDir: () => dir() === dataDir,
     metaStoreOf,
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
     ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
+    ...(peakRules !== undefined ? { peakRules } : {}),
     nowMs: now.getTime(),
     logger,
   }

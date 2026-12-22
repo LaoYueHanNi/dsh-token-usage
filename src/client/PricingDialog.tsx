@@ -15,7 +15,7 @@ import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ContextTier, DailySlot, ModelPricing, ModelRates, RateWindow } from '../wire.ts'
-import { hasDailySlots } from '../wire.ts'
+import { formatUtcOffset, hasDailySlots, SLOT_TZ_OFFSET_HOURS } from '../wire.ts'
 import { dayKeyOf } from './day.ts'
 import { formatRate, formatRateWithSymbol, formatTokens } from './format.ts'
 import type { CurrencyView } from './format.ts'
@@ -136,9 +136,12 @@ export function slotCondition(slot: DailySlot, t: TranslateNS<'token-usage'>): s
     ? (calNote !== null ? t('pricing.calendarSuffix', { base: daysText, note: calNote }) : daysText)
     : calNote
   const windowsText = slot.windows.map(windowText).join(t('pricing.windowSep'))
+  const tzSuffix = slot.tzOffsetHours !== undefined && slot.tzOffsetHours !== SLOT_TZ_OFFSET_HOURS
+    ? ` (${formatUtcOffset(slot.tzOffsetHours)})`
+    : ''
   return dayQualifier !== null
-    ? `${baseLabel} · ${dayQualifier} ${windowsText}`
-    : `${baseLabel} ${windowsText}`
+    ? `${baseLabel} · ${dayQualifier} ${windowsText}${tzSuffix}`
+    : `${baseLabel} ${windowsText}${tzSuffix}`
 }
 
 /**

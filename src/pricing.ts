@@ -27,6 +27,12 @@ import { createHash } from 'node:crypto'
 import { createModelResolver, modelKey, validateModelIdentities } from './model-resolution.ts'
 import { AssociationError, associationWritesPaused, pricingDirectoryEpoch, readAssociations, withPricingDirectoryRead, withPricingDirectoryWrite, type AssociationSnapshot } from './pricing-associations.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
+import {
+  applyPeakRuleToModelRates,
+  normalizePeakRulesConfig,
+  peakRulesFingerprintInput,
+  resolvePeakRuleFor,
+} from './peak-rules.ts'
 import { DEFAULT_USD_EXCHANGE_RATE, matchingDailySlot, SLOT_TZ_OFFSET_HOURS } from './wire.ts'
 export { DEFAULT_USD_EXCHANGE_RATE } from './wire.ts'
 import type {
@@ -36,6 +42,7 @@ import type {
   ModelPricing,
   ModelRates,
   ModelResolution,
+  PeakRuleOverride,
   PricingOverviewModel,
   PricingTable,
   PricingUnavailableReason,
@@ -688,15 +695,20 @@ export interface PricingContext {
   fingerprint: string
   usdExchangeRate: number
   models: PricingOverviewModel[]
+  /** Active normalized user peak-pricing overrides (empty when using cloud defaults). */
+  peakRules: readonly PeakRuleOverride[]
   resolveModel(name: string): ModelResolution
   resolveAutomatic(name: string): ModelResolution
-  ratesForModel(name: string): ModelRates | undefined
+  /** Resolve effective rate rules for `(name, provider?)`, applying the highest-precedence peak override if any. */
+  ratesForModel(name: string, provider?: string): ModelRates | undefined
 }
 
 /** One immutable feed snapshot; its indexes are private and resolutions lazy. */
 export function pricingContextOf(feed: CloudPricingData | null, unavailableReason: PricingUnavailableReason = 'invalid-feed',
   associations: AssociationSnapshot = { state: 'ready', source: null, file: { version: 1, revision: 0, associations: [] } },
+  peakRules?: readonly PeakRuleOverride[],
 ): PricingContext {
+  const normalizedPeakRules = normalizePeakRulesConfig(peakRules)
   const identify = createModelResolver(feed?.models ?? [])
   const table = resolvedTable(name => resolveModel(name).modelId)
   const rates = new Map<string, ModelRates>()
@@ -734,6 +746,22 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
     resolutions.set(name, result)
     return result
   }
+  const overriddenRatesCache = new Map<string, ModelRates>()
+  const ratesForModel = (name: string, provider?: string): ModelRates | undefined => {
+    const id = resolveModel(name).modelId
+    if (id === undefined) return undefined
+    const baseRules = rates.get(id)
+    if (baseRules === undefined || normalizedPeakRules.length === 0) return baseRules
+    const matched = resolvePeakRuleFor(normalizedPeakRules, provider, id, name)
+    if (matched === undefined) return baseRules
+    const cacheKey = `${matched.id}\0${id}`
+    let derived = overriddenRatesCache.get(cacheKey)
+    if (derived === undefined) {
+      derived = applyPeakRuleToModelRates(baseRules, matched)
+      overriddenRatesCache.set(cacheKey, derived)
+    }
+    return derived
+  }
   class CanonicalIndex extends Map<string, string> {
     override get(name: string): string | undefined {
       const id = resolveModel(name).modelId
@@ -755,29 +783,45 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
   const associationsKey = associations.state === 'ready'
     ? associations.file.associations.map(saved => [modelKey(saved.sourceModel), modelKey(saved.targetModelId)]).sort((a, b) => a[0]!.localeCompare(b[0]!))
     : null
-  const fingerprint = createHash('sha256').update(JSON.stringify({ algorithm: 5, available: feed !== null, models: semantic, associations: associationsKey },
+  const activePeakRulesFp = peakRulesFingerprintInput(normalizedPeakRules)
+  const fingerprintPayload = activePeakRulesFp.length > 0
+    ? { algorithm: 5, available: feed !== null, models: semantic, associations: associationsKey, peakRules: activePeakRulesFp }
+    : { algorithm: 5, available: feed !== null, models: semantic, associations: associationsKey }
+  const fingerprint = createHash('sha256').update(JSON.stringify(fingerprintPayload,
     (key, value: unknown) => key === 'label' ? undefined : value)).digest('hex')
   return {
     ...(feed !== null ? { feedVersion: feed.version } : {}),
     ...(feed === null ? { unavailableReason } : {}),
     table, canonical, available: feed !== null, fingerprint,
     usdExchangeRate: feed?.usdExchangeRate ?? DEFAULT_USD_EXCHANGE_RATE,
-    associations, associationStatuses, models, resolveModel, resolveAutomatic: identify,
-    ratesForModel: name => {
-      const id = resolveModel(name).modelId
-      return id === undefined ? undefined : rates.get(id)
-    },
+    associations, associationStatuses, models, peakRules: normalizedPeakRules,
+    resolveModel, resolveAutomatic: identify,
+    ratesForModel,
   }
 }
 
-const contextCache = new Map<string, { source: string | null; reason: PricingUnavailableReason; associationKey: string; context: PricingContext }>()
+const contextCache = new Map<string, {
+  source: string | null
+  reason: PricingUnavailableReason
+  associationKey: string
+  peakRulesKey: string
+  context: PricingContext
+}>()
 
-export async function readPricingContext(dir: string, logger: LoggerLike = consoleLogger): Promise<PricingContext> {
-  return withPricingDirectoryRead(dir, () => readPricingContextLocked(dir, logger))
+export async function readPricingContext(
+  dir: string,
+  logger: LoggerLike = consoleLogger,
+  peakRules?: readonly PeakRuleOverride[],
+): Promise<PricingContext> {
+  return withPricingDirectoryRead(dir, () => readPricingContextLocked(dir, logger, peakRules))
 }
 
 /** Internal seam for association mutations that already hold the directory queue. */
-export async function readPricingContextLocked(dir: string, logger: LoggerLike = consoleLogger): Promise<PricingContext> {
+export async function readPricingContextLocked(
+  dir: string,
+  logger: LoggerLike = consoleLogger,
+  peakRules?: readonly PeakRuleOverride[],
+): Promise<PricingContext> {
   let reason: PricingUnavailableReason = 'invalid-feed'
   const [source, associations] = await Promise.all([readFile(join(dir, PRICING_CCSA_FILE), 'utf8').catch((error: unknown) => {
     reason = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable'
@@ -785,15 +829,18 @@ export async function readPricingContextLocked(dir: string, logger: LoggerLike =
     return null
   }), readAssociations(dir)])
   const associationKey = JSON.stringify([associations.source, associations.state === 'unavailable' ? associations.error : null])
+  const normalizedPeakRules = normalizePeakRulesConfig(peakRules)
+  const peakRulesKey = JSON.stringify(peakRulesFingerprintInput(normalizedPeakRules))
   const cached = contextCache.get(dir)
   if (cached !== undefined && cached.source === source && cached.associationKey === associationKey
+    && cached.peakRulesKey === peakRulesKey
     && (source !== null || cached.reason === reason)) return cached.context
   let value: unknown = null
   if (source !== null) {
     try { value = JSON.parse(source) } catch { reason = 'invalid-json'; logger.error('[token-usage] pricing mirror is not valid JSON') }
   }
-  const context = pricingContextOf(coerceCloudPricing(value), reason, associations)
-  contextCache.set(dir, { source, reason, associationKey, context })
+  const context = pricingContextOf(coerceCloudPricing(value), reason, associations, normalizedPeakRules)
+  contextCache.set(dir, { source, reason, associationKey, peakRulesKey, context })
   return context
 }
 

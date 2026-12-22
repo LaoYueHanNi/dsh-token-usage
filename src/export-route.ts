@@ -49,6 +49,7 @@ import {
   type DisplayCurrency,
   type ExportKind,
   type ExportLang,
+  type PeakRuleOverride,
 } from './wire.ts'
 
 export { EXPORT_PATH } from './wire.ts'
@@ -65,6 +66,8 @@ export interface ExportRouteOptions {
   excludedCostProviders?: () => ReadonlySet<string>
   /** Reads the custom billing multipliers per provider route key. */
   providerCostMultipliers?: () => ReadonlyMap<string, number>
+  /** Reads the active user peak-pricing overrides. */
+  peakRules?: () => readonly PeakRuleOverride[]
   /** Diagnostic sink; defaults to console. */
   logger?: LoggerLike
 }
@@ -145,6 +148,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
         const dataDir = dir()
         const excludedCostProviders = options.excludedCostProviders?.()
         const providerCostMultipliers = options.providerCostMultipliers?.()
+        const peakRules = options.peakRules?.()
         const loaded = await loadCostedStats({
           dataDir,
           isCurrentDir: () => dir() === dataDir,
@@ -157,6 +161,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
           needAllRecords: kind === 'records',
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
           ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
+          ...(peakRules !== undefined ? { peakRules } : {}),
           logger,
         })
         const { meta, context, summary } = loaded
@@ -222,7 +227,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
               let isPeak: boolean | undefined
               let costRmb: number | undefined
               if (costReady) {
-                const rules = rawModel !== '' ? context.ratesForModel(rawModel) : undefined
+                const rules = rawModel !== '' ? context.ratesForModel(rawModel, rec.provider) : undefined
                 if (rules !== undefined && rec.usage !== undefined) {
                   const inputTokens = rec.usage.inputTokens
                   const cacheReadTokens = rec.usage.cacheReadTokens ?? 0

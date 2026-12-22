@@ -144,7 +144,7 @@ import {
 import { UsageView } from './UsageView.tsx'
 import { USAGE_RAIL_TAB_ID, UsageDockController } from './usage-dock.ts'
 import { clearUsageViewCache } from './usage-view-cache.ts'
-import { providerCostMultipliersChanged } from './pricing-associations.ts'
+import { peakRulesChanged, providerCostMultipliersChanged } from './pricing-associations.ts'
 import { updateUiPrefs } from './ui-prefs.ts'
 import { en, NS, zh } from './locales.ts'
 
@@ -238,6 +238,7 @@ export interface SyncedConfigLike {
   readonly budget?: SyncedConfigRefLike<BudgetConfig | undefined>
   readonly excludedCostProviders?: SyncedConfigRefLike<readonly string[] | undefined>
   readonly providerCostMultipliers?: SyncedConfigRefLike<Readonly<Record<string, number>> | undefined>
+  readonly peakRules?: SyncedConfigRefLike<readonly import('../wire.ts').PeakRuleOverride[] | undefined>
   readonly alerts?: SyncedConfigRefLike<AlertsConfig | undefined>
 }
 
@@ -438,6 +439,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   const budgetRef = hasSyncedRef(config?.budget) ? config.budget : undefined
   const excludedProvidersRef = hasSyncedRef(config?.excludedCostProviders) ? config.excludedCostProviders : undefined
   const providerMultipliersRef = hasSyncedRef(config?.providerCostMultipliers) ? config.providerCostMultipliers : undefined
+  const peakRulesRef = hasSyncedRef(config?.peakRules) ? config.peakRules : undefined
   const alertsRef = hasSyncedRef(config?.alerts) ? config.alerts : undefined
 
   const readContextHealthEnabled = (): boolean => {
@@ -798,11 +800,16 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       providerCostMultipliersChanged()
       void alertsController.refreshFromServer()
     })
+    const unsubPeakRules = peakRulesRef?.subscribe(() => {
+      peakRulesChanged()
+      void alertsController.refreshFromServer()
+    })
     return () => {
       unsubPricing?.()
       unsubBudget?.()
       unsubExcluded?.()
       unsubMultipliers?.()
+      unsubPeakRules?.()
       if (budgetScrollTimer !== undefined) {
         clearTimeout(budgetScrollTimer)
         budgetScrollTimer = undefined

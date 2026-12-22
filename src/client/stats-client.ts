@@ -36,6 +36,7 @@ import {
   type CostState,
   type CostedModelRow,
   type CostedProviderRow,
+  type DailySlot,
   type DisplayCurrency,
   type GlobalContextHealthOverview,
   type GlobalToolAttributionOverview,
@@ -684,6 +685,8 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
   if (budget === null) throw invalidResponse('whole', 'invalid budget')
   const activity = decodeOptionalObject<ActivityInsights>(value['activity'])
   if (activity === null) throw invalidResponse('whole', 'invalid activity')
+  const activePeakSlots = decodeOptionalArray<DailySlot>(value['activePeakSlots'])
+  if (activePeakSlots === null) throw invalidResponse('whole', 'invalid activePeakSlots')
 
   return {
     scope: 'whole',
@@ -725,6 +728,7 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
     ...(budget !== undefined ? { budget } : {}),
     ...(activity !== undefined ? { activity } : {}),
+    ...(activePeakSlots !== undefined ? { activePeakSlots } : {}),
   }
 }
 

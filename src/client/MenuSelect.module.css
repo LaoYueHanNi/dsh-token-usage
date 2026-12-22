@@ -104,6 +104,101 @@
   max-width: calc(100vw - 24px);
 }
 
+.panelFloating {
+  z-index: 1000;
+  min-width: 160px;
+  max-width: min(360px, calc(100vw - 20px));
+}
+
+.panelSearchable {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 6px;
+}
+
+.searchBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  margin-bottom: 5px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 7px;
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.searchBar:focus-within {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.searchIcon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.searchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  outline: none;
+}
+
+.searchInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.searchClear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.searchClear:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.optionsList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.emptyState {
+  padding: 10px 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  text-align: center;
+}
+
+.pinnedDivider {
+  height: 1px;
+  margin: 4px 4px;
+  background: var(--dsw-alias-border-l1);
+}
+
 /* One option row: label left, check right when selected. */
 .option {
   display: flex;
@@ -122,7 +217,8 @@
   white-space: nowrap;
 }
 
-.option:hover {
+.option:hover,
+.optionActive {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 

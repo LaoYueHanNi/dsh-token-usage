@@ -28,16 +28,22 @@ import {
   serializeAlertsConfig,
 } from '../alerts.ts'
 import {
+  normalizePeakRulesConfig,
+  peakRulesEqual,
+  peakRulesExactEqual,
+  validatePeakRulesConfig,
+} from '../peak-rules.ts'
+import {
   BUDGET_WARN_RATIO_DEFAULT, BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
   DEFAULT_ALERTS_CONFIG, DIR_GUARD_PATH, MIGRATION_PATH, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   excludedCostProvidersEqual, excludedCostProvidersExactEqual, normalizeExcludedCostProviders,
   isValidProviderCostMultiplier, normalizeProviderCostMultipliers,
   providerCostMultipliersEqual, providerCostMultipliersExactEqual,
   type AlertsConfig, type BudgetAmountByCurrency, type BudgetConfig, type BudgetPeriodKind,
-  type DirectoryGuardView, type DisplayCurrency, type PeakAlertLeadMinutes, type ProviderBudgetConfig,
-  type ResolvedAlertsConfig,
+  type DirectoryGuardView, type DisplayCurrency, type PeakAlertLeadMinutes, type PeakRuleOverride,
+  type ProviderBudgetConfig, type ResolvedAlertsConfig,
 } from '../wire.ts'
-import { excludedCostProvidersChanged, pricingTableChanged, providerCostMultipliersChanged } from './pricing-associations.ts'
+import { excludedCostProvidersChanged, peakRulesChanged, pricingTableChanged, providerCostMultipliersChanged } from './pricing-associations.ts'
 
 /** Window event emitted when proactive-alert settings commit cleanly through CardForm. */
 export const ALERTS_CONFIG_CHANGED_EVENT = 'token-usage:alerts-config-changed'
@@ -155,6 +161,7 @@ export interface SectionValue {
   budget?: BudgetConfig
   excludedCostProviders?: string[]
   providerCostMultipliers?: Record<string, number>
+  peakRules?: PeakRuleOverride[]
   alerts?: AlertsConfig
 }
 
@@ -333,6 +340,77 @@ function hasInheritedNonDefaultAlerts(snapshot: CardFormTargetSnapshot<SectionVa
 }
 
 const alertsWriteQueues = new WeakMap<CardFormTarget<SectionValue>, Promise<void>>()
+
+type PeakRulesWrite =
+  | { action: 'set'; value: PeakRuleOverride[] }
+  | { action: 'unset' }
+
+function hasInheritedPeakRules(snapshot: CardFormTargetSnapshot<SectionValue>): boolean {
+  const rawBase = snapshot.base
+  if (isPlainRecord(rawBase)) {
+    return normalizePeakRulesConfig(rawBase['peakRules'] as readonly PeakRuleOverride[] | undefined).length > 0
+  }
+  return !Object.hasOwn(snapshot, 'base')
+}
+
+function resolvePeakRulesWrite(
+  snapshot: CardFormTargetSnapshot<SectionValue>,
+  nextRules: readonly PeakRuleOverride[],
+): PeakRulesWrite {
+  const normalized = normalizePeakRulesConfig(nextRules)
+  if (normalized.length > 0) return { action: 'set', value: normalized }
+  return hasInheritedPeakRules(snapshot)
+    ? { action: 'set', value: [] }
+    : { action: 'unset' }
+}
+
+function verifyPeakRulesWrite(
+  snapshot: CardFormTargetSnapshot<SectionValue>,
+  write: PeakRulesWrite,
+  expected: readonly PeakRuleOverride[],
+): boolean {
+  if (snapshot.status !== 'ready' || snapshot.value === undefined) return false
+  if (!peakRulesEqual(snapshot.value.peakRules, expected)) return false
+  const userLayer = isPlainRecord(snapshot.user) ? snapshot.user : undefined
+  const hasKey = userLayer !== undefined && Object.hasOwn(userLayer, 'peakRules')
+  if (write.action === 'unset') return !hasKey
+  return hasKey && peakRulesExactEqual(userLayer?.['peakRules'], write.value)
+}
+
+const peakRulesWriteQueues = new WeakMap<CardFormTarget<SectionValue>, Promise<void>>()
+
+/** Replace the entire custom peak-pricing override list in a serialized write queue. */
+export function savePeakRules(
+  target: CardFormTarget<SectionValue>,
+  nextRules: readonly PeakRuleOverride[],
+): Promise<boolean> {
+  try {
+    validatePeakRulesConfig(nextRules)
+  } catch {
+    return Promise.resolve(false)
+  }
+  const normalizedNext = normalizePeakRulesConfig(nextRules)
+  const tail = peakRulesWriteQueues.get(target) ?? Promise.resolve()
+  const result = tail.then(async () => {
+    try {
+      const snapshot = target.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable || snapshot.value === undefined) return false
+      const current = normalizePeakRulesConfig(snapshot.value.peakRules)
+      if (peakRulesEqual(current, normalizedNext)) return true
+      const write = resolvePeakRulesWrite(snapshot, normalizedNext)
+      const ok = write.action === 'set'
+        ? await target.set('peakRules', write.value)
+        : await target.unset('peakRules')
+      if (ok === false || !verifyPeakRulesWrite(target.getSnapshot(), write, normalizedNext)) return false
+    } catch {
+      return false
+    }
+    peakRulesChanged()
+    return true
+  })
+  peakRulesWriteQueues.set(target, result.then(() => undefined, () => undefined))
+  return result
+}
 
 /**
  * Persist proactive light-reminder settings immediately through a serialized
@@ -929,6 +1007,10 @@ export interface CardState {
   providerCostMultipliers: Record<string, number>
   /** Whether the user layer carries an explicit `providerCostMultipliers` entry. */
   providerCostMultipliersOverridden: boolean
+  /** Normalized custom peak-pricing override rules. */
+  peakRules: PeakRuleOverride[]
+  /** Whether the user layer carries an explicit `peakRules` entry. */
+  peakRulesOverridden: boolean
   /** Effective + staged proactive light-reminder configuration. */
   alerts: ResolvedAlertsConfig
   /** Whether the user layer holds (or a save will leave) an explicit `alerts` override. */
@@ -1003,6 +1085,8 @@ export interface CardActions {
     nextExcluded: readonly string[],
     nextMultipliers: Readonly<Record<string, number>>,
   ) => Promise<boolean>
+  /** Commit the full custom peak-pricing rule list from the peak-rules dialog. */
+  savePeakRules: (nextRules: readonly PeakRuleOverride[]) => Promise<boolean>
   /** Commit the full per-provider spending budget map from the secondary dialog. */
   saveProviderBudgets: (nextProviders: Readonly<Record<string, ProviderBudgetConfig>>) => Promise<boolean>
   /** Commit the complete spending budget (global + per-provider) from the budget dialog. */
@@ -1177,6 +1261,7 @@ export class CardForm {
       saveProviderCostMultipliers: (nextMultipliers) => saveProviderCostMultipliers(this.target, nextMultipliers),
       saveProviderCostSettings: (nextExcluded, nextMultipliers) =>
         saveProviderCostSettings(this.target, nextExcluded, nextMultipliers),
+      savePeakRules: (nextRules) => savePeakRules(this.target, nextRules),
       saveProviderBudgets: (nextProviders) => saveProviderBudgets(this.target, nextProviders),
       saveBudget: (nextBudget) => saveBudget(this.target, nextBudget),
       clearField: (field) => {
@@ -1657,6 +1742,10 @@ export class CardForm {
     return normalizeProviderCostMultipliers(this.snapshot().value?.providerCostMultipliers)
   }
 
+  private effectivePeakRules(): PeakRuleOverride[] {
+    return normalizePeakRulesConfig(this.snapshot().value?.peakRules)
+  }
+
   private hasInheritedNonDefaultAlerts(): boolean {
     return hasInheritedNonDefaultAlerts(this.snapshot())
   }
@@ -1926,6 +2015,8 @@ export class CardForm {
     const excludedCostProvidersOverridden = this.stored('excludedCostProviders')
     const providerCostMultipliers = this.effectiveProviderCostMultipliers()
     const providerCostMultipliersOverridden = this.stored('providerCostMultipliers')
+    const peakRules = this.effectivePeakRules()
+    const peakRulesOverridden = this.stored('peakRules')
     const alertsEval = this.evaluateAlertsDraft()
     const effBudget = this.effectiveBudgetConfig()
     const providerBudgets = sanitizeProviderBudgets(effBudget?.providers) ?? {}
@@ -1977,6 +2068,8 @@ export class CardForm {
       excludedCostProvidersOverridden,
       providerCostMultipliers,
       providerCostMultipliersOverridden,
+      peakRules,
+      peakRulesOverridden,
       alerts: alertsEval.staged,
       alertsOverridden: alertsEval.overridden,
       overridden,

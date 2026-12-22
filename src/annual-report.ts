@@ -591,7 +591,7 @@ export function computeAnnualReport(input: ComputeAnnualReportInput): AnnualRepo
     let recRefCost = 0
     let recBilledCost = 0
     if (pricing.available && rawModel !== '') {
-      const rules = pricing.ratesForModel(rawModel)
+      const rules = pricing.ratesForModel(rawModel, rec.provider)
       if (rules !== undefined) {
         const recTotals: UsageTotals = {
           requests: 1,

@@ -8,7 +8,7 @@
 
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { formatAlertClockMinute, type ProactiveAlertCandidate } from '../alerts.ts'
-import type { DisplayCurrency } from '../wire.ts'
+import { formatUtcOffset, SLOT_TZ_OFFSET_HOURS, type DisplayCurrency } from '../wire.ts'
 import { localizedProviderLabel } from './format.ts'
 
 function formatBudgetAmountStrict(amount: number, currency: DisplayCurrency): string {
@@ -35,20 +35,26 @@ export function formatProactiveAlertCopy(
   switch (alert.kind) {
     case 'peak-upcoming': {
       const mult = Number.isInteger(alert.multiplier) ? String(alert.multiplier) : alert.multiplier.toFixed(1)
+      const tzSuffix = alert.tzOffsetHours !== undefined && alert.tzOffsetHours !== SLOT_TZ_OFFSET_HOURS
+        ? ` (${formatUtcOffset(alert.tzOffsetHours)})`
+        : ''
       return {
         title: t('alerts.toast.peakUpcoming', {
           minutes: String(alert.remainingMinutes),
           brand: alert.brandLabel,
           multiplier: mult,
         }),
-        meta: `${formatAlertClockMinute(alert.windowStartMinute)}–${formatAlertClockMinute(alert.windowEndMinute)}`,
+        meta: `${formatAlertClockMinute(alert.windowStartMinute)}–${formatAlertClockMinute(alert.windowEndMinute)}${tzSuffix}`,
       }
     }
     case 'offpeak-start': {
       const start = formatAlertClockMinute(alert.offPeakStartMinute)
+      const tzSuffix = alert.tzOffsetHours !== undefined && alert.tzOffsetHours !== SLOT_TZ_OFFSET_HOURS
+        ? ` (${formatUtcOffset(alert.tzOffsetHours)})`
+        : ''
       const meta = alert.offPeakEndMinute !== null
-        ? `${start}–${formatAlertClockMinute(alert.offPeakEndMinute)}`
-        : t('alerts.toast.offPeakFrom', { start })
+        ? `${start}–${formatAlertClockMinute(alert.offPeakEndMinute)}${tzSuffix}`
+        : `${t('alerts.toast.offPeakFrom', { start })}${tzSuffix}`
       return {
         title: t('alerts.toast.offPeakStart', { brand: alert.brandLabel }),
         meta,

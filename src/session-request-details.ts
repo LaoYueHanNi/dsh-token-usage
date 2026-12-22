@@ -29,8 +29,8 @@ import { isProviderCostExcluded, peakMultiplierOf, resolveProviderCostMultiplier
 export interface RequestPricing {
   /** The rate identity one record bills at (the stats route's resolver). */
   resolve: (record: UsageRecord) => RateKey
-  /** The model's rate rules under the current table; undefined = unpriced. */
-  rulesOf: (model: string) => ModelRates | undefined
+  /** The model's rate rules under the current table (with optional provider override); undefined = unpriced. */
+  rulesOf: (model: string, provider?: string) => ModelRates | undefined
   /** Canonical model id after pricing aliases / regexes are resolved. */
   modelIdOf?: (model: string) => string
   /** Whether the pricing layer is ready at all (else costs read unknown). */
@@ -205,7 +205,7 @@ function priceOf(attempt: MergedAttempt, pricing: RequestPricing): {
     model: attempt.requestedModel,
     ...(attempt.responseModel !== undefined ? { responseModel: attempt.responseModel } : {}),
   })
-  const rules = model === '' ? undefined : pricing.rulesOf(model)
+  const rules = model === '' ? undefined : pricing.rulesOf(model, attempt.provider)
   if (attempt.recordTime === undefined || attempt.inputTokens === undefined || attempt.outputTokens === undefined) {
     // No durable settlement or usage → no billable figure. Not
     // an unpriced model — a pricing-status answer does not exist here.
@@ -223,6 +223,7 @@ function priceOf(attempt: MergedAttempt, pricing: RequestPricing): {
     sessionId: attempt.sessionId,
     model: attempt.requestedModel,
     ...(attempt.responseModel !== undefined ? { responseModel: attempt.responseModel } : {}),
+    ...(attempt.provider !== undefined ? { provider: attempt.provider } : {}),
     usage: {
       inputTokens: attempt.inputTokens,
       outputTokens: attempt.outputTokens,

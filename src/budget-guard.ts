@@ -25,6 +25,7 @@ import {
   type BudgetConfig,
   type BudgetSnapshot,
   type DisplayCurrency,
+  type PeakRuleOverride,
   type ProviderBudgetStatus,
 } from './wire.ts'
 
@@ -40,6 +41,8 @@ export interface BudgetGuardDeps {
   excludedCostProviders?: () => ReadonlySet<string>
   /** Reads the active map of custom provider billing multipliers. */
   providerCostMultipliers?: () => ReadonlyMap<string, number>
+  /** Reads the active user peak-pricing overrides. */
+  peakRules?: () => readonly PeakRuleOverride[]
   /** Reads the route key → display name mapping for friendly block messages. */
   providerNames?: () => Promise<Readonly<Record<string, string>>>
   /** Diagnostic sink; defaults to console. */
@@ -194,8 +197,9 @@ export class BudgetGuard {
     const dataDir = this.deps.dir()
     const excludedCostProviders = this.deps.excludedCostProviders?.()
     const providerCostMultipliers = this.deps.providerCostMultipliers?.()
+    const peakRules = this.deps.peakRules?.()
     const [context, providerNames] = await Promise.all([
-      readPricingContext(dataDir, this.logger),
+      readPricingContext(dataDir, this.logger, peakRules),
       this.deps.providerNames !== undefined
         ? this.deps.providerNames().catch(() => undefined)
         : Promise.resolve(undefined),
@@ -205,7 +209,7 @@ export class BudgetGuard {
       fingerprint: context.fingerprint,
       isCurrent: async () =>
         this.deps.dir() === dataDir
-        && (await readPricingContext(dataDir, this.logger)).fingerprint === context.fingerprint,
+        && (await readPricingContext(dataDir, this.logger, this.deps.peakRules?.())).fingerprint === context.fingerprint,
     })
     return evaluateGlobalBudget(whole, context, config, currency, nowMs, excludedCostProviders, providerNames, providerCostMultipliers)
   }

@@ -20,6 +20,7 @@ import {
   type AnnualReportPayload,
   type AnnualReportPrivacy,
   type DisplayCurrency,
+  type PeakRuleOverride,
 } from './wire.ts'
 
 export { ANNUAL_REPORT_PATH } from './wire.ts'
@@ -34,6 +35,8 @@ export interface AnnualReportRouteOptions {
   excludedCostProviders?: () => ReadonlySet<string>
   /** Reads the custom billing multipliers per provider route key. */
   providerCostMultipliers?: () => ReadonlyMap<string, number>
+  /** Reads the active user peak-pricing overrides. */
+  peakRules?: () => readonly PeakRuleOverride[]
   /** Clock provider for default year & YTD calculations; defaults to `() => new Date()`. */
   now?: () => Date
   /** Diagnostic sink; defaults to console. */
@@ -105,6 +108,7 @@ async function loadAnnualReport(
     ? undefined
     : options.excludedCostProviders?.()
   const providerCostMultipliers = options.providerCostMultipliers?.()
+  const peakRules = options.peakRules?.()
   const loaded = await loadCostedStats({
     dataDir,
     isCurrentDir: () => dir() === dataDir,
@@ -114,6 +118,7 @@ async function loadAnnualReport(
     needAllRecords: true,
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
     ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
+    ...(peakRules !== undefined ? { peakRules } : {}),
     nowMs: now.getTime(),
     logger,
   })

@@ -33,6 +33,7 @@ import {
   type AvailableProviderOption,
   type ChildGroup,
   type CostedSummary,
+  type PeakRuleOverride,
   type StatsScope,
   type TokenSummary,
   type UsageProviderRow,
@@ -94,7 +95,7 @@ export function createMetaStoreReader(logger: LoggerLike = consoleLogger): (data
  */
 export function createPricingRateResolver(context: PricingContext): RateResolver {
   return (record) => {
-    const rules = context.ratesForModel(effectiveModelOf(record))
+    const rules = context.ratesForModel(effectiveModelOf(record), record.provider)
     if (rules === undefined) return UNPRICED_KEY
     const tokens = record.usage
     const contextSize = tokens === undefined
@@ -181,6 +182,7 @@ export interface LoadCostedStatsOptions {
   needAllRecords?: boolean
   excludedCostProviders?: ReadonlySet<string>
   providerCostMultipliers?: ReadonlyMap<string, number>
+  peakRules?: readonly PeakRuleOverride[]
   /** Anchor wall-clock timestamp so rollup day boundary matches caller's budget/date evaluation. */
   nowMs?: number
   logger?: LoggerLike
@@ -247,7 +249,7 @@ export async function loadAlertsStatsBase(options: LoadCostedStatsOptions): Prom
     childGroups = resolved.childGroups
   }
 
-  const context = await readPricingContext(dataDir, logger)
+  const context = await readPricingContext(dataDir, logger, options.peakRules)
   throwIfAborted(signal)
   const resolve = createPricingRateResolver(context)
 
@@ -270,7 +272,7 @@ export async function loadAlertsStatsBase(options: LoadCostedStatsOptions): Prom
   const whole = await buildSummary(dataDir, now, resolve, logger, {
     fingerprint: context.fingerprint,
     isCurrent: async () => options.isCurrentDir()
-      && (await readPricingContext(dataDir, logger)).fingerprint === context.fingerprint,
+      && (await readPricingContext(dataDir, logger, options.peakRules)).fingerprint === context.fingerprint,
   })
   throwIfAborted(signal)
 

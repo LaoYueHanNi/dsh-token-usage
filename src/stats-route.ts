@@ -14,6 +14,7 @@ import type { MigrationProgress } from './migrate.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { readPricingContext } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
+import { resolvePeakRuleFor } from './peak-rules.ts'
 import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildSessionRows, buildSubagentRoster, dayRangeFilter, filterRecordsByRange, filterSummary, requestSeriesSplitOf, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
 import type { RateResolver } from './stats.ts'
 import { createMetaStoreReader, isValidDayRange, loadAlertsStatsBase, loadCostedStats } from './stats-query.ts'
@@ -41,7 +42,7 @@ import {
   resolveAlertsConfig,
 } from './alerts.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, serializeProviderCostMultipliers, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PeakRuleOverride, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -256,6 +257,8 @@ export interface StatsRouteOptions {
   excludedCostProviders?: () => ReadonlySet<string>
   /** Reads the map of custom billing multipliers per provider route key. */
   providerCostMultipliers?: () => ReadonlyMap<string, number>
+  /** Reads the active user peak-pricing overrides per request. */
+  peakRules?: () => readonly PeakRuleOverride[]
 }
 
 /** Live progress of a data-directory relocation; undefined when none runs. */
@@ -694,6 +697,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const logger = options.logger ?? consoleLogger
         const excludedCostProviders = options.excludedCostProviders?.()
         const providerCostMultipliers = options.providerCostMultipliers?.()
+        const peakRules = options.peakRules?.()
         const serializedMultipliers = serializeProviderCostMultipliers(providerCostMultipliers)
         const isProvidersOnly = filter.fields === 'providers'
         const isAlertsOnly = filter.fields === 'alerts'
@@ -710,6 +714,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             childGroups: [],
             needAllRecords: true,
             ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+            ...(peakRules !== undefined ? { peakRules } : {}),
             nowMs: asOf,
             logger,
           })
@@ -730,22 +735,25 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           )
           const peakSchedules: ActivePeakSchedule[] = []
           if (context.available) {
-            const seenModelIds = new Set<string>()
-            const considerModel = (rawModel: string): void => {
+            const seenScheduleKeys = new Set<string>()
+            const considerModel = (rawModel: string, provider?: string): void => {
               if (rawModel === '') return
-              const rules = context.ratesForModel(rawModel)
+              const rules = context.ratesForModel(rawModel, provider)
               if (rules === undefined) return
               const modelId = context.resolveModel(rawModel).modelId ?? rawModel
-              if (seenModelIds.has(modelId)) return
-              seenModelIds.add(modelId)
-              const schedule = activePeakScheduleOf(modelId, rules, asOf)
+              const matchedRule = resolvePeakRuleFor(context.peakRules, provider, modelId, rawModel)
+              const scopedProvider = matchedRule?.provider !== undefined ? provider : undefined
+              const dedupeKey = `${scopedProvider ?? ''}\0${modelId}`
+              if (seenScheduleKeys.has(dedupeKey)) return
+              seenScheduleKeys.add(dedupeKey)
+              const schedule = activePeakScheduleOf(modelId, rules, asOf, scopedProvider)
               if (schedule !== undefined) peakSchedules.push(schedule)
             }
             if (filter.model !== undefined && !isProviderCostExcluded(filter.provider, excludedCostProviders)) {
-              considerModel(filter.model)
+              considerModel(filter.model, filter.provider)
             }
             if (scoped !== undefined) {
-              let fallback = ''
+              let fallback: { model: string; provider?: string } | undefined
               for (let i = scoped.length - 1; i >= 0; i -= 1) {
                 const rec = scoped[i]!
                 if (rec.kind === 'web' || rec.kind === 'failure' || rec.failureCode !== undefined) continue
@@ -753,13 +761,13 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
                 const model = effectiveModelOf(rec)
                 if (model === '') continue
                 if (rec.kind !== 'aux') {
-                  considerModel(model)
-                  fallback = ''
+                  considerModel(model, rec.provider)
+                  fallback = undefined
                   break
                 }
-                if (fallback === '') fallback = model
+                if (fallback === undefined) fallback = { model, ...(rec.provider !== undefined ? { provider: rec.provider } : {}) }
               }
-              if (fallback !== '') considerModel(fallback)
+              if (fallback !== undefined) considerModel(fallback.model, fallback.provider)
             }
             if (allRecords !== undefined) {
               const cutoffMs = asOf - RECENT_PEAK_MODEL_WINDOW_MS
@@ -768,7 +776,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
                 if (rec.time < cutoffMs) continue
                 if (rec.kind === 'aux' || rec.kind === 'web' || rec.kind === 'failure' || rec.failureCode !== undefined) continue
                 if (isProviderCostExcluded(rec.provider, excludedCostProviders)) continue
-                considerModel(effectiveModelOf(rec))
+                considerModel(effectiveModelOf(rec), rec.provider)
               }
             }
           }
@@ -840,6 +848,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           needAllRecords: !isProvidersOnly && filter.root === undefined && filter.sessionIds.length === 0,
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
           ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
+          ...(peakRules !== undefined ? { peakRules } : {}),
           nowMs: asOf,
           logger,
         })
@@ -1041,7 +1050,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             live: liveObserver?.snapshot(filter.sessionIds, asOf) ?? { attempts: [], activeCount: 0 },
             pricing: {
               resolve,
-              rulesOf: name => context.ratesForModel(name),
+              rulesOf: (name, provider) => context.ratesForModel(name, provider),
               modelIdOf: name => context.resolveModel(name).modelId ?? name,
               ready: summary.costState === 'ready',
               ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
@@ -1237,8 +1246,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         // models stay undefined.
         const peakSchedule = scoped !== undefined && summary.costState === 'ready'
           ? (() => {
-            let activeRaw = ''
-            let fallbackRaw = ''
+            let activeEntry: { model: string; provider?: string } | undefined
+            let fallbackEntry: { model: string; provider?: string } | undefined
             for (let i = scoped.length - 1; i >= 0; i -= 1) {
               const rec = scoped[i]!
               if (rec.kind === 'web' || rec.kind === 'failure' || rec.failureCode !== undefined) continue
@@ -1246,19 +1255,57 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
               const model = effectiveModelOf(rec)
               if (model === '') continue
               if (rec.kind !== 'aux') {
-                activeRaw = model
+                activeEntry = { model, ...(rec.provider !== undefined ? { provider: rec.provider } : {}) }
                 break
               }
-              if (fallbackRaw === '') fallbackRaw = model
+              if (fallbackEntry === undefined) {
+                fallbackEntry = { model, ...(rec.provider !== undefined ? { provider: rec.provider } : {}) }
+              }
             }
-            const chosen = activeRaw !== ''
-              ? activeRaw
-              : (fallbackRaw !== '' ? fallbackRaw : (summary.byModel.find(row => row.allCostExcluded !== true)?.model ?? ''))
-            if (chosen === '') return undefined
-            const rules = context.ratesForModel(chosen)
+            const chosen: { model: string; provider?: string } | undefined = activeEntry
+              ?? fallbackEntry
+              ?? (() => {
+                const top = summary.byModel.find(row => row.allCostExcluded !== true)?.model
+                return top !== undefined && top !== '' ? { model: top } : undefined
+              })()
+            if (chosen === undefined) return undefined
+            const rules = context.ratesForModel(chosen.model, chosen.provider)
             if (rules === undefined) return undefined
-            const modelId = context.resolveModel(chosen).modelId ?? chosen
-            return activePeakScheduleOf(modelId, rules, asOf)
+            const modelId = context.resolveModel(chosen.model).modelId ?? chosen.model
+            const matchedRule = resolvePeakRuleFor(context.peakRules, chosen.provider, modelId, chosen.model)
+            const scopedProvider = matchedRule?.provider !== undefined ? chosen.provider : undefined
+            return activePeakScheduleOf(modelId, rules, asOf, scopedProvider)
+          })()
+          : undefined
+        const wholeActivePeakSlots: DailySlot[] | undefined = scoped === undefined && summary.costState === 'ready'
+          ? (() => {
+            const seenPairs = new Set<string>()
+            const seenSlotSigs = new Set<string>()
+            const slots: DailySlot[] = []
+            for (const row of summary.rateRows) {
+              if (isProviderCostExcluded(row.provider, excludedCostProviders)) continue
+              const modelId = context.resolveModel(row.model).modelId ?? row.model
+              const pairKey = `${row.provider ?? ''}\0${modelId}`
+              if (seenPairs.has(pairKey)) continue
+              seenPairs.add(pairKey)
+              const rules = context.ratesForModel(row.model, row.provider)
+              if (rules === undefined) continue
+              const schedule = activePeakScheduleOf(modelId, rules, asOf, row.provider)
+              if (schedule === undefined) continue
+              for (const slot of schedule.slots) {
+                const sig = JSON.stringify({
+                  w: slot.windows,
+                  d: slot.daysOfWeek ?? null,
+                  o: slot.offDays ?? null,
+                  k: slot.workDays ?? null,
+                  tz: slot.tzOffsetHours ?? null,
+                })
+                if (seenSlotSigs.has(sig)) continue
+                seenSlotSigs.add(sig)
+                slots.push(slot)
+              }
+            }
+            return slots.length > 0 ? slots : undefined
           })()
           : undefined
         const availableProviders: AvailableProviderOption[] = loaded.availableProviders.map(item => {
@@ -1330,6 +1377,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),
             ...(budget !== undefined ? { budget } : {}),
             ...(activity !== undefined ? { activity } : {}),
+            ...(wholeActivePeakSlots !== undefined ? { activePeakSlots: wholeActivePeakSlots } : {}),
           } satisfies WholeStatsPayload
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',

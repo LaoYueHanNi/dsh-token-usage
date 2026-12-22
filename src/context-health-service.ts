@@ -2011,9 +2011,9 @@ export class ContextHealthService {
     const divisor = input.currency === 'USD' ? input.pricing.usdExchangeRate : 1
     const pricingBaseReady = input.costState === 'ready' && input.pricing.available
 
-    const resolveUnitRates = (model: string, timeMs: number, promptTokens: number): ContextHealthUnitRates | null => {
+    const resolveUnitRates = (model: string, timeMs: number, promptTokens: number, provider?: string): ContextHealthUnitRates | null => {
       if (!pricingBaseReady || model === '') return null
-      const rules = input.pricing.ratesForModel(model)
+      const rules = input.pricing.ratesForModel(model, provider)
       if (rules === undefined) return null
       const { prices } = resolveRate(rules, timeMs, promptTokens)
       return {
@@ -2042,6 +2042,7 @@ export class ContextHealthService {
       activeModel,
       lastMainRecord?.time ?? Date.now(),
       activeTokens,
+      lastMainRecord?.provider,
     )
     const pricingReliable = pricingBaseReady && activeRates !== null
 
@@ -2063,10 +2064,10 @@ export class ContextHealthService {
       const promptTokens = usage !== undefined
         ? usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
         : 0
-      const rates = resolveUnitRates(model, record.time, promptTokens)
+      const rates = resolveUnitRates(model, record.time, promptTokens, record.provider)
       let rowCost = 0
       if (pricingBaseReady && usage !== undefined && model !== '') {
-        const rules = input.pricing.ratesForModel(model)
+        const rules = input.pricing.ratesForModel(model, record.provider)
         if (rules !== undefined) {
           const { prices } = resolveRate(rules, record.time, promptTokens)
           rowCost = costOf({

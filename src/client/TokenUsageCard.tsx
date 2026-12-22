@@ -31,6 +31,7 @@ import { CustomQuotaDialog, formatCustomQuotaSummary } from './CustomQuotaDialog
 import { ExcludedProvidersDialog, formatProviderCostSummary } from './ExcludedProvidersDialog.tsx'
 import { HoverHint } from './HoverHint.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
+import { PeakRulesDialog, summarizePeakRules } from './PeakRulesDialog.tsx'
 import { ProactiveAlertsDialog, summarizeAlerts } from './ProactiveAlertsDialog.tsx'
 import { ProviderBudgetDialog } from './ProviderBudgetDialog.tsx'
 import { pricingTableChanged } from './pricing-associations.ts'
@@ -95,6 +96,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const [providersDialogOpen, setProvidersDialogOpen] = useState(false)
   const [customQuotaDialogOpen, setCustomQuotaDialogOpen] = useState(false)
   const [customQuotaSummary, setCustomQuotaSummary] = useState<CustomQuotaConfigPayload | null>(null)
+  const [peakRulesDialogOpen, setPeakRulesDialogOpen] = useState(false)
   const [providerBudgetDialogOpen, setProviderBudgetDialogOpen] = useState(false)
   const [alertsDialogOpen, setAlertsDialogOpen] = useState(false)
   const { t } = props
@@ -653,6 +655,41 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 <CustomQuotaDialog
                   onConfigChanged={next => { setCustomQuotaSummary(next) }}
                   onClose={() => { setCustomQuotaDialogOpen(false) }}
+                  t={t}
+                />
+              )
+              : null}
+            <div className={css.budgetSection} data-peak-rules-section="true">
+              <div className={css.budgetHead}>
+                <span className={css.titleWithHint}>
+                  <span className={css.budgetTitle}>{t('card.peakRules.title')}</span>
+                  <SettingHint label={t('card.peakRules.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                  {state.peakRulesOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+                </span>
+              </div>
+              <div className={css.excludedSummaryRow} data-peak-rules-summary="true">
+                <span className={css.excludedSummaryText}>
+                  {summarizePeakRules(state.peakRules ?? [], t)}
+                </span>
+                <button
+                  type="button"
+                  className={css.browse}
+                  aria-haspopup="dialog"
+                  data-peak-rules-manage
+                  onClick={() => { setPeakRulesDialogOpen(true) }}
+                >
+                  {t('card.peakRules.manage')}
+                </button>
+              </div>
+            </div>
+            {peakRulesDialogOpen
+              ? (
+                <PeakRulesDialog
+                  peakRules={state.peakRules ?? []}
+                  locked={lockInput}
+                  readOnly={!state.writable}
+                  onSave={nextRules => props.savePeakRules?.(nextRules) ?? Promise.resolve(false)}
+                  onClose={() => { setPeakRulesDialogOpen(false) }}
                   t={t}
                 />
               )

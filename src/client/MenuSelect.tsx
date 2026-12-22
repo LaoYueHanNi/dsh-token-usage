@@ -23,7 +23,7 @@
  * @module token-usage/client/MenuSelect
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useDropdownClamp } from './use-dropdown-clamp.ts'
@@ -56,6 +56,16 @@ export interface MenuSelectProps {
    * with fixed viewport placement so scroll containers cannot clip options.
    */
   portal?: boolean
+  /** Show a sticky search input at the top of the popover to filter options. */
+  searchable?: boolean
+  /** Placeholder copy for the search input when `searchable` is true. */
+  searchPlaceholder?: string
+  /** Empty-state text when search matches no regular options. */
+  emptyText?: string
+  /** Option values kept pinned below a divider even when filtered out (e.g. manual entry). */
+  pinnedBottomValues?: readonly string[]
+  /** Portal and position the panel with `useFloatingOverlay` to escape scrollable containers. */
+  floating?: boolean
 }
 
 /**
@@ -73,73 +83,131 @@ export function MenuSelect({
   fullWidth = false,
   disabled = false,
   portal = false,
+  searchable = false,
+  searchPlaceholder,
+  emptyText,
+  pinnedBottomValues,
+  floating = false,
 }: MenuSelectProps): ReactNode {
   const rootRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
-  // One ref per option row; index-aligned with the options prop.
+  const listRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  // One ref per rendered option row; index-aligned with visibleOptions.
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([])
   const [open, setOpen] = useState(false)
-  const shiftX = useDropdownClamp(open && !portal, panelRef)
-  const portalMinWidthRef = useRef<number | undefined>(undefined)
-  // The row focus roams over (index into options); a ref, not state — the
-  // DOM focus itself is the source of truth, this only remembers it for
-  // Enter/Space and re-opening.
-  const focusIndexRef = useRef(0)
+  const usePortal = portal || floating
+  const [query, setQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(0)
+  const [triggerWidth, setTriggerWidth] = useState<number | undefined>(undefined)
 
-  const close = (): void => {
-    setOpen(false)
-    triggerRef.current?.focus({ preventScroll: true })
-  }
+  const pinnedSet = useMemo(() => new Set(pinnedBottomValues ?? []), [pinnedBottomValues])
+  const { regularOptions, pinnedOptions, visibleOptions } = useMemo(() => {
+    const q = searchable ? query.trim().toLowerCase() : ''
+    const regular: MenuOption[] = []
+    const pinned: MenuOption[] = []
+    for (const option of options) {
+      if (pinnedSet.has(option.value)) {
+        pinned.push(option)
+        continue
+      }
+      if (q === '' || option.label.toLowerCase().includes(q) || option.value.toLowerCase().includes(q)) {
+        regular.push(option)
+      }
+    }
+    return {
+      regularOptions: regular,
+      pinnedOptions: pinned,
+      visibleOptions: [...regular, ...pinned],
+    }
+  }, [options, pinnedSet, query, searchable])
 
-  const overlay = useFloatingOverlay({
-    open: portal && open,
+  const shiftX = useDropdownClamp(open && !usePortal, panelRef)
+  const floatingOverlay = useFloatingOverlay({
+    open: open && usePortal,
     anchor: triggerRef,
     panelRef,
     preferredSide: 'bottom',
     align: 'start',
     gap: 6,
-    margin: 12,
-    estimatedWidth: 200,
-    estimatedHeight: Math.min(240, Math.max(44, options.length * 28 + 12)),
+    margin: 10,
+    estimatedWidth: triggerWidth ?? 220,
+    estimatedHeight: searchable ? 260 : 220,
     constrainHeight: true,
-    maxHeightCap: 240,
-    onOutsideScroll: 'close',
+    maxHeightCap: searchable ? 280 : 240,
+    onOutsideScroll: floating ? 'reposition' : 'close',
     onResize: 'reposition',
     dismissOnOutsidePointer: true,
     restoreFocusOnDismiss: true,
-    onDismiss: () => { setOpen(false) },
-    layoutDeps: [options.length],
+    onDismiss: () => {
+      setOpen(false)
+      setQuery('')
+    },
+    layoutDeps: [visibleOptions.length, query, triggerWidth],
   })
+
+  // The row focus roams over (index into visibleOptions); a ref, not state — the
+  // DOM focus itself is the source of truth in non-searchable mode.
+  const focusIndexRef = useRef(0)
+
+  const close = (): void => {
+    setOpen(false)
+    setQuery('')
+    triggerRef.current?.focus({ preventScroll: true })
+  }
 
   // Opening lands focus on the selected option (or the first), centered
   // in the list — native-select parity, so a long model list opens with
   // the current choice in view.
   const openMenu = (): void => {
     if (disabled) return
-    if (portal && triggerRef.current !== null) {
-      const width = triggerRef.current.getBoundingClientRect().width
-      portalMinWidthRef.current = width > 0 ? width : undefined
+    if (usePortal && triggerRef.current !== null) {
+      const w = triggerRef.current.getBoundingClientRect().width
+      if (w > 0) setTriggerWidth(Math.round(w))
     }
-    const selected = options.findIndex(option => option.value === value)
-    focusIndexRef.current = selected >= 0 ? selected : 0
+    setQuery('')
+    const initialList = [
+      ...options.filter(option => !pinnedSet.has(option.value)),
+      ...options.filter(option => pinnedSet.has(option.value)),
+    ]
+    const selected = initialList.findIndex(option => option.value === value)
+    const idx = selected >= 0 ? selected : 0
+    focusIndexRef.current = idx
+    setActiveIndex(idx)
     setOpen(true)
   }
 
   useEffect(() => {
-    if (disabled && open) setOpen(false)
+    if (disabled && open) {
+      setOpen(false)
+      setQuery('')
+    }
   }, [disabled, open])
 
-  // Outside pointerdown / Escape close — register on the shared LIFO Escape
-  // stack so Escape never leaks to an enclosing dialog. The outside path
-  // does NOT steal focus (the user is already interacting elsewhere); Escape
-  // refocuses the trigger. Portal mode delegates both handlers to
-  // `useFloatingOverlay` to avoid duplicate listeners.
+  // Keep activeIndex in bounds as search narrows or widens the visible options.
   useEffect(() => {
-    if (!open || portal) return
+    if (!open || !searchable) return
+    if (visibleOptions.length === 0) {
+      setActiveIndex(-1)
+      return
+    }
+    const selected = query.trim() === ''
+      ? visibleOptions.findIndex(option => option.value === value)
+      : -1
+    const next = selected >= 0 ? selected : 0
+    focusIndexRef.current = next
+    setActiveIndex(next)
+  }, [open, searchable, query, visibleOptions, value])
+
+  // Non-portal outside pointerdown / Escape close — portal/floating mode
+  // delegates both directly to `useFloatingOverlay`.
+  useEffect(() => {
+    if (!open || usePortal) return
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Node && rootRef.current?.contains(event.target) === true) return
       setOpen(false)
+      setQuery('')
     }
     const unregisterEscape = registerOverlayEscape({
       panelRef,
@@ -150,54 +218,80 @@ export function MenuSelect({
       unregisterEscape()
       document.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [open, portal])
+  }, [open, usePortal])
 
-  // After the panel renders: focus the remembered row without scrolling the
-  // page, then center it ONLY inside the panel's own scrollport (calling
-  // `scrollIntoView` would bubble up and jump enclosing settings scroll containers).
+  // After the panel renders: focus search input (when searchable) or focus
+  // the remembered row, and center the selected row ONLY inside the list's
+  // own scrollport (never calling `scrollIntoView`).
   useEffect(() => {
     if (!open) return
+    const scrollContainer = listRef.current ?? panelRef.current
     const button = optionRefs.current[focusIndexRef.current]
-    if (button === undefined || button === null) return
-    button.focus({ preventScroll: true })
-    const panel = panelRef.current
-    if (panel !== null && panel.scrollHeight > panel.clientHeight) {
-      panel.scrollTop = Math.max(0, button.offsetTop - (panel.clientHeight - button.offsetHeight) / 2)
+    if (searchable) {
+      searchInputRef.current?.focus({ preventScroll: true })
+    } else if (button !== undefined && button !== null) {
+      button.focus({ preventScroll: true })
     }
-  }, [open])
+    if (button !== undefined && button !== null && scrollContainer !== null && scrollContainer.scrollHeight > scrollContainer.clientHeight) {
+      scrollContainer.scrollTop = Math.max(0, button.offsetTop - (scrollContainer.clientHeight - button.offsetHeight) / 2)
+    }
+  }, [open, searchable])
 
-  const commit = (index: number): void => {
-    const option = options[index]
+  const commitOption = (option: MenuOption | undefined): void => {
     if (option === undefined) return
     close()
     onChange(option.value)
   }
 
+  const commit = (index: number): void => {
+    commitOption(visibleOptions[index])
+  }
+
+  const scrollRowIntoList = (index: number): void => {
+    const scrollContainer = listRef.current ?? panelRef.current
+    const button = optionRefs.current[index]
+    if (scrollContainer === null || button === undefined || button === null) return
+    const top = button.offsetTop
+    const bottom = top + button.offsetHeight
+    if (top < scrollContainer.scrollTop) {
+      scrollContainer.scrollTop = top
+    } else if (bottom > scrollContainer.scrollTop + scrollContainer.clientHeight) {
+      scrollContainer.scrollTop = bottom - scrollContainer.clientHeight
+    }
+  }
+
   const moveFocus = (index: number): void => {
-    const next = Math.max(0, Math.min(options.length - 1, index))
+    if (visibleOptions.length === 0) return
+    const next = Math.max(0, Math.min(visibleOptions.length - 1, index))
     focusIndexRef.current = next
+    if (searchable) {
+      setActiveIndex(next)
+      scrollRowIntoList(next)
+      return
+    }
     // A plain focus: the browser scrolls the newly focused row into view
     // with minimal movement, which is what roaming wants.
     optionRefs.current[next]?.focus()
   }
 
-  // Roving keys on the panel (events bubble from the option buttons).
-  // Enter/Space are handled here with preventDefault so the UA does not
-  // synthesize a second click on the focused button.
+  // Roving keys on the panel (events bubble from the search box or option buttons).
   const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key === 'ArrowDown') {
       event.preventDefault()
-      moveFocus(focusIndexRef.current + 1)
+      moveFocus((searchable ? activeIndex : focusIndexRef.current) + 1)
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
-      moveFocus(focusIndexRef.current - 1)
-    } else if (event.key === 'Home') {
+      moveFocus((searchable ? activeIndex : focusIndexRef.current) - 1)
+    } else if (event.key === 'Home' && (!searchable || event.target !== searchInputRef.current)) {
       event.preventDefault()
       moveFocus(0)
-    } else if (event.key === 'End') {
+    } else if (event.key === 'End' && (!searchable || event.target !== searchInputRef.current)) {
       event.preventDefault()
-      moveFocus(options.length - 1)
-    } else if (event.key === 'Enter' || event.key === ' ') {
+      moveFocus(visibleOptions.length - 1)
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      commit(searchable ? activeIndex : focusIndexRef.current)
+    } else if (event.key === ' ' && !searchable) {
       event.preventDefault()
       commit(focusIndexRef.current)
     }
@@ -223,51 +317,119 @@ export function MenuSelect({
   const panelClass = [
     styles['panel'],
     fullWidth ? styles['panelFullWidth'] : '',
+    searchable ? styles['panelSearchable'] : '',
     portal ? styles['panelPortal'] : '',
+    floating ? styles['panelFloating'] : '',
   ].join(' ').trim()
 
-  const panelNode = open
-    ? (
-      <div
-        ref={panelRef}
-        className={panelClass}
-        style={portal
-          ? {
-            left: `${overlay.left}px`,
-            top: `${overlay.top}px`,
-            ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
-            ...(portalMinWidthRef.current !== undefined ? { minWidth: `${portalMinWidthRef.current}px` } : {}),
-            maxWidth: 'calc(100vw - 24px)',
+  const panelStyle = usePortal
+    ? {
+        position: 'fixed' as const,
+        left: `${String(floatingOverlay.left)}px`,
+        top: `${String(floatingOverlay.top)}px`,
+        ...(triggerWidth !== undefined ? { minWidth: `${String(triggerWidth)}px` } : {}),
+        ...(floatingOverlay.maxHeight !== undefined ? { maxHeight: `${String(floatingOverlay.maxHeight)}px` } : {}),
+      }
+    : (shiftX !== 0 ? { transform: `translateX(${String(shiftX)}px)` } : undefined)
+
+  optionRefs.current.length = visibleOptions.length
+
+  const renderOptionRow = (option: MenuOption, index: number): ReactNode => {
+    const isSelected = option.value === value
+    const isActive = searchable && index === activeIndex
+    const optionClass = [
+      styles['option'],
+      isSelected ? styles['optionSelected'] : '',
+      isActive ? styles['optionActive'] : '',
+    ].join(' ').trim()
+    return (
+      <button
+        key={option.value}
+        type="button"
+        role="option"
+        // Roving focus: only code moves focus into the list, so
+        // the rows stay out of the Tab ring.
+        tabIndex={-1}
+        ref={element => { optionRefs.current[index] = element }}
+        className={optionClass}
+        aria-selected={isSelected}
+        onMouseEnter={() => {
+          if (searchable) {
+            focusIndexRef.current = index
+            setActiveIndex(index)
           }
-          : (shiftX !== 0 ? { transform: `translateX(${String(shiftX)}px)` } : undefined)}
-        role="listbox"
-        aria-label={ariaLabel}
-        onKeyDown={onPanelKeyDown}
+        }}
+        onClick={() => { commitOption(option) }}
       >
-        {options.map((option, index) => {
-          const isSelected = option.value === value
-          const optionClass = [styles['option'], isSelected ? styles['optionSelected'] : ''].join(' ').trim()
-          return (
-            <button
-              key={option.value}
-              type="button"
-              role="option"
-              // Roving focus: only code moves focus into the list, so
-              // the rows stay out of the Tab ring.
-              tabIndex={-1}
-              ref={element => { optionRefs.current[index] = element }}
-              className={optionClass}
-              aria-selected={isSelected}
-              onClick={() => { commit(index) }}
-            >
-              <span className={styles['optionLabel']}>{option.label}</span>
-              {isSelected ? <span className={styles['check']} aria-hidden="true">✓</span> : null}
-            </button>
-          )
-        })}
-      </div>
+        <span className={styles['optionLabel']}>{option.label}</span>
+        {isSelected ? <span className={styles['check']} aria-hidden="true">✓</span> : null}
+      </button>
     )
-    : null
+  }
+
+  const panelNode = open ? (
+    <div
+      ref={panelRef}
+      className={panelClass}
+      style={panelStyle}
+      role={searchable ? undefined : 'listbox'}
+      aria-label={searchable ? undefined : ariaLabel}
+      onKeyDown={onPanelKeyDown}
+    >
+      {searchable ? (
+        <>
+          <div className={styles['searchBar']}>
+            <svg className={styles['searchIcon']} viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <circle cx="6.2" cy="6.2" r="4.2" stroke="currentColor" strokeWidth="1.35" />
+              <path d="M9.5 9.5L12.3 12.3" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+            </svg>
+            <input
+              ref={searchInputRef}
+              type="text"
+              className={styles['searchInput']}
+              value={query}
+              placeholder={searchPlaceholder ?? ''}
+              aria-label={searchPlaceholder ?? ariaLabel}
+              onChange={event => { setQuery(event.target.value) }}
+            />
+            {query !== '' ? (
+              <button
+                type="button"
+                className={styles['searchClear']}
+                aria-label="Clear search"
+                onClick={() => {
+                  setQuery('')
+                  searchInputRef.current?.focus({ preventScroll: true })
+                }}
+              >
+                ×
+              </button>
+            ) : null}
+          </div>
+          <div
+            ref={listRef}
+            className={styles['optionsList']}
+            role="listbox"
+            aria-label={ariaLabel}
+          >
+            {regularOptions.length === 0 ? (
+              <div className={styles['emptyState']}>{emptyText ?? 'No matches'}</div>
+            ) : (
+              regularOptions.map((option, idx) => renderOptionRow(option, idx))
+            )}
+            {pinnedOptions.length > 0 ? (
+              <>
+                <div className={styles['pinnedDivider']} aria-hidden="true" />
+                {pinnedOptions.map((option, idx) => renderOptionRow(option, regularOptions.length + idx))}
+              </>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        visibleOptions.map((option, index) => renderOptionRow(option, index))
+      )}
+    </div>
+  ) : null
 
   return (
     <span ref={rootRef} className={wrapperClass}>
@@ -285,8 +447,8 @@ export function MenuSelect({
       >
         {selected?.label ?? value}
       </button>
-      {portal
-        ? (panelNode !== null && overlay.portalTarget !== null ? createPortal(panelNode, overlay.portalTarget) : null)
+      {usePortal && floatingOverlay.portalTarget !== null
+        ? (panelNode !== null ? createPortal(panelNode, floatingOverlay.portalTarget) : null)
         : panelNode}
     </span>
   )

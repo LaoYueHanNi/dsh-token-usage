@@ -19,6 +19,7 @@ import {
   peakMultiplierOf,
   peakWindowsInEpochSpan,
   SLOT_TZ_OFFSET_HOURS,
+  slotTzOffsetHours,
   type ActivePeakSchedule,
   type AlertsConfig,
   type BudgetPeriodKind,
@@ -73,6 +74,10 @@ export interface PeakUpcomingAlertCandidate {
   severity: 'warning'
   brandKey: string
   brandLabel: string
+  /** Optional provider route key when driven by a provider-scoped override. */
+  provider?: string
+  /** Effective UTC offset (hours) of the transition clock; omitted when UTC+8. */
+  tzOffsetHours?: number
   multiplier: number
   leadMinutes: PeakAlertLeadMinutes
   remainingMinutes: number
@@ -90,6 +95,10 @@ export interface OffPeakStartAlertCandidate {
   severity: 'success'
   brandKey: string
   brandLabel: string
+  /** Optional provider route key when driven by a provider-scoped override. */
+  provider?: string
+  /** Effective UTC offset (hours) of the transition clock; omitted when UTC+8. */
+  tzOffsetHours?: number
   offPeakStartMinute: number
   offPeakEndMinute: number | null
   transitionAtMs: number
@@ -360,27 +369,32 @@ export function evaluatePeakAlerts(
 
   for (const schedule of schedules) {
     if (schedule.slots.length === 0) continue
+    const effectiveTz = schedule.tzOffsetHours ?? slotTzOffsetHours(schedule.slots[0], tzOffsetHours)
 
-    const spans = peakWindowsInEpochSpan(schedule.slots, nowMs - 86_400_000, nowMs + PEAK_HORIZON_MS, tzOffsetHours)
+    const spans = peakWindowsInEpochSpan(schedule.slots, nowMs - 86_400_000, nowMs + PEAK_HORIZON_MS, effectiveTz)
     if (spans.length === 0) continue
 
     const activeSpan = spans.find(span => span.startMs <= nowMs && nowMs < span.endMs)
     if (activeSpan !== undefined) continue
 
-    const { brandKey, brandLabel } = peakBrandOfModel(schedule.model)
+    const baseBrand = peakBrandOfModel(schedule.model)
+    const scopedProvider = schedule.provider !== undefined && schedule.provider !== '' ? schedule.provider : undefined
+    const brandKey = scopedProvider !== undefined ? `${baseBrand.brandKey}@${scopedProvider}` : baseBrand.brandKey
+    const brandLabel = scopedProvider !== undefined ? `${baseBrand.brandLabel} (${scopedProvider})` : baseBrand.brandLabel
     const nextSpan = spans.find(span => span.startMs > nowMs)
 
     if (nextSpan !== undefined) {
       const deltaMs = nextSpan.startMs - nowMs
       if (deltaMs > 0 && deltaMs <= config.peak.leadMinutes * 60_000) {
         const startSec = Math.floor(nextSpan.startMs / 1000)
-        const slotIdx = matchingDailySlot(schedule.slots, startSec, tzOffsetHours)
+        const slotIdx = matchingDailySlot(schedule.slots, startSec, effectiveTz)
         const slot = slotIdx >= 0 ? schedule.slots[slotIdx] : schedule.slots[0]
+        const spanTz = slotTzOffsetHours(slot, effectiveTz)
         const multiplier = slot !== undefined ? peakMultiplierOf(slot.rates, schedule.base) : undefined
         if (multiplier !== undefined && multiplier > 1) {
-          const cycleKey = localDayKey(startSec, tzOffsetHours)
-          const windowStartMinute = localMinuteOfDay(startSec, tzOffsetHours)
-          const windowEndMinute = resolveSpanEndMinute(nextSpan.startMs, nextSpan.endMs, tzOffsetHours)
+          const cycleKey = localDayKey(startSec, spanTz)
+          const windowStartMinute = localMinuteOfDay(startSec, spanTz)
+          const windowEndMinute = resolveSpanEndMinute(nextSpan.startMs, nextSpan.endMs, spanTz)
           const startClock = formatAlertClockMinute(windowStartMinute)
           const dedupeKey = `peak:upcoming:${brandKey}:${cycleKey}:${startClock}:x${String(multiplier)}`
           if (!seenKeys.has(dedupeKey)) {
@@ -393,6 +407,8 @@ export function evaluatePeakAlerts(
               severity: 'warning',
               brandKey,
               brandLabel,
+              ...(scopedProvider !== undefined ? { provider: scopedProvider } : {}),
+              ...(spanTz !== SLOT_TZ_OFFSET_HOURS ? { tzOffsetHours: spanTz } : {}),
               multiplier,
               leadMinutes: config.peak.leadMinutes,
               remainingMinutes: Math.max(1, Math.ceil(deltaMs / 60_000)),
@@ -417,11 +433,11 @@ export function evaluatePeakAlerts(
         const elapsedMs = nowMs - prevSpan.endMs
         if (elapsedMs >= 0 && elapsedMs <= OFFPEAK_ENTRY_GRACE_MS) {
           const offPeakStartSec = Math.floor(prevSpan.endMs / 1000)
-          const cycleKey = localDayKey(offPeakStartSec, tzOffsetHours)
-          const offPeakStartMinute = localMinuteOfDay(offPeakStartSec, tzOffsetHours)
+          const cycleKey = localDayKey(offPeakStartSec, effectiveTz)
+          const offPeakStartMinute = localMinuteOfDay(offPeakStartSec, effectiveTz)
           const startClock = formatAlertClockMinute(offPeakStartMinute)
           const offPeakEndMinute = nextSpan !== undefined && (nextSpan.startMs - prevSpan.endMs) < 24 * 3_600_000
-            ? localMinuteOfDay(Math.floor(nextSpan.startMs / 1000), tzOffsetHours)
+            ? localMinuteOfDay(Math.floor(nextSpan.startMs / 1000), effectiveTz)
             : null
           const dedupeKey = `peak:offpeak:${brandKey}:${cycleKey}:${startClock}`
           if (!seenKeys.has(dedupeKey)) {
@@ -434,6 +450,8 @@ export function evaluatePeakAlerts(
               severity: 'success',
               brandKey,
               brandLabel,
+              ...(scopedProvider !== undefined ? { provider: scopedProvider } : {}),
+              ...(effectiveTz !== SLOT_TZ_OFFSET_HOURS ? { tzOffsetHours: effectiveTz } : {}),
               offPeakStartMinute,
               offPeakEndMinute,
               transitionAtMs: prevSpan.endMs,
@@ -472,20 +490,24 @@ export function nextPeakAlertWakeMs(
 
   for (const schedule of schedules) {
     if (schedule.slots.length === 0) continue
-    const spans = peakWindowsInEpochSpan(schedule.slots, nowMs, nowMs + PEAK_HORIZON_MS, tzOffsetHours)
-    const { brandKey } = peakBrandOfModel(schedule.model)
+    const effectiveTz = schedule.tzOffsetHours ?? slotTzOffsetHours(schedule.slots[0], tzOffsetHours)
+    const spans = peakWindowsInEpochSpan(schedule.slots, nowMs, nowMs + PEAK_HORIZON_MS, effectiveTz)
+    const baseBrand = peakBrandOfModel(schedule.model)
+    const scopedProvider = schedule.provider !== undefined && schedule.provider !== '' ? schedule.provider : undefined
+    const brandKey = scopedProvider !== undefined ? `${baseBrand.brandKey}@${scopedProvider}` : baseBrand.brandKey
 
     for (const span of spans) {
       if (span.startMs > nowMs) {
         const startSec = Math.floor(span.startMs / 1000)
         const warnAt = span.startMs - leadMs
         if (warnAt > nowMs) {
-          const slotIdx = matchingDailySlot(schedule.slots, startSec, tzOffsetHours)
+          const slotIdx = matchingDailySlot(schedule.slots, startSec, effectiveTz)
           const slot = slotIdx >= 0 ? schedule.slots[slotIdx] : schedule.slots[0]
+          const spanTz = slotTzOffsetHours(slot, effectiveTz)
           const multiplier = slot !== undefined ? peakMultiplierOf(slot.rates, schedule.base) : undefined
           if (multiplier !== undefined && multiplier > 1) {
-            const cycleKey = localDayKey(startSec, tzOffsetHours)
-            const startClock = formatAlertClockMinute(localMinuteOfDay(startSec, tzOffsetHours))
+            const cycleKey = localDayKey(startSec, spanTz)
+            const startClock = formatAlertClockMinute(localMinuteOfDay(startSec, spanTz))
             const dedupeKey = `peak:upcoming:${brandKey}:${cycleKey}:${startClock}:x${String(multiplier)}`
             if (dedupedKeys?.has(dedupeKey) !== true) {
               consider(warnAt)
@@ -496,8 +518,8 @@ export function nextPeakAlertWakeMs(
 
       if (config.peak.notifyOffPeak && span.endMs > nowMs) {
         const endSec = Math.floor(span.endMs / 1000)
-        const cycleKey = localDayKey(endSec, tzOffsetHours)
-        const startClock = formatAlertClockMinute(localMinuteOfDay(endSec, tzOffsetHours))
+        const cycleKey = localDayKey(endSec, effectiveTz)
+        const startClock = formatAlertClockMinute(localMinuteOfDay(endSec, effectiveTz))
         const dedupeKey = `peak:offpeak:${brandKey}:${cycleKey}:${startClock}`
         if (dedupedKeys?.has(dedupeKey) !== true) {
           consider(span.endMs)

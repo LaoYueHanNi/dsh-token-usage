@@ -286,6 +286,8 @@ export class ProactiveAlertsController {
       window.addEventListener('storage', onStorage)
       window.addEventListener('token-usage:pricing-table-changed', onPricingOrBudgetChanged)
       window.addEventListener('token-usage:excluded-cost-providers-changed', onPricingOrBudgetChanged)
+      window.addEventListener('token-usage:provider-cost-multipliers-changed', onPricingOrBudgetChanged)
+      window.addEventListener('token-usage:peak-rules-changed', onPricingOrBudgetChanged)
       window.addEventListener('token-usage:alerts-config-changed', onAlertsConfigChanged)
       window.addEventListener(ALERTS_MUTE_CHANGED_EVENT, onMuteChanged)
       window.addEventListener(ALERTS_TEST_TRIGGER_EVENT, onTestTrigger)
@@ -294,6 +296,8 @@ export class ProactiveAlertsController {
         window.removeEventListener('storage', onStorage)
         window.removeEventListener('token-usage:pricing-table-changed', onPricingOrBudgetChanged)
         window.removeEventListener('token-usage:excluded-cost-providers-changed', onPricingOrBudgetChanged)
+        window.removeEventListener('token-usage:provider-cost-multipliers-changed', onPricingOrBudgetChanged)
+        window.removeEventListener('token-usage:peak-rules-changed', onPricingOrBudgetChanged)
         window.removeEventListener('token-usage:alerts-config-changed', onAlertsConfigChanged)
         window.removeEventListener(ALERTS_MUTE_CHANGED_EVENT, onMuteChanged)
         window.removeEventListener(ALERTS_TEST_TRIGGER_EVENT, onTestTrigger)
@@ -672,7 +676,9 @@ export class ProactiveAlertsController {
   }
 
   private upsertSchedule(schedule: ActivePeakSchedule): void {
-    const idx = this.latestSchedules.findIndex(item => item.model === schedule.model)
+    const idx = this.latestSchedules.findIndex(
+      item => item.model === schedule.model && (item.provider ?? '') === (schedule.provider ?? ''),
+    )
     if (idx >= 0) {
       this.latestSchedules[idx] = schedule
     } else {

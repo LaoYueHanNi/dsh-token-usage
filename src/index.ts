@@ -75,6 +75,15 @@ import type {
 import type { UsageRecord } from './usage-record.ts'
 import { hasAnyHardBlockEnabled, validateBudgetConfig } from './budget.ts'
 import { validateAlertsConfig } from './alerts.ts'
+import {
+  normalizePeakRulesConfig,
+  PEAK_RULE_MULTIPLIER_MAX,
+  PEAK_RULE_MULTIPLIER_MIN,
+  PEAK_RULE_TZ_MAX,
+  PEAK_RULE_TZ_MIN,
+  peakRulesEqual,
+  validatePeakRulesConfig,
+} from './peak-rules.ts'
 import { BudgetGuard, createBudgetExceededError } from './budget-guard.ts'
 import {
   BUDGET_WARN_RATIO_MAX, BUDGET_WARN_RATIO_MIN,
@@ -84,7 +93,7 @@ import {
   normalizeProviderCostMultipliers, providerCostMultiplierMap, providerCostMultipliersEqual,
   validateProviderCostMultipliers,
   resolveRequestPoolLimit,
-  type AlertsConfig, type BudgetConfig, type ContextHealthConfig, type ContextHealthRollupSummary, type CostState, type DirectoryGuardView, type DisplayCurrency, type FullSyncView,
+  type AlertsConfig, type BudgetConfig, type ContextHealthConfig, type ContextHealthRollupSummary, type CostState, type DirectoryGuardView, type DisplayCurrency, type FullSyncView, type PeakRuleOverride,
 } from './wire.ts'
 
 /**
@@ -171,6 +180,10 @@ export interface Config {
   /** Custom billing multipliers keyed by provider route key (e.g. `0.5` for a
    * 50% discount). Volatile so updates apply live without a reload. */
   providerCostMultipliers?: Volatile<Record<string, number> | undefined> | Record<string, number>
+  /** Scoped overrides for peak pricing windows, UTC timezone offset, and extra
+   * full-day off-peak dates (`provider` + `model` > `provider` > `model` > global).
+   * Volatile so settings saves apply live without a reload. */
+  peakRules?: Volatile<PeakRuleOverride[] | undefined> | PeakRuleOverride[]
   /** Proactive light-reminder preferences (DeepSeek peak/off-peak transitions
    * and spending budget threshold crossings). Volatile so settings saves apply
    * live without a reload. */
@@ -252,6 +265,22 @@ export const Config: z<any> = z.object({
   agentToolEnabled: z.boolean().volatile(),
   excludedCostProviders: z.array(z.string()).volatile(),
   providerCostMultipliers: z.dict(z.number()).volatile(),
+  peakRules: z.array(z.object({
+    id: z.string(),
+    provider: z.string(),
+    model: z.string(),
+    tzOffsetHours: z.number().min(PEAK_RULE_TZ_MIN).max(PEAK_RULE_TZ_MAX),
+    windows: z.array(z.object({
+      startMinute: z.number().min(0).max(1439),
+      endMinute: z.number().min(1).max(1440),
+    })),
+    daysOfWeek: z.array(z.number().min(1).max(7)),
+    inheritOfficialCalendar: z.boolean(),
+    offDays: z.array(z.string()),
+    workDays: z.array(z.string()),
+    peakMultiplier: z.number().min(PEAK_RULE_MULTIPLIER_MIN).max(PEAK_RULE_MULTIPLIER_MAX),
+    disabled: z.boolean(),
+  })).volatile(),
   alerts: z.object({
     enabled: z.boolean(),
     inAppToast: z.boolean(),
@@ -285,6 +314,7 @@ export function validateConfig(config: Config): void {
     && key !== 'agentToolEnabled'
     && key !== 'excludedCostProviders'
     && key !== 'providerCostMultipliers'
+    && key !== 'peakRules'
     && key !== 'alerts')
   if (unknown !== undefined) {
     throw new Error(`TokenUsageConfig: unknown key "${unknown}"`)
@@ -422,6 +452,7 @@ export function validateConfig(config: Config): void {
     }
   }
   validateProviderCostMultipliers(readVolatile(config.providerCostMultipliers))
+  validatePeakRulesConfig(readVolatile(config.peakRules))
 }
 
 /**
@@ -967,7 +998,7 @@ export function apply(ctx: Context, config: Config = {}) {
   const buildHistoricalHealthEvaluator = async (dir: string) => {
     const provider = contextHealthProvider
     if (provider === undefined || !provider.isEnabled()) return undefined
-    const pricing = await readPricingContext(dir, logger)
+    const pricing = await readPricingContext(dir, logger, effectivePeakRules())
     const currency = currencyOfRegion(effectiveInput().pricingRegion)
     const costState: CostState = pricing.available ? 'ready' : 'pricing-unavailable'
     return ({ sessionId, events, records, agentPreset }: {
@@ -1148,11 +1179,21 @@ export function apply(ctx: Context, config: Config = {}) {
     return [...byId.values()].sort((a, b) => a.time - b.time)
   }
 
+  const readExcludedCostProviders = (): readonly string[] | undefined => readVolatile(currentConfig().excludedCostProviders)
+  const effectiveExcludedCostProviders = (): ReadonlySet<string> => excludedCostProviderSet(readExcludedCostProviders())
+  let lastExcludedProviders = normalizeExcludedCostProviders(readExcludedCostProviders())
+  const readProviderCostMultipliers = (): Readonly<Record<string, number>> | undefined => readVolatile(currentConfig().providerCostMultipliers)
+  const effectiveProviderCostMultipliers = (): ReadonlyMap<string, number> => providerCostMultiplierMap(readProviderCostMultipliers())
+  let lastProviderCostMultipliers = normalizeProviderCostMultipliers(readProviderCostMultipliers())
+  const readPeakRules = (): readonly PeakRuleOverride[] | undefined => readVolatile(currentConfig().peakRules)
+  const effectivePeakRules = (): readonly PeakRuleOverride[] => normalizePeakRulesConfig(readPeakRules())
+  let lastPeakRules = normalizePeakRulesConfig(readPeakRules())
+
   new TokenUsageCoreHostService(ctx, {
     getDataDir: currentDir,
     getCurrency: () => currencyOfRegion(effectiveInput().pricingRegion),
     getSessionMetaStore: () => current?.meta,
-    getPricingContext: () => readPricingContext(currentDir(), logger),
+    getPricingContext: () => readPricingContext(currentDir(), logger, effectivePeakRules()),
     getSessionLiveRecords,
     isSessionStreaming,
     persistSessionContextHealth: async (sessionId, summary) => {
@@ -1197,18 +1238,13 @@ export function apply(ctx: Context, config: Config = {}) {
     },
   })
 
-  const readExcludedCostProviders = (): readonly string[] | undefined => readVolatile(currentConfig().excludedCostProviders)
-  const effectiveExcludedCostProviders = (): ReadonlySet<string> => excludedCostProviderSet(readExcludedCostProviders())
-  let lastExcludedProviders = normalizeExcludedCostProviders(readExcludedCostProviders())
-  const readProviderCostMultipliers = (): Readonly<Record<string, number>> | undefined => readVolatile(currentConfig().providerCostMultipliers)
-  const effectiveProviderCostMultipliers = (): ReadonlyMap<string, number> => providerCostMultiplierMap(readProviderCostMultipliers())
-  let lastProviderCostMultipliers = normalizeProviderCostMultipliers(readProviderCostMultipliers())
   const budgetGuard = new BudgetGuard({
     dir: currentDir,
     config: () => readVolatile(currentConfig().budget),
     currency: () => currencyOfRegion(effectiveInput().pricingRegion),
     excludedCostProviders: effectiveExcludedCostProviders,
     providerCostMultipliers: effectiveProviderCostMultipliers,
+    peakRules: effectivePeakRules,
     providerNames: () => current?.names.read() ?? Promise.resolve({}),
     logger,
   })
@@ -1792,6 +1828,7 @@ export function apply(ctx: Context, config: Config = {}) {
           budgetConfig: () => readVolatile(currentConfig().budget),
           excludedCostProviders: effectiveExcludedCostProviders,
           providerCostMultipliers: effectiveProviderCostMultipliers,
+          peakRules: effectivePeakRules,
         }),
       ), 'token-usage: stats route')
       webCtx.effect(() => webCtx.webServer.register(
@@ -1832,6 +1869,7 @@ export function apply(ctx: Context, config: Config = {}) {
           providerNames: () => current?.names.read() ?? Promise.resolve({}),
           excludedCostProviders: effectiveExcludedCostProviders,
           providerCostMultipliers: effectiveProviderCostMultipliers,
+          peakRules: effectivePeakRules,
           logger,
         }),
       ), 'token-usage: export route')
@@ -1841,6 +1879,7 @@ export function apply(ctx: Context, config: Config = {}) {
           currency: () => currencyOfRegion(effectiveInput().pricingRegion),
           excludedCostProviders: effectiveExcludedCostProviders,
           providerCostMultipliers: effectiveProviderCostMultipliers,
+          peakRules: effectivePeakRules,
           logger,
         }),
       ), 'token-usage: annual report route')
@@ -1849,6 +1888,7 @@ export function apply(ctx: Context, config: Config = {}) {
           admission,
           excludedCostProviders: effectiveExcludedCostProviders,
           providerCostMultipliers: effectiveProviderCostMultipliers,
+          peakRules: effectivePeakRules,
           logger,
         }),
       ), 'token-usage: bill share route')
@@ -1868,6 +1908,7 @@ export function apply(ctx: Context, config: Config = {}) {
       budgetConfig: () => readVolatile(currentConfig().budget),
       excludedCostProviders: effectiveExcludedCostProviders,
       providerCostMultipliers: effectiveProviderCostMultipliers,
+      peakRules: effectivePeakRules,
       contextHealthEnabled: isContextHealthEnabled,
       contextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),
       quotaOverview: options => quotaProvider !== undefined
@@ -1923,6 +1964,14 @@ export function apply(ctx: Context, config: Config = {}) {
     const nextMultipliersRaw = readProviderCostMultipliers()
     if (!providerCostMultipliersEqual(lastProviderCostMultipliers, nextMultipliersRaw)) {
       lastProviderCostMultipliers = normalizeProviderCostMultipliers(nextMultipliersRaw)
+      budgetGuard.clear()
+      if (current !== undefined) {
+        void invalidateSummary(current.dir).catch(error => logger.error('[token-usage] cannot invalidate rollup:', error))
+      }
+    }
+    const nextPeakRulesRaw = readPeakRules()
+    if (!peakRulesEqual(lastPeakRules, nextPeakRulesRaw)) {
+      lastPeakRules = normalizePeakRulesConfig(nextPeakRulesRaw)
       budgetGuard.clear()
       if (current !== undefined) {
         void invalidateSummary(current.dir).catch(error => logger.error('[token-usage] cannot invalidate rollup:', error))

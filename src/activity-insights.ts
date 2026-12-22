@@ -19,6 +19,7 @@ import {
   localWeekday,
   peakWindowsOnLocalDay,
   SLOT_TZ_OFFSET_HOURS,
+  slotTzOffsetHours,
   type ActivePeakSchedule,
   type ActivityHourBucket,
   type ActivityInsights,
@@ -104,25 +105,29 @@ export function computeGlobalStreak(
   return { current, longest, totalActiveDays }
 }
 
+type CandidateModelEntry = string | { readonly model: string; readonly provider?: string }
+
 function collectPeakSchedules(
   pricing: PricingContext,
   nowMs: number,
-  candidateModels?: readonly string[],
+  candidateModels?: readonly CandidateModelEntry[],
 ): ActivePeakSchedule[] {
   if (!pricing.available) return []
   if (candidateModels === undefined || candidateModels.length === 0) return []
 
-  const seenIds = new Set<string>()
+  const seenKeys = new Set<string>()
   const schedules: ActivePeakSchedule[] = []
-  for (const raw of candidateModels) {
+  for (const entry of candidateModels) {
+    const raw = typeof entry === 'string' ? entry : entry.model
+    const provider = typeof entry === 'string' ? undefined : entry.provider
     if (raw === '') continue
-    const rules = pricing.ratesForModel(raw)
+    const rules = pricing.ratesForModel(raw, provider)
     if (rules === undefined || !hasDailySlots(rules)) continue
     const resolvedId = pricing.resolveModel(raw).modelId ?? raw
-    const key = modelKey(resolvedId)
-    if (seenIds.has(key)) continue
-    seenIds.add(key)
-    const schedule = activePeakScheduleOf(resolvedId, rules, nowMs)
+    const key = `${provider ?? ''}\0${modelKey(resolvedId)}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    const schedule = activePeakScheduleOf(resolvedId, rules, nowMs, provider)
     if (schedule !== undefined) schedules.push(schedule)
   }
   return schedules
@@ -132,6 +137,7 @@ function isRegularWorkdayCandidate(
   date: Date,
   offDays: ReadonlySet<string>,
   requireFullSlotWorkday: boolean,
+  tzOffsets: readonly number[],
 ): string | undefined {
   const dow = date.getDay()
   if (dow === 0 || dow === 6) return undefined
@@ -140,11 +146,13 @@ function isRegularWorkdayCandidate(
   if (requireFullSlotWorkday) {
     const startSec = Math.floor(new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 30, 0, 0).getTime() / 1000)
     const endSec = Math.floor(new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 30, 0, 0).getTime() / 1000)
-    const startWd = localWeekday(startSec, SLOT_TZ_OFFSET_HOURS)
-    const endWd = localWeekday(endSec, SLOT_TZ_OFFSET_HOURS)
-    if (startWd === 6 || startWd === 7 || endWd === 6 || endWd === 7) return undefined
-    if (offDays.has(localDayKey(startSec, SLOT_TZ_OFFSET_HOURS)) || offDays.has(localDayKey(endSec, SLOT_TZ_OFFSET_HOURS))) {
-      return undefined
+    for (const tz of tzOffsets) {
+      const startWd = localWeekday(startSec, tz)
+      const endWd = localWeekday(endSec, tz)
+      if (startWd === 6 || startWd === 7 || endWd === 6 || endWd === 7) return undefined
+      if (offDays.has(localDayKey(startSec, tz)) || offDays.has(localDayKey(endSec, tz))) {
+        return undefined
+      }
     }
   }
   return key
@@ -152,13 +160,16 @@ function isRegularWorkdayCandidate(
 
 function findReferenceWorkday(nowMs: number, schedules: readonly ActivePeakSchedule[]): string {
   const offDays = new Set<string>()
+  const tzSet = new Set<number>()
   for (const schedule of schedules) {
     for (const slot of schedule.slots) {
+      tzSet.add(slotTzOffsetHours(slot, schedule.tzOffsetHours ?? SLOT_TZ_OFFSET_HOURS))
       if (slot.offDays !== undefined) {
         for (const day of slot.offDays) offDays.add(day)
       }
     }
   }
+  const tzOffsets = tzSet.size > 0 ? [...tzSet] : [SLOT_TZ_OFFSET_HOURS]
 
   const base = new Date(nowMs)
   const offsets: number[] = [0]
@@ -169,7 +180,7 @@ function findReferenceWorkday(nowMs: number, schedules: readonly ActivePeakSched
   for (const requireFullSlotWorkday of [true, false]) {
     for (const offset of offsets) {
       const candidate = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset, 12, 0, 0, 0)
-      const matched = isRegularWorkdayCandidate(candidate, offDays, requireFullSlotWorkday)
+      const matched = isRegularWorkdayCandidate(candidate, offDays, requireFullSlotWorkday, tzOffsets)
       if (matched !== undefined) return matched
     }
   }
@@ -186,14 +197,14 @@ function findReferenceWorkday(nowMs: number, schedules: readonly ActivePeakSched
  *
  * @param pricing - loaded pricing context.
  * @param nowMs - reference wall-clock timestamp in epoch milliseconds.
- * @param candidateModels - observed model names in the active filter window.
+ * @param candidateModels - observed model names (or `(model, provider)` pairs) in the active filter window.
  * @param singleDayKey - optional `YYYY-MM-DD` when `from === to`.
  * @returns deduplicated ascending local hours (`0..23`), or `[]` when flat-rate / off-day / unavailable.
  */
 export function resolvePeakScheduleHours(
   pricing: PricingContext,
   nowMs: number,
-  candidateModels?: readonly string[],
+  candidateModels?: readonly CandidateModelEntry[],
   singleDayKey?: string,
 ): number[] {
   const schedules = collectPeakSchedules(pricing, nowMs, candidateModels)
@@ -205,7 +216,7 @@ export function resolvePeakScheduleHours(
   const peakHours = new Set<number>()
 
   for (const schedule of schedules) {
-    const windows = peakWindowsOnLocalDay(schedule.slots, dayKey, SLOT_TZ_OFFSET_HOURS)
+    const windows = peakWindowsOnLocalDay(schedule.slots, dayKey, schedule.tzOffsetHours ?? SLOT_TZ_OFFSET_HOURS)
     if (windows.length === 0) continue
     for (let hour = 0; hour < HOURS_PER_DAY; hour += 1) {
       const midMinute = hour * 60 + 30
@@ -310,7 +321,7 @@ export function computeActivityInsights(input: ComputeActivityInsightsInput): Ac
 
   const parentOf = buildLineageIndex(input.meta)
   const activeDaySet = new Set<string>()
-  const observedModels = new Set<string>()
+  const observedModelEntries = new Map<string, { model: string; provider?: string }>()
   const modelCounts = new Map<string, { model: string; requests: number }>()
 
   let totalRequests = 0
@@ -353,7 +364,13 @@ export function computeActivityInsights(input: ComputeActivityInsightsInput): Ac
 
     const rawModel = effectiveModelOf(rec)
     if (rawModel !== '') {
-      observedModels.add(rawModel)
+      const obsKey = `${rec.provider ?? ''}\0${rawModel}`
+      if (!observedModelEntries.has(obsKey)) {
+        observedModelEntries.set(obsKey, {
+          model: rawModel,
+          ...(rec.provider !== undefined && rec.provider !== '' ? { provider: rec.provider } : {}),
+        })
+      }
       const resolvedModel = canonicalName(rawModel, input.pricing.canonical)
       const key = modelKey(resolvedModel)
       const existing = modelCounts.get(key)
@@ -364,7 +381,7 @@ export function computeActivityInsights(input: ComputeActivityInsightsInput): Ac
       }
 
       if (input.pricing.available) {
-        const rules = input.pricing.ratesForModel(rawModel)
+        const rules = input.pricing.ratesForModel(rawModel, rec.provider)
         if (rules !== undefined && hasDailySlots(rules)) {
           const contextTokens = inputTokens + cacheReadTokens + cacheWriteTokens
           const resolved = resolveRate(rules, rec.time, contextTokens)
@@ -406,7 +423,7 @@ export function computeActivityInsights(input: ComputeActivityInsightsInput): Ac
     ? input.from
     : undefined
   const peakScheduleHours = hasPeakSplit
-    ? resolvePeakScheduleHours(input.pricing, nowMs, [...observedModels], singleDayKey)
+    ? resolvePeakScheduleHours(input.pricing, nowMs, [...observedModelEntries.values()], singleDayKey)
     : []
   const streak = computeGlobalStreak(input.wholeByDay, nowMs)
 
