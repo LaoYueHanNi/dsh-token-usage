@@ -268,7 +268,9 @@ describe('QuotaService', () => {
     const { service, fetchFn } = serviceOf({ provider: 'zai-coding-cn' })
     await service.snapshot()
     await service.snapshot()
-    expect(fetchFn).toHaveBeenCalledTimes(1)
+    // Zhipu issues 2 parallel requests per query (quota limit + reset-card inventory);
+    // the second snapshot hits the TTL cache with zero extra requests.
+    expect(fetchFn).toHaveBeenCalledTimes(2)
   })
 
   it('re-queries after the TTL expires and dedupes concurrent callers', async () => {
@@ -279,14 +281,14 @@ describe('QuotaService', () => {
       now: () => at,
     })
     await service.snapshot()
-    // Past the TTL, two concurrent snapshots share ONE in-flight query.
+    // Past the TTL, two concurrent snapshots share ONE in-flight query (2 requests each).
     at += 101
     await Promise.all([service.snapshot(), service.snapshot()])
-    expect(fetchFn).toHaveBeenCalledTimes(2)
+    expect(fetchFn).toHaveBeenCalledTimes(4)
     // Another expiry serves a fresh query again.
     at += 101
     await service.snapshot()
-    expect(fetchFn).toHaveBeenCalledTimes(3)
+    expect(fetchFn).toHaveBeenCalledTimes(6)
   })
 
   it('does not cache transport failures so a retry re-queries', async () => {
@@ -304,7 +306,7 @@ describe('QuotaService', () => {
       status: 'error',
       error: { kind: 'auth', reason: 'unauthorized', httpStatus: 401 },
     })
-    expect(fetchFn).toHaveBeenCalledTimes(2)
+    expect(fetchFn).toHaveBeenCalledTimes(4)
   })
 
   it('wraps a non-JSON body as a parse failure with invalid-json reason', async () => {
@@ -421,7 +423,8 @@ describe('QuotaService', () => {
     await service.snapshot()
     provider = 'deepseek-official'
     await service.snapshot()
-    expect(fetchFn).toHaveBeenCalledTimes(2)
+    // Zhipu (2 requests) + DeepSeek (1 request) = 3
+    expect(fetchFn).toHaveBeenCalledTimes(3)
   })
 
   it('scopes one magpie route to separate cache slots per model', async () => {
@@ -702,16 +705,16 @@ describe('QuotaService', () => {
 
       const first = await service.snapshotAll()
       expect(first.status === 'ok' ? first.items.length : 0).toBe(2)
-      expect(calls).toBe(1)
+      expect(calls).toBe(2)
 
       // Cached read
       await service.snapshotAll()
-      expect(calls).toBe(1)
+      expect(calls).toBe(2)
 
       // Force refresh one provider only
       const single = await service.snapshotAll({ forceRefresh: true, provider: 'zai-coding-cn' })
       expect(single.status === 'ok' ? single.items.map(i => i.provider) : []).toEqual(['zai-coding-cn'])
-      expect(calls).toBe(2)
+      expect(calls).toBe(4)
     })
 
     it('deduplicates routes pointing to the same Magpie gateway or sharing the same adapter + endpoint + key', async () => {

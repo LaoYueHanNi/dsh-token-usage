@@ -310,15 +310,15 @@ describe('quota integration', () => {
       ],
     })
     // The credential came through the seam and the key rode the Zhipu
-    // header WITHOUT the Bearer prefix.
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    // header WITHOUT the Bearer prefix (2 parallel requests: quota + reset cards).
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(String(call[0])).toBe('https://open.bigmodel.cn/api/monitor/usage/quota/limit')
     expect((call[1].headers as Record<string, string>).authorization).toBe('sk-live-ref')
 
     // The TTL cache serves the second poll from memory.
     await callQuota('s1')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('falls back to the record store when the reference layer holds nothing', async () => {
@@ -334,7 +334,7 @@ describe('quota integration', () => {
     const fetchMock = await mount({}, { apiKeyRef: true, defaultProvider: true })
     const { payload } = await callQuota('fresh-session')
     expect(payload.status).toBe('ok')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('honors the chip-selection provider hint without any session activity', async () => {
@@ -344,7 +344,7 @@ describe('quota integration', () => {
     // a provider, before any request is sent).
     const { payload } = await callQuota('s1', 'zai-coding-cn')
     expect(payload).toMatchObject({ status: 'ok', provider: 'zai-coding-cn' })
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('answers no-provider before any activity when no default exists', async () => {
@@ -404,7 +404,7 @@ describe('quota integration', () => {
     const fetchMock = await mount({ quota: { intervalSec: 15 } }, { apiKeyRef: true, defaultProvider: true })
     const { payload } = await callQuota('fresh-session')
     expect(payload).toMatchObject({ status: 'ok', intervalSec: 15 })
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('serves the signed-in DeepSeek account balance without an API key', async () => {

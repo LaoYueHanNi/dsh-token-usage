@@ -13,7 +13,7 @@
  * @module token-usage/quota/types
  */
 
-import type { QuotaErrorKind, QuotaErrorReason, QuotaWindow } from '../wire.ts'
+import type { QuotaErrorKind, QuotaErrorReason, QuotaResetCardsSummary, QuotaWindow } from '../wire.ts'
 
 /** What an adapter sees when deciding whether it handles a route. */
 export interface QuotaMatchInput {
@@ -70,6 +70,8 @@ export interface QuotaQueryResult {
   windows: QuotaWindow[]
   /** Plan tier label when the provider reports one (Zhipu `data.level`). */
   planTier?: string
+  /** Optional reset-card inventory summary (Zhipu GLM Coding Plan). */
+  resetCards?: QuotaResetCardsSummary
 }
 
 /** One provider family's quota integration. */

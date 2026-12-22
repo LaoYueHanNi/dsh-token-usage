@@ -67,6 +67,7 @@ import {
 } from './quota-format.ts'
 export { errorText } from './quota-format.ts'
 import { QuotaWindowColumn } from './QuotaWindowColumn.tsx'
+import { GlmResetCardsRow } from './GlmResetCardsRow.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
 import styles from './QuotaButton.module.css'
@@ -305,7 +306,12 @@ export function QuotaButton({ sessionId, t, modelDirectory }: QuotaButtonProps):
                 </button>
               </div>
             )
-            : <QuotaCardGroups windows={payload.windows} t={t} />}
+            : (
+              <>
+                <QuotaCardGroups windows={payload.windows} t={t} />
+                <GlmResetCardsRow resetCards={payload.resetCards} t={t} compact />
+              </>
+            )}
         </div>
       )
     : null

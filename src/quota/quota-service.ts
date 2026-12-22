@@ -17,7 +17,7 @@
  */
 
 import type {
-  CustomQuotaRuleConfig, QuotaError, QuotaFailure, QuotaOverviewItem, QuotaOverviewPayload, QuotaPayload, QuotaSnapshot,
+  CustomQuotaRuleConfig, QuotaError, QuotaFailure, QuotaOverviewItem, QuotaOverviewPayload, QuotaPayload, QuotaResetCardsSummary, QuotaSnapshot,
 } from '../wire.ts'
 import { normalizeProviderName } from '../provider-label.ts'
 import { resolveCustomQuotaTemplate, type CustomQuotaTemplateDefinition } from './custom-templates.ts'
@@ -86,6 +86,8 @@ export interface QuotaServiceDeps {
   listCustomProviders?: () => readonly string[]
   /** Read host-stored secrets for a custom quota provider (called ONLY when enabled). */
   readCustomSecrets?: (provider: string) => Promise<CustomQuotaSecretPayload | undefined>
+  /** Optional hook decorating a cached/fresh ok snapshot right before returning it. */
+  decorateSnapshot?: (snapshot: QuotaSnapshot) => QuotaSnapshot
 }
 
 /** One cached provider ok result. */
@@ -278,6 +280,20 @@ export class QuotaService {
   /** Clear cached quota snapshots (called when custom rules or credentials change). */
   clearCache(): void {
     this.#cache.clear()
+  }
+
+  /** Peek the newest cached reset-card summary for one adapter id (zero network). */
+  peekResetCardsByAdapter(adapterId: string): QuotaResetCardsSummary | undefined {
+    let newestAt = -1
+    let result: QuotaResetCardsSummary | undefined
+    for (const entry of this.#cache.values()) {
+      if (entry.payload.adapterId !== adapterId) continue
+      if (entry.at > newestAt) {
+        newestAt = entry.at
+        result = entry.payload.resetCards
+      }
+    }
+    return result
   }
 
   /**
@@ -570,15 +586,15 @@ export class QuotaService {
       this.#cache.delete(cacheKey)
     } else {
       const cached = this.#cached(cacheKey)
-      if (cached !== undefined) return cached
+      if (cached !== undefined) return this.#present(cached)
     }
     const running = this.#inflight.get(cacheKey)
-    if (running !== undefined) return running
+    if (running !== undefined) return this.#presentResult(await running)
 
     const query = this.#query(provider, model, providerName, credentials, adapter)
     this.#inflight.set(cacheKey, query)
     try {
-      return await query
+      return this.#presentResult(await query)
     } finally {
       this.#inflight.delete(cacheKey)
     }
@@ -611,6 +627,7 @@ export class QuotaService {
         intervalSec: this.intervalSec,
         ...(result.planTier !== undefined ? { planTier: result.planTier } : {}),
         windows: result.windows,
+        ...(result.resetCards !== undefined ? { resetCards: result.resetCards } : {}),
       }
       this.#cache.set(`${provider}\u0000${model ?? ''}`, { at: this.#now(), payload })
       return payload
@@ -633,6 +650,18 @@ export class QuotaService {
       return undefined
     }
     return entry.payload
+  }
+
+  /** Apply the optional snapshot decorator (e.g. live auto-redeem status). */
+  #present(snapshot: QuotaSnapshot): QuotaSnapshot {
+    return this.#deps.decorateSnapshot !== undefined
+      ? this.#deps.decorateSnapshot(snapshot)
+      : snapshot
+  }
+
+  /** Apply `#present` only to ok snapshots. */
+  #presentResult(result: QuotaSnapshot | QuotaFailure): QuotaSnapshot | QuotaFailure {
+    return result.status === 'ok' ? this.#present(result) : result
   }
 
   /** The service clock. */

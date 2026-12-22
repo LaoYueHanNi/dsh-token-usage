@@ -37,6 +37,7 @@ import type { QuotaWindow } from '../../wire.ts'
 import { fetchJson, hostOf, numberOf } from '../http.ts'
 import { QuotaQueryError } from '../types.ts'
 import type { QuotaAdapter, QuotaMatchInput, QuotaQueryContext, QuotaQueryResult } from '../types.ts'
+import { fetchGlmResetCards } from './zhipu-reset-cards.ts'
 
 /** Domestic (open.bigmodel.cn) quota host; the international station mirrors the shape. */
 const DOMESTIC_QUOTA_BASE = 'https://open.bigmodel.cn'
@@ -126,7 +127,7 @@ function isInternational(input: QuotaMatchInput | QuotaQueryContext): boolean {
 }
 
 /** The quota host of the station this route resolves to. */
-function quotaBase(input: QuotaMatchInput | QuotaQueryContext): string {
+export function zhipuQuotaBase(input: QuotaMatchInput | QuotaQueryContext): string {
   return isInternational(input) ? INTERNATIONAL_QUOTA_BASE : DOMESTIC_QUOTA_BASE
 }
 
@@ -145,13 +146,18 @@ export const zhipuAdapter: QuotaAdapter = {
       && (host === 'bigmodel.cn' || host.endsWith('.bigmodel.cn') || host === 'z.ai' || host.endsWith('.z.ai'))
   },
   async query(ctx): Promise<QuotaQueryResult> {
+    const base = zhipuQuotaBase(ctx)
     // No Bearer prefix — see the module note. The content-type and
     // accept-language headers mirror cc-switch's request byte for byte.
-    const body = await fetchJson(ctx, quotaBase(ctx) + QUOTA_PATH, {
+    // Reset-card inventory is fetched in parallel as a best-effort side query:
+    // any failure silently degrades to undefined without affecting main quota.
+    const quotaPromise = fetchJson(ctx, base + QUOTA_PATH, {
       authorization: ctx.apiKey,
       'content-type': 'application/json',
       'accept-language': 'en-US,en',
     })
+    const resetCardsPromise = fetchGlmResetCards(ctx, base)
+    const body = await quotaPromise
     if (typeof body !== 'object' || body === null) {
       throw new QuotaQueryError('parse', 'missing "data" object')
     }
@@ -235,9 +241,11 @@ export const zhipuAdapter: QuotaAdapter = {
       throw new QuotaQueryError('parse', `no TOKENS_LIMIT/CREDIT_LIMIT windows in "data.limits"${seen}`)
     }
     const level = record.level
+    const resetCards = await resetCardsPromise
     return {
       windows,
       ...(typeof level === 'string' && level !== '' ? { planTier: level } : {}),
+      ...(resetCards !== undefined ? { resetCards } : {}),
     }
   },
 }

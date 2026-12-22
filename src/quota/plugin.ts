@@ -9,6 +9,8 @@
  * @module token-usage/quota/plugin
  */
 
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
@@ -20,12 +22,18 @@ import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '../context-health/contract.ts'
 import { isOwnSessionEvent } from '../sync.ts'
 import { connectionAdmissionOf } from '../route-admission.ts'
-import type {
-  CustomQuotaConfigMap,
-  CustomQuotaConfigPayload,
-  CustomQuotaTestPayload,
-  QuotaOverviewPayload,
-  QuotaPayload,
+import {
+  DEFAULT_GLM_AUTO_REDEEM_CONFIG,
+  GLM_AUTO_REDEEM_BEFORE_KEYS,
+  isGlmAutoRedeemBefore,
+  normalizeGlmAutoRedeemConfig,
+  type CustomQuotaConfigMap,
+  type CustomQuotaConfigPayload,
+  type CustomQuotaTestPayload,
+  type GlmAutoRedeemConfig,
+  type GlmAutoRedeemConfigPayload,
+  type QuotaOverviewPayload,
+  type QuotaPayload,
 } from '../wire.ts'
 import {
   resolveQuotaCredentials, withCatalogBaseUrl,
@@ -33,15 +41,26 @@ import {
 } from './credentials.ts'
 import {
   createCustomQuotaCredentialStore,
+  CustomQuotaConfigError,
   CustomQuotaManager,
   type ActiveModelProviderInfo,
   type HostCredentialRecordsLike,
 } from './custom-store.ts'
 import { normalizeCustomQuotaConfigMap } from './custom-templates.ts'
+import { zhipuAdapter, zhipuQuotaBase } from './adapters/zhipu.ts'
+import { fetchGlmResetCards } from './adapters/zhipu-reset-cards.ts'
+import {
+  createGlmAutoRedeemJournal,
+  createGlmAutoRedeemScheduler,
+  GLM_AUTO_REDEEM_JOURNAL_FILE,
+  type GlmAutoRedeemScheduler,
+  type GlmInventoryTarget,
+} from './glm-auto-redeem.ts'
 import { ProviderTracker, resolveCurrentSighting } from './provider-tracking.ts'
 import {
   createCustomQuotaConfigRoute,
   createCustomQuotaTestRoute,
+  createGlmAutoRedeemConfigRoute,
   createQuotaOverviewRoute,
   createQuotaRoute,
 } from './quota-route.ts'
@@ -68,6 +87,8 @@ export interface QuotaPluginConfig {
   intervalSec?: number
   /** Non-secret per-provider custom quota rules (secrets live in `ctx.credentials`). */
   customQuotas?: Volatile<CustomQuotaConfigMap> | CustomQuotaConfigMap
+  /** Zhipu GLM Coding Plan reset-card expiring auto-redeem settings (disabled by default). */
+  glmAutoRedeem?: Volatile<GlmAutoRedeemConfig> | GlmAutoRedeemConfig
 }
 
 export const Config: z<any> = z.object({
@@ -78,15 +99,20 @@ export const Config: z<any> = z.object({
     enabled: z.boolean().default(true),
     params: z.dict(z.string()).default({}),
   })).default({}).volatile().description('Custom per-provider quota lookup rules'),
+  glmAutoRedeem: z.object({
+    enabled: z.boolean().default(false),
+    before: z.union(GLM_AUTO_REDEEM_BEFORE_KEYS.map(key => z.const(key))).default(DEFAULT_GLM_AUTO_REDEEM_CONFIG.before),
+  }).default({ ...DEFAULT_GLM_AUTO_REDEEM_CONFIG }).volatile().description('Auto-redeem expiring GLM Coding Plan reset cards'),
 })
 
 function validateQuotaConfig(config: QuotaPluginConfig): {
   enabled: boolean
   intervalSec: number
   initialCustomQuotas: CustomQuotaConfigMap
+  initialGlmAutoRedeem: GlmAutoRedeemConfig
 } {
   const unknown = Object.keys(config).find(
-    key => key !== 'enabled' && key !== 'intervalSec' && key !== 'customQuotas',
+    key => key !== 'enabled' && key !== 'intervalSec' && key !== 'customQuotas' && key !== 'glmAutoRedeem',
   )
   if (unknown !== undefined) {
     throw new Error(`QuotaPluginConfig: unknown key "${unknown}"`)
@@ -102,15 +128,34 @@ function validateQuotaConfig(config: QuotaPluginConfig): {
   if (rawCustom !== undefined && (typeof rawCustom !== 'object' || rawCustom === null || Array.isArray(rawCustom))) {
     throw new Error('QuotaPluginConfig: "customQuotas" must be an object')
   }
+  const rawGlmAutoRedeem = readVolatile(config.glmAutoRedeem)
+  if (rawGlmAutoRedeem !== undefined) {
+    if (typeof rawGlmAutoRedeem !== 'object' || rawGlmAutoRedeem === null || Array.isArray(rawGlmAutoRedeem)) {
+      throw new Error('QuotaPluginConfig: "glmAutoRedeem" must be an object')
+    }
+    const obj = rawGlmAutoRedeem as unknown as Record<string, unknown>
+    if (obj['enabled'] !== undefined && typeof obj['enabled'] !== 'boolean') {
+      throw new Error('QuotaPluginConfig: "glmAutoRedeem.enabled" must be a boolean')
+    }
+    if (obj['before'] !== undefined && !isGlmAutoRedeemBefore(obj['before'])) {
+      throw new Error('QuotaPluginConfig: "glmAutoRedeem.before" must be one of 5m, 1h, 6h, 24h, 72h')
+    }
+  }
   return {
     enabled: enabled !== false,
     intervalSec: Math.min(3600, Math.max(15, Math.round(intervalSec ?? 60))),
     initialCustomQuotas: normalizeCustomQuotaConfigMap(rawCustom),
+    initialGlmAutoRedeem: normalizeGlmAutoRedeemConfig(rawGlmAutoRedeem),
   }
 }
 
+function defaultTokenUsageDataDir(): string {
+  const dshHome = process.env['DSH_HOME']?.trim()
+  return join(dshHome !== undefined && dshHome !== '' ? dshHome : join(homedir(), '.dsh'), 'token-usage')
+}
+
 export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
-  const { enabled, intervalSec, initialCustomQuotas } = validateQuotaConfig(config)
+  const { enabled, intervalSec, initialCustomQuotas, initialGlmAutoRedeem } = validateQuotaConfig(config)
 
   if (!enabled) {
     // Mounted only with both services, like the main entry's routes: a route
@@ -136,6 +181,11 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
           error: { kind: 'http', message: 'Quota sub-component is disabled', reason: 'provider-error' },
         } satisfies CustomQuotaTestPayload), { admission }),
       ), 'token-usage-quota: disabled custom test route')
+      webCtx.effect(() => webCtx.webServer.register(
+        createGlmAutoRedeemConfigRoute({
+          getConfig: () => Promise.resolve({ status: 'disabled' } satisfies GlmAutoRedeemConfigPayload),
+        }, { admission }),
+      ), 'token-usage-quota: disabled glm auto-redeem config route')
     })
     return
   }
@@ -170,6 +220,10 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
   let cachedCustomRules: CustomQuotaConfigMap = initialCustomQuotas
   let customRulesLocallyCommitted = false
 
+  // Live GLM reset-card auto-redeem settings mirror (disabled by default).
+  let cachedGlmAutoRedeem: GlmAutoRedeemConfig = initialGlmAutoRedeem
+  let glmAutoRedeemLocallyCommitted = false
+
   const readCustomRules = (): CustomQuotaConfigMap => {
     if (!customRulesLocallyCommitted) {
       const volatileNow = readVolatile(config.customQuotas)
@@ -178,6 +232,16 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       }
     }
     return cachedCustomRules
+  }
+
+  const readGlmAutoRedeem = (): GlmAutoRedeemConfig => {
+    if (!glmAutoRedeemLocallyCommitted) {
+      const volatileNow = readVolatile(config.glmAutoRedeem)
+      if (volatileNow !== undefined) {
+        return normalizeGlmAutoRedeemConfig(volatileNow)
+      }
+    }
+    return cachedGlmAutoRedeem
   }
 
   const findOwnSettingsDescriptor = (): { ns: string; revision?: number } | undefined => {
@@ -220,6 +284,29 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     }
     cachedCustomRules = next
     customRulesLocallyCommitted = true
+  }
+
+  const writeGlmAutoRedeem = async (next: GlmAutoRedeemConfig): Promise<void> => {
+    const descriptor = findOwnSettingsDescriptor()
+    if (hostSettingsService === undefined || descriptor === undefined) {
+      throw new CustomQuotaConfigError(503, 'settings-unavailable', 'token-usage-quota settings namespace is unavailable')
+    }
+    if (hostSettingsService.writable === false) {
+      throw new CustomQuotaConfigError(403, 'settings-read-only', 'Settings are read-only')
+    }
+    if (typeof hostSettingsService.mutate === 'function') {
+      await hostSettingsService.mutate(
+        descriptor.ns,
+        [{ op: 'set', path: ['glmAutoRedeem'], value: next }],
+        descriptor.revision,
+      )
+    } else if (typeof hostSettingsService.update === 'function') {
+      await hostSettingsService.update(descriptor.ns, { glmAutoRedeem: next }, descriptor.revision)
+    } else {
+      throw new CustomQuotaConfigError(403, 'settings-read-only', 'token-usage-quota settings service is read-only')
+    }
+    cachedGlmAutoRedeem = next
+    glmAutoRedeemLocallyCommitted = true
   }
 
   ctx.inject(['llm'], (llmCtx) => {
@@ -414,27 +501,99 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     )
   }
 
+  let glmScheduler: GlmAutoRedeemScheduler | undefined
+  let activeDataDir = defaultTokenUsageDataDir()
+
+  const resolveProviderCredentials = async (provider: string) => withCatalogBaseUrl(provider, await resolveQuotaCredentials({
+    provider,
+    ...(quotaDirectory !== undefined ? { directory: quotaDirectory } : {}),
+    readSettings: quotaReadSettings,
+    ...(quotaResolveCredential !== undefined ? { resolveCredential: quotaResolveCredential } : {}),
+    ...(quotaReadRecord !== undefined ? { readRecord: quotaReadRecord } : {}),
+    ...(authorizeDeepSeekApiKey !== undefined ? { authorizeDeepSeekApiKey } : {}),
+  }))
+
   const quotaService = new QuotaService({
     resolveSighting: sessionId => resolveCurrentSighting({
       tracker: quotaTracker,
       ...(sessionId !== undefined ? { sessionId } : {}),
       defaultProvider: () => defaultProviderSelection?.(),
     }),
-    resolveCredentials: async provider => withCatalogBaseUrl(provider, await resolveQuotaCredentials({
-      provider,
-      ...(quotaDirectory !== undefined ? { directory: quotaDirectory } : {}),
-      readSettings: quotaReadSettings,
-      ...(quotaResolveCredential !== undefined ? { resolveCredential: quotaResolveCredential } : {}),
-      ...(quotaReadRecord !== undefined ? { readRecord: quotaReadRecord } : {}),
-      ...(authorizeDeepSeekApiKey !== undefined ? { authorizeDeepSeekApiKey } : {}),
-    })),
+    resolveCredentials: resolveProviderCredentials,
     listProviders: () => quotaProviderCandidates?.() ?? [],
     readAccountBalance: () => readAccountBalance?.() ?? Promise.resolve(null),
     resolveCustomRule: provider => readCustomRules()[provider],
     listCustomProviders: () => Object.keys(readCustomRules()),
     readCustomSecrets: provider => customCredentialStore.read(provider),
+    decorateSnapshot: snapshot => glmScheduler?.decorateSnapshot(snapshot) ?? snapshot,
     intervalSec,
   })
+
+  const readFreshGlmInventory = async (): Promise<GlmInventoryTarget | null> => {
+    const candidates = quotaProviderCandidates?.() ?? []
+    const matched: Array<{
+      provider: string
+      baseUrl: string
+      apiKey: string
+      canonical: boolean
+    }> = []
+    for (const candidate of candidates) {
+      const credentials = await resolveProviderCredentials(candidate.provider)
+      const isZhipu = zhipuAdapter.matches({
+        provider: candidate.provider,
+        ...(credentials.baseUrl !== undefined ? { baseUrl: credentials.baseUrl } : {}),
+      })
+      if (!isZhipu || credentials.apiKey === undefined || credentials.apiKey.trim() === '') continue
+      const baseUrl = zhipuQuotaBase({
+        provider: candidate.provider,
+        ...(credentials.baseUrl !== undefined ? { baseUrl: credentials.baseUrl } : {}),
+      })
+      const canonical = zhipuAdapter.routes?.includes(candidate.provider) === true
+      matched.push({
+        provider: candidate.provider,
+        baseUrl,
+        apiKey: credentials.apiKey,
+        canonical,
+      })
+    }
+    if (matched.length === 0) return null
+    matched.sort((left, right) => (left.canonical === right.canonical ? 0 : left.canonical ? -1 : 1))
+    const chosen = matched[0]!
+    const resetCards = await fetchGlmResetCards(
+      { apiKey: chosen.apiKey, fetchFn: globalThis.fetch },
+      chosen.baseUrl,
+    )
+    return {
+      provider: chosen.provider,
+      baseUrl: chosen.baseUrl,
+      apiKey: chosen.apiKey,
+      resetCards,
+    }
+  }
+
+  const mountGlmScheduler = (dataDir: string): void => {
+    if (glmScheduler !== undefined && activeDataDir === dataDir) return
+    glmScheduler?.stop()
+    activeDataDir = dataDir
+    const journalPath = join(dataDir, GLM_AUTO_REDEEM_JOURNAL_FILE)
+    const journal = createGlmAutoRedeemJournal(journalPath)
+    glmScheduler = createGlmAutoRedeemScheduler({
+      getConfig: readGlmAutoRedeem,
+      readFreshInventory: readFreshGlmInventory,
+      peekResetCards: () => quotaService.peekResetCardsByAdapter(zhipuAdapter.id),
+      onRedeemed: () => { quotaService.clearCache() },
+      journal,
+    })
+    glmScheduler.start()
+  }
+
+  ctx.effect(() => {
+    mountGlmScheduler(activeDataDir)
+    return () => {
+      glmScheduler?.stop()
+      glmScheduler = undefined
+    }
+  }, 'token-usage-quota: glm auto-redeem scheduler')
 
   const customManager = new CustomQuotaManager({
     readRules: readCustomRules,
@@ -451,6 +610,12 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       cachedCustomRules = normalizeCustomQuotaConfigMap(next)
       customRulesLocallyCommitted = false
     }
+    const nextGlm = readVolatile(config.glmAutoRedeem)
+    if (nextGlm !== undefined) {
+      cachedGlmAutoRedeem = normalizeGlmAutoRedeemConfig(nextGlm)
+      glmAutoRedeemLocallyCommitted = false
+    }
+    glmScheduler?.invalidateConfig()
     quotaService.clearCache()
   })
 
@@ -472,17 +637,50 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     webCtx.effect(() => webCtx.webServer.register(
       createCustomQuotaTestRoute(request => customManager.testRule(request), { admission }),
     ), 'token-usage-quota: custom test route')
+    webCtx.effect(() => webCtx.webServer.register(
+      createGlmAutoRedeemConfigRoute({
+        getConfig: () => Promise.resolve({
+          status: 'ok',
+          settingsWritable: isSettingsWritable(),
+          config: readGlmAutoRedeem(),
+        } satisfies GlmAutoRedeemConfigPayload),
+        saveConfig: async (next) => {
+          await writeGlmAutoRedeem(next)
+          glmScheduler?.invalidateConfig()
+          quotaService.clearCache()
+          return {
+            status: 'ok',
+            settingsWritable: isSettingsWritable(),
+            config: readGlmAutoRedeem(),
+          } satisfies GlmAutoRedeemConfigPayload
+        },
+      }, { admission }),
+    ), 'token-usage-quota: glm auto-redeem config route')
   })
 
   // Optional one-way read-only bridge for the main plugin's `token_usage_stats`
   // agent tool. Kept outside static `inject` so the quota sub-component still
   // runs cleanly standalone and never exposes credentials to the main plugin.
   ctx.inject(['tokenUsageCore'], (coreCtx) => {
-    coreCtx.effect(() => coreCtx.tokenUsageCore.registerQuotaProvider({
-      getOverview: options => quotaService.snapshotAll({
-        forceRefresh: false,
-        ...(options?.provider !== undefined ? { provider: options.provider } : {}),
-      }),
-    }), 'token-usage-quota: core bridge')
+    coreCtx.effect(() => {
+      const syncDataDir = (): void => {
+        const nextDir = coreCtx.tokenUsageCore.getDataDir()
+        if (typeof nextDir === 'string' && nextDir !== '' && nextDir !== activeDataDir) {
+          mountGlmScheduler(nextDir)
+        }
+      }
+      syncDataDir()
+      const disposeInvalidated = coreCtx.tokenUsageCore.onInvalidated(syncDataDir)
+      const disposeQuotaProvider = coreCtx.tokenUsageCore.registerQuotaProvider({
+        getOverview: options => quotaService.snapshotAll({
+          forceRefresh: false,
+          ...(options?.provider !== undefined ? { provider: options.provider } : {}),
+        }),
+      })
+      return () => {
+        disposeInvalidated()
+        disposeQuotaProvider()
+      }
+    }, 'token-usage-quota: core bridge')
   })
 }

@@ -494,6 +494,13 @@ export const QUOTA_CUSTOM_CONFIG_PATH = '/token-usage/quota/custom'
  */
 export const QUOTA_CUSTOM_TEST_PATH = '/token-usage/quota/custom/test'
 
+/**
+ * Zhipu GLM Coding Plan reset-card auto-redeem configuration endpoint (`GET`/`PUT`).
+ * Served by `token-usage-quota`: reads and persists the non-secret `{ enabled, before }`
+ * knobs under the quota sub-component settings namespace.
+ */
+export const QUOTA_GLM_AUTO_REDEEM_PATH = '/token-usage/quota/glm-auto-redeem'
+
 /** The migration-progress endpoint path, polled by the browser card. */
 export const MIGRATION_PATH = '/token-usage/migration'
 
@@ -3484,7 +3491,140 @@ export interface QuotaSnapshot extends QuotaCadence {
   /** Plan tier label when the provider reports one (e.g. Zhipu `data.level`). */
   planTier?: string
   windows: QuotaWindow[]
+  /** Optional reset-card inventory and auto-redeem summary (Zhipu GLM Coding Plan). */
+  resetCards?: QuotaResetCardsSummary
 }
+
+// ---------------------------------------------------------------------------
+// Zhipu GLM Coding Plan reset cards & expiring auto-redeem
+// ---------------------------------------------------------------------------
+
+/** Allowed lead-time keys for GLM reset-card auto-redeem. */
+export const GLM_AUTO_REDEEM_BEFORE_KEYS = ['5m', '1h', '6h', '24h', '72h'] as const
+
+/** One allowed lead-time key for GLM reset-card auto-redeem. */
+export type GlmAutoRedeemBefore = typeof GLM_AUTO_REDEEM_BEFORE_KEYS[number]
+
+/** Default lead-time key for GLM reset-card auto-redeem (`5m`). */
+export const GLM_AUTO_REDEEM_DEFAULT_BEFORE: GlmAutoRedeemBefore = '5m'
+
+/** Lead-time durations (ms) indexed by {@link GlmAutoRedeemBefore}. */
+export const GLM_AUTO_REDEEM_BEFORE_MS: Readonly<Record<GlmAutoRedeemBefore, number>> = {
+  '5m': 5 * 60_000,
+  '1h': 60 * 60_000,
+  '6h': 6 * 60 * 60_000,
+  '24h': 24 * 60 * 60_000,
+  '72h': 72 * 60 * 60_000,
+}
+
+/** Non-secret configuration for GLM reset-card auto-redeem (default disabled). */
+export interface GlmAutoRedeemConfig {
+  /** Master switch; default `false` until explicitly enabled by the user. */
+  enabled: boolean
+  /** How far before expiry an available reset card becomes eligible for auto-redeem. */
+  before: GlmAutoRedeemBefore
+}
+
+/** Default GLM reset-card auto-redeem settings (disabled by default). */
+export const DEFAULT_GLM_AUTO_REDEEM_CONFIG: Readonly<GlmAutoRedeemConfig> = {
+  enabled: false,
+  before: GLM_AUTO_REDEEM_DEFAULT_BEFORE,
+}
+
+/** Whether a value is one of {@link GLM_AUTO_REDEEM_BEFORE_KEYS}. */
+export function isGlmAutoRedeemBefore(value: unknown): value is GlmAutoRedeemBefore {
+  return typeof value === 'string' && (GLM_AUTO_REDEEM_BEFORE_KEYS as readonly string[]).includes(value)
+}
+
+/** Normalize raw GLM auto-redeem settings onto safe defaults (`enabled: false, before: '5m'`). */
+export function normalizeGlmAutoRedeemConfig(raw: unknown): GlmAutoRedeemConfig {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ...DEFAULT_GLM_AUTO_REDEEM_CONFIG }
+  }
+  const obj = raw as Record<string, unknown>
+  return {
+    enabled: obj['enabled'] === true,
+    before: isGlmAutoRedeemBefore(obj['before']) ? obj['before'] : GLM_AUTO_REDEEM_DEFAULT_BEFORE,
+  }
+}
+
+/** Kind of a GLM Coding Plan reset card. */
+export type GlmResetCardKind = 'five-hour' | 'week'
+
+/** One available GLM reset card parsed from the personal inventory endpoint. */
+export interface GlmResetCardItem {
+  /** Positive integer record id; `null` when upstream omitted or sent a non-positive value. */
+  recordId: number | null
+  kind: GlmResetCardKind
+  /** Upstream grant type passed through on redeem when present. */
+  grantType?: string
+  /** Upstream unzoned UTC+8 expiry timestamp (`YYYY-MM-DD HH:mm:ss`). */
+  expireTime: string
+  /** Parsed epoch ms of `expireTime`; absent when unparseable. */
+  expireAt?: number
+}
+
+/** Most recent automatic redeem recorded within the 24-hour display window. */
+export interface GlmAutoRedeemRecentUse {
+  at: number
+  kind: GlmResetCardKind
+}
+
+/** Most recent automatic redeem failure recorded within the 24-hour display window. */
+export interface GlmAutoRedeemRecentError {
+  at: number
+  message: string
+  recordId: number
+}
+
+/** Live status view attached by the auto-redeem scheduler to a GLM snapshot. */
+export interface GlmAutoRedeemStatusView {
+  enabled: boolean
+  before: GlmAutoRedeemBefore
+  /** Next eligible card inside the configured lead window, or `null` when none is due yet. */
+  next: {
+    kind: GlmResetCardKind
+    recordId: number
+    expireTime: string
+    expireAt: number
+  } | null
+  /** Cards automatically redeemed in the last 24 hours, or `null` when none. */
+  used: {
+    count: number
+    last: GlmAutoRedeemRecentUse
+  } | null
+  /** Most recent failure in the last 24 hours, or `null` when none. */
+  error: GlmAutoRedeemRecentError | null
+}
+
+/** Compact reset-card summary attached to a GLM {@link QuotaSnapshot}. */
+export interface QuotaResetCardsSummary {
+  /** Available 5-hour reset cards count. */
+  fiveHourCount: number
+  /** Available weekly reset cards count. */
+  weekCount: number
+  /** Earliest expiry timestamp across available cards (epoch ms). */
+  earliestExpireAt?: number
+  /** Raw upstream expiry string of the earliest-expiring card. */
+  earliestExpireTime?: string
+  /** Available 5-hour reset cards sorted by expiry ascending. */
+  fiveHour: readonly GlmResetCardItem[]
+  /** Available weekly reset cards sorted by expiry ascending. */
+  week: readonly GlmResetCardItem[]
+  /** Auto-redeem scheduler status when available. */
+  autoRedeem?: GlmAutoRedeemStatusView
+}
+
+/** Payload served by `GET`/`PUT /token-usage/quota/glm-auto-redeem`. */
+export type GlmAutoRedeemConfigPayload =
+  | {
+    status: 'ok'
+    settingsWritable: boolean
+    config: GlmAutoRedeemConfig
+  }
+  | {
+    status: 'disabled'
+  }
 
 /** A failed quota read: the provider matched an adapter but the query
  * failed. The button stays visible (the provider IS supported) and the

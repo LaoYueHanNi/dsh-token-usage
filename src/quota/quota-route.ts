@@ -10,14 +10,18 @@
 import type { IncomingMessage } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import {
+  isGlmAutoRedeemBefore,
   QUOTA_CUSTOM_CONFIG_PATH,
   QUOTA_CUSTOM_TEST_PATH,
+  QUOTA_GLM_AUTO_REDEEM_PATH,
   QUOTA_PATH,
   QUOTAS_PATH,
   type CustomQuotaConfigPayload,
   type CustomQuotaSaveRequest,
   type CustomQuotaTestPayload,
   type CustomQuotaTestRequest,
+  type GlmAutoRedeemConfig,
+  type GlmAutoRedeemConfigPayload,
   type QuotaOverviewPayload,
   type QuotaPayload,
 } from '../wire.ts'
@@ -29,6 +33,7 @@ import type { QuotaOverviewOptions } from './quota-service.ts'
 export {
   QUOTA_CUSTOM_CONFIG_PATH,
   QUOTA_CUSTOM_TEST_PATH,
+  QUOTA_GLM_AUTO_REDEEM_PATH,
   QUOTA_PATH,
   QUOTAS_PATH,
 } from '../wire.ts'
@@ -280,6 +285,84 @@ export function createCustomQuotaTestRoute(
         }
         const payload = await testRule(raw as CustomQuotaTestRequest)
         sendJson(res, 200, payload)
+      } catch (error) {
+        if (error instanceof BodyReadError) {
+          sendJson(res, error.status, { code: error.code, error: error.message })
+          return
+        }
+        if (error instanceof CustomQuotaConfigError) {
+          sendJson(res, error.status, { code: error.code, error: error.message })
+          return
+        }
+        sendJson(res, 500, {
+          code: 'internal',
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    },
+  }
+}
+
+/** Handlers backing `/token-usage/quota/glm-auto-redeem`. */
+export interface GlmAutoRedeemConfigRouteHandlers {
+  getConfig: () => Promise<GlmAutoRedeemConfigPayload>
+  saveConfig?: (config: GlmAutoRedeemConfig) => Promise<GlmAutoRedeemConfigPayload>
+}
+
+/**
+ * Build the GLM reset-card auto-redeem configuration route
+ * (`/token-usage/quota/glm-auto-redeem`):
+ * - `GET` returns `{ status: 'ok', settingsWritable, config }` (or `{ status: 'disabled' }`);
+ * - `PUT` validates `{ enabled, before }` and persists it to settings.
+ */
+export function createGlmAutoRedeemConfigRoute(
+  handlers: GlmAutoRedeemConfigRouteHandlers,
+  options: RouteGuardOptions = {},
+): WebRoute {
+  return {
+    kind: 'exact',
+    path: QUOTA_GLM_AUTO_REDEEM_PATH,
+    handler: async (req, res, peer?: unknown) => {
+      const rejection = routeRejection(req, options.admission, peer)
+      if (rejection !== undefined) {
+        res.writeHead(rejection, REFUSAL_HEADERS)
+        res.end(refusalText(rejection))
+        return
+      }
+      const method = req.method ?? 'GET'
+      try {
+        if (method === 'GET') {
+          sendJson(res, 200, await handlers.getConfig())
+          return
+        }
+        if (method === 'PUT') {
+          if (handlers.saveConfig === undefined) {
+            sendJson(res, 503, { code: 'disabled', error: 'Quota sub-component is disabled' })
+            return
+          }
+          const raw = await readJsonBody(req)
+          if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+            sendJson(res, 400, { code: 'invalid-body', error: 'Request body must be a JSON object' })
+            return
+          }
+          const obj = raw as Record<string, unknown>
+          if (typeof obj['enabled'] !== 'boolean') {
+            sendJson(res, 400, { code: 'invalid-enabled', error: '"enabled" must be a boolean' })
+            return
+          }
+          if (!isGlmAutoRedeemBefore(obj['before'])) {
+            sendJson(res, 400, { code: 'invalid-before', error: '"before" must be one of 5m, 1h, 6h, 24h, 72h' })
+            return
+          }
+          const payload = await handlers.saveConfig({
+            enabled: obj['enabled'],
+            before: obj['before'],
+          })
+          sendJson(res, 200, payload)
+          return
+        }
+        res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('method not allowed')
       } catch (error) {
         if (error instanceof BodyReadError) {
           sendJson(res, error.status, { code: error.code, error: error.message })

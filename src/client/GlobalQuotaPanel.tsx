@@ -19,6 +19,7 @@ import { localizedProviderLabel } from './format.ts'
 import { errorText, formatQuotaClock, groupQuotaWindows } from './quota-format.ts'
 import { REFRESH_INTERVAL_OPTIONS, useQuotaOverview } from './quota-overview.ts'
 import { QuotaWindowColumn } from './QuotaWindowColumn.tsx'
+import { GlmResetCardsRow } from './GlmResetCardsRow.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
 import styles from './GlobalQuotaPanel.module.css'
 import surface from './surface.module.css'
@@ -359,6 +360,10 @@ export function GlobalQuotaPanel({
                         ))}
                       </div>
                     )}
+
+                {item.status === 'ok' && item.resetCards !== undefined && (
+                  <GlmResetCardsRow resetCards={item.resetCards} t={t} />
+                )}
               </article>
             )
           })}
