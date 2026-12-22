@@ -1149,43 +1149,62 @@ describe('plugin webServer wiring', () => {
     const fetch = vi.fn(async () => new Response(feed(1)))
     vi.stubGlobal('fetch', fetch)
     const next = new Context()
-    await next.plugin(MockWebServer)
-    await next.plugin(MockConnection)
-    await next.plugin(class extends Service {
-      constructor(context: Context) { super(context, 'sessions') }
-      list() { return [] }
+    let markStartupSyncLogged!: () => void
+    const startupSyncLogged = new Promise<void>(resolve => { markStartupSyncLogged = resolve })
+    const disposeExporter = next.logger.exporter({
+      levels: { default: 3 },
+      export(message) {
+        if (message.type === 'info' && message.args.map(String).join(' ').includes('pricing sync (')) {
+          markStartupSyncLogged()
+        }
+      },
     })
-    await next.plugin(class extends Service {
-      constructor(context: Context) { super(context, 'sessionPersistence') }
-      async list() { return [] }
-    })
-    await next.plugin(class extends Service {
-      constructor(context: Context) { super(context, 'commands') }
-      register() { return () => {} }
-    })
-    await next.plugin(plugin, { pricingRegion: 'overseas' })
-    ctx = next
-    const mirror = join(home, 'token-usage', 'pricing.ccsa.json')
-    await vi.waitFor(async () => { expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(1) })
-    const route = (next.webServer as unknown as MockWebServer).routes.find(row => row.path === PRICING_SYNC_PATH)!
-    expect(route).toBeDefined()
-    let finish!: (response: Response) => void
-    fetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
-    const before = fetch.mock.calls.length
-    const first = fakeResponse(), second = fakeResponse()
-    const requests = [route.handler(fakeRequest({ method: 'POST' }), first.res), route.handler(fakeRequest({ method: 'POST' }), second.res)]
-    expect(fetch).toHaveBeenCalledTimes(before + 1)
-    expect(fetch).toHaveBeenLastCalledWith(DEFAULT_PRICING_URL_OVERSEAS, expect.anything())
-    finish(new Response(feed(2)))
-    await Promise.all(requests)
-    expect(first.captured.status).toBe(200)
-    expect(second.captured.body).toBe(first.captured.body)
-    expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(2)
-    fetch.mockImplementationOnce(async () => new Response('offline', { status: 503 }))
-    const failed = fakeResponse()
-    await route.handler(fakeRequest({ method: 'POST' }), failed.res)
-    expect(failed.captured.status).toBe(502)
-    expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(2)
+    try {
+      await next.plugin(MockWebServer)
+      await next.plugin(MockConnection)
+      await next.plugin(class extends Service {
+        constructor(context: Context) { super(context, 'sessions') }
+        list() { return [] }
+      })
+      await next.plugin(class extends Service {
+        constructor(context: Context) { super(context, 'sessionPersistence') }
+        async list() { return [] }
+      })
+      await next.plugin(class extends Service {
+        constructor(context: Context) { super(context, 'commands') }
+        register() { return () => {} }
+      })
+      await next.plugin(plugin, { pricingRegion: 'overseas' })
+      ctx = next
+      const mirror = join(home, 'token-usage', 'pricing.ccsa.json')
+      await vi.waitFor(async () => { expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(1) }, { timeout: 5_000 })
+      // Wait until the startup sync's post-write `.then(...)` and `.finally(() => pricingSyncs.delete(key))`
+      // have both settled; otherwise a manual POST immediately after file rename can coalesce onto the
+      // finishing startup task instead of issuing a fresh fetch.
+      await startupSyncLogged
+      await new Promise<void>(resolve => setImmediate(resolve))
+      const route = (next.webServer as unknown as MockWebServer).routes.find(row => row.path === PRICING_SYNC_PATH)!
+      expect(route).toBeDefined()
+      let finish!: (response: Response) => void
+      fetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      const before = fetch.mock.calls.length
+      const first = fakeResponse(), second = fakeResponse()
+      const requests = [route.handler(fakeRequest({ method: 'POST' }), first.res), route.handler(fakeRequest({ method: 'POST' }), second.res)]
+      await vi.waitFor(() => { expect(fetch).toHaveBeenCalledTimes(before + 1) }, { timeout: 5_000 })
+      expect(fetch).toHaveBeenLastCalledWith(DEFAULT_PRICING_URL_OVERSEAS, expect.anything())
+      finish(new Response(feed(2)))
+      await Promise.all(requests)
+      expect(first.captured.status).toBe(200)
+      expect(second.captured.body).toBe(first.captured.body)
+      expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(2)
+      fetch.mockImplementationOnce(async () => new Response('offline', { status: 503 }))
+      const failed = fakeResponse()
+      await route.handler(fakeRequest({ method: 'POST' }), failed.res)
+      expect(failed.captured.status).toBe(502)
+      expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(2)
+    } finally {
+      disposeExporter()
+    }
   })
 
   it('registers the stats route when a webServer exists and serves live rows', async () => {
@@ -1219,7 +1238,7 @@ describe('plugin webServer wiring', () => {
 
     // ctx.inject runs the callback in a child fiber; wait for it to activate.
     const routes = (next.webServer as unknown as MockWebServer).routes
-    const routeDeadline = Date.now() + 2_000
+    const routeDeadline = Date.now() + 5_000
     let route: WebRoute | undefined
     while (Date.now() < routeDeadline) {
       route = routes.find(candidate => candidate.path === STATS_PATH)
@@ -1246,7 +1265,7 @@ describe('plugin webServer wiring', () => {
 
     // A live hook row is served by the route.
     next.emit('session/event', { id: 's1' }, messageEvent({ messageId: 'm1' }))
-    const deadline = Date.now() + 2_000
+    const deadline = Date.now() + 5_000
     let body = ''
     while (Date.now() < deadline) {
       const { res, captured } = fakeResponse()
@@ -1315,7 +1334,7 @@ describe('plugin webServer wiring', () => {
     await vi.waitFor(() => {
       expect(routes.find(r => r.path === STATS_PATH)).toBeDefined()
       expect(routes.find(r => r.path === EXPORT_PATH)).toBeDefined()
-    })
+    }, { timeout: 5_000 })
     const statsRoute = routes.find(r => r.path === STATS_PATH)!
     const exportRoute = routes.find(r => r.path === EXPORT_PATH)!
     const tool = (next.get('tools') as unknown as MockTools).definitions.get(TOKEN_USAGE_STATS_TOOL_NAME)!

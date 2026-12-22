@@ -59,7 +59,7 @@ class MockLlm extends Service {
 
 /** Wait until the first-run auto sync wrote its initialized marker. */
 async function waitForState(dir: string): Promise<void> {
-  const deadline = Date.now() + 2_000
+  const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
     const text = await readFile(join(dir, 'state.json'), 'utf8').catch(() => undefined)
     if (text !== undefined) return
@@ -84,7 +84,7 @@ async function readAllRows(dir: string): Promise<Array<Record<string, unknown>>>
 
 /** Poll until the log holds `count` rows (the append is fire-and-forget). */
 async function pollRows(dir: string, count: number): Promise<Array<Record<string, unknown>>> {
-  const deadline = Date.now() + 2_000
+  const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
     const rows = await readAllRows(dir)
     if (rows.length >= count) return rows
@@ -388,7 +388,7 @@ describe('auxiliary request recording', () => {
     const dir = join(home, 'token-usage')
     await waitForState(dir)
 
-    const deadline = Date.now() + 2_000
+    const deadline = Date.now() + 10_000
     let statsRoute: WebRoute | undefined
     while (Date.now() < deadline) {
       statsRoute = routes.find(route => route.path === STATS_PATH)

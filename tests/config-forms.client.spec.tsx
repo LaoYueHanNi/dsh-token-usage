@@ -65,6 +65,10 @@ class MockDescribeMirror {
 
   async ensure(): Promise<void> {}
 
+  hasSubscribers(): boolean {
+    return this.listeners.size > 0
+  }
+
   /** Test seam: the first describe read settles with these namespaces. */
   serve(namespaces: readonly string[]): void {
     this.view = { namespaces: namespaces.map(ns => ({ ns })) }
@@ -263,9 +267,8 @@ describe('configForms client binding', () => {
 
     client.apply(ctx)
     // Cordis runs an inject callback for an already-present service on a
-    // microtask, so the mirror subscription the dynamic effect installs only
-    // stands after one flush.
-    await new Promise(resolve => { setTimeout(resolve, 0) })
+    // microtask, so wait until the mirror subscription is attached.
+    await vi.waitFor(() => { expect(mirror.hasSubscribers()).toBe(true) }, { timeout: 5_000 })
 
     // Mirror still loading: the card stays on the unavailable fallback rather
     // than binding a package-name controller that can never turn ready.
@@ -301,7 +304,7 @@ describe('configForms client binding', () => {
     new MockConfigForms(ctx, mirror)
 
     client.apply(ctx)
-    await new Promise(resolve => { setTimeout(resolve, 0) })
+    await vi.waitFor(() => { expect(mirror.hasSubscribers()).toBe(true) }, { timeout: 5_000 })
 
     // Serve only main namespace -> sub-component reported unavailable.
     mirror.serve(['token-usage'])
@@ -326,7 +329,7 @@ describe('configForms client binding', () => {
     const forms = new MockConfigForms(ctx, mirror)
 
     client.apply(ctx)
-    await new Promise(resolve => { setTimeout(resolve, 0) })
+    await vi.waitFor(() => { expect(mirror.hasSubscribers()).toBe(true) }, { timeout: 5_000 })
 
     const mainEntry = slots.registered.find(entry => entry.name === 'main')
     const sectionEntry = slots.registered.find(entry => entry.name === 'settings.section')

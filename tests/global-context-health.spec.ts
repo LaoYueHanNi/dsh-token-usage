@@ -849,13 +849,13 @@ describe('Step 2A Global Context Health — Host & Pure Logic', () => {
     expect(snap).toBeDefined()
 
     // Wait for best-effort background backfill to settle.
-    await new Promise(resolve => setTimeout(resolve, 40))
-    await metaStore.flush()
-
-    const index = await metaStore.read()
-    expect(index['main-lazy']?.contextHealth?.version).toBe(1)
-    expect(index['main-lazy']?.contextHealth?.currency).toBe('CNY')
-    expect(index['main-lazy']?.contextHealth?.pricingReliable).toBe(true)
+    await vi.waitFor(async () => {
+      await metaStore.flush()
+      const index = await metaStore.read()
+      expect(index['main-lazy']?.contextHealth?.version).toBe(1)
+      expect(index['main-lazy']?.contextHealth?.currency).toBe('CNY')
+      expect(index['main-lazy']?.contextHealth?.pricingReliable).toBe(true)
+    }, { timeout: 5_000 })
   })
 
   it('calibrates historical contextWindow from request/context, avoids 54K fallback false positives, and counts model switches', async () => {

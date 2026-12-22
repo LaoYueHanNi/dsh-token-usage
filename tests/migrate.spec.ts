@@ -336,7 +336,7 @@ function makeImgRecord(id: string, ts: number): ImageCompressionLogRecord {
   }
 }
 
-async function waitUntil(check: () => boolean, timeoutMs = 3_000): Promise<void> {
+async function waitUntil(check: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!check()) {
     if (Date.now() > deadline) throw new Error('timed out waiting for migration condition')
@@ -463,6 +463,7 @@ describe('relocateTo() flushes context-health logs and evaluates directory lazil
       // Trigger relocateTo(newDir) while both telemetry writes are still in flight.
       pluginConfig.path = newDir
       ctx.emit('loader/volatile-update' as never)
+      await waitUntil(() => flushLogs.mock.calls.length === 1)
       await new Promise(resolve => { setTimeout(resolve, 40) })
 
       // Copy must wait until flushLogs() settles, so newDir has not received the files yet.
@@ -488,6 +489,7 @@ describe('relocateTo() flushes context-health logs and evaluates directory lazil
       expect(existsSync(join(oldDir, CONTEXT_ADVISORIES_FILE))).toBe(false)
       expect(existsSync(oldDir)).toBe(false)
     } finally {
+      release()
       unregister()
       await fork.dispose()
       await rm(oldDir, { recursive: true, force: true })

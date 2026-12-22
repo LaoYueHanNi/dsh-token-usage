@@ -812,18 +812,15 @@ describe('TokenUsageSection filtering', () => {
     await screen.findAllByText('总 token')
     // The shell projects the active scheme onto documentElement.style only;
     // the section mirrors it so its form controls render natively dark.
-    // (MutationObserver delivers asynchronously, hence the awaits.)
-    document.documentElement.style.colorScheme = 'dark'
-    await new Promise(resolve => setTimeout(resolve, 0))
+    // (MutationObserver delivers asynchronously, so wait deterministically.)
     const root = screen.getByText('Token 用量').closest('div')
-    expect(root?.style.colorScheme).toBe('dark')
+    document.documentElement.style.colorScheme = 'dark'
+    await waitFor(() => { expect(root?.style.colorScheme).toBe('dark') })
     // A theme switch rewrites the root inline style; the mirror follows.
     document.documentElement.style.colorScheme = 'light'
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(root?.style.colorScheme).toBe('light')
+    await waitFor(() => { expect(root?.style.colorScheme).toBe('light') })
     document.documentElement.style.removeProperty('color-scheme')
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(root?.style.colorScheme).toBe('')
+    await waitFor(() => { expect(root?.style.colorScheme).toBe('') })
   })
 
   it('renders the filter bar: quick range menu, date range trigger, model menu', async () => {

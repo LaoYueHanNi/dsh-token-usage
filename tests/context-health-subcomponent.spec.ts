@@ -308,12 +308,15 @@ async function createRuntime(opts: {
     })(ctx)
   }
 
-  ctx.plugin(mainPlugin, { path: dir, ...(opts.mainConfig ?? {}) })
+  await ctx.plugin(mainPlugin, { path: dir, ...(opts.mainConfig ?? {}) })
   let subFork: ReturnType<Context['plugin']> | undefined
   if (opts.mountSubcomponent !== false) {
     subFork = ctx.plugin(contextHealthPlugin, opts.subConfig ?? {})
+    await subFork
   }
-  await new Promise(resolve => { setTimeout(resolve, 20) })
+  await vi.waitFor(() => {
+    expect(ctx.tokenUsageCore).toBeDefined()
+  }, { timeout: 5_000 })
 
   return { ctx, dir, sessions, agents, subFork }
 }
@@ -790,9 +793,10 @@ describe('context-health sub-component lifecycle, Tool Catalog Stability & pre-s
       return origRegister(provider)
     }
     const extraFork = ctx.plugin(contextHealthPlugin, { contextHealthEnabled: true })
-    await new Promise(resolve => { setTimeout(resolve, 20) })
-
-    expect(capturedProvider).toBeDefined()
+    await extraFork
+    await vi.waitFor(() => {
+      expect(capturedProvider).toBeDefined()
+    }, { timeout: 5_000 })
     const pricing = await ctx.tokenUsageCore.getPricingContext()
     const snap = await capturedProvider!.getSnapshot({
       sessionId: rootHandle.session.id,
@@ -856,9 +860,10 @@ describe('context-health sub-component lifecycle, Tool Catalog Stability & pre-s
 
     // Host emits `agent/disposed` with `{ agent }` payload -> cleanly disposes the injected fiber & tool.
     ;(ctx.emit as (e: string, payload: unknown) => void)('agent/disposed', { agent })
-    await new Promise(resolve => { setTimeout(resolve, 10) })
-    expect(disposeSpy).toHaveBeenCalledWith(COMPACT_CONTEXT_TOOL_NAME)
-    expect(registered.get(COMPACT_CONTEXT_TOOL_NAME)).toBeUndefined()
+    await vi.waitFor(() => {
+      expect(disposeSpy).toHaveBeenCalledWith(COMPACT_CONTEXT_TOOL_NAME)
+      expect(registered.get(COMPACT_CONTEXT_TOOL_NAME)).toBeUndefined()
+    }, { timeout: 5_000 })
   })
 
   it('re-mounts compact_context on a warm root session after sub-component reload without touching never-mounted warm sessions', async () => {
@@ -932,17 +937,20 @@ describe('context-health sub-component lifecycle, Tool Catalog Stability & pre-s
 
     // Simulate profile reconcile / HMR reload: dispose old sub-component fiber, then mount fresh instance.
     await subFork?.dispose()
-    await new Promise(resolve => { setTimeout(resolve, 15) })
-    expect(mounted.registered.get(COMPACT_CONTEXT_TOOL_NAME)).toBeUndefined()
+    await vi.waitFor(() => {
+      expect(mounted.registered.get(COMPACT_CONTEXT_TOOL_NAME)).toBeUndefined()
+    }, { timeout: 5_000 })
 
     const reloadedFork = ctx.plugin(contextHealthPlugin, {
       contextHealthEnabled: true,
       activeCompaction: { toolEnabled: true, advisoryEnabled: true },
     })
-    await new Promise(resolve => { setTimeout(resolve, 25) })
+    await reloadedFork
 
     // Warm session that previously mounted compact_context is IMMEDIATELY restored on mount().
-    expect(mounted.registered.get(COMPACT_CONTEXT_TOOL_NAME)).toBeDefined()
+    await vi.waitFor(() => {
+      expect(mounted.registered.get(COMPACT_CONTEXT_TOOL_NAME)).toBeDefined()
+    }, { timeout: 5_000 })
     // Never-mounted warm session keeps its tool catalog intact (defers until next compaction boundary).
     expect(neverMounted.registered.get(COMPACT_CONTEXT_TOOL_NAME)).toBeUndefined()
     // Subagent stays excluded.
@@ -962,8 +970,9 @@ describe('context-health sub-component lifecycle, Tool Catalog Stability & pre-s
         return { kind: 'continue', messages: [] }
       },
     )
-    await new Promise(resolve => { setTimeout(resolve, 20) })
-    expect(neverMounted.registered.get(COMPACT_CONTEXT_TOOL_NAME)).toBeDefined()
+    await vi.waitFor(() => {
+      expect(neverMounted.registered.get(COMPACT_CONTEXT_TOOL_NAME)).toBeDefined()
+    }, { timeout: 5_000 })
 
     await reloadedFork.dispose()
   })

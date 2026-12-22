@@ -803,9 +803,11 @@ describe('UsageView & UsageRailView cross-dock state preservation', () => {
       openTab: vi.fn(),
       closeTab: bsCloseTab,
     })
-    await new Promise(resolve => setTimeout(resolve, 10))
-    expect(nativeCloseIn).toHaveBeenCalledWith('s1', 'tab-s1')
-    expect(controller.getDockState('s1' as SessionId)).toBe('inline')
+    await waitFor(() => {
+      expect(nativeCloseIn).toHaveBeenCalledWith('s1', 'tab-s1')
+      expect(controller.getDockState('s1' as SessionId)).toBe('inline')
+      expect(bsOnClose).toBeTypeOf('function')
+    })
 
     controller.dockToRail('s1' as SessionId, openView)
     controller.registerBetterSidebarTabId('s1' as SessionId, 'bs-runtime-42')

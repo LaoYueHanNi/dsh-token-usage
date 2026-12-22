@@ -166,7 +166,10 @@ describe('request-image-compression', () => {
         })
       },
     })
-    await new Promise(resolve => { setTimeout(resolve, 10) })
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
 
     const ref: ImageAttachmentRefLike = { width: 2560, height: 1440 }
     const routeTarget: ImageRequestTargetLike = {
@@ -242,8 +245,10 @@ describe('request-image-compression', () => {
         })
       },
     })
-    await new Promise(resolve => { setTimeout(resolve, 10) })
-    expect(legacyInfo).toHaveBeenCalledTimes(1)
+    await legacyFork
+    await vi.waitFor(() => {
+      expect(legacyInfo).toHaveBeenCalledTimes(1)
+    }, { timeout: 5_000 })
     await legacyFork.dispose()
   })
 
@@ -289,7 +294,10 @@ describe('request-image-compression', () => {
         })
       },
     })
-    await new Promise(resolve => { setTimeout(resolve, 10) })
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
 
     const userRef: ImageAttachmentRefLike = {
       attachmentId: 'sha256:user-img',
@@ -639,7 +647,10 @@ describe('request-image-compression', () => {
         })
       },
     })
-    await new Promise(resolve => { setTimeout(resolve, 10) })
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
 
     const ref: ImageAttachmentRefLike = {
       attachmentId: 'sha256:no-save',
@@ -743,7 +754,10 @@ describe('request-image-compression', () => {
         })
       },
     })
-    await new Promise(resolve => { setTimeout(resolve, 10) })
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
 
     const lateRef: ImageAttachmentRefLike = {
       attachmentId: 'sha256:late-img',
@@ -972,7 +986,10 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
         })
       },
     })
-    await new Promise(resolve => { setTimeout(resolve, 10) })
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
 
     const ref: ImageAttachmentRefLike = {
       attachmentId: 'sha256:lru-img',

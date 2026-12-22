@@ -139,14 +139,15 @@ describe('live request observer', () => {
     const { ctx, observer } = await mounted()
     emit(ctx, STEP_START)
     // A: started first, deliberately still open (its stream never finishes).
-    const pending: Array<(chunk: unknown) => void> = []
+    let markFirstChunk!: () => void
+    const firstChunkReady = new Promise<void>(resolve => { markFirstChunk = resolve })
     let releaseA!: () => void
     const gate = new Promise<void>(resolve => { releaseA = resolve })
     const llm = ctx.get('llm')
     const waterfall = ctx.waterfall.bind(ctx) as (
       thisArg: unknown, name: string, options: unknown, provider: () => AsyncIterable<unknown>,
     ) => AsyncIterable<unknown>
-    void (async () => {
+    const consumerA = (async () => {
       const flow = waterfall(llm, 'llm/stream', { sessionId: 's1', provider: 'p', model: 'm1' }, () => (async function* () {
         yield { type: 'text-delta', index: 0, text: 'slow' }
         await gate
@@ -154,9 +155,10 @@ describe('live request observer', () => {
       })())
       for await (const _chunk of flow) {
         // A real consumer: the wrapper observes chunks as they flow past.
+        markFirstChunk()
       }
     })()
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await firstChunkReady
     // B: a second dispatch on the same step (or turn) — the newer attempt.
     await stream(ctx, { sessionId: 's1', provider: 'p', model: 'm2' }, [
       { type: 'finish', reason: { kind: 'stop' } },
@@ -170,7 +172,7 @@ describe('live request observer', () => {
 
     // A settles: same row id, no cancellation fabricated.
     releaseA()
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await consumerA
     live = observer.snapshot(['s1'])
     expect(live.attempts.find(attempt => attempt.id === oldRow.id)!.state).toBe('completed')
   })
@@ -184,7 +186,7 @@ describe('live request observer', () => {
     const waterfall = ctx.waterfall.bind(ctx) as (
       thisArg: unknown, name: string, options: unknown, provider: () => AsyncIterable<unknown>,
     ) => AsyncIterable<unknown>
-    void (async () => {
+    const run = (async () => {
       const flow = waterfall(llm, 'llm/stream', { sessionId: 's1', signal: controller.signal, provider: 'p', model: 'm' }, () => (async function* () {
         yield { type: 'text-delta', index: 0, text: 'partial' }
         // The consumer's throwIfAborted stops the loop before the finish.
@@ -196,7 +198,7 @@ describe('live request observer', () => {
         break
       }
     })()
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await run
     expect(observer.snapshot(['s1']).attempts[0]!.state).toBe('cancelled')
 
     // A turn/end error resolves whatever the stream never did.

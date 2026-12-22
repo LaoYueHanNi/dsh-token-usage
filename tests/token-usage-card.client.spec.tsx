@@ -599,20 +599,28 @@ describe('TokenUsageCard', () => {
 
   it('leaves the draft untouched when the dialog is dismissed', async () => {
     const scope = new FakeScope(ready({ value: { path: 'D:/current' } }))
-    render(<TokenUsageCard {...propsOf(scope, async () => null)} />)
+    const pickDirectory = vi.fn(async () => null)
+    render(<TokenUsageCard {...propsOf(scope, pickDirectory)} />)
     fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
     fireEvent.click(screen.getByRole('button', { name: '浏览…' }))
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await vi.waitFor(() => {
+      expect(pickDirectory).toHaveBeenCalledTimes(1)
+      expect((screen.getByRole('button', { name: '浏览…' }) as HTMLButtonElement).disabled).toBe(false)
+    })
     expect((screen.getByLabelText('数据目录') as HTMLInputElement).value).toBe('D:/current')
     expect(screen.queryByText('未保存')).toBeNull()
   })
 
   it('keeps the draft when the picker fails', async () => {
     const scope = new FakeScope(ready({}))
-    render(<TokenUsageCard {...propsOf(scope, async () => { throw new Error('picker unavailable') })} />)
+    const pickDirectory = vi.fn(async () => { throw new Error('picker unavailable') })
+    render(<TokenUsageCard {...propsOf(scope, pickDirectory)} />)
     fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
     fireEvent.click(screen.getByRole('button', { name: '浏览…' }))
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await vi.waitFor(() => {
+      expect(pickDirectory).toHaveBeenCalledTimes(1)
+      expect((screen.getByRole('button', { name: '浏览…' }) as HTMLButtonElement).disabled).toBe(false)
+    })
     expect((screen.getByLabelText('数据目录') as HTMLInputElement).value).toBe('')
     expect(screen.queryByText('未保存')).toBeNull()
   })

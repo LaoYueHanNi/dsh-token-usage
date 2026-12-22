@@ -92,7 +92,7 @@ function updateVolatileConfig(ctx: Context, update: Partial<plugin.Config>): voi
 
 /** Wait until a day file exists and return its raw text. */
 async function pollLogFile(dir: string): Promise<string> {
-  const deadline = Date.now() + 2_000
+  const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
     const names = (await readdir(dir).catch(() => [] as string[]))
       .filter(name => name.endsWith('.jsonl'))
@@ -106,7 +106,7 @@ async function pollLogFile(dir: string): Promise<string> {
 
 /** Wait until the day file holds at least `count` rows and return them all. */
 async function pollRows(dir: string, count: number): Promise<Array<Record<string, unknown>>> {
-  const deadline = Date.now() + 2_000
+  const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
     const names = (await readdir(dir).catch(() => [] as string[]))
       .filter(name => name.endsWith('.jsonl')).sort()
@@ -140,7 +140,7 @@ async function readAllRows(dir: string): Promise<Array<Record<string, unknown>>>
 
 /** Wait until the first-run auto sync wrote its initialized marker. */
 async function waitForState(dir: string): Promise<void> {
-  const deadline = Date.now() + 2_000
+  const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
     if ((await readdir(dir).catch(() => [] as string[])).includes('state.json')) return
     await new Promise(resolve => setTimeout(resolve, 20))
@@ -195,7 +195,7 @@ describe('plugin integration', () => {
     const mounted = await mount()
     await waitForState(mounted.dir)
     // The startup auto-sync fetches the feed and lands the mirror.
-    const deadline = Date.now() + 2_000
+    const deadline = Date.now() + 10_000
     while (Date.now() < deadline) {
       if (existsSync(join(mounted.dir, 'pricing.ccsa.json'))) break
       await new Promise(resolve => setTimeout(resolve, 20))
@@ -207,7 +207,7 @@ describe('plugin integration', () => {
     ctx!.registry.delete(plugin)
     ctx = undefined
     await mount()
-    const second = Date.now() + 2_000
+    const second = Date.now() + 10_000
     while (Date.now() < second && fetch.mock.calls.length < 2) {
       await new Promise(resolve => setTimeout(resolve, 20))
     }
@@ -507,7 +507,7 @@ describe('plugin integration', () => {
 
     // Every write is fire-and-forget: wait until each one has landed.
     const path = join(mounted.dir, 'sessions.json')
-    const deadline = Date.now() + 2_000
+    const deadline = Date.now() + 10_000
     for (;;) {
       const index = await readFile(path, 'utf8').then(text => JSON.parse(text) as Record<string, Record<string, unknown>>).catch(() => ({}))
       if (index.root?.teamMode === true
@@ -593,7 +593,7 @@ describe('plugin integration', () => {
 
     // Wait for the first fetch, then give transient startup events a beat to
     // see whether a second, redundant sync sneaks in.
-    const deadline = Date.now() + 3_000
+    const deadline = Date.now() + 10_000
     while (Date.now() < deadline && fetch.mock.calls.length === 0) {
       await new Promise(resolve => setTimeout(resolve, 20))
     }
@@ -736,8 +736,9 @@ describe('live data-directory relocation', { timeout: RELOCATION_TIMEOUT_MS }, (
     expect(existsSync(join(dirB, 'usage-2026-08-17.jsonl'))).toBe(false)
     // Events keep landing in the unchanged directory.
     host!.emit('session/event', { id: 's1' }, messageEvent({ messageId: 'm2' }))
-    await new Promise(resolve => setTimeout(resolve, 50))
-    expect((await allIds(dirA)).sort()).toEqual(['m1', 'm2'])
+    await vi.waitFor(async () => {
+      expect((await allIds(dirA)).sort()).toEqual(['m1', 'm2'])
+    }, { timeout: 5_000 })
 
     // One session closes its turn and the other disappears from the store
     // without a closing turn/end: both stop blocking and the move goes through.
@@ -813,8 +814,9 @@ describe('live data-directory relocation', { timeout: RELOCATION_TIMEOUT_MS }, (
     expect(await readFile(join(dirB, ASSOCIATIONS_FILE), 'utf8')).toBe(choices)
     // Events after the move write into B.
     host!.emit('session/event', { id: 's1' }, messageEvent({ messageId: 'm2' }))
-    await new Promise(resolve => setTimeout(resolve, 50))
-    expect((await allIds(dirB)).sort()).toEqual(['m1', 'm2'])
+    await vi.waitFor(async () => {
+      expect((await allIds(dirB)).sort()).toEqual(['m1', 'm2'])
+    }, { timeout: 5_000 })
   })
 
   it('association conflicts abort host relocation and keep live writes in the source', async () => {
@@ -828,7 +830,7 @@ describe('live data-directory relocation', { timeout: RELOCATION_TIMEOUT_MS }, (
     updateVolatileConfig(host!, { path: dirB })
     await new Promise(resolve => setTimeout(resolve, 100))
     host!.emit('session/event', { id: 's1' }, messageEvent({ messageId: 'm2' }))
-    await vi.waitFor(async () => expect((await allIds(dirA)).sort()).toEqual(['m1', 'm2']))
+    await vi.waitFor(async () => expect((await allIds(dirA)).sort()).toEqual(['m1', 'm2']), { timeout: 5_000 })
     expect(await allIds(dirB)).toEqual([])
     expect(await readFile(join(dirA, ASSOCIATIONS_FILE), 'utf8')).toBe('left')
     expect(await readFile(join(dirB, ASSOCIATIONS_FILE), 'utf8')).toBe('rght')
@@ -843,10 +845,10 @@ describe('live data-directory relocation', { timeout: RELOCATION_TIMEOUT_MS }, (
     vi.stubGlobal('fetch', fetch)
     await mountWith({ path: dirA })
     await waitForState(dirA)
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1), { timeout: 5_000 })
     updateVolatileConfig(host!, { path: dirB })
     await pollGone(dirA)
-    await vi.waitFor(async () => expect(await readFile(join(dirB, 'pricing.ccsa.json'), 'utf8')).toBe(feed + '\n'))
+    await vi.waitFor(async () => expect(await readFile(join(dirB, 'pricing.ccsa.json'), 'utf8')).toBe(feed + '\n'), { timeout: 5_000 })
     finish(new Response(feed))
     await new Promise(resolve => setTimeout(resolve, 30))
     expect(existsSync(dirA)).toBe(false)

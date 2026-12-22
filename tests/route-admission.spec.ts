@@ -401,12 +401,10 @@ describe('plugin wiring: every route rides on the host admission', () => {
 
   /** Poll until the route table holds the expected number of routes. */
   async function settle(count: number): Promise<WebRoute[]> {
-    const deadline = Date.now() + 2_000
-    while (Date.now() < deadline) {
-      if (web!.routes.length === count) break
-      await new Promise(resolve => { setTimeout(resolve, 20) })
-    }
-    return web!.routes
+    return vi.waitFor(() => {
+      expect(web!.routes).toHaveLength(count)
+      return web!.routes
+    }, { timeout: 5_000 })
   }
 
   beforeEach(async () => {

@@ -93,16 +93,17 @@ describe('host wiring compatibility', () => {
     // asserting synchronously.
     await vi.waitFor(() => {
       expect(existsSync(join(tempHome, 'token-usage'))).toBe(true)
-    }, { timeout: 2_000 })
+    }, { timeout: 5_000 })
 
     // A live session event is accepted (the recorder is attached).
     const session = { id: 'test-session-host', snapshotEvents: () => [] } as any
     app.emit('session/event', session, messageEvent())
 
     // The inject callback registers the presentation policy asynchronously.
-    await new Promise(resolve => { setTimeout(resolve, 50) })
-    expect(settings.configured.length).toBe(1)
-    expect(settings.configured[0]?.auto).toBe(false)
+    await vi.waitFor(() => {
+      expect(settings.configured).toHaveLength(1)
+      expect(settings.configured[0]?.auto).toBe(false)
+    }, { timeout: 5_000 })
     app.registry.delete(plugin)
   })
 
@@ -132,8 +133,9 @@ describe('host wiring compatibility', () => {
       await app.plugin(quotaPlugin, { enabled: true })
       expect(app.registry.has(quotaPlugin)).toBe(true)
 
-      await new Promise(resolve => { setTimeout(resolve, 50) })
-      expect(settings.configured.length).toBe(1)
+      await vi.waitFor(() => {
+        expect(settings.configured).toHaveLength(1)
+      }, { timeout: 5_000 })
       expect(describeSpy).not.toHaveBeenCalled()
     } finally {
       disposeExporter()
@@ -153,9 +155,10 @@ describe('host wiring compatibility', () => {
     app.emit('loader/volatile-update', [['pricingRegion']])
     app.emit('loader/volatile-update', [['path']])
 
-    await new Promise(resolve => { setTimeout(resolve, 50) })
-    expect(app.registry.has(plugin)).toBe(true)
-    expect(existsSync(join(tempHome, 'token-usage'))).toBe(true)
+    await vi.waitFor(() => {
+      expect(app.registry.has(plugin)).toBe(true)
+      expect(existsSync(join(tempHome, 'token-usage'))).toBe(true)
+    }, { timeout: 5_000 })
     app.registry.delete(plugin)
   })
 })

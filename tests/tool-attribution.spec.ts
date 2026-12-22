@@ -626,10 +626,11 @@ describe('Tool / MCP Token Attribution', () => {
     expect(decodedSession.contextHealth?.toolAttribution?.totalCalls).toBe(1)
     expect(decodedSession.contextHealth?.toolAttribution?.items[0]?.toolName).toBe('bash')
 
-    // Give fire-and-forget backfill a tick to commit, then read whole stats overview.
-    await new Promise(resolve => setTimeout(resolve, 30))
-    const backfilledMeta = await meta.read()
-    expect(backfilledMeta['root-route']?.contextHealth?.toolAttribution?.tools[0]?.toolName).toBe('bash')
+    // Wait for fire-and-forget backfill to commit, then read whole stats overview.
+    await vi.waitFor(async () => {
+      const backfilledMeta = await meta.read()
+      expect(backfilledMeta['root-route']?.contextHealth?.toolAttribution?.tools[0]?.toolName).toBe('bash')
+    }, { timeout: 5_000 })
 
     const onWholeRes = fakeResponse()
     await routeOn.handler(fakeRequest(STATS_PATH), onWholeRes.res)
@@ -734,9 +735,10 @@ describe('Tool / MCP Token Attribution', () => {
     const upgradedAttr = decodeWholeStats(JSON.parse(upgradedRes.captured.body)).contextHealthOverview?.toolAttribution
     expect(upgradedAttr?.totalCalls).toBe(1)
     expect(upgradedAttr?.items.map(i => i.toolName)).not.toContain('mcp__old__history_tool')
-    await new Promise(resolve => setTimeout(resolve, 30))
-    const rehydratedMeta = await meta.read()
-    expect(Object.keys(rehydratedMeta['sess-multiday']?.contextHealth?.toolAttribution?.byDay ?? {})).toEqual(['2026-03-10', '2026-03-11'])
+    await vi.waitFor(async () => {
+      const rehydratedMeta = await meta.read()
+      expect(Object.keys(rehydratedMeta['sess-multiday']?.contextHealth?.toolAttribution?.byDay ?? {})).toEqual(['2026-03-10', '2026-03-11'])
+    }, { timeout: 5_000 })
   })
 
   it('ranks by rereadTokens ahead of pricing, sums fallback schemaTokensBySource across tools, and avoids stale peak sub-fields', () => {

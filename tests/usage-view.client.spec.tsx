@@ -1318,44 +1318,73 @@ describe('UsageView request pool', () => {
     // The reviewer's repro: a 1.5s response under a 1s interval used to be
     // cancelled by every new poll — the page never updated. The serialized
     // poll schedules the next tick only after the last fetch settles.
-    let completed = 0
-    let abortedMidFlight = 0
-    const mock = vi.fn(async (input: unknown, options?: RequestInit): Promise<unknown> => {
-      void input
-      await new Promise(resolve => setTimeout(resolve, 1_500))
-      if ((options?.signal as AbortSignal | undefined)?.aborted) {
-        abortedMidFlight += 1
-        throw new Error('superseded')
-      }
-      completed += 1
-      return { ok: true, status: 200, json: async () => summaryWithRequestDetails([{ ...LOSS_ROW, id: `row-${String(completed)}` }]) }
-    })
-    vi.stubGlobal('fetch', mock)
-    renderView()
-    await waitFor(() => expectText('最新请求'), { timeout: 5_000 })
-    expect(completed).toBe(1)
-    // Idle cadence: the next poll waits 5s after the settle — no per-second
-    // refetch storm while the previous answer is still in flight.
-    await new Promise(resolve => setTimeout(resolve, 3_000))
-    expect(mock.mock.calls.length).toBe(1)
-    // The second poll runs, completes, and nothing was cancelled mid-flight.
-    await waitFor(() => expect(completed).toBe(2), { timeout: 8_000 })
-    expect(abortedMidFlight).toBe(0)
-  }, 20_000)
+    vi.useFakeTimers()
+    try {
+      let completed = 0
+      let abortedMidFlight = 0
+      const mock = vi.fn(async (input: unknown, options?: RequestInit): Promise<unknown> => {
+        void input
+        await new Promise(resolve => setTimeout(resolve, 1_500))
+        if ((options?.signal as AbortSignal | undefined)?.aborted) {
+          abortedMidFlight += 1
+          throw new Error('superseded')
+        }
+        completed += 1
+        return { ok: true, status: 200, json: async () => summaryWithRequestDetails([{ ...LOSS_ROW, id: `row-${String(completed)}` }]) }
+      })
+      vi.stubGlobal('fetch', mock)
+      renderView()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500)
+      })
+      expectText('最新请求')
+      expect(completed).toBe(1)
+      // Idle cadence: the next poll waits 5s after the settle — no per-second
+      // refetch storm while the previous answer is still in flight.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000)
+      })
+      expect(mock.mock.calls.length).toBe(1)
+      // The second poll runs after the remaining 2s idle gap and completes 1.5s later,
+      // with nothing cancelled mid-flight.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+      expect(mock.mock.calls.length).toBe(2)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500)
+      })
+      expect(completed).toBe(2)
+      expect(abortedMidFlight).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('stops polling entirely after unmount', async () => {
-    const mock = vi.fn(async (): Promise<unknown> => ({
-      ok: true, status: 200, json: async () => summaryWithRequestDetails([LOSS_ROW]),
-    }))
-    vi.stubGlobal('fetch', mock)
-    const { unmount } = renderView()
-    await waitFor(() => expectText('最新请求'))
-    unmount()
-    const calls = mock.mock.calls.length
-    // Past one full idle interval: no late tick may fire a fetch.
-    await new Promise(resolve => setTimeout(resolve, 5_600))
-    expect(mock.mock.calls.length).toBe(calls)
-  }, 15_000)
+    vi.useFakeTimers()
+    try {
+      const mock = vi.fn(async (): Promise<unknown> => ({
+        ok: true, status: 200, json: async () => summaryWithRequestDetails([LOSS_ROW]),
+      }))
+      vi.stubGlobal('fetch', mock)
+      const { unmount } = renderView()
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expectText('最新请求')
+      unmount()
+      const calls = mock.mock.calls.length
+      // Past one full idle interval: no late tick may fire a fetch.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_600)
+      })
+      expect(mock.mock.calls.length).toBe(calls)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('lands a new scope’s first failure in error instead of showing the previous scope’s snapshot', async () => {
     let failTree = false

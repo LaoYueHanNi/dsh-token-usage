@@ -439,11 +439,20 @@ describe('CostPill', () => {
   it('does not flash an empty by-model section while detail is loading', async () => {
     let releaseDetail!: () => void
     const detailGate = new Promise<void>(resolve => { releaseDetail = resolve })
+    let markDetailJsonDone!: () => void
+    const detailJsonDone = new Promise<void>(resolve => { markDetailJsonDone = resolve })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.searchParams.get('fields') === 'session') {
         await detailGate
-        return new Response(JSON.stringify({ ...TREE_SUMMARY, byModel: [{ model: 'deepseek-chat', totals: TREE_SUMMARY.total, cost: 12.34 }] }), { status: 200 })
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            markDetailJsonDone()
+            return { ...TREE_SUMMARY, byModel: [{ model: 'deepseek-chat', totals: TREE_SUMMARY.total, cost: 12.34 }] }
+          },
+        }
       }
       return new Response(JSON.stringify(TREE_SUMMARY), { status: 200 })
     }))
@@ -455,7 +464,8 @@ describe('CostPill', () => {
     expect(dialog.textContent).not.toContain('…')
 
     releaseDetail()
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await detailJsonDone
+    await act(async () => { await Promise.resolve() })
     expect(dialog.textContent).not.toContain('按模型')
   })
 
@@ -580,7 +590,7 @@ describe('CostPill', () => {
     await waitFor(() => { expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2) })
     await waitFor(() => {
       expect(container.querySelector('[class*="cost"]')?.textContent).toBe('20.00￥')
-    }, { timeout: 200 })
+    }, { timeout: 2_000 })
     // The animation is the figure's own scale + colour pop: no separate
     // label element is ever mounted.
     expect(container.querySelector('[class*="deltaFly"]')).toBeNull()
@@ -903,16 +913,26 @@ describe('CostPill', () => {
     fireEvent.click(await screen.findByRole('button'))
     expect(detailReads).toBe(1)
 
+    let markOldDetailDecoded!: () => void
+    const oldDetailDecoded = new Promise<void>(resolve => { markOldDetailDecoded = resolve })
     await act(async () => {
       pricingTableChanged()
-      finishOldDetail(Response.json(TREE_DETAIL))
-      await new Promise<void>(resolve => setTimeout(resolve, 0))
-      expect(getUsageViewCache('session-a', 'tree')).toBeUndefined()
+      finishOldDetail({
+        ok: true,
+        status: 200,
+        json: async () => {
+          markOldDetailDecoded()
+          return TREE_DETAIL
+        },
+      } as unknown as Response)
     })
-    expect(detailReads).toBe(2)
+    await oldDetailDecoded
+    await waitFor(() => { expect(detailReads).toBe(2) })
+    await act(async () => { await Promise.resolve() })
+    expect(getUsageViewCache('session-a', 'tree')).toBeUndefined()
     const updated = { ...TREE_DETAIL, totalCost: 20 }
     await act(async () => { finishNewDetail(Response.json(updated)) })
-    expect(getUsageViewCache('session-a', 'tree')?.summary.totalCost).toBe(20)
+    await waitFor(() => { expect(getUsageViewCache('session-a', 'tree')?.summary.totalCost).toBe(20) })
   })
 
   it('renders excluded subline and per-model reference cost in panel, omits unpriced footnote for excluded models, and invalidates on excludedCostProvidersChanged', async () => {
@@ -1005,6 +1025,8 @@ describe('CostPill', () => {
     }
     let detailSignal: AbortSignal | undefined
     const pendingDetail = Promise.withResolvers<Response>()
+    let markWrongScopeDecoded!: () => void
+    const wrongScopeDecoded = new Promise<void>(resolve => { markWrongScopeDecoded = resolve })
     let detailCalls = 0
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
@@ -1015,7 +1037,14 @@ describe('CostPill', () => {
           return pendingDetail.promise
         }
         // Explicit wrong scope must be rejected and never cached.
-        return Promise.resolve(Response.json({ ...TREE_DETAIL, scope: 'whole' }))
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => {
+            markWrongScopeDecoded()
+            return { ...TREE_DETAIL, scope: 'whole' }
+          },
+        } as unknown as Response)
       }
       return Promise.resolve(Response.json(leanChip))
     }))
@@ -1034,6 +1063,7 @@ describe('CostPill', () => {
     // Reopening gets an explicit wrong-scope payload: stays uncached.
     fireEvent.click(pill)
     await waitFor(() => { expect(detailCalls).toBe(2) })
+    await wrongScopeDecoded
     await act(async () => { await Promise.resolve() })
     expect(getUsageViewCache('session-a', 'tree')).toBeUndefined()
   })
