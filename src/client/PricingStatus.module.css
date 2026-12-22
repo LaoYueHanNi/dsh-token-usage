@@ -1,0 +1,55 @@
+.unavailableBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  margin: 6px 0;
+  border-radius: 8px;
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.unavailableText {
+  margin: 0;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.unavailableActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.syncBtn {
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.syncBtn:hover:not(:disabled) {
+  opacity: 0.82;
+}
+
+.syncBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.syncError {
+  margin: 4px 0 0;
+  flex-basis: 100%;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dsw-alias-state-error-label, var(--dsw-alias-state-warn-label));
+}

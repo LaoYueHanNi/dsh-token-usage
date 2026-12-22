@@ -604,6 +604,35 @@ describe('plugin integration', () => {
     expect(urls).toEqual([DEFAULT_PRICING_URL_OVERSEAS])
     expect(settled).toEqual([DEFAULT_PRICING_URL_OVERSEAS])
   })
+
+  it('seeds bundled pricing on default-source startup failure, and skips seeding for explicit custom pricingUrl', async () => {
+    const fetch = vi.fn(async () => new Response('offline', { status: 503 }))
+    vi.stubGlobal('fetch', fetch)
+
+    const defaultMounted = await mount()
+    await waitForState(defaultMounted.dir)
+    await vi.waitFor(() => {
+      expect(existsSync(join(defaultMounted.dir, 'pricing.ccsa.json'))).toBe(true)
+    }, { timeout: 5_000 })
+    const seeded = JSON.parse(await readFile(join(defaultMounted.dir, 'pricing.ccsa.json'), 'utf8')) as { version: number; models: Array<{ modelId: string }> }
+    expect(seeded.version).toBeGreaterThan(0)
+    expect(seeded.models.some(model => model.modelId === 'deepseek-v4.1-flash')).toBe(true)
+
+    // Clean up first context before mounting explicit custom URL case.
+    ctx!.registry.delete(plugin)
+    ctx = undefined
+    fetch.mockClear()
+
+    const customDir = await mkdtemp(join(tmpdir(), 'token-usage-custom-url-'))
+    const next = new Context()
+    await next.plugin(MockSessions)
+    await next.plugin(persistenceService(sessions))
+    await next.plugin(plugin, { path: customDir, pricingUrl: 'https://private-feed.invalid/pricing.json' })
+    ctx = next
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1), { timeout: 5_000 })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(existsSync(join(customDir, 'pricing.ccsa.json'))).toBe(false)
+  })
 })
 
 /**

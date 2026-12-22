@@ -18,6 +18,7 @@
  * @module token-usage
  */
 
+import { access } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Service, type Context, type Volatile } from '@deepseek-ai/cordis'
@@ -44,12 +45,12 @@ import { SessionMetaStore } from './session-meta.ts'
 import { ProviderNameStore } from './provider-names.ts'
 import { FIELD_COMPLETERS } from './field-completion.ts'
 import { cleanSource, copyData, isSameDirectory, type MigrationProgress } from './migrate.ts'
-import { readPricingContext, resolvePricingUrl, syncCloudPricing, type CloudSyncResult, type PricingSourceInput } from './pricing.ts'
+import { PRICING_CCSA_FILE, readPricingContext, resolvePricingUrls, seedBundledPricingIfMissing, syncCloudPricing, usesDefaultPricingSource, type CloudSyncResult, type PricingSourceInput } from './pricing.ts'
 import { PricingAssociationService } from './pricing-association-service.ts'
 import { createPricingAssociationsRoute } from './pricing-associations-route.ts'
 import { CustomPricingService } from './custom-pricing-service.ts'
 import { createCustomPricingRoute } from './custom-pricing-route.ts'
-import { withPricingDirectoryMigration } from './pricing-associations.ts'
+import { AssociationError, withPricingDirectoryMigration } from './pricing-associations.ts'
 import { extractFirstTokenTimeFromStream, extractUsageFromStream, modelOfEvent, projectUsage, providerOfEvent, recordOfEvent, responseModelOfReplay, type RequestTiming, type UsageFields } from './usage-record.ts'
 import { RequestObserver } from './request-observe.ts'
 import { CompactionAttributionWindow } from './compaction-attribution.ts'
@@ -503,6 +504,12 @@ const PRICING_SYNC_COALESCE_MS = 250
  */
 const PRICING_SYNC_STARTUP_GRACE_MS = 5_000
 
+/** Backoff delays for automatic retries when startup/background cloud pricing sync fails. */
+const PRICING_SYNC_RETRY_DELAYS_MS = [5_000, 15_000, 60_000] as const
+
+/** Short upper bound that first-read routes wait for an in-flight sync when no local mirror exists yet. */
+const PRICING_FIRST_READ_WAIT_MS = 1_500
+
 /** The settings namespace this plugin serves; its browser card spells the same string. */
 export const TOKEN_USAGE_NS = 'token-usage'
 
@@ -902,18 +909,25 @@ export function apply(ctx: Context, config: Config = {}) {
     // A download bound to the old directory is now stale. Refresh after the
     // pause ends, so a first mirror or simultaneous region edit reaches the
     // directory that is actually in force.
-    syncPricing()
+    syncPricing({ scheduleRetry: true })
     refreshBudgetGuardIfNeeded()
   }
 
   // The feed URL the latest dispatch targeted; the startup gate reads only
   // its presence (the first sync has gone out), not the URL itself.
   let lastSyncedUrl: string | undefined
-  // Coalescing handle: startup requests — the entry-config fallback below and
-  // the settings attach's onChange, whose arrival order is not guaranteed —
-  // collapse into one sync at the latest effective URL, so a restart logs a
-  // single "pricing sync" line even when the user has set a region.
+  // Coalescing handle for post-startup volatile edits so rapid bursts collapse
+  // into one fetch at the latest effective URL.
   let pendingSync: ReturnType<typeof setTimeout> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryAttempt = 0
+  let disposed = false
+  const clearRetryTimer = (): void => {
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer)
+      retryTimer = undefined
+    }
+  }
   // Within this window a section re-published to an already-synced URL is a
   // boot transient, not an edit, and must not re-fetch.
   const startupUntil = Date.now() + PRICING_SYNC_STARTUP_GRACE_MS
@@ -935,49 +949,125 @@ export function apply(ctx: Context, config: Config = {}) {
   })
 
   /**
-   * Refresh the cloud pricing mirror at the currently resolved feed URL: the
-   * feed is cheap to fetch (small JSON) and the mirror is written atomically,
-   * so a failed or stale fetch keeps the previous mirror and the stats page
-   * keeps working. The URL resolves through resolvePricingUrl: an explicit
-   * `pricingUrl` (composition) wins, otherwise `pricingRegion` picks the
-   * domestic or overseas mirror. The mirror lands in the directory currently
-   * in force, so a completed relocation re-seeds the new location even
-   * though the pricing files traveled with the migration.
+   * Refresh the cloud pricing mirror at the currently resolved feed URL(s):
+   * preferred region first with automatic fallback to the alternate official
+   * mirror when no explicit `pricingUrl` override is set. On failure under the
+   * default official source, seeds the bundled snapshot only when no local
+   * mirror file exists yet so fresh installs never stall on `Unknown` pricing.
    */
-  const pricingSyncs = new Map<string, Promise<CloudSyncResult>>()
-  const runPricingSync = (): Promise<CloudSyncResult> => {
-    // Resolve once and capture: the .then below runs when its fetch settles,
-    // by which time a newer dispatch may have repointed `lastSyncedUrl`, so
-    // the log line must read the URL this fetch actually used.
-    const url = resolvePricingUrl(effectiveInput())
+  const pricingSyncs = new Map<string, { dir: string; task: Promise<CloudSyncResult> }>()
+  const runPricingSync = (options?: { scheduleRetry?: boolean }): Promise<CloudSyncResult> => {
+    const input = effectiveInput()
+    const urls = resolvePricingUrls(input)
+    const primaryUrl = urls[0]!
     const dir = currentDir()
-    const key = JSON.stringify([dir, url])
+    const urlsKey = JSON.stringify(urls)
+    const key = JSON.stringify([dir, urls])
     const running = pricingSyncs.get(key)
-    if (running !== undefined) return running
-    lastSyncedUrl = url
-    const task = syncCloudPricing(dir, url, () => currentDir() === dir && resolvePricingUrl(effectiveInput()) === url)
+    if (running !== undefined) return running.task
+    lastSyncedUrl = primaryUrl
+    const isCurrent = (): boolean => !disposed
+      && currentDir() === dir
+      && JSON.stringify(resolvePricingUrls(effectiveInput())) === urlsKey
+    const task = syncCloudPricing(dir, urls, isCurrent, logger)
       .then(async (result) => {
-        if (currentDir() === dir) {
+        retryAttempt = 0
+        clearRetryTimer()
+        if (!disposed && currentDir() === dir) {
           const context = await readPricingContext(dir, logger)
-          if (currentDir() === dir) {
+          if (!disposed && currentDir() === dir) {
             budgetGuard.invalidateChangedPricing(context)
             refreshBudgetGuardIfNeeded()
+            notifyInvalidated()
           }
         }
-        logger.info(`[token-usage] pricing sync (${url}): version ${result.version} (${result.models} models, ${result.aliasPatterns} alias patterns, USD rate ${result.usdExchangeRate})`)
+        logger.info(`[token-usage] pricing sync (${primaryUrl}): version ${result.version} (${result.models} models, ${result.aliasPatterns} alias patterns, USD rate ${result.usdExchangeRate})`)
         return result
       })
-      .catch((error: unknown) => {
-        // Offline or a slow network must never break the plugin: the previous
-        // mirror (if any) stays active until a later sync retries the fetch.
+      .catch(async (error: unknown) => {
+        // Offline or a slow network must never break the plugin: retain any
+        // existing mirror, seed the bundled official snapshot on a fresh
+        // default-source install, and retry with bounded backoff when requested.
         logger.warn('[token-usage] pricing sync failed:', error instanceof Error ? error.message : String(error))
+        if (!disposed && !(error instanceof AssociationError) && currentDir() === dir) {
+          if (usesDefaultPricingSource(effectiveInput())) {
+            const seeded = await seedBundledPricingIfMissing(
+              dir,
+              logger,
+              () => !disposed && currentDir() === dir && usesDefaultPricingSource(effectiveInput()),
+            )
+            if (seeded && !disposed && currentDir() === dir) {
+              const context = await readPricingContext(dir, logger)
+              if (!disposed && currentDir() === dir) {
+                budgetGuard.invalidateChangedPricing(context)
+                refreshBudgetGuardIfNeeded()
+                notifyInvalidated()
+              }
+            }
+          }
+          if (options?.scheduleRetry === true && retryAttempt < PRICING_SYNC_RETRY_DELAYS_MS.length) {
+            const delayMs = PRICING_SYNC_RETRY_DELAYS_MS[retryAttempt++]!
+            clearRetryTimer()
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined
+              if (!disposed) syncPricing({ scheduleRetry: true })
+            }, delayMs)
+            retryTimer.unref?.()
+          }
+        }
         throw error
       })
       .finally(() => { pricingSyncs.delete(key) })
-    pricingSyncs.set(key, task)
+    pricingSyncs.set(key, { dir, task })
     return task
   }
-  const syncPricing = (): void => { void runPricingSync().catch(() => {}) }
+  const syncPricing = (options?: { scheduleRetry?: boolean }): void => {
+    void runPricingSync(options).catch(() => {})
+  }
+
+  /**
+   * Ensure a first-launch stats/pricing read does not flash `pricing-unavailable`
+   * while the startup fetch is still in flight: fast-returns when the mirror
+   * file already exists, otherwise waits briefly for any in-flight sync on
+   * `dir` and seeds the bundled snapshot on timeout when using default sources.
+   */
+  const ensurePricingReady = async (dir: string): Promise<void> => {
+    const mirrorPath = join(dir, PRICING_CCSA_FILE)
+    try {
+      await access(mirrorPath)
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
+    }
+    const inFlight = [...pricingSyncs.values()].filter(entry => entry.dir === dir).map(entry => entry.task)
+    if (inFlight.length > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          Promise.allSettled(inFlight),
+          new Promise<void>(resolve => {
+            timer = setTimeout(resolve, PRICING_FIRST_READ_WAIT_MS)
+            timer.unref?.()
+          }),
+        ])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
+    try {
+      await access(mirrorPath)
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
+    }
+    if (!disposed && currentDir() === dir && usesDefaultPricingSource(effectiveInput())) {
+      await seedBundledPricingIfMissing(
+        dir,
+        logger,
+        () => !disposed && currentDir() === dir && usesDefaultPricingSource(effectiveInput()),
+      )
+    }
+  }
 
   /**
    * Request a refresh of the mirror at the currently effective URL. Two
@@ -993,15 +1083,19 @@ export function apply(ctx: Context, config: Config = {}) {
   const requestSync = (): void => {
     if (lastSyncedUrl !== undefined && Date.now() < startupUntil) return
     if (pendingSync !== undefined) return
+    retryAttempt = 0
+    clearRetryTimer()
     pendingSync = setTimeout(() => {
       pendingSync = undefined
       syncPricing()
     }, PRICING_SYNC_COALESCE_MS)
   }
-  // Drop a queued sync when this plugin's fiber disposes before the window
-  // closes (a reload within the first ~250ms), so no stray fetch outlives it.
+  // Drop queued sync/retry timers when this plugin's fiber disposes so no stray
+  // fetch or seed write outlives a reload.
   ctx.effect(() => () => {
+    disposed = true
     if (pendingSync !== undefined) clearTimeout(pendingSync)
+    clearRetryTimer()
   }, 'token-usage: pricing sync coalescer')
 
   /**
@@ -1855,6 +1949,7 @@ export function apply(ctx: Context, config: Config = {}) {
           excludedCostProviders: effectiveExcludedCostProviders,
           providerCostMultipliers: effectiveProviderCostMultipliers,
           peakRules: effectivePeakRules,
+          ensurePricingReady,
         }),
       ), 'token-usage: stats route')
       webCtx.effect(() => webCtx.webServer.register(
@@ -1880,7 +1975,7 @@ export function apply(ctx: Context, config: Config = {}) {
       // model list in model-row shape, filter-free by design (the overview is
       // not a filtered usage view, so it never rides the stats response).
       webCtx.effect(() => webCtx.webServer.register(
-        createPricingRoute(currentDir, { admission, currency: () => currencyOfRegion(effectiveInput().pricingRegion), logger }),
+        createPricingRoute(currentDir, { admission, currency: () => currencyOfRegion(effectiveInput().pricingRegion), logger, ensurePricingReady }),
       ), 'token-usage: pricing route')
       webCtx.effect(() => webCtx.webServer.register(
         createPricingSyncRoute(runPricingSync, { admission }),
@@ -1969,7 +2064,10 @@ export function apply(ctx: Context, config: Config = {}) {
     }, 'token-usage: agent tool')
   })
 
-  const startFromSource = (): void => { start(); requestSync() }
+  // First startup launches the pricing sync immediately (0ms) because the
+  // loader has already resolved entry config before `apply` runs; subsequent
+  // `loader/volatile-update` events still ride the 250ms coalescer.
+  const startFromSource = (): void => { start(); syncPricing({ scheduleRetry: true }) }
 
   // Settings wiring. The volatile Config fields above are what the
   // settings service projects into the `token-usage` form; `auto: false`

@@ -21,7 +21,7 @@
  * @module token-usage/pricing
  */
 
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { createModelResolver, modelKey, validateModelIdentities } from './model-resolution.ts'
@@ -78,6 +78,12 @@ export const DEFAULT_PRICING_URL_OVERSEAS = 'https://raw.githubusercontent.com/L
 /** Backward-compatible alias: the domestic (gitee) default feed. */
 export const DEFAULT_PRICING_URL = DEFAULT_PRICING_URL_DOMESTIC
 
+/** Per-mirror HTTP timeout for cloud pricing fetches (Gitee redirects through CDN/WAF). */
+export const PRICING_SYNC_TIMEOUT_MS = 10_000
+
+/** Bundled offline seed mirror packaged alongside the plugin (same upstream RMB schema). */
+export const BUNDLED_PRICING_URL = new URL('../assets/pricing.default.json', import.meta.url)
+
 /** Which cloud mirror the pricing sync prefers when no explicit URL is set. */
 export type PricingRegion = 'domestic' | 'overseas'
 
@@ -107,6 +113,27 @@ export function resolvePricingUrl(input: PricingSourceInput = {}): string {
     return input.pricingUrlOverseas ?? DEFAULT_PRICING_URL_OVERSEAS
   }
   return input.pricingUrlDomestic ?? DEFAULT_PRICING_URL_DOMESTIC
+}
+
+/**
+ * Resolve the ordered list of feed URLs to try during one sync:
+ * - An explicit `pricingUrl` stays single-source (no unexpected fallback).
+ * - Otherwise the preferred region mirror goes first, and the alternate region
+ *   mirror follows as an automatic fallback when distinct.
+ */
+export function resolvePricingUrls(input: PricingSourceInput = {}): string[] {
+  if (input.pricingUrl !== undefined) return [input.pricingUrl]
+  const domestic = input.pricingUrlDomestic ?? DEFAULT_PRICING_URL_DOMESTIC
+  const overseas = input.pricingUrlOverseas ?? DEFAULT_PRICING_URL_OVERSEAS
+  const ordered = input.pricingRegion === 'overseas' ? [overseas, domestic] : [domestic, overseas]
+  return ordered[0] === ordered[1] ? [ordered[0]!] : ordered
+}
+
+/** True when no custom feed URL overrides are configured (official upstream mirrors only). */
+export function usesDefaultPricingSource(input: PricingSourceInput = {}): boolean {
+  return input.pricingUrl === undefined
+    && input.pricingUrlDomestic === undefined
+    && input.pricingUrlOverseas === undefined
 }
 
 /** A positive (or zero) finite number; rates may be 0 but never negative. */
@@ -997,18 +1024,83 @@ export async function readPricingOverview(dir: string, logger: LoggerLike = cons
 /** The outcome of one successful cloud sync, for the command's reply. */
 export type CloudSyncResult = PricingSyncResult
 
+let cachedBundledSeed: { text: string; version: number; models: number } | undefined
+
+/** Load and validate the bundled offline pricing snapshot once per process. */
+export async function readBundledPricingSeed(): Promise<{ text: string; version: number; models: number }> {
+  if (cachedBundledSeed !== undefined) return cachedBundledSeed
+  const text = await readFile(BUNDLED_PRICING_URL, 'utf8')
+  const feed = coerceCloudPricing(JSON.parse(text))
+  if (feed === null || feed.models.length === 0) {
+    throw new Error('bundled pricing seed is invalid')
+  }
+  cachedBundledSeed = {
+    text: text.endsWith('\n') ? text : `${text}\n`,
+    version: feed.version,
+    models: feed.models.length,
+  }
+  return cachedBundledSeed
+}
+
 /**
- * Fetch the cloud pricing feed and mirror it verbatim into
- * `<data dir>/pricing.ccsa.json` (atomically: temp file + rename). The raw
- * feed is stored as received; the flatten-and-merge happens on read.
- * @param dir - the plugin's data directory.
- * @param url - the feed URL (the config override or the default gitee feed).
- * @returns the sync summary.
+ * Write the bundled official snapshot into `<data dir>/pricing.ccsa.json` only
+ * when no local mirror file exists yet. Existing mirrors — including freshly
+ * synced cloud copies or corrupt files — are never overwritten.
  */
-export async function syncCloudPricing(dir: string, url: string, isCurrent: () => boolean = () => true): Promise<CloudSyncResult> {
-  if (associationWritesPaused(dir)) throw new AssociationError('migration-in-progress')
+export async function seedBundledPricingIfMissing(
+  dir: string,
+  logger: LoggerLike = consoleLogger,
+  isCurrent: () => boolean = () => true,
+): Promise<boolean> {
+  if (associationWritesPaused(dir) || !isCurrent()) return false
+  const target = join(dir, PRICING_CCSA_FILE)
+  try {
+    await access(target)
+    return false
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+  }
+  let seed: { text: string; version: number; models: number }
+  try {
+    seed = await readBundledPricingSeed()
+  } catch (error) {
+    logger.warn('[token-usage] cannot read bundled pricing seed:', error instanceof Error ? error.message : String(error))
+    return false
+  }
   const epoch = pricingDirectoryEpoch(dir)
-  const response = await fetch(url, { signal: AbortSignal.timeout(5_000) })
+  let seeded = false
+  try {
+    await withPricingDirectoryWrite(dir, async () => {
+      if (pricingDirectoryEpoch(dir) !== epoch || !isCurrent()) return
+      try {
+        await access(target)
+        return
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
+      }
+      const tmp = join(dir, `${PRICING_CCSA_FILE}.seed.tmp`)
+      await mkdir(dirname(target), { recursive: true })
+      try {
+        await writeFile(tmp, seed.text, 'utf8')
+        if (pricingDirectoryEpoch(dir) !== epoch || !isCurrent()) return
+        await rename(tmp, target)
+        seeded = true
+      } finally { await unlink(tmp).catch(() => undefined) }
+    })
+  } catch (error) {
+    if (error instanceof AssociationError) return false
+    logger.warn('[token-usage] failed to seed bundled pricing table:', error instanceof Error ? error.message : String(error))
+    return false
+  }
+  if (seeded) {
+    logger.info(`[token-usage] seeded bundled pricing table: version ${seed.version} (${seed.models} models)`)
+  }
+  return seeded
+}
+
+/** Fetch, parse, and validate one candidate pricing feed URL. */
+async function fetchCloudFeed(url: string): Promise<{ text: string; feed: CloudPricingData }> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(PRICING_SYNC_TIMEOUT_MS) })
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
   const text = await response.text()
   // Mirror the analyzer's payload cap: refuse feeds too big to be sane.
@@ -1021,6 +1113,49 @@ export async function syncCloudPricing(dir: string, url: string, isCurrent: () =
   }
   const feed = coerceCloudPricing(value)
   if (feed === null) throw new Error('feed is not a valid RMB pricing table')
+  return { text, feed }
+}
+
+/**
+ * Fetch the cloud pricing feed and mirror it verbatim into
+ * `<data dir>/pricing.ccsa.json` (atomically: temp file + rename). When given
+ * multiple candidate URLs (primary + fallback mirror), falls back on network,
+ * HTTP, timeout, JSON, or schema failures while never masking concurrency or
+ * source-change aborts.
+ * @param dir - the plugin's data directory.
+ * @param url - one feed URL or an ordered primary/fallback list.
+ * @param isCurrent - guard confirming directory & source have not changed.
+ * @param logger - diagnostic sink for fallback warnings.
+ * @returns the sync summary.
+ */
+export async function syncCloudPricing(
+  dir: string,
+  url: string | readonly string[],
+  isCurrent: () => boolean = () => true,
+  logger: LoggerLike = consoleLogger,
+): Promise<CloudSyncResult> {
+  if (associationWritesPaused(dir)) throw new AssociationError('migration-in-progress')
+  const urls = typeof url === 'string' ? [url] : url
+  if (urls.length === 0) throw new Error('no pricing feed URL configured')
+  const epoch = pricingDirectoryEpoch(dir)
+  let fetched: { text: string; feed: CloudPricingData } | undefined
+  let lastError: unknown
+  for (let idx = 0; idx < urls.length; idx += 1) {
+    const candidate = urls[idx]!
+    try {
+      fetched = await fetchCloudFeed(candidate)
+      break
+    } catch (error) {
+      lastError = error
+      if (pricingDirectoryEpoch(dir) !== epoch) throw new AssociationError('directory-conflict')
+      if (!isCurrent()) throw new AssociationError('pricing-source-changed')
+      if (idx + 1 < urls.length) {
+        logger.warn(`[token-usage] pricing sync (${candidate}) failed (${error instanceof Error ? error.message : String(error)}), falling back to ${urls[idx + 1]!}`)
+      }
+    }
+  }
+  if (fetched === undefined) throw lastError instanceof Error ? lastError : new Error(String(lastError))
+  const { text, feed } = fetched
   const target = join(dir, PRICING_CCSA_FILE)
   const tmp = join(dir, `${PRICING_CCSA_FILE}.tmp`)
   // A fresh install may not have recorded any usage yet, so the data dir can

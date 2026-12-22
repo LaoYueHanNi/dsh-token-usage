@@ -484,15 +484,42 @@ describe('createStatsRoute', () => {
     const { res, captured } = fakeResponse()
     await route.handler(fakeRequest(), res)
     const body = JSON.parse(captured.body) as {
+      costState: string
       totalCost: number
       unpricedModels: string[]
       pricing: Record<string, unknown>
       byModel: Array<{ model: string; cost: number }>
     }
+    expect(body.costState).toBe('pricing-unavailable')
     expect(body.totalCost).toBe(0)
-    expect(body.unpricedModels).toEqual(['deepseek-chat'])
+    // When the entire pricing table is unavailable, individual models must not
+    // be flagged as unpriced (otherwise UI steers users into filing false
+    // "Unknown version" missing-model issues).
+    expect(body.unpricedModels).toEqual([])
     expect(body.pricing).toEqual({})
     expect(body.byModel).toEqual([{ model: 'deepseek-chat', totals: expect.anything(), cost: 0 }])
+  })
+
+  it('awaits ensurePricingReady on first read so stats and pricing routes see the newly landed mirror', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-route-ready-'))
+    await writeFile(join(dir, 'usage-2026-01-15.jsonl'), `${JSON.stringify(fixtureRecord(100))}\n`)
+    const ensurePricingReady = vi.fn(async (targetDir: string) => {
+      await writeFile(join(targetDir, 'pricing.ccsa.json'), JSON.stringify({
+        version: 167,
+        updatedAt: 1,
+        currency: 'RMB',
+        models: [{ modelId: 'deepseek-chat', inputCostPerMillion: 2, outputCostPerMillion: 8 }],
+      }))
+    })
+    const statsRoute = createStatsRoute(() => dir, { ensurePricingReady })
+    const { res, captured } = fakeResponse()
+    await statsRoute.handler(fakeRequest(), res)
+    expect(ensurePricingReady).toHaveBeenCalledWith(dir)
+    const body = JSON.parse(captured.body) as { costState: string; feedVersion?: number; unpricedModels: string[]; totalCost: number }
+    expect(body.costState).toBe('ready')
+    expect(body.feedVersion).toBe(167)
+    expect(body.unpricedModels).toEqual([])
+    expect(body.totalCost).toBeGreaterThan(0)
   })
 
   it('defaults to CNY display with the built-in rate when no mirror exists', async () => {
@@ -1197,11 +1224,20 @@ describe('plugin webServer wiring', () => {
       expect(first.captured.status).toBe(200)
       expect(second.captured.body).toBe(first.captured.body)
       expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(2)
+      // Primary mirror (overseas) 503 automatically falls back to domestic mirror and succeeds.
       fetch.mockImplementationOnce(async () => new Response('offline', { status: 503 }))
+        .mockImplementationOnce(async () => new Response(feed(3)))
+      const recovered = fakeResponse()
+      await route.handler(fakeRequest({ method: 'POST' }), recovered.res)
+      expect(recovered.captured.status).toBe(200)
+      expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(3)
+      // When both primary and fallback mirrors fail, return 502 and preserve the old mirror.
+      fetch.mockImplementationOnce(async () => new Response('offline', { status: 503 }))
+        .mockImplementationOnce(async () => new Response('offline', { status: 503 }))
       const failed = fakeResponse()
       await route.handler(fakeRequest({ method: 'POST' }), failed.res)
       expect(failed.captured.status).toBe(502)
-      expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(2)
+      expect(JSON.parse(await readFile(mirror, 'utf8')).version).toBe(3)
     } finally {
       disposeExporter()
     }

@@ -259,6 +259,8 @@ export interface StatsRouteOptions {
   providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Reads the active user peak-pricing overrides per request. */
   peakRules?: () => readonly PeakRuleOverride[]
+  /** Optional hook awaited before reading pricing so a first-launch sync can land (or seed) cleanly. */
+  ensurePricingReady?: (dataDir: string) => Promise<void>
 }
 
 /** Live progress of a data-directory relocation; undefined when none runs. */
@@ -340,6 +342,8 @@ export interface PricingRouteOptions {
   logger?: LoggerLike
   /** Host admission check; omitted leaves the same-origin guard alone. */
   admission?: RouteAdmission
+  /** Optional hook awaited before reading pricing so a first-launch sync can land (or seed) cleanly. */
+  ensurePricingReady?: (dataDir: string) => Promise<void>
 }
 
 /**
@@ -407,6 +411,9 @@ export function createPricingRoute(dir: () => string, options: PricingRouteOptio
       }
       try {
         const dataDir = dir()
+        if (options.ensurePricingReady !== undefined) {
+          await options.ensurePricingReady(dataDir).catch(() => {})
+        }
         const context = await readPricingContext(dataDir, logger)
         const { models, usdExchangeRate } = context
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -699,6 +706,9 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
       try {
         const dataDir = dir()
         const logger = options.logger ?? consoleLogger
+        if (options.ensurePricingReady !== undefined && filter.fields !== 'providers') {
+          await options.ensurePricingReady(dataDir).catch(() => {})
+        }
         const excludedCostProviders = options.excludedCostProviders?.()
         const providerCostMultipliers = options.providerCostMultipliers?.()
         const peakRules = options.peakRules?.()

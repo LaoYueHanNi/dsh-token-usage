@@ -476,14 +476,15 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
     : null
 
   const detailByModel = detail?.byModel ?? []
-  const unpricedSet = new Set(detail?.unpricedModels ?? [])
+  const detailCostsReady = detail !== null && costsAvailable(detail.costState)
+  const unpricedSet = new Set(detailCostsReady ? (detail?.unpricedModels ?? []) : [])
   const showModelSection = detail !== null && (
     detailByModel.length > 1
     || (detailByModel.length === 1 && (
       unpricedSet.has(detailByModel[0]!.model)
       || hasModelAssociation(detailByModel[0]!.model, detail.modelResolutions)
     ))
-    || (costsAvailable(detail.costState) && detail.unpricedModels.length > 0)
+    || (detailCostsReady && detail.unpricedModels.length > 0)
   )
 
   const panel = open
@@ -682,7 +683,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
 
   return (
     <div ref={rootRef} className={styles.root}>
-    <PricingAssociationProvider resolutions={detail?.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
+    <PricingAssociationProvider resolutions={detail?.modelResolutions} feedVersion={detail?.feedVersion ?? summary.feedVersion} view={view} t={t}>
       <button
         type="button"
         className={budgetAlertState === 'exceeded' ? `${styles.pill} ${styles.pillExceeded}` : styles.pill}

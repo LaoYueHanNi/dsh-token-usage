@@ -1375,12 +1375,14 @@ export function attachCosts(
   })
     .sort((left, right) =>
       right.totals.requests - left.totals.requests || left.model.localeCompare(right.model))
-  const unpricedModels = byModel
-    .filter(row => {
-      if (row.allCostExcluded === true) return false
-      return context !== undefined ? context.resolveModel(row.model).status !== 'matched' : pricing[row.model] === undefined
-    })
-    .map(row => row.model)
+  const unpricedModels = costState !== 'ready'
+    ? []
+    : byModel
+      .filter(row => {
+        if (row.allCostExcluded === true) return false
+        return context !== undefined ? context.resolveModel(row.model).status !== 'matched' : pricing[row.model] === undefined
+      })
+      .map(row => row.model)
   // The provider table: token rows from the summary's provider dimension,
   // each billed at the cost its own rate rows accumulated — the unattributed
   // group included, so the column sums to the summary card.

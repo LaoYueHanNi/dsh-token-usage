@@ -52,6 +52,7 @@
   "files": [
     "lib",
     "locale",
+    "assets/pricing.default.json",
     "icon.svg",
     "docs/pricing.md",
     "docs/DETAIL.md",
@@ -92,6 +93,7 @@
     "watch:client": "tsdown --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "update-pricing": "node scripts/update-bundled-pricing.mjs",
     "prepublishOnly": "pnpm run typecheck && pnpm test && pnpm run build:all"
   },
   "engines": {

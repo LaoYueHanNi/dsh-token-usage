@@ -1010,7 +1010,7 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
                       <span className={styles['modelSingleLabel']}>{t('chart.modelBand.singleLabel')}</span>
                       <span className={styles['modelIdentity']}>
                         <span className={styles['modelName']}>{row.model}</span>
-                        {summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
+                        {canPlotCost && summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
                         <ModelAssociationBadge model={row.model} t={t} />
                       </span>
                     </span>
@@ -1103,7 +1103,7 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
                             <span className={`${styles['modelSwatch']} ${modelColorClass(idx)}`} aria-hidden="true" />
                             <span className={styles['modelIdentity']}>
                               <span className={styles['modelName']}>{row.model}</span>
-                              {summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
+                              {canPlotCost && summary.unpricedModels.includes(row.model) && <UnpricedModelTag model={row.model} t={t} />}
                               <ModelAssociationBadge model={row.model} t={t} />
                             </span>
                           </span>

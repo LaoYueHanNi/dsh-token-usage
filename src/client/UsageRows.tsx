@@ -723,7 +723,7 @@ export function UsageRows({
             if (kind === 'model') {
               const model = row as CostedModelRow
               const rules = pricing?.[model.model]
-              const isUnpriced = unpricedSet !== undefined ? unpricedSet.has(model.model) : rules === undefined
+              const isUnpriced = costsAvailable(costState) && (unpricedSet !== undefined ? unpricedSet.has(model.model) : rules === undefined)
               const filterJump = ctrlHeld && onToggleModel !== undefined
               // Under the performance view a row that cannot rank honestly
               // (too few streaming samples, or no timing) drops its bar and

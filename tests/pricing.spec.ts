@@ -14,12 +14,17 @@ import {
   DEFAULT_PRICING_URL_OVERSEAS,
   pricingContextOf,
   ratesForKey,
+  readPricingContext,
+  readBundledPricingSeed,
   readPricingOverview,
   readPricingTable,
   readUsdExchangeRate,
   resolvePricingUrl,
+  resolvePricingUrls,
   resolveRate,
+  seedBundledPricingIfMissing,
   syncCloudPricing,
+  usesDefaultPricingSource,
 } from '../src/pricing.ts'
 import type { ModelRates } from '../src/wire.ts'
 import { activePeakScheduleOf, hasRateRules, peakScheduleStatus, peakWindowsInEpochSpan, peakWindowsOnLocalDay } from '../src/wire.ts'
@@ -776,6 +781,70 @@ describe('syncCloudPricing', () => {
     const table = await readPricingTable(dir)
     expect(table['deepseek-chat']).toEqual(flat(2, 8))
     expect(table['deepseek-v3']).toBe(table['deepseek-chat'])
+  })
+
+  it('resolves ordered primary/fallback URLs and identifies default official sources', () => {
+    expect(resolvePricingUrls()).toEqual([DEFAULT_PRICING_URL_DOMESTIC, DEFAULT_PRICING_URL_OVERSEAS])
+    expect(resolvePricingUrls({ pricingRegion: 'overseas' })).toEqual([DEFAULT_PRICING_URL_OVERSEAS, DEFAULT_PRICING_URL_DOMESTIC])
+    expect(resolvePricingUrls({ pricingUrl: 'https://explicit.test/feed.json' })).toEqual(['https://explicit.test/feed.json'])
+    expect(resolvePricingUrls({
+      pricingUrlDomestic: 'https://same.test/feed.json',
+      pricingUrlOverseas: 'https://same.test/feed.json',
+    })).toEqual(['https://same.test/feed.json'])
+    expect(usesDefaultPricingSource()).toBe(true)
+    expect(usesDefaultPricingSource({ pricingRegion: 'overseas' })).toBe(true)
+    expect(usesDefaultPricingSource({ pricingUrl: 'https://custom.test/feed.json' })).toBe(false)
+    expect(usesDefaultPricingSource({ pricingUrlDomestic: 'https://custom.test/feed.json' })).toBe(false)
+    expect(usesDefaultPricingSource({ pricingUrlOverseas: 'https://custom.test/feed.json' })).toBe(false)
+  })
+
+  it('falls back to the alternate mirror when the primary mirror fails, without masking source-change aborts', async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://primary.test/feed.json') return new Response('bad gateway', { status: 502 })
+      return new Response(FEED)
+    })
+    vi.stubGlobal('fetch', fetch)
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-fallback-'))
+    const result = await syncCloudPricing(dir, ['https://primary.test/feed.json', 'https://backup.test/feed.json'])
+    expect(result.version).toBe(4)
+    expect(fetch.mock.calls.map(c => String(c[0]))).toEqual(['https://primary.test/feed.json', 'https://backup.test/feed.json'])
+
+    // Source change during primary fetch must abort immediately rather than trying the fallback URL.
+    let current = true
+    const fetchAbort = vi.fn(async () => {
+      current = false
+      return new Response('err', { status: 503 })
+    })
+    vi.stubGlobal('fetch', fetchAbort)
+    await expect(syncCloudPricing(dir, ['https://primary.test/feed.json', 'https://backup.test/feed.json'], () => current))
+      .rejects.toMatchObject({ code: 'pricing-source-changed' })
+    expect(fetchAbort).toHaveBeenCalledTimes(1)
+  })
+
+  it('ships a valid bundled seed covering deepseek-v4.1-flash/deepseek-flash and never overwrites existing mirrors', async () => {
+    const seed = await readBundledPricingSeed()
+    expect(seed.version).toBeGreaterThan(0)
+    expect(seed.models).toBeGreaterThan(100)
+
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-seed-'))
+    expect(await seedBundledPricingIfMissing(dir)).toBe(true)
+    const ctx = await readPricingContext(dir)
+    expect(ctx.available).toBe(true)
+    expect(ctx.feedVersion).toBe(seed.version)
+    expect(ctx.resolveModel('deepseek-v4.1-flash')).toMatchObject({ status: 'matched', modelId: 'deepseek-v4.1-flash' })
+    expect(ctx.resolveModel('deepseek-flash')).toMatchObject({ status: 'matched', modelId: 'deepseek-v4.1-flash' })
+    expect(ctx.resolveModel('deepseek/deepseek-flash')).toMatchObject({ status: 'matched', modelId: 'deepseek-v4.1-flash' })
+
+    // Existing valid mirror is preserved.
+    await writeFile(join(dir, 'pricing.ccsa.json'), FEED)
+    expect(await seedBundledPricingIfMissing(dir)).toBe(false)
+    expect(await readFile(join(dir, 'pricing.ccsa.json'), 'utf8')).toBe(FEED)
+
+    // Existing corrupt mirror is also never silently overwritten.
+    const corruptDir = await mkdtemp(join(tmpdir(), 'token-usage-seed-corrupt-'))
+    await writeFile(join(corruptDir, 'pricing.ccsa.json'), '{broken')
+    expect(await seedBundledPricingIfMissing(corruptDir)).toBe(false)
+    expect(await readFile(join(corruptDir, 'pricing.ccsa.json'), 'utf8')).toBe('{broken')
   })
 })
 

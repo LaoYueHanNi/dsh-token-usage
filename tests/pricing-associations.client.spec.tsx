@@ -3,10 +3,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { ModelAssociationBadge, PricingAssociationDialog, PricingAssociationManagerButton, PricingAssociationProvider, UnpricedModelTag } from '../src/client/PricingAssociations.tsx'
+import { PricingStatus } from '../src/client/PricingStatus.tsx'
+import { UsageRows } from '../src/client/UsageRows.tsx'
 import { pricingAssociationsChanged, pricingTableChanged, pricingIssueUrl, usePricingAssociationRefresh } from '../src/client/pricing-associations.ts'
 import { en, zh } from '../src/client/locales.ts'
 import type { ModelResolution, PricingAssociationStatus, PricingAssociationsPayload, PricingOverviewPayload } from '../src/wire.ts'
-import { ASSOCIATIONS_PATH, PRICING_PATH } from '../src/wire.ts'
+import { ASSOCIATIONS_PATH, PRICING_PATH, PRICING_SYNC_PATH } from '../src/wire.ts'
 
 // The association badge uses the plugin's own HoverHint (no shell Tooltip
 // needed); the host primitives package is stubbed pass-through because its CSS
@@ -465,5 +467,48 @@ describe('refresh and upstream drafts', () => {
   })
   it('supplies identical Chinese and English association keys', () => {
     for (const key of Object.keys(zh).filter(key => key.startsWith('association.'))) expect((en as Record<string, string>)[key]).toBeTruthy()
+  })
+  it('offers inline pricing sync from PricingStatus when unavailable, refreshes views on success, and reports errors on failure', async () => {
+    const refresh = vi.fn()
+    const Listener = () => { usePricingAssociationRefresh(refresh); return null }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: 'sync-failed' }, { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ version: 167, updatedAt: 1, models: 264, aliasPatterns: 174, usdExchangeRate: 7 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<>
+      <Listener />
+      <PricingStatus costState="pricing-unavailable" pricingUnavailableReason="missing" t={t} />
+    </>)
+
+    const syncButton = screen.getByRole('button', { name: t('card.pricingSync.button') })
+    fireEvent.click(syncButton)
+    expect((await screen.findByRole('alert')).textContent).toBe(t('card.pricingSync.failed'))
+    expect(refresh).not.toHaveBeenCalled()
+
+    fireEvent.click(syncButton)
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    expect(fetch).toHaveBeenCalledWith(PRICING_SYNC_PATH, { method: 'POST', cache: 'no-store' })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+  it('suppresses UnpricedModelTag in UsageRows when costState is pricing-unavailable even if unpricedModels is non-empty', () => {
+    render(
+      <PricingAssociationProvider resolutions={[unresolved('deepseek-v4.1-flash')]} view={{ symbol: '￥', rate: 1 }} t={t}>
+        <UsageRows
+          kind="model"
+          modelRows={[{
+            model: 'deepseek-v4.1-flash',
+            totals: { requests: 2, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            cost: 0,
+          }]}
+          pricing={{}}
+          costState="pricing-unavailable"
+          unpricedModels={['deepseek-v4.1-flash']}
+          view={{ symbol: '￥', rate: 1 }}
+          t={t}
+        />
+      </PricingAssociationProvider>,
+    )
+    expect(screen.queryByRole('button', { name: t('pricing.unpriced') })).toBeNull()
   })
 })
