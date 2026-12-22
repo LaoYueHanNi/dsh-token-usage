@@ -23,9 +23,11 @@ import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-clie
 import type { CardActions, CardStore, ImageCompressionPreset } from './card-form.ts'
 import {
   BUDGET_WARN_RATIO_DEFAULT,
-  FULL_SYNC_PATH, PRICING_SYNC_PATH, REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
-  type FullSyncView, type PricingSyncResult,
+  FULL_SYNC_PATH, PRICING_SYNC_PATH, QUOTA_CUSTOM_CONFIG_PATH,
+  REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
+  type CustomQuotaConfigPayload, type FullSyncView, type PricingSyncResult,
 } from '../wire.ts'
+import { CustomQuotaDialog, formatCustomQuotaSummary } from './CustomQuotaDialog.tsx'
 import { ExcludedProvidersDialog, formatProviderCostSummary } from './ExcludedProvidersDialog.tsx'
 import { HoverHint } from './HoverHint.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
@@ -91,10 +93,34 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const [open, setOpen] = useState(props.view === 'page')
   const [picking, setPicking] = useState(false)
   const [providersDialogOpen, setProvidersDialogOpen] = useState(false)
+  const [customQuotaDialogOpen, setCustomQuotaDialogOpen] = useState(false)
+  const [customQuotaSummary, setCustomQuotaSummary] = useState<CustomQuotaConfigPayload | null>(null)
   const [providerBudgetDialogOpen, setProviderBudgetDialogOpen] = useState(false)
   const [alertsDialogOpen, setAlertsDialogOpen] = useState(false)
   const { t } = props
   const state = props.useTokenUsageCard(snapshot => snapshot)
+
+  useEffect(() => {
+    if (!open || !state.available) return
+    let cancelled = false
+    const loadSummary = async (): Promise<void> => {
+      try {
+        const response = await fetch(QUOTA_CUSTOM_CONFIG_PATH, {
+          headers: { accept: 'application/json' },
+          cache: 'no-store',
+        })
+        if (!response.ok) return
+        const data = (await response.json()) as CustomQuotaConfigPayload
+        if (!cancelled && (data.status === 'ok' || data.status === 'disabled')) {
+          setCustomQuotaSummary(data)
+        }
+      } catch {
+        // Ignore when quota sub-component route is absent in minimal/test environments.
+      }
+    }
+    void loadSummary()
+    return () => { cancelled = true }
+  }, [open, state.available])
 
   // Discard unstaged changes when navigating away from the page.
   const discardRef = useRef(props.discard)
@@ -596,6 +622,37 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                       ?? Promise.resolve(false)
                   )}
                   onClose={() => { setProvidersDialogOpen(false) }}
+                  t={t}
+                />
+              )
+              : null}
+            <div className={css.budgetSection} data-custom-quota-section="true">
+              <div className={css.budgetHead}>
+                <span className={css.titleWithHint}>
+                  <span className={css.budgetTitle}>{t('card.customQuota.title')}</span>
+                  <SettingHint label={t('card.customQuota.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                </span>
+              </div>
+              <div className={css.excludedSummaryRow} data-custom-quota-summary="true">
+                <span className={css.excludedSummaryText}>
+                  {formatCustomQuotaSummary(customQuotaSummary, t)}
+                </span>
+                <button
+                  type="button"
+                  className={css.browse}
+                  aria-haspopup="dialog"
+                  data-custom-quota-manage
+                  onClick={() => { setCustomQuotaDialogOpen(true) }}
+                >
+                  {t('card.customQuota.manage')}
+                </button>
+              </div>
+            </div>
+            {customQuotaDialogOpen
+              ? (
+                <CustomQuotaDialog
+                  onConfigChanged={next => { setCustomQuotaSummary(next) }}
+                  onClose={() => { setCustomQuotaDialogOpen(false) }}
                   t={t}
                 />
               )

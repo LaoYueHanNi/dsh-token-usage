@@ -134,8 +134,11 @@ describe('host wiring compatibility', () => {
       expect(app.registry.has(quotaPlugin)).toBe(true)
 
       await vi.waitFor(() => {
-        expect(settings.configured).toHaveLength(1)
+        // Both `token-usage` and `token-usage-quota` (which owns volatile `customQuotas`)
+        // register `{ auto: false }` so the host renders one cohesive TokenUsageCard.
+        expect(settings.configured).toHaveLength(2)
       }, { timeout: 5_000 })
+      expect(settings.configured.every(entry => entry.auto === false)).toBe(true)
       expect(describeSpy).not.toHaveBeenCalled()
     } finally {
       disposeExporter()

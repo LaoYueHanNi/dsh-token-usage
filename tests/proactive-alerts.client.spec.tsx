@@ -735,6 +735,10 @@ describe('TokenUsageCard alerts section & Cordis client teardown', () => {
       fireEvent.click(document.querySelector('[data-alerts-manage]')!)
       const dialog = document.querySelector('[data-alerts-dialog="true"]')!
       expect(dialog).not.toBeNull()
+      // Initial focus lands on Close rather than the title's AlertHint badge so
+      // the HoverHint tooltip does not auto-open when entering the dialog.
+      expect(document.activeElement).toBe(within(dialog as HTMLElement).getByRole('button', { name: tZh('card.alerts.close') }))
+      expect(screen.queryByRole('tooltip')).toBeNull()
       // Verbose explanations live inside hover '?' badges rather than inline paragraphs
       expect(dialog.querySelectorAll('[role="note"]').length).toBe(5)
       expect(dialog.textContent).not.toContain(tZh('card.alerts.hint'))

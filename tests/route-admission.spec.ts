@@ -17,7 +17,7 @@ import {
   createPricingRoute, createPricingSyncRoute, createStatsRoute, routeRejection,
 } from '../src/stats-route.ts'
 import { createExportRoute } from '../src/export-route.ts'
-import { createQuotaRoute } from '../src/quota/quota-route.ts'
+import { createCustomQuotaConfigRoute, createCustomQuotaTestRoute, createQuotaRoute } from '../src/quota/quota-route.ts'
 import { createPricingAssociationsRoute } from '../src/pricing-associations-route.ts'
 import type { PricingAssociationService } from '../src/pricing-association-service.ts'
 import { consoleLogger } from '../src/log.ts'
@@ -27,7 +27,7 @@ import {
   ANNUAL_REPORT_PATH, ASSOCIATIONS_PATH, BILL_SHARE_PATH, DIR_GUARD_PATH, EXPORT_PATH, FULL_SYNC_PATH, MIGRATION_PATH,
   PRICING_PATH, PRICING_SYNC_PATH, STATS_PATH,
 } from '../src/wire.ts'
-import { QUOTA_PATH, QUOTAS_PATH } from '../src/quota/quota-route.ts'
+import { QUOTA_CUSTOM_CONFIG_PATH, QUOTA_CUSTOM_TEST_PATH, QUOTA_PATH, QUOTAS_PATH } from '../src/quota/quota-route.ts'
 import { MockConnection, OWNER_PEER_VERDICT } from './helpers.ts'
 
 /** One captured response for assertion. */
@@ -67,6 +67,7 @@ const admitting: RouteAdmission = () => undefined
 const ALL_PATHS = [
   STATS_PATH, EXPORT_PATH, ANNUAL_REPORT_PATH, BILL_SHARE_PATH, MIGRATION_PATH, DIR_GUARD_PATH, FULL_SYNC_PATH,
   PRICING_PATH, PRICING_SYNC_PATH, ASSOCIATIONS_PATH, QUOTA_PATH, QUOTAS_PATH,
+  QUOTA_CUSTOM_CONFIG_PATH, QUOTA_CUSTOM_TEST_PATH,
 ]
 
 describe('admissionOf', () => {
@@ -296,6 +297,22 @@ describe('routes refuse a request the host rejects', () => {
     expect(snapshot).not.toHaveBeenCalled()
   })
 
+  it.each([401, 403, 503])('custom quota config route answers %i without reading config', async status => {
+    const getConfig = vi.fn()
+    const { res, captured } = fakeResponse()
+    await createCustomQuotaConfigRoute({ getConfig }, { admission: refusing(status) }).handler(fakeRequest(), res)
+    expect(captured.status).toBe(status)
+    expect(getConfig).not.toHaveBeenCalled()
+  })
+
+  it.each([401, 403, 503])('custom quota test route answers %i without probing upstream', async status => {
+    const testRule = vi.fn()
+    const { res, captured } = fakeResponse()
+    await createCustomQuotaTestRoute(testRule, { admission: refusing(status) }).handler(fakeRequest({ method: 'POST' }), res)
+    expect(captured.status).toBe(status)
+    expect(testRule).not.toHaveBeenCalled()
+  })
+
   it.each([401, 403, 503])('associations route answers %i without touching the service', async status => {
     const service = new Proxy({}, {
       get: () => { throw new Error('the association service must not be touched') },
@@ -330,6 +347,7 @@ describe('routes keep both fences for a host-admitted request', () => {
       { route: createFullSyncRoute(() => ({ status: 'idle' as const }), () => ({ started: true as const }), { admission }), method: 'GET' },
       { route: createPricingSyncRoute(async () => ({ version: 1, updatedAt: 1, models: 0, aliasPatterns: 0, usdExchangeRate: 7 }), { admission }), method: 'POST' },
       { route: createQuotaRoute(async () => ({ status: 'no-provider', intervalSec: 60 }), { admission }), method: 'GET' },
+      { route: createCustomQuotaConfigRoute({ getConfig: async () => ({ status: 'disabled' }) }, { admission }), method: 'GET' },
     ]
   }
 

@@ -25,8 +25,9 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useDropdownClamp } from './use-dropdown-clamp.ts'
-import { registerOverlayEscape } from './use-floating-overlay.ts'
+import { registerOverlayEscape, useFloatingOverlay } from './use-floating-overlay.ts'
 import styles from './MenuSelect.module.css'
 
 /** One selectable entry of the menu. */
@@ -50,6 +51,11 @@ export interface MenuSelectProps {
   fullWidth?: boolean
   /** Disable opening and interaction while preserving the current selection display. */
   disabled?: boolean
+  /**
+   * Portal the listbox panel into the enclosing `<dialog>` (or `document.body`)
+   * with fixed viewport placement so scroll containers cannot clip options.
+   */
+  portal?: boolean
 }
 
 /**
@@ -66,6 +72,7 @@ export function MenuSelect({
   grow = false,
   fullWidth = false,
   disabled = false,
+  portal = false,
 }: MenuSelectProps): ReactNode {
   const rootRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -73,7 +80,8 @@ export function MenuSelect({
   // One ref per option row; index-aligned with the options prop.
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([])
   const [open, setOpen] = useState(false)
-  const shiftX = useDropdownClamp(open, panelRef)
+  const shiftX = useDropdownClamp(open && !portal, panelRef)
+  const portalMinWidthRef = useRef<number | undefined>(undefined)
   // The row focus roams over (index into options); a ref, not state — the
   // DOM focus itself is the source of truth, this only remembers it for
   // Enter/Space and re-opening.
@@ -84,11 +92,35 @@ export function MenuSelect({
     triggerRef.current?.focus({ preventScroll: true })
   }
 
+  const overlay = useFloatingOverlay({
+    open: portal && open,
+    anchor: triggerRef,
+    panelRef,
+    preferredSide: 'bottom',
+    align: 'start',
+    gap: 6,
+    margin: 12,
+    estimatedWidth: 200,
+    estimatedHeight: Math.min(240, Math.max(44, options.length * 28 + 12)),
+    constrainHeight: true,
+    maxHeightCap: 240,
+    onOutsideScroll: 'close',
+    onResize: 'reposition',
+    dismissOnOutsidePointer: true,
+    restoreFocusOnDismiss: true,
+    onDismiss: () => { setOpen(false) },
+    layoutDeps: [options.length],
+  })
+
   // Opening lands focus on the selected option (or the first), centered
   // in the list — native-select parity, so a long model list opens with
   // the current choice in view.
   const openMenu = (): void => {
     if (disabled) return
+    if (portal && triggerRef.current !== null) {
+      const width = triggerRef.current.getBoundingClientRect().width
+      portalMinWidthRef.current = width > 0 ? width : undefined
+    }
     const selected = options.findIndex(option => option.value === value)
     focusIndexRef.current = selected >= 0 ? selected : 0
     setOpen(true)
@@ -101,9 +133,10 @@ export function MenuSelect({
   // Outside pointerdown / Escape close — register on the shared LIFO Escape
   // stack so Escape never leaks to an enclosing dialog. The outside path
   // does NOT steal focus (the user is already interacting elsewhere); Escape
-  // refocuses the trigger.
+  // refocuses the trigger. Portal mode delegates both handlers to
+  // `useFloatingOverlay` to avoid duplicate listeners.
   useEffect(() => {
-    if (!open) return
+    if (!open || portal) return
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Node && rootRef.current?.contains(event.target) === true) return
       setOpen(false)
@@ -117,7 +150,7 @@ export function MenuSelect({
       unregisterEscape()
       document.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [open])
+  }, [open, portal])
 
   // After the panel renders: focus the remembered row without scrolling the
   // page, then center it ONLY inside the panel's own scrollport (calling
@@ -187,7 +220,54 @@ export function MenuSelect({
     grow === true ? styles['grow'] : '',
     fullWidth ? styles['triggerFullWidth'] : '',
   ].join(' ').trim()
-  const panelClass = [styles['panel'], fullWidth ? styles['panelFullWidth'] : ''].join(' ').trim()
+  const panelClass = [
+    styles['panel'],
+    fullWidth ? styles['panelFullWidth'] : '',
+    portal ? styles['panelPortal'] : '',
+  ].join(' ').trim()
+
+  const panelNode = open
+    ? (
+      <div
+        ref={panelRef}
+        className={panelClass}
+        style={portal
+          ? {
+            left: `${overlay.left}px`,
+            top: `${overlay.top}px`,
+            ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
+            ...(portalMinWidthRef.current !== undefined ? { minWidth: `${portalMinWidthRef.current}px` } : {}),
+            maxWidth: 'calc(100vw - 24px)',
+          }
+          : (shiftX !== 0 ? { transform: `translateX(${String(shiftX)}px)` } : undefined)}
+        role="listbox"
+        aria-label={ariaLabel}
+        onKeyDown={onPanelKeyDown}
+      >
+        {options.map((option, index) => {
+          const isSelected = option.value === value
+          const optionClass = [styles['option'], isSelected ? styles['optionSelected'] : ''].join(' ').trim()
+          return (
+            <button
+              key={option.value}
+              type="button"
+              role="option"
+              // Roving focus: only code moves focus into the list, so
+              // the rows stay out of the Tab ring.
+              tabIndex={-1}
+              ref={element => { optionRefs.current[index] = element }}
+              className={optionClass}
+              aria-selected={isSelected}
+              onClick={() => { commit(index) }}
+            >
+              <span className={styles['optionLabel']}>{option.label}</span>
+              {isSelected ? <span className={styles['check']} aria-hidden="true">✓</span> : null}
+            </button>
+          )
+        })}
+      </div>
+    )
+    : null
 
   return (
     <span ref={rootRef} className={wrapperClass}>
@@ -205,40 +285,9 @@ export function MenuSelect({
       >
         {selected?.label ?? value}
       </button>
-      {open
-        ? (
-          <div
-            ref={panelRef}
-            className={panelClass}
-            style={shiftX !== 0 ? { transform: `translateX(${String(shiftX)}px)` } : undefined}
-            role="listbox"
-            aria-label={ariaLabel}
-            onKeyDown={onPanelKeyDown}
-          >
-            {options.map((option, index) => {
-              const isSelected = option.value === value
-              const optionClass = [styles['option'], isSelected ? styles['optionSelected'] : ''].join(' ').trim()
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  role="option"
-                  // Roving focus: only code moves focus into the list, so
-                  // the rows stay out of the Tab ring.
-                  tabIndex={-1}
-                  ref={element => { optionRefs.current[index] = element }}
-                  className={optionClass}
-                  aria-selected={isSelected}
-                  onClick={() => { commit(index) }}
-                >
-                  <span className={styles['optionLabel']}>{option.label}</span>
-                  {isSelected ? <span className={styles['check']} aria-hidden="true">✓</span> : null}
-                </button>
-              )
-            })}
-          </div>
-        )
-        : null}
+      {portal
+        ? (panelNode !== null && overlay.portalTarget !== null ? createPortal(panelNode, overlay.portalTarget) : null)
+        : panelNode}
     </span>
   )
 }

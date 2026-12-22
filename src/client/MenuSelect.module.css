@@ -94,6 +94,16 @@
   max-width: calc(100vw - 16px);
 }
 
+/* Fixed viewport placement when portaled out of scrollable dialogs/panels. */
+.panelPortal {
+  position: fixed;
+  top: auto;
+  left: auto;
+  z-index: 1100;
+  margin: 0;
+  max-width: calc(100vw - 24px);
+}
+
 /* One option row: label left, check right when selected. */
 .option {
   display: flex;
