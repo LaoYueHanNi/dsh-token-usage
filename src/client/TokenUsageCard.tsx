@@ -23,18 +23,12 @@ import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-clie
 import type { CardActions, CardStore, ImageCompressionPreset } from './card-form.ts'
 import {
   BUDGET_WARN_RATIO_DEFAULT,
-  DEFAULT_GLM_AUTO_REDEEM_CONFIG,
   FULL_SYNC_PATH,
-  GLM_AUTO_REDEEM_BEFORE_KEYS,
   PRICING_SYNC_PATH,
   QUOTA_CUSTOM_CONFIG_PATH,
-  QUOTA_GLM_AUTO_REDEEM_PATH,
   REQUEST_POOL_LIMIT, REQUEST_POOL_LIMIT_MAX, REQUEST_POOL_LIMIT_MIN,
   type CustomQuotaConfigPayload,
   type FullSyncView,
-  type GlmAutoRedeemBefore,
-  type GlmAutoRedeemConfig,
-  type GlmAutoRedeemConfigPayload,
   type PricingSyncResult,
 } from '../wire.ts'
 import { CustomQuotaDialog, formatCustomQuotaSummary } from './CustomQuotaDialog.tsx'
@@ -45,7 +39,6 @@ import { PeakRulesDialog, summarizePeakRules } from './PeakRulesDialog.tsx'
 import { ProactiveAlertsDialog, summarizeAlerts } from './ProactiveAlertsDialog.tsx'
 import { ProviderBudgetDialog } from './ProviderBudgetDialog.tsx'
 import { pricingTableChanged } from './pricing-associations.ts'
-import { clearGlobalQuotaCache } from './quota-overview.ts'
 import css from './TokenUsageCard.module.css'
 
 /** Public issues list. Viewing does not require a GitHub login; opening a new issue still does. */
@@ -107,9 +100,6 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const [providersDialogOpen, setProvidersDialogOpen] = useState(false)
   const [customQuotaDialogOpen, setCustomQuotaDialogOpen] = useState(false)
   const [customQuotaSummary, setCustomQuotaSummary] = useState<CustomQuotaConfigPayload | null>(null)
-  const [glmAutoRedeem, setGlmAutoRedeem] = useState<GlmAutoRedeemConfigPayload | null>(null)
-  const [glmAutoRedeemSaving, setGlmAutoRedeemSaving] = useState(false)
-  const [glmAutoRedeemError, setGlmAutoRedeemError] = useState(false)
   const [peakRulesDialogOpen, setPeakRulesDialogOpen] = useState(false)
   const [providerBudgetDialogOpen, setProviderBudgetDialogOpen] = useState(false)
   const [alertsDialogOpen, setAlertsDialogOpen] = useState(false)
@@ -134,52 +124,9 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
         // Ignore when quota sub-component route is absent in minimal/test environments.
       }
     }
-    const loadGlmAutoRedeem = async (): Promise<void> => {
-      try {
-        const response = await fetch(QUOTA_GLM_AUTO_REDEEM_PATH, {
-          headers: { accept: 'application/json' },
-          cache: 'no-store',
-        })
-        if (!response.ok) return
-        const data = (await response.json()) as GlmAutoRedeemConfigPayload
-        if (!cancelled && (data.status === 'ok' || data.status === 'disabled')) {
-          setGlmAutoRedeem(data)
-        }
-      } catch {
-        // Ignore when quota sub-component route is absent in minimal/test environments.
-      }
-    }
     void loadSummary()
-    void loadGlmAutoRedeem()
     return () => { cancelled = true }
   }, [open, state.available])
-
-  const saveGlmAutoRedeem = useCallback(async (next: GlmAutoRedeemConfig): Promise<void> => {
-    setGlmAutoRedeemSaving(true)
-    setGlmAutoRedeemError(false)
-    try {
-      const response = await fetch(QUOTA_GLM_AUTO_REDEEM_PATH, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify(next),
-      })
-      if (!response.ok) {
-        setGlmAutoRedeemError(true)
-        return
-      }
-      const data = (await response.json()) as GlmAutoRedeemConfigPayload
-      if (data.status === 'ok' || data.status === 'disabled') {
-        setGlmAutoRedeem(data)
-        clearGlobalQuotaCache()
-      } else {
-        setGlmAutoRedeemError(true)
-      }
-    } catch {
-      setGlmAutoRedeemError(true)
-    } finally {
-      setGlmAutoRedeemSaving(false)
-    }
-  }, [])
 
   // Discard unstaged changes when navigating away from the page.
   const discardRef = useRef(props.discard)
@@ -716,74 +663,6 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 />
               )
               : null}
-            <div className={css.budgetSection} data-glm-auto-redeem-section="true">
-              <div className={css.budgetHead}>
-                <span className={css.titleWithHint}>
-                  <span className={css.budgetTitle}>{t('card.glmAutoRedeem.title')}</span>
-                  <SettingHint label={t('card.glmAutoRedeem.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                </span>
-              </div>
-              {glmAutoRedeem?.status === 'disabled'
-                ? (
-                  <span className={css.excludedSummaryText}>{t('card.glmAutoRedeem.disabled')}</span>
-                )
-                : (
-                  (() => {
-                    const effective = glmAutoRedeem?.status === 'ok'
-                      ? glmAutoRedeem.config
-                      : DEFAULT_GLM_AUTO_REDEEM_CONFIG
-                    const canWrite = (glmAutoRedeem?.status === 'ok' ? glmAutoRedeem.settingsWritable : state.writable)
-                      && !migrating
-                      && !glmAutoRedeemSaving
-                    const beforeOptions = GLM_AUTO_REDEEM_BEFORE_KEYS.map(key => ({
-                      value: key,
-                      label: t('card.glmAutoRedeem.beforeOption', {
-                        before: t(`quota.resetCards.before.${key}` as Parameters<typeof t>[0]),
-                      }),
-                    }))
-                    return (
-                      <>
-                        <div className={css.glmAutoRedeemRow}>
-                          <label className={css.pinRow} htmlFor="token-usage-card-glm-auto-redeem">
-                            <input
-                              id="token-usage-card-glm-auto-redeem"
-                              type="checkbox"
-                              className={css.pinCheck}
-                              checked={effective.enabled}
-                              disabled={!canWrite}
-                              onChange={event => {
-                                void saveGlmAutoRedeem({
-                                  enabled: event.target.checked,
-                                  before: effective.before,
-                                })
-                              }}
-                            />
-                            <span className={css.fieldLabel}>{t('card.glmAutoRedeem.enableLabel')}</span>
-                          </label>
-                          <div className={css.glmAutoRedeemSelect}>
-                            <MenuSelect
-                              id="token-usage-card-glm-auto-redeem-before"
-                              ariaLabel={t('card.glmAutoRedeem.beforeLabel')}
-                              value={effective.before}
-                              disabled={!canWrite || !effective.enabled}
-                              options={beforeOptions}
-                              onChange={next => {
-                                void saveGlmAutoRedeem({
-                                  enabled: effective.enabled,
-                                  before: next as GlmAutoRedeemBefore,
-                                })
-                              }}
-                            />
-                          </div>
-                        </div>
-                        {glmAutoRedeemError
-                          ? <p className={css.failed} role="alert">{t('card.glmAutoRedeem.saveFailed')}</p>
-                          : null}
-                      </>
-                    )
-                  })()
-                )}
-            </div>
             <div className={css.budgetSection} data-peak-rules-section="true">
               <div className={css.budgetHead}>
                 <span className={css.titleWithHint}>

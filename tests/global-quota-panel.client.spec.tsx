@@ -32,7 +32,7 @@ import { TokenUsageSection } from '../src/client/TokenUsageSection.tsx'
 import type { CardFormTarget, CardFormTargetSnapshot } from '../src/client/card-form.ts'
 import { mergeProvider, useQuotaOverview } from '../src/client/quota-overview.ts'
 import { zh } from '../src/client/locales.ts'
-import { QUOTAS_PATH, STATS_PATH, type QuotaOverviewPayload, type UsageSummary } from '../src/wire.ts'
+import { QUOTAS_PATH, QUOTA_GLM_AUTO_REDEEM_PATH, STATS_PATH, type QuotaOverviewPayload, type UsageSummary } from '../src/wire.ts'
 
 const t = ((key: string, params?: Record<string, unknown>) => {
   const template = (zh as Record<string, string>)[key] ?? key
@@ -726,5 +726,77 @@ describe('TokenUsageSection quota tab placement', () => {
       ['excludedCostProviders', ['magpie', 'magpie-responses']],
     ])
     expect(card.getByText(zh['providerCost.excludedBadge'])).toBeTruthy()
+  })
+
+  it('integrates GLM reset-card auto-redeem controls into the zhipu-coding-plan quota card', async () => {
+    const zhipuOverview: Extract<QuotaOverviewPayload, { status: 'ok' }> = {
+      ...SAMPLE_OVERVIEW,
+      items: [
+        {
+          ...SAMPLE_OVERVIEW.items[0]!,
+          adapterId: 'zhipu-coding-plan',
+        },
+        SAMPLE_OVERVIEW.items[1]!,
+      ],
+    }
+    let storedConfig = { enabled: false, before: '5m' as const }
+    let failNextSave = false
+    const fetchMock = vi.fn(async (input: RequestInfo, init?: RequestInit) => {
+      const url = String(input)
+      if (url === QUOTA_GLM_AUTO_REDEEM_PATH) {
+        if (init?.method === 'PUT') {
+          if (failNextSave) return new Response(null, { status: 500 })
+          storedConfig = JSON.parse(String(init.body)) as typeof storedConfig
+        }
+        return Response.json({ status: 'ok', settingsWritable: true, config: storedConfig })
+      }
+      if (url.startsWith(QUOTAS_PATH)) {
+        return overviewResponse(zhipuOverview)
+      }
+      return new Response(null, { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<GlobalQuotaPanel t={t} />)
+    const zhipuCardEl = (await screen.findByText('智谱 Coding')).closest('article')!
+    const deepseekCardEl = screen.getByText('DeepSeek 账号').closest('article')!
+    expect(deepseekCardEl.querySelector('[data-glm-auto-redeem-section]')).toBeNull()
+
+    const autoRedeemSection = zhipuCardEl.querySelector('[data-glm-auto-redeem-section]') as HTMLElement
+    expect(autoRedeemSection).toBeTruthy()
+
+    const toggle = within(autoRedeemSection).getByRole<HTMLButtonElement>('switch', { name: zh['card.glmAutoRedeem.enableLabel'] })
+    const beforeBtn = within(autoRedeemSection).getByRole<HTMLButtonElement>('button', { name: zh['card.glmAutoRedeem.beforeLabel'] })
+    await waitFor(() => { expect(toggle.disabled).toBe(false) })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(beforeBtn.disabled).toBe(true)
+
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(toggle.getAttribute('aria-checked')).toBe('true')
+      expect(beforeBtn.disabled).toBe(false)
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      QUOTA_GLM_AUTO_REDEEM_PATH,
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ enabled: true, before: '5m' }),
+      }),
+    )
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${QUOTAS_PATH}?refresh=1&provider=zai-coding-cn`,
+      expect.any(Object),
+    )
+
+    fireEvent.click(beforeBtn)
+    fireEvent.click(screen.getByRole('option', { name: '提前 1 小时' }))
+    await waitFor(() => {
+      expect(beforeBtn.textContent).toContain('提前 1 小时')
+    })
+
+    failNextSave = true
+    fireEvent.click(toggle)
+    await within(autoRedeemSection).findByRole('alert')
+    expect(within(autoRedeemSection).getByRole('alert').textContent).toBe(zh['card.glmAutoRedeem.saveFailed'])
   })
 })

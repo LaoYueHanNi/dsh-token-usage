@@ -10,16 +10,27 @@
  * @module token-usage/client/GlobalQuotaPanel
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { excludedCostProviderSet } from '../wire.ts'
+import {
+  DEFAULT_GLM_AUTO_REDEEM_CONFIG,
+  GLM_AUTO_REDEEM_BEFORE_KEYS,
+  QUOTA_GLM_AUTO_REDEEM_PATH,
+  excludedCostProviderSet,
+} from '../wire.ts'
+import type {
+  GlmAutoRedeemBefore,
+  GlmAutoRedeemConfig,
+  GlmAutoRedeemConfigPayload,
+} from '../wire.ts'
 import { localizedProviderLabel } from './format.ts'
 import { errorText, formatQuotaClock, groupQuotaWindows } from './quota-format.ts'
 import { REFRESH_INTERVAL_OPTIONS, useQuotaOverview } from './quota-overview.ts'
 import { QuotaWindowColumn } from './QuotaWindowColumn.tsx'
 import { GlmResetCardsRow } from './GlmResetCardsRow.tsx'
+import { HoverHint } from './HoverHint.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
 import styles from './GlobalQuotaPanel.module.css'
 import surface from './surface.module.css'
@@ -35,6 +46,8 @@ export interface GlobalQuotaPanelProps {
   onToggleProviderCosts?: ((providerKeys: readonly string[], includeInCost: boolean) => Promise<boolean>) | undefined
   t: TranslateNS<'token-usage'>
 }
+
+const ZHIPU_CODING_PLAN_ADAPTER_ID = 'zhipu-coding-plan'
 
 function RefreshIcon({ spinning }: { spinning: boolean }): ReactNode {
   return (
@@ -65,6 +78,9 @@ export function GlobalQuotaPanel({
   const payload = resource.status === 'ready' ? resource.value : null
   const excludedSet = useMemo(() => excludedCostProviderSet(excludedCostProviders), [excludedCostProviders])
   const [costWrites, setCostWrites] = useState<ReadonlyMap<string, 'pending' | 'failed'>>(() => new Map())
+  const [glmAutoRedeem, setGlmAutoRedeem] = useState<GlmAutoRedeemConfigPayload | null>(null)
+  const [glmAutoRedeemSaving, setGlmAutoRedeemSaving] = useState(false)
+  const [glmAutoRedeemError, setGlmAutoRedeemError] = useState(false)
   const mountedRef = useRef(true)
   const optimisticExcludedRef = useRef<Set<string>>(new Set(excludedSet))
   const pendingWritesRef = useRef<Map<string, { routeKeys: readonly string[]; includeInCost: boolean }>>(new Map())
@@ -75,6 +91,67 @@ export function GlobalQuotaPanel({
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+
+  const zhipuProviders = useMemo(
+    () => (payload?.status === 'ok'
+      ? payload.items
+        .filter(item => item.adapterId === ZHIPU_CODING_PLAN_ADAPTER_ID)
+        .map(item => item.provider)
+      : []),
+    [payload],
+  )
+  const hasZhipuCard = zhipuProviders.length > 0
+
+  useEffect(() => {
+    if (!hasZhipuCard) return
+    let cancelled = false
+    const loadGlmAutoRedeem = async (): Promise<void> => {
+      try {
+        const response = await fetch(QUOTA_GLM_AUTO_REDEEM_PATH, {
+          headers: { accept: 'application/json' },
+          cache: 'no-store',
+        })
+        if (!response.ok) return
+        const data = (await response.json()) as GlmAutoRedeemConfigPayload
+        if (!cancelled && (data.status === 'ok' || data.status === 'disabled')) {
+          setGlmAutoRedeem(data)
+        }
+      } catch {
+        // Ignore when quota sub-component route is absent in minimal/test environments.
+      }
+    }
+    void loadGlmAutoRedeem()
+    return () => { cancelled = true }
+  }, [hasZhipuCard])
+
+  const saveGlmAutoRedeem = useCallback(async (next: GlmAutoRedeemConfig): Promise<void> => {
+    setGlmAutoRedeemSaving(true)
+    setGlmAutoRedeemError(false)
+    try {
+      const response = await fetch(QUOTA_GLM_AUTO_REDEEM_PATH, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(next),
+      })
+      if (!response.ok) {
+        if (mountedRef.current) setGlmAutoRedeemError(true)
+        return
+      }
+      const data = (await response.json()) as GlmAutoRedeemConfigPayload
+      if (data.status === 'ok' || data.status === 'disabled') {
+        if (mountedRef.current) setGlmAutoRedeem(data)
+        for (const provider of zhipuProviders) {
+          void refreshOne(provider)
+        }
+      } else if (mountedRef.current) {
+        setGlmAutoRedeemError(true)
+      }
+    } catch {
+      if (mountedRef.current) setGlmAutoRedeemError(true)
+    } finally {
+      if (mountedRef.current) setGlmAutoRedeemSaving(false)
+    }
+  }, [refreshOne, zhipuProviders])
 
   // Keep the optimistic ref aligned with authoritative props for keys that are
   // not currently being saved/queued, so in-flight toggles never get reverted
@@ -364,6 +441,74 @@ export function GlobalQuotaPanel({
                 {item.status === 'ok' && item.resetCards !== undefined && (
                   <GlmResetCardsRow resetCards={item.resetCards} t={t} />
                 )}
+                {item.adapterId === ZHIPU_CODING_PLAN_ADAPTER_ID && glmAutoRedeem?.status !== 'disabled' && (() => {
+                  const effective = glmAutoRedeem?.status === 'ok'
+                    ? glmAutoRedeem.config
+                    : DEFAULT_GLM_AUTO_REDEEM_CONFIG
+                  const canWrite = (glmAutoRedeem?.status === 'ok' ? glmAutoRedeem.settingsWritable : false)
+                    && !glmAutoRedeemSaving
+                  const beforeOptions = GLM_AUTO_REDEEM_BEFORE_KEYS.map(key => ({
+                    value: key,
+                    label: t('card.glmAutoRedeem.beforeOption', {
+                      before: t(`quota.resetCards.before.${key}` as Parameters<typeof t>[0]),
+                    }),
+                  }))
+                  return (
+                    <div className={styles['glmAutoRedeemBar']} data-glm-auto-redeem-section="true">
+                      <div className={styles['glmAutoRedeemControls']}>
+                        <label className={styles['glmAutoRedeemToggle']}>
+                          <Switch
+                            className={styles['compactSwitch']}
+                            checked={effective.enabled}
+                            disabled={!canWrite}
+                            label={t('card.glmAutoRedeem.enableLabel')}
+                            onChange={checked => {
+                              void saveGlmAutoRedeem({
+                                enabled: checked,
+                                before: effective.before,
+                              })
+                            }}
+                          />
+                          <span className={styles['glmAutoRedeemLabel']}>{t('card.glmAutoRedeem.enableLabel')}</span>
+                        </label>
+                        <HoverHint label={t('card.glmAutoRedeem.hint')} side="top" align="start" maxWidth={420}>
+                          <span
+                            className={styles['helpBadge']}
+                            tabIndex={0}
+                            role="note"
+                            aria-label={t('card.hintBadgeAria')}
+                            onClick={event => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                            }}
+                          >
+                            ?
+                          </span>
+                        </HoverHint>
+                        <div className={styles['glmAutoRedeemSelect']}>
+                          <MenuSelect
+                            id={`global-quota-glm-auto-redeem-before-${item.provider}`}
+                            ariaLabel={t('card.glmAutoRedeem.beforeLabel')}
+                            value={effective.before}
+                            disabled={!canWrite || !effective.enabled}
+                            options={beforeOptions}
+                            onChange={next => {
+                              void saveGlmAutoRedeem({
+                                enabled: effective.enabled,
+                                before: next as GlmAutoRedeemBefore,
+                              })
+                            }}
+                          />
+                        </div>
+                      </div>
+                      {glmAutoRedeemError && (
+                        <p className={styles['glmAutoRedeemError']} role="alert">
+                          {t('card.glmAutoRedeem.saveFailed')}
+                        </p>
+                      )}
+                    </div>
+                  )
+                })()}
               </article>
             )
           })}

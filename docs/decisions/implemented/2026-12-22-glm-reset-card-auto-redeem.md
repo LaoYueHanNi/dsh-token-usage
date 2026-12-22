@@ -18,7 +18,7 @@ Status: implemented
    - 选卡函数 `pickExpiringGlmResetCard` 仅选择剩余时间 ≤ 提前量（`5m / 1h / 6h / 24h / 72h`）且具备正整数 `recordId` 的可用卡；多张同时到期时优先选周卡（`WEEK`），其次 5 小时卡（`FIVE_HOUR`）。
    - `useGlmResetCard` 在发起 `POST /api/biz/customer-package-reset/use` 前再次强制校验正整数 `recordId`，缺失或非法时直接拒绝调用，防止上游在无 ID 时默认消耗“第一张可用卡”。
 3. **默认关闭、二次确认与跨实例防重**：
-   - `glmAutoRedeem` 配置默认 `{ enabled: false, before: '5m' }`，存储在 `token-usage-quota` 设置命名空间，通过 `/token-usage/quota/glm-auto-redeem` 读写并在插件设置卡片中以紧凑控件 + `HoverHint` `?` 提示呈现。
+   - `glmAutoRedeem` 配置默认 `{ enabled: false, before: '5m' }`，存储在 `token-usage-quota` 设置命名空间，通过 `/token-usage/quota/glm-auto-redeem` 读写，并集成在订阅额度查询面板（`GlobalQuotaPanel`）的智谱卡片中，以紧凑开关 + `HoverHint` `?` 提示 + 提前量选择器呈现（不再单独占用主插件设置卡片空间）。
    - 调度器 `src/quota/glm-auto-redeem.ts` 每次实际兑付前强制绕过缓存重读一次最新库存，确认目标 `recordId` 仍可用；兑付后再次重读库存核验结果（兼容网络丢失响应但上游已扣卡的场景）。
    - 在插件数据目录维护 `0600` 权限的原子持久化记录 `glm-auto-redeem.json` 与相邻独占锁文件 `glm-auto-redeem.lock`（记录 `pid`、时间戳与随机 `token`；持有进程已死或超过 3 分钟通过原子 `rename` 接管死锁，释放时核对 `token`），避免多实例并发或重启重复兑付。
 4. **双时钟分离与指数退避上限**：
