@@ -278,6 +278,7 @@ export function isExportKind(value: unknown): value is ExportKind {
 export const PRICING_PATH = '/token-usage/pricing'
 export const PRICING_SYNC_PATH = '/token-usage/pricing-sync'
 export const ASSOCIATIONS_PATH = '/token-usage/pricing-associations'
+export const CUSTOM_PRICING_PATH = '/token-usage/custom-pricing'
 
 /** Returned only after a validated pricing mirror has been saved. */
 export interface PricingSyncResult {
@@ -1360,6 +1361,49 @@ export type PricingTable = Record<string, ModelRates>
 export type CostState = 'ready' | 'pricing-unavailable' | 'history-incomplete'
 export type PricingUnavailableReason = 'missing' | 'unreadable' | 'invalid-json' | 'invalid-feed'
 export type AssociationStorageError = 'unreadable' | 'invalid-json' | 'invalid-file'
+export type CustomPricingStorageError = AssociationStorageError
+
+export interface CustomModelPrice {
+  modelId: string
+  currency: DisplayCurrency
+  inputPerMillion: number
+  outputPerMillion: number
+  cacheReadPerMillion?: number
+  cacheWritePerMillion?: number
+}
+
+export type CustomModelPriceState = 'active' | 'cloud-available' | 'shadowed-by-association' | 'pricing-unavailable'
+
+export interface CustomModelPriceStatus extends CustomModelPrice {
+  state: CustomModelPriceState
+  cloudModelId?: string
+}
+
+export interface CustomPricingPayload {
+  feedVersion?: number
+  directoryToken: string
+  revision: number | null
+  storageState: 'ready' | 'unavailable'
+  storageError?: CustomPricingStorageError
+  pricingAvailable: boolean
+  pricingUnavailableReason?: PricingUnavailableReason
+  writesPaused: boolean
+  currency: DisplayCurrency
+  usdExchangeRate: number
+  prices: CustomModelPriceStatus[]
+  resolution?: ModelResolution
+}
+
+export interface SaveCustomModelPrice extends CustomModelPrice {
+  revision: number
+  directoryToken: string
+}
+
+export interface DeleteCustomModelPrice {
+  modelId: string
+  revision: number
+  directoryToken: string
+}
 
 export interface PricingAssociation {
   sourceModel: string
@@ -1401,10 +1445,11 @@ export interface ModelResolution {
   rawName: string
   status: 'matched' | 'unmatched' | 'ambiguous'
   modelId?: string
-  method?: 'id' | 'normalized-id' | 'pattern' | 'manual'
+  method?: 'id' | 'normalized-id' | 'pattern' | 'manual' | 'custom'
   strippedPrefix: boolean
   candidates: string[]
   association?: PricingAssociationStatus
+  customPrice?: CustomModelPriceStatus
   /** Preserves the unmatched/ambiguous reason when a manual choice is active. */
   automatic?: ModelResolution
 }
@@ -1900,6 +1945,8 @@ export interface PeakCostBreakdown {
 export interface CostedSummary extends Omit<TokenSummary, 'hourRateRows'> {
   feedVersion?: number
   associationStorageError?: AssociationStorageError
+  customPricingStorageError?: CustomPricingStorageError
+  cloudCoveredCustomPrices?: CustomModelPriceStatus[]
   pricingUnavailableReason?: PricingUnavailableReason
   costState: CostState
   modelResolutions: ModelResolution[]
@@ -1961,6 +2008,8 @@ export interface CostedSummary extends Omit<TokenSummary, 'hourRateRows'> {
 export interface StatsPricingStatusFields {
   feedVersion?: number
   associationStorageError?: AssociationStorageError
+  customPricingStorageError?: CustomPricingStorageError
+  cloudCoveredCustomPrices?: CustomModelPriceStatus[]
   pricingUnavailableReason?: PricingUnavailableReason
   costState: CostState
 }

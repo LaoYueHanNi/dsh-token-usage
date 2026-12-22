@@ -26,6 +26,7 @@ import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { createModelResolver, modelKey, validateModelIdentities } from './model-resolution.ts'
 import { AssociationError, associationWritesPaused, pricingDirectoryEpoch, readAssociations, withPricingDirectoryRead, withPricingDirectoryWrite, type AssociationSnapshot } from './pricing-associations.ts'
+import { readCustomPricing, type CustomPricingSnapshot } from './custom-pricing.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import {
   applyPeakRuleToModelRates,
@@ -38,6 +39,8 @@ export { DEFAULT_USD_EXCHANGE_RATE } from './wire.ts'
 import type {
   BucketCosts,
   ContextTier,
+  CustomModelPrice,
+  CustomModelPriceStatus,
   DailySlot,
   ModelPricing,
   ModelRates,
@@ -688,6 +691,8 @@ export interface PricingContext {
   feedVersion?: number
   associations: AssociationSnapshot
   associationStatuses: PricingAssociationStatus[]
+  customPricing: CustomPricingSnapshot
+  customPriceStatuses: CustomModelPriceStatus[]
   unavailableReason?: PricingUnavailableReason
   table: PricingTable
   canonical: Map<string, string>
@@ -703,12 +708,30 @@ export interface PricingContext {
   ratesForModel(name: string, provider?: string): ModelRates | undefined
 }
 
+/** Convert one local custom price entry into RMB flat ModelRates using the active exchange rate. */
+function customModelRates(entry: CustomModelPrice, usdExchangeRate: number): ModelRates {
+  const factor = entry.currency === 'USD' ? usdExchangeRate : 1
+  return {
+    base: {
+      inputPerMillion: entry.inputPerMillion * factor,
+      outputPerMillion: entry.outputPerMillion * factor,
+      ...(entry.cacheReadPerMillion !== undefined ? { cacheReadPerMillion: entry.cacheReadPerMillion * factor } : {}),
+      ...(entry.cacheWritePerMillion !== undefined ? { cacheWritePerMillion: entry.cacheWritePerMillion * factor } : {}),
+    },
+    contextTiers: [],
+    dailySlots: [],
+    timeRules: [],
+  }
+}
+
 /** One immutable feed snapshot; its indexes are private and resolutions lazy. */
 export function pricingContextOf(feed: CloudPricingData | null, unavailableReason: PricingUnavailableReason = 'invalid-feed',
   associations: AssociationSnapshot = { state: 'ready', source: null, file: { version: 1, revision: 0, associations: [] } },
   peakRules?: readonly PeakRuleOverride[],
+  customPricing: CustomPricingSnapshot = { state: 'ready', source: null, file: { version: 1, revision: 0, prices: [] } },
 ): PricingContext {
   const normalizedPeakRules = normalizePeakRulesConfig(peakRules)
+  const usdExchangeRate = feed?.usdExchangeRate ?? DEFAULT_USD_EXCHANGE_RATE
   const identify = createModelResolver(feed?.models ?? [])
   const table = resolvedTable(name => resolveModel(name).modelId)
   const rates = new Map<string, ModelRates>()
@@ -733,28 +756,95 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
     return { ...common, state: feed === null ? 'pricing-unavailable' : target === undefined ? 'target-missing' : 'active' }
   })
   const savedByName = new Map(associationStatuses.map(saved => [modelKey(saved.sourceModel), saved]))
+  const customPriceStatuses: CustomModelPriceStatus[] = (customPricing.state === 'ready' ? customPricing.file.prices : []).map(saved => {
+    const automatic = identify(saved.modelId)
+    if (automatic.modelId !== undefined) {
+      return { ...saved, state: 'cloud-available', cloudModelId: automatic.modelId }
+    }
+    if (feed === null) {
+      return { ...saved, state: 'pricing-unavailable' }
+    }
+    if (savedByName.get(modelKey(saved.modelId))?.state === 'active') {
+      return { ...saved, state: 'shadowed-by-association' }
+    }
+    return { ...saved, state: 'active' }
+  })
+  const customByName = new Map(customPriceStatuses.map(saved => [modelKey(saved.modelId), saved]))
+  const customRatesByName = new Map<string, ModelRates>()
+  for (const saved of customPriceStatuses) {
+    if (saved.state === 'active') {
+      const rules = customModelRates(saved, usdExchangeRate)
+      customRatesByName.set(modelKey(saved.modelId), rules)
+      table[saved.modelId] = rules
+    }
+  }
   const resolutions = new Map<string, ModelResolution>()
   const resolveModel = (name: string): ModelResolution => {
     const cached = resolutions.get(name)
     if (cached !== undefined) return cached
+    const key = modelKey(name)
     const automatic = identify(name)
-    const association = savedByName.get(modelKey(name))
-    const result: ModelResolution = association?.state === 'active'
-      ? { rawName: name, status: 'matched', modelId: association.resolvedTargetModelId!, method: 'manual', strippedPrefix: false, candidates: [], association, automatic }
-      : association === undefined ? automatic : { ...automatic, association }
-    if (result.modelId !== undefined) table[name] = rates.get(result.modelId)!
+    const association = savedByName.get(key)
+    const customPrice = customByName.get(key)
+    let result: ModelResolution
+    if (automatic.status === 'matched') {
+      result = {
+        ...automatic,
+        ...(association !== undefined ? { association } : {}),
+        ...(customPrice !== undefined ? { customPrice } : {}),
+      }
+    } else if (association?.state === 'active') {
+      result = {
+        rawName: name,
+        status: 'matched',
+        modelId: association.resolvedTargetModelId!,
+        method: 'manual',
+        strippedPrefix: false,
+        candidates: [],
+        association,
+        ...(customPrice !== undefined ? { customPrice } : {}),
+        automatic,
+      }
+    } else if (customPrice?.state === 'active') {
+      result = {
+        rawName: name,
+        status: 'matched',
+        modelId: customPrice.modelId,
+        method: 'custom',
+        strippedPrefix: false,
+        candidates: [],
+        ...(association !== undefined ? { association } : {}),
+        customPrice,
+        automatic,
+      }
+    } else {
+      result = {
+        ...automatic,
+        ...(association !== undefined ? { association } : {}),
+        ...(customPrice !== undefined ? { customPrice } : {}),
+      }
+    }
+    if (result.modelId !== undefined) {
+      const resolvedRates = result.method === 'custom'
+        ? customRatesByName.get(modelKey(result.modelId))
+        : rates.get(result.modelId)
+      if (resolvedRates !== undefined) table[name] = resolvedRates
+    }
     resolutions.set(name, result)
     return result
   }
   const overriddenRatesCache = new Map<string, ModelRates>()
   const ratesForModel = (name: string, provider?: string): ModelRates | undefined => {
-    const id = resolveModel(name).modelId
+    const resolution = resolveModel(name)
+    const id = resolution.modelId
     if (id === undefined) return undefined
-    const baseRules = rates.get(id)
+    const baseRules = resolution.method === 'custom'
+      ? customRatesByName.get(modelKey(id))
+      : rates.get(id)
     if (baseRules === undefined || normalizedPeakRules.length === 0) return baseRules
     const matched = resolvePeakRuleFor(normalizedPeakRules, provider, id, name)
     if (matched === undefined) return baseRules
-    const cacheKey = `${matched.id}\0${id}`
+    const cacheKey = `${matched.id}\0${resolution.method ?? ''}\0${id}`
     let derived = overriddenRatesCache.get(cacheKey)
     if (derived === undefined) {
       derived = applyPeakRuleToModelRates(baseRules, matched)
@@ -783,18 +873,29 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
   const associationsKey = associations.state === 'ready'
     ? associations.file.associations.map(saved => [modelKey(saved.sourceModel), modelKey(saved.targetModelId)]).sort((a, b) => a[0]!.localeCompare(b[0]!))
     : null
+  const customPricingKey = customPricing.state === 'ready'
+    ? customPriceStatuses
+      .filter(saved => saved.state === 'active')
+      .map(saved => [modelKey(saved.modelId), customRatesByName.get(modelKey(saved.modelId))!.base] as const)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+    : null
   const activePeakRulesFp = peakRulesFingerprintInput(normalizedPeakRules)
-  const fingerprintPayload = activePeakRulesFp.length > 0
-    ? { algorithm: 5, available: feed !== null, models: semantic, associations: associationsKey, peakRules: activePeakRulesFp }
-    : { algorithm: 5, available: feed !== null, models: semantic, associations: associationsKey }
+  const fingerprintPayload = {
+    algorithm: 5,
+    available: feed !== null,
+    models: semantic,
+    associations: associationsKey,
+    ...(activePeakRulesFp.length > 0 ? { peakRules: activePeakRulesFp } : {}),
+    ...(customPricingKey === null || customPricingKey.length > 0 ? { customPricing: customPricingKey } : {}),
+  }
   const fingerprint = createHash('sha256').update(JSON.stringify(fingerprintPayload,
     (key, value: unknown) => key === 'label' ? undefined : value)).digest('hex')
   return {
     ...(feed !== null ? { feedVersion: feed.version } : {}),
     ...(feed === null ? { unavailableReason } : {}),
     table, canonical, available: feed !== null, fingerprint,
-    usdExchangeRate: feed?.usdExchangeRate ?? DEFAULT_USD_EXCHANGE_RATE,
-    associations, associationStatuses, models, peakRules: normalizedPeakRules,
+    usdExchangeRate,
+    associations, associationStatuses, customPricing, customPriceStatuses, models, peakRules: normalizedPeakRules,
     resolveModel, resolveAutomatic: identify,
     ratesForModel,
   }
@@ -804,6 +905,7 @@ const contextCache = new Map<string, {
   source: string | null
   reason: PricingUnavailableReason
   associationKey: string
+  customPricingKey: string
   peakRulesKey: string
   context: PricingContext
 }>()
@@ -816,31 +918,33 @@ export async function readPricingContext(
   return withPricingDirectoryRead(dir, () => readPricingContextLocked(dir, logger, peakRules))
 }
 
-/** Internal seam for association mutations that already hold the directory queue. */
+/** Internal seam for association/custom-pricing mutations that already hold the directory queue. */
 export async function readPricingContextLocked(
   dir: string,
   logger: LoggerLike = consoleLogger,
   peakRules?: readonly PeakRuleOverride[],
 ): Promise<PricingContext> {
   let reason: PricingUnavailableReason = 'invalid-feed'
-  const [source, associations] = await Promise.all([readFile(join(dir, PRICING_CCSA_FILE), 'utf8').catch((error: unknown) => {
+  const [source, associations, customPricing] = await Promise.all([readFile(join(dir, PRICING_CCSA_FILE), 'utf8').catch((error: unknown) => {
     reason = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable'
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') logger.error('[token-usage] cannot read pricing mirror:', error)
     return null
-  }), readAssociations(dir)])
+  }), readAssociations(dir), readCustomPricing(dir)])
   const associationKey = JSON.stringify([associations.source, associations.state === 'unavailable' ? associations.error : null])
+  const customPricingKey = JSON.stringify([customPricing.source, customPricing.state === 'unavailable' ? customPricing.error : null])
   const normalizedPeakRules = normalizePeakRulesConfig(peakRules)
   const peakRulesKey = JSON.stringify(peakRulesFingerprintInput(normalizedPeakRules))
   const cached = contextCache.get(dir)
   if (cached !== undefined && cached.source === source && cached.associationKey === associationKey
+    && cached.customPricingKey === customPricingKey
     && cached.peakRulesKey === peakRulesKey
     && (source !== null || cached.reason === reason)) return cached.context
   let value: unknown = null
   if (source !== null) {
     try { value = JSON.parse(source) } catch { reason = 'invalid-json'; logger.error('[token-usage] pricing mirror is not valid JSON') }
   }
-  const context = pricingContextOf(coerceCloudPricing(value), reason, associations, normalizedPeakRules)
-  contextCache.set(dir, { source, reason, associationKey, peakRulesKey, context })
+  const context = pricingContextOf(coerceCloudPricing(value), reason, associations, normalizedPeakRules, customPricing)
+  contextCache.set(dir, { source, reason, associationKey, customPricingKey, peakRulesKey, context })
   return context
 }
 

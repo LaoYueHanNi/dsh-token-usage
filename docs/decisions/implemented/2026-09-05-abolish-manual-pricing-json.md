@@ -13,6 +13,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中「云端表缺失时无法本地补价」的限制已于 2026-12-22 由 [DR: 未收录模型的本地自定义单价补录与云端优先接管](../implemented/2026-12-22-custom-model-pricing.md) 部分取代：无 UI 的遗留 `pricing.json` 仍保持废除不读取，未收录模型可通过 Web UI 补录云端优先让位的本地自定义单价（`custom-pricing.json`）。
+
 定价表只认云端镜像；`pricing.json` 不再被读取，文件搬迁照旧（不主动删除用户磁盘上的数据）：
 
 1. **读取简化**（`src/pricing.ts`）：`readPricingTable` 仅 `readSyncedPricing`；删除仅服务手工格式的 `PRICING_FILE`、`readManualPricing`、`coercePricingTable`、`isModelPricing`。顶部注释与 `wire.ts` 的 `PricingTable` JSDoc 同步去掉「两个文件合并」描述。`stats-route.ts`、`attachCosts`、client 展示层不动。

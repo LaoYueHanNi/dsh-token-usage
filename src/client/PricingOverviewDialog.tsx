@@ -32,7 +32,8 @@ import type { ContextTier, DailySlot, ModelPricing, ModelRates, PricingOverviewM
 import { hasDailySlots, matchingDailySlot, PRICING_PATH, SLOT_TZ_OFFSET_HOURS } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
-import { PricingAssociationDialog, PricingAssociationManagerButton } from './PricingAssociations.tsx'
+import { CustomPricingManagerButton, PricingAssociationDialog, PricingAssociationManagerButton } from './PricingAssociations.tsx'
+import { CustomPricingDialog } from './CustomPricing.tsx'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatRate, formatTokens } from './format.ts'
@@ -298,6 +299,7 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
   // The drilled-in model whose full price table is open above the overview.
   const [detail, setDetail] = useState<PricingOverviewModel | null>(null)
   const [associationsOpen, setAssociationsOpen] = useState(false)
+  const [customPricingOpen, setCustomPricingOpen] = useState(false)
   // The wall clock the effective-world hits are judged at: taken once on
   // mount so a dialog left open never reshuffles itself at a rule boundary.
   const [mountNowMs] = useState(() => fixedNowMs ?? Date.now())
@@ -391,6 +393,7 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
         <div className={styles.titleActions}>
           <span className={shared['dialogTitle']}>{t('pricing.table')}</span>
           <PricingAssociationManagerButton t={t} onOpen={() => setAssociationsOpen(true)} />
+          <CustomPricingManagerButton t={t} onOpen={() => setCustomPricingOpen(true)} />
         </div>
         <button
           type="button"
@@ -402,6 +405,7 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
         </button>
       </div>
       {associationsOpen && <PricingAssociationDialog initialSource={null} view={view} t={t} onClose={() => setAssociationsOpen(false)} />}
+      {customPricingOpen && <CustomPricingDialog initialModel={null} view={view} t={t} onClose={() => setCustomPricingOpen(false)} />}
       {state.status === 'loading'
         ? <p className={styles['note']}>{t('loading')}</p>
         : null}

@@ -47,6 +47,8 @@ import { cleanSource, copyData, isSameDirectory, type MigrationProgress } from '
 import { readPricingContext, resolvePricingUrl, syncCloudPricing, type CloudSyncResult, type PricingSourceInput } from './pricing.ts'
 import { PricingAssociationService } from './pricing-association-service.ts'
 import { createPricingAssociationsRoute } from './pricing-associations-route.ts'
+import { CustomPricingService } from './custom-pricing-service.ts'
+import { createCustomPricingRoute } from './custom-pricing-route.ts'
 import { withPricingDirectoryMigration } from './pricing-associations.ts'
 import { extractFirstTokenTimeFromStream, extractUsageFromStream, modelOfEvent, projectUsage, providerOfEvent, recordOfEvent, responseModelOfReplay, type RequestTiming, type UsageFields } from './usage-record.ts'
 import { RequestObserver } from './request-observe.ts'
@@ -866,6 +868,7 @@ export function apply(ctx: Context, config: Config = {}) {
       const moved = await log.refileByEventDay()
       current = { dir: nextDir, log, meta: new SessionMetaStore(nextDir, logger), names: new ProviderNameStore(nextDir, logger) }
       associations.directoryChanged()
+      customPricing.directoryChanged()
       liveSessionRecords.clear()
       notifyInvalidated()
       budgetGuard.clear()
@@ -1260,6 +1263,12 @@ export function apply(ctx: Context, config: Config = {}) {
     refreshBudgetGuardIfNeeded()
   }
   const associations = new PricingAssociationService(currentDir, logger, invalidateBudgetPricing)
+  const customPricing = new CustomPricingService(
+    currentDir,
+    () => currencyOfRegion(effectiveInput().pricingRegion),
+    logger,
+    invalidateBudgetPricing,
+  )
   const recordAndRefreshBudget = (log: UsageLog, row: import('./usage-record.ts').UsageRecord): Promise<boolean> =>
     log.record(row).then((appended) => {
       if (appended) refreshBudgetGuardIfNeeded()
@@ -1444,6 +1453,7 @@ export function apply(ctx: Context, config: Config = {}) {
     current = { dir, log, meta, names: new ProviderNameStore(dir, logger) }
     rememberProviderNames(undefined, true)
     associations.directoryChanged()
+    customPricing.directoryChanged()
     void warmRecordCache(dir, undefined, logger)
 
     // Last-known route model per session: failure rows need a model to
@@ -1862,6 +1872,9 @@ export function apply(ctx: Context, config: Config = {}) {
       webCtx.effect(() => webCtx.webServer.register(
         createPricingAssociationsRoute(associations, logger, { admission }),
       ), 'token-usage: pricing associations route')
+      webCtx.effect(() => webCtx.webServer.register(
+        createCustomPricingRoute(customPricing, logger, { admission }),
+      ), 'token-usage: custom pricing route')
       webCtx.effect(() => webCtx.webServer.register(
         createExportRoute(currentDir, {
           admission,

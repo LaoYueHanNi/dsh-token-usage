@@ -1999,7 +1999,14 @@ export function UsageView({
                 )
                 : null}
             </div>
-            <PricingStatus costState={summary.costState} pricingUnavailableReason={summary.pricingUnavailableReason} associationStorageError={summary.associationStorageError} t={t} />
+            <PricingStatus
+              costState={summary.costState}
+              pricingUnavailableReason={summary.pricingUnavailableReason}
+              associationStorageError={summary.associationStorageError}
+              customPricingStorageError={summary.customPricingStorageError}
+              cloudCoveredCustomPrices={summary.cloudCoveredCustomPrices}
+              t={t}
+            />
             {costsAvailable(summary.costState) && summary.unpricedModels.length > 0
               ? (
                 <p className={styles['warning']} role="status">

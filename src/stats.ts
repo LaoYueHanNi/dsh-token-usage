@@ -1454,6 +1454,11 @@ export function attachCosts(
     costState,
     ...(context?.feedVersion !== undefined ? { feedVersion: context.feedVersion } : {}),
     ...(context?.associations.state === 'unavailable' ? { associationStorageError: context.associations.error } : {}),
+    ...(context?.customPricing.state === 'unavailable' ? { customPricingStorageError: context.customPricing.error } : {}),
+    ...(() => {
+      const covered = context?.customPriceStatuses.filter(item => item.state === 'cloud-available') ?? []
+      return covered.length > 0 ? { cloudCoveredCustomPrices: covered } : {}
+    })(),
     ...(context?.unavailableReason !== undefined ? { pricingUnavailableReason: context.unavailableReason } : {}),
     modelResolutions: context === undefined ? [] : summary.byModel.map(row => context.resolveModel(row.model)),
     unpricedModels,

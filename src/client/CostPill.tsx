@@ -515,12 +515,17 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
                 {excludedSubline}
               </div>
             )}
-            {(summary.associationStorageError !== undefined || !costsAvailable(summary.costState)) && (
+            {(summary.associationStorageError !== undefined
+              || summary.customPricingStorageError !== undefined
+              || (summary.cloudCoveredCustomPrices !== undefined && summary.cloudCoveredCustomPrices.length > 0)
+              || !costsAvailable(summary.costState)) && (
               <div className={styles.pricingStatus}>
                 <PricingStatus
                   costState={summary.costState}
                   pricingUnavailableReason={summary.pricingUnavailableReason}
                   associationStorageError={summary.associationStorageError}
+                  customPricingStorageError={summary.customPricingStorageError}
+                  cloudCoveredCustomPrices={summary.cloudCoveredCustomPrices}
                   t={t}
                 />
               </div>

@@ -49,6 +49,8 @@ export interface OverviewBoardProps {
   costState: CostState
   pricingUnavailableReason?: PricingUnavailableReason | undefined
   associationStorageError?: AssociationStorageError | undefined
+  customPricingStorageError?: import('../wire.ts').CustomPricingStorageError | undefined
+  cloudCoveredCustomPrices?: readonly import('../wire.ts').CustomModelPriceStatus[] | undefined
   /** The auxiliary layer driving the composite card's overhead pill
    * (absent / zero renders no pill). */
   aux?: AuxSummary | undefined
@@ -97,6 +99,8 @@ export function OverviewBoard({
   costState,
   pricingUnavailableReason,
   associationStorageError,
+  customPricingStorageError,
+  cloudCoveredCustomPrices,
   aux,
   byDay,
   byHour,
@@ -206,7 +210,14 @@ export function OverviewBoard({
         <StatCard size={cardSize} icon={BUCKET_DOTS.cacheWrite} label={t('stat.cacheWrite')} value={formatTokens(total.cacheWriteTokens)} />
       </div>
       <BudgetBar budget={budget} onOpenSettings={onOpenSettings} t={t} />
-      <PricingStatus costState={costState} pricingUnavailableReason={pricingUnavailableReason} associationStorageError={associationStorageError} t={t} />
+      <PricingStatus
+        costState={costState}
+        pricingUnavailableReason={pricingUnavailableReason}
+        associationStorageError={associationStorageError}
+        customPricingStorageError={customPricingStorageError}
+        cloudCoveredCustomPrices={cloudCoveredCustomPrices}
+        t={t}
+      />
       <div className={`${surface['surface']} ${styles['trendCard']}`}>
         <div className={styles['trendHead']}>
           <div className={styles['trendHeadLeft']}>

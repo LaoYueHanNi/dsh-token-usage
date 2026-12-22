@@ -9,28 +9,48 @@ import type { CurrencyView } from './format.ts'
 import { currencyViewOf } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
 import { PricingDialog } from './PricingDialog.tsx'
+import { CustomPricingDialog, formatCustomPriceSummary } from './CustomPricing.tsx'
 import { AssociationRequestError, pricingAssociationsChanged, pricingIssueUrl } from './pricing-associations.ts'
 import shared from './PricingDialog.module.css'
 import styles from './PricingAssociations.module.css'
+import customStyles from './CustomPricing.module.css'
 
-interface AssociationUi { open(source?: string): void; showUnpriced(resolution: ModelResolution): void; resolutions: readonly ModelResolution[]; feedVersion?: number }
+interface AssociationUi {
+  open(source?: string): void
+  openCustomPricing(modelId?: string): void
+  showUnpriced(resolution: ModelResolution): void
+  resolutions: readonly ModelResolution[]
+  feedVersion?: number
+}
 const AssociationUiContext = createContext<AssociationUi | null>(null)
+
+export function useOptionalPricingUi(): AssociationUi | null {
+  return useContext(AssociationUiContext)
+}
 
 export function PricingAssociationProvider({ resolutions = [], feedVersion, view, t, children }: {
   resolutions?: readonly ModelResolution[] | undefined; feedVersion?: number | undefined
   view: CurrencyView; t: TranslateNS<'token-usage'>; children: ReactNode
 }): ReactNode {
   const [source, setSource] = useState<string | null | undefined>(undefined)
+  const [customModel, setCustomModel] = useState<string | null | undefined>(undefined)
   const [unpriced, setUnpriced] = useState<ModelResolution | null>(null)
   const opener = useRef<HTMLElement | null>(null)
   const rememberOpener = (): void => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null }
-  return <AssociationUiContext.Provider value={{ open: name => { rememberOpener(); setSource(name ?? null) },
-    showUnpriced: resolution => { rememberOpener(); setUnpriced(resolution) }, resolutions,
-    ...(feedVersion !== undefined ? { feedVersion } : {}) }}>
+  return <AssociationUiContext.Provider value={{
+    open: name => { rememberOpener(); setSource(name ?? null) },
+    openCustomPricing: modelId => { rememberOpener(); setCustomModel(modelId ?? null) },
+    showUnpriced: resolution => { rememberOpener(); setUnpriced(resolution) },
+    resolutions,
+    ...(feedVersion !== undefined ? { feedVersion } : {}),
+  }}>
     {children}
     {unpriced !== null && <UnpricedModelDialog resolution={unpriced} version={feedVersion} t={t}
-      onClose={() => setUnpriced(null)} onAssociate={() => { setUnpriced(null); setSource(unpriced.rawName) }} />}
+      onClose={() => setUnpriced(null)}
+      onAssociate={() => { setUnpriced(null); setSource(unpriced.rawName) }}
+      onCustomPrice={() => { setUnpriced(null); setCustomModel(unpriced.rawName) }} />}
     {source !== undefined && <PricingAssociationDialog initialSource={source} returnFocus={opener.current} view={view} t={t} onClose={() => setSource(undefined)} />}
+    {customModel !== undefined && <CustomPricingDialog initialModel={customModel} returnFocus={opener.current} view={view} t={t} onClose={() => setCustomModel(undefined)} />}
   </AssociationUiContext.Provider>
 }
 
@@ -39,6 +59,12 @@ export function PricingAssociationManagerButton({ t, onOpen }: { t: TranslateNS<
   const ui = useContext(AssociationUiContext)
   const open = onOpen ?? (ui === null ? undefined : () => ui.open())
   return open === undefined ? null : <button type="button" data-pricing-association-manager className={styles.button} onClick={open}>{t('association.manage')}</button>
+}
+
+export function CustomPricingManagerButton({ t, onOpen }: { t: TranslateNS<'token-usage'>; onOpen?: () => void }): ReactNode {
+  const ui = useContext(AssociationUiContext)
+  const open = onOpen ?? (ui === null ? undefined : () => ui.openCustomPricing())
+  return open === undefined ? null : <button type="button" data-custom-pricing-manager className={styles.button} onClick={open}>{t('customPricing.manage')}</button>
 }
 
 export function PricingIssueLink({ resolution, version, t }: { resolution: ModelResolution; version?: number | undefined; t: TranslateNS<'token-usage'> }): ReactNode {
@@ -53,9 +79,9 @@ export function UnpricedModelTag({ model, t }: { model: string; t: TranslateNS<'
     disabled={ui === null || model === ''} onClick={() => ui?.showUnpriced(resolution)}>{t('pricing.unpriced')}</button>
 }
 
-function UnpricedModelDialog({ resolution, version, t, onClose, onAssociate }: {
+function UnpricedModelDialog({ resolution, version, t, onClose, onAssociate, onCustomPrice }: {
   resolution: ModelResolution; version?: number | undefined; t: TranslateNS<'token-usage'>
-  onClose: () => void; onAssociate: () => void
+  onClose: () => void; onAssociate: () => void; onCustomPrice: () => void
 }): ReactNode {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const backdropPress = useRef(false)
@@ -78,6 +104,7 @@ function UnpricedModelDialog({ resolution, version, t, onClose, onAssociate }: {
     {automatic.status === 'ambiguous' && <p className={styles.note}>{t('pricing.ambiguous', { models: automatic.candidates.join(', ') })}</p>}
     <div className={styles.actions}>
       <button type="button" className={styles.button} onClick={onAssociate}>{t('association.choose')}</button>
+      <button type="button" className={styles.button} onClick={onCustomPrice}>{t('customPricing.quickEntry')}</button>
       <PricingIssueLink resolution={resolution} version={version} t={t} />
     </div>
   </dialog>
@@ -87,15 +114,35 @@ function UnpricedModelDialog({ resolution, version, t, onClose, onAssociate }: {
 export function hasModelAssociation(model: string, resolutions?: readonly ModelResolution[]): boolean {
   if (model === '' || resolutions === undefined) return false
   const key = modelKey(model)
-  return resolutions.some(row => modelKey(row.modelId ?? row.rawName) === key && row.association !== undefined)
+  return resolutions.some(row => modelKey(row.modelId ?? row.rawName) === key && (row.association !== undefined || row.method === 'custom'))
 }
 
-/** Show original associated IDs on hover without expanding the statistics row. */
+/** Show original associated IDs or active custom-pricing hints on hover without expanding the statistics row. */
 export function ModelAssociationBadge({ model, t }: { model: string; t: TranslateNS<'token-usage'> }): ReactNode {
   const ui = useContext(AssociationUiContext)
   if (ui === null || !hasModelAssociation(model, ui.resolutions)) return null
   const key = modelKey(model)
   const associated = ui.resolutions.filter(row => modelKey(row.modelId ?? row.rawName) === key && row.association !== undefined)
+  const customRow = ui.resolutions.find(row => modelKey(row.modelId ?? row.rawName) === key && row.method === 'custom' && row.customPrice !== undefined)
+  if (associated.length === 0 && customRow?.customPrice !== undefined) {
+    const label = t('customPricing.tooltip', { rates: formatCustomPriceSummary(customRow.customPrice) })
+    return <span className={styles.badgeWrap}><HoverHint label={label} side="top" maxWidth={360}>
+      <button
+        type="button"
+        className={customStyles.customBadgeBtn}
+        aria-label={label}
+        onClick={event => {
+          event.stopPropagation()
+          ui.openCustomPricing(customRow.customPrice!.modelId)
+        }}
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8" r="6" stroke="currentColor" />
+          <path d="M8 4.8v6.4M6 6.8c0-.8.9-1.3 2-1.3s2 .5 2 1.3-.9 1.2-2 1.2-2 .5-2 1.3.9 1.3 2 1.3 2-.5 2-1.3" stroke="currentColor" strokeLinecap="round" />
+        </svg>
+      </button>
+    </HoverHint></span>
+  }
   const label = t('association.tooltip', { models: associated.map(row => row.rawName).join(', ') })
   // HoverHint portals to document.body: this badge renders inside CostPill's
   // backdrop-filter panel (itself inside composerSeat's `will-change: transform`),

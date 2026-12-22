@@ -467,6 +467,11 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
   if (value['associationStorageError'] !== undefined && typeof value['associationStorageError'] !== 'string') {
     throw invalidResponse('chip', 'invalid associationStorageError')
   }
+  if (value['customPricingStorageError'] !== undefined && typeof value['customPricingStorageError'] !== 'string') {
+    throw invalidResponse('chip', 'invalid customPricingStorageError')
+  }
+  const cloudCoveredCustomPrices = decodeOptionalArray<import('../wire.ts').CustomModelPriceStatus>(value['cloudCoveredCustomPrices'])
+  if (cloudCoveredCustomPrices === null) throw invalidResponse('chip', 'invalid cloudCoveredCustomPrices')
   if (value['pricingUnavailableReason'] !== undefined && typeof value['pricingUnavailableReason'] !== 'string') {
     throw invalidResponse('chip', 'invalid pricingUnavailableReason')
   }
@@ -492,6 +497,12 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
     ...(feedVersion !== undefined ? { feedVersion } : {}),
     ...(value['associationStorageError'] !== undefined
       ? { associationStorageError: value['associationStorageError'] as AssociationStorageError }
+      : {}),
+    ...(value['customPricingStorageError'] !== undefined
+      ? { customPricingStorageError: value['customPricingStorageError'] as AssociationStorageError }
+      : {}),
+    ...(cloudCoveredCustomPrices !== undefined && cloudCoveredCustomPrices.length > 0
+      ? { cloudCoveredCustomPrices }
       : {}),
     ...(value['pricingUnavailableReason'] !== undefined
       ? { pricingUnavailableReason: value['pricingUnavailableReason'] as PricingUnavailableReason }
@@ -653,6 +664,11 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
   if (value['associationStorageError'] !== undefined && typeof value['associationStorageError'] !== 'string') {
     throw invalidResponse('whole', 'invalid associationStorageError')
   }
+  if (value['customPricingStorageError'] !== undefined && typeof value['customPricingStorageError'] !== 'string') {
+    throw invalidResponse('whole', 'invalid customPricingStorageError')
+  }
+  const cloudCoveredCustomPrices = decodeOptionalArray<import('../wire.ts').CustomModelPriceStatus>(value['cloudCoveredCustomPrices'])
+  if (cloudCoveredCustomPrices === null) throw invalidResponse('whole', 'invalid cloudCoveredCustomPrices')
   if (value['pricingUnavailableReason'] !== undefined && typeof value['pricingUnavailableReason'] !== 'string') {
     throw invalidResponse('whole', 'invalid pricingUnavailableReason')
   }
@@ -718,6 +734,12 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     ...(feedVersion !== undefined ? { feedVersion } : {}),
     ...(value['associationStorageError'] !== undefined
       ? { associationStorageError: value['associationStorageError'] as AssociationStorageError }
+      : {}),
+    ...(value['customPricingStorageError'] !== undefined
+      ? { customPricingStorageError: value['customPricingStorageError'] as AssociationStorageError }
+      : {}),
+    ...(cloudCoveredCustomPrices !== undefined && cloudCoveredCustomPrices.length > 0
+      ? { cloudCoveredCustomPrices }
       : {}),
     ...(value['pricingUnavailableReason'] !== undefined
       ? { pricingUnavailableReason: value['pricingUnavailableReason'] as PricingUnavailableReason }

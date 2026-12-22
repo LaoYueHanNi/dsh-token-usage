@@ -595,6 +595,10 @@ function slimSessionPayload(input: {
     costState: summary.costState,
     ...(summary.feedVersion !== undefined ? { feedVersion: summary.feedVersion } : {}),
     ...(summary.associationStorageError !== undefined ? { associationStorageError: summary.associationStorageError } : {}),
+    ...(summary.customPricingStorageError !== undefined ? { customPricingStorageError: summary.customPricingStorageError } : {}),
+    ...(summary.cloudCoveredCustomPrices !== undefined && summary.cloudCoveredCustomPrices.length > 0
+      ? { cloudCoveredCustomPrices: summary.cloudCoveredCustomPrices }
+      : {}),
     ...(summary.pricingUnavailableReason !== undefined ? { pricingUnavailableReason: summary.pricingUnavailableReason } : {}),
     currency,
     usdExchangeRate,

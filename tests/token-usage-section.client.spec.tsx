@@ -402,7 +402,7 @@ describe('TokenUsageSection', () => {
     fireEvent.click(screen.getByRole('button', { name: '定价表' }))
     const overview = screen.getByRole('dialog', { name: '定价表' })
     const managerButton = within(overview).getByRole('button', { name: '模型别名关联' })
-    expect(managerButton.parentElement?.textContent).toBe('定价表模型别名关联')
+    expect(managerButton.parentElement?.textContent).toBe('定价表模型别名关联自定义单价')
     managerButton.focus(); fireEvent.click(managerButton)
     const manager = screen.getByRole('dialog', { name: '模型别名关联' })
     expect(overview.contains(manager)).toBe(true)

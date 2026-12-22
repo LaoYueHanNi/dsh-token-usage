@@ -27,6 +27,7 @@ import { dirname, join, resolve } from 'node:path'
 import { BACKUPS_DIR, isBackupSnapshotName } from './backup.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { ASSOCIATIONS_FILE } from './pricing-associations.ts'
+import { CUSTOM_PRICING_FILE } from './custom-pricing.ts'
 
 const BACKUP_DAY_FILE = /^usage-\d{4}-\d{2}-\d{2}\.jsonl$/u
 
@@ -39,6 +40,7 @@ const OWNED_PATTERNS = [
   /^sessions\.json$/u,
   /^providers\.json$/u,
   /^pricing-associations\.json$/u,
+  /^custom-pricing\.json$/u,
   /^context-advisories\.jsonl$/u,
   /^image-compressions\.jsonl$/u,
 ] as const
@@ -80,8 +82,8 @@ function isOwned(name: string): boolean {
 }
 
 /** Only ENOENT means absent: unreadable choices must stop migration. */
-async function associationBytes(dir: string): Promise<Buffer | null> {
-  return readFile(join(dir, ASSOCIATIONS_FILE)).catch((error: unknown) => {
+async function strictOwnedBytes(dir: string, fileName: string): Promise<Buffer | null> {
+  return readFile(join(dir, fileName)).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   })
@@ -162,9 +164,17 @@ export async function copyData(
   onProgress?: (progress: MigrationProgress) => void,
 ): Promise<string[]> {
   if (await isSameDirectory(oldDir, newDir)) return []
-  const [sourceChoices, targetChoices] = await Promise.all([associationBytes(oldDir), associationBytes(newDir)])
+  const [sourceChoices, targetChoices, sourceCustom, targetCustom] = await Promise.all([
+    strictOwnedBytes(oldDir, ASSOCIATIONS_FILE),
+    strictOwnedBytes(newDir, ASSOCIATIONS_FILE),
+    strictOwnedBytes(oldDir, CUSTOM_PRICING_FILE),
+    strictOwnedBytes(newDir, CUSTOM_PRICING_FILE),
+  ])
   if (sourceChoices !== null && targetChoices !== null && !sourceChoices.equals(targetChoices)) {
     throw new Error('pricing-associations.json migration conflict: source and target differ')
+  }
+  if (sourceCustom !== null && targetCustom !== null && !sourceCustom.equals(targetCustom)) {
+    throw new Error('custom-pricing.json migration conflict: source and target differ')
   }
   await mkdir(newDir, { recursive: true })
   // A stale rollup in the target would aggregate the OLD day files until its
@@ -177,12 +187,14 @@ export async function copyData(
   const copied: string[] = []
   for (const name of names) {
     const destination = join(newDir, name)
-    if (name === ASSOCIATIONS_FILE) {
+    if (name === ASSOCIATIONS_FILE || name === CUSTOM_PRICING_FILE) {
+      const sourceBytes = name === ASSOCIATIONS_FILE ? sourceChoices : sourceCustom
+      const targetBytes = name === ASSOCIATIONS_FILE ? targetChoices : targetCustom
       // Never overwrite a target created after preflight, even out of process.
-      if (targetChoices === null) await copyFile(join(oldDir, name), destination, constants.COPYFILE_EXCL)
-      const landed = await associationBytes(newDir)
-      if (sourceChoices === null || landed === null || !landed.equals(sourceChoices)) {
-        throw new Error('pricing-associations.json changed during migration')
+      if (targetBytes === null) await copyFile(join(oldDir, name), destination, constants.COPYFILE_EXCL)
+      const landed = await strictOwnedBytes(newDir, name)
+      if (sourceBytes === null || landed === null || !landed.equals(sourceBytes)) {
+        throw new Error(`${name} changed during migration`)
       }
       copied.push(name)
       onProgress?.({ done: copied.length, total, phase: 'copying' })
@@ -244,8 +256,8 @@ export async function cleanSource(
   const backupRelPaths = await listBackupFiles(oldDir)
   const removable: string[] = []
   for (const name of names) {
-    if (name === ASSOCIATIONS_FILE) {
-      const [source, target] = await Promise.all([associationBytes(oldDir), associationBytes(newDir)])
+    if (name === ASSOCIATIONS_FILE || name === CUSTOM_PRICING_FILE) {
+      const [source, target] = await Promise.all([strictOwnedBytes(oldDir, name), strictOwnedBytes(newDir, name)])
       if (source !== null && target !== null && source.equals(target)) removable.push(name)
       continue
     }

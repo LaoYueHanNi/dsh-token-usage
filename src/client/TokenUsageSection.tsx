@@ -1058,6 +1058,8 @@ export function TokenUsageSection({
               costState={state.value.costState}
               pricingUnavailableReason={state.value.pricingUnavailableReason}
               associationStorageError={state.value.associationStorageError}
+              customPricingStorageError={state.value.customPricingStorageError}
+              cloudCoveredCustomPrices={state.value.cloudCoveredCustomPrices}
               aux={state.value.aux}
               byDay={state.value.byDay}
               byHour={state.value.byHour}
