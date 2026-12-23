@@ -2089,6 +2089,8 @@ describe('R2-a: second-level context composition breakdown', () => {
         currency: () => 'CNY',
         config: () => undefined,
         isSessionStreaming: () => false,
+        // Fast-path cache test does not assert disk backfill; avoid racing fire-and-forget writes against temp dir cleanup.
+        persistRollup: async () => {},
       })
 
       const first = await service.getSnapshot({
@@ -2114,7 +2116,7 @@ describe('R2-a: second-level context composition breakdown', () => {
       expect(pressureCalls).toBe(1)
       expect(snapshotCalls).toBe(1)
     } finally {
-      await rm(dir, { recursive: true, force: true })
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
 })
