@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1345,16 +1345,11 @@ describe('plugin webServer wiring', () => {
     })
 
     const dataDir = join(home, 'token-usage')
-    await next.plugin(plugin, {
-      agentToolEnabled: true,
-      excludedCostProviders: ['sub-plan'],
-    })
-    ctx = next
-
     const { day } = localDayAndMonthKeys(Date.now())
     const [y, m, d] = day.split('-').map(Number) as [number, number, number]
     const timeMs = new Date(y, m - 1, d, 12, 0, 0, 0).getTime()
 
+    await mkdir(dataDir, { recursive: true })
     await writeFile(join(dataDir, 'pricing.ccsa.json'), JSON.stringify({
       version: 1,
       updatedAt: 1,
@@ -1365,6 +1360,12 @@ describe('plugin webServer wiring', () => {
       JSON.stringify({ requestId: 'r1', sessionId: 's1', time: timeMs, model: 'deepseek-chat', provider: 'sub-plan', usage: { inputTokens: 1_000_000, outputTokens: 0 } }),
       JSON.stringify({ requestId: 'r2', sessionId: 's1', time: timeMs + 1000, model: 'deepseek-chat', provider: 'payg-api', usage: { inputTokens: 1_000_000, outputTokens: 0 } }),
     ].join('\n') + '\n')
+
+    await next.plugin(plugin, {
+      agentToolEnabled: true,
+      excludedCostProviders: ['sub-plan'],
+    })
+    ctx = next
 
     const routes = (next.webServer as unknown as MockWebServer).routes
     await vi.waitFor(() => {

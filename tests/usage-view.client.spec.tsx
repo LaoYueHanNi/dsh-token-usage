@@ -313,7 +313,7 @@ describe('UsageView', () => {
     await waitFor(() => expect(sawCall(fetch, ['root', 'child'], [['child']])).toBe(true))
     const statsCalls = () => fetch.mock.calls.filter(call => String(call[0]).startsWith('/token-usage/stats'))
     const scopedUrl = String(statsCalls().at(-1)![0])
-    const modelBand = screen.getByRole('region', { name: '按模型' })
+    const modelBand = await screen.findByRole('region', { name: '按模型' })
     fireEvent.click(within(modelBand).getByRole('button', { name: t('pricing.unpriced') }))
     fireEvent.click(screen.getByRole('button', { name: t('association.choose') }))
     const dialog = await screen.findByRole('dialog', { name: t('association.title') })
@@ -409,7 +409,7 @@ describe('UsageView', () => {
     expect(sessionBtn.getAttribute('aria-pressed')).toBe('false')
     await waitFor(() => expect(sawCall(fetch, ['root', 'child'], [['child']])).toBe(true))
     // The tree aggregate renders: 13 requests, ¥15.55.
-    expectText('13')
+    await waitFor(() => expectText('13'))
     expectText('15.55￥')
     // Per-model cells are `A/B` from that row's totals: the child's
     // reasoner has zero failures, so the cell is just `3` — no `/0`.
@@ -567,7 +567,7 @@ describe('UsageView', () => {
     renderView({ byId: NESTED_BY_ID, liveStats: LIVE_STATS })
     fireEvent.click(await screen.findByRole('button', { name: '含子会话' }))
     await waitFor(() => expect(sawCall(fetch, ['root', 'child', 'grandchild'], [['child', 'grandchild']])).toBe(true))
-    expectText('18')
+    await waitFor(() => expectText('18'))
     expectText('21.22￥')
     expectText('8.88￥')
   })

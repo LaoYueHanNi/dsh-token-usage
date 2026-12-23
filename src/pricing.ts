@@ -21,7 +21,7 @@
  * @module token-usage/pricing
  */
 
-import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { access, link, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { createModelResolver, modelKey, validateModelIdentities } from './model-resolution.ts'
@@ -1083,8 +1083,26 @@ export async function seedBundledPricingIfMissing(
       try {
         await writeFile(tmp, seed.text, 'utf8')
         if (pricingDirectoryEpoch(dir) !== epoch || !isCurrent()) return
-        await rename(tmp, target)
-        seeded = true
+        try {
+          // Hard-linking a completed temp file is both atomic (no partial file)
+          // and exclusive (never overwrites a concurrently written mirror).
+          await link(tmp, target)
+          seeded = true
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code === 'EEXIST') return
+          if (code === 'EPERM' || code === 'ENOSYS' || code === 'EXDEV' || code === 'EACCES') {
+            try {
+              await writeFile(target, seed.text, { encoding: 'utf8', flag: 'wx' })
+              seeded = true
+            } catch (wxError) {
+              if ((wxError as NodeJS.ErrnoException).code === 'EEXIST') return
+              throw wxError
+            }
+          } else {
+            throw error
+          }
+        }
       } finally { await unlink(tmp).catch(() => undefined) }
     })
   } catch (error) {
