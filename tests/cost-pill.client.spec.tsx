@@ -754,6 +754,53 @@ describe('CostPill', () => {
     expect(banner?.textContent).toContain('02-24 09:00 转峰')
   })
 
+  it('flips to off-peak at the peak boundary without waiting for the 30s cadence and resyncs on foreground regain', async () => {
+    const peakSchedule = {
+      model: 'deepseek-v4-flash',
+      base: { inputPerMillion: 1, outputPerMillion: 4 },
+      slots: [{
+        label: '工作日高峰时段',
+        windows: [{ startMinute: 540, endMinute: 720 }, { startMinute: 840, endMinute: 1080 }],
+        daysOfWeek: [1, 2, 3, 4, 5],
+        rates: { inputPerMillion: 2, outputPerMillion: 8 },
+      }],
+    }
+    stubFetch({ ...TREE_SUMMARY, peakSchedule })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 15, 9, 59, 45))
+    let visibility: DocumentVisibilityState = 'visible'
+    const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+    try {
+      render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      const pill = screen.getByRole('button')
+      // 2026-01-15 09:59:45 UTC = Beijing Thu 17:59:45 → still peak, 15s until 18:00.
+      expect(pill.querySelector('[data-peak-state="peak"]')?.textContent).toBe('峰')
+      expect(pill.getAttribute('title')).toContain('18:00 转谷 · 剩 <1m')
+
+      // 1ms short of the boundary is still peak; at the boundary it flips
+      // before the 30s cadence would have fired.
+      await act(async () => { await vi.advanceTimersByTimeAsync(14_999) })
+      expect(screen.getByRole('button').querySelector('[data-peak-state="peak"]')).toBeTruthy()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(screen.getByRole('button').querySelector('[data-peak-state="off-peak"]')).toBeTruthy()
+      expect(screen.getByRole('button').getAttribute('title')).toContain('当前谷时')
+
+      // Hidden pages skip the resync; once visible again the clock jumps to
+      // the current time without waiting for the next scheduled tick.
+      visibility = 'hidden'
+      vi.setSystemTime(Date.UTC(2026, 0, 16, 2, 30)) // Fri 10:30 Beijing → peak ×2
+      fireEvent(document, new Event('visibilitychange'))
+      expect(screen.getByRole('button').querySelector('[data-peak-state="off-peak"]')).toBeTruthy()
+      visibility = 'visible'
+      fireEvent(document, new Event('visibilitychange'))
+      expect(screen.getByRole('button').querySelector('[data-peak-state="peak"]')).toBeTruthy()
+    } finally {
+      visibilitySpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('reopens immediately from snapshot without flashing ellipsis or refetching when freshness is unchanged', async () => {
     const fetchMock = stubFetchRouted()
     render(<CostPill {...propsOf('session-a', TREE_BY_ID)} />)

@@ -76,7 +76,9 @@ export const FETCH_FAILURE_RETRY_MS = 3_000
 const PANEL_WIDTH = 248
 const PANEL_VIEWPORT_MARGIN = 16
 
-/** Live clock tick interval (ms) while a peak-scheduled model is active. */
+/** Live clock tick interval (ms) while a peak-scheduled model is active; the
+ * next wake is clamped to the upcoming peak/off-peak boundary so the badge
+ * flips on time instead of waiting for the next full tick. */
 const PEAK_CLOCK_TICK_MS = 30_000
 
 /** Props the pill binds for the composer-dock slot: the framework's session
@@ -354,15 +356,43 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   }, [sessionId])
 
   const peakSchedule = summary?.peakSchedule
-  // Run a lightweight 30s ticker ONLY when the active model carries daily peak
-  // slots and no deterministic `nowMs` override was passed.
+  // Run a lightweight ticker ONLY when the active model carries daily peak
+  // slots and no deterministic `nowMs` override was passed. Each wake takes
+  // the earlier of the 30s cadence and the next boundary (`atMs - now`) so
+  // the badge flips within milliseconds of 18:00 rather than lagging up to a
+  // full tick behind the alert toast. Focus / visibility regain resyncs the
+  // clock immediately because background tabs throttle timers.
   useEffect(() => {
     if (nowMs !== undefined || peakSchedule === undefined) return
-    setClockMs(Date.now())
-    const timer = window.setInterval(() => {
-      setClockMs(Date.now())
-    }, PEAK_CLOCK_TICK_MS)
-    return () => { window.clearInterval(timer) }
+    let timer: number | undefined
+    const clear = (): void => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    const tick = (): void => {
+      clear()
+      const now = Date.now()
+      setClockMs(now)
+      const boundaryMs = peakScheduleStatus(peakSchedule, now).nextTransition?.atMs
+      const delayMs = boundaryMs !== undefined
+        ? Math.max(0, Math.min(PEAK_CLOCK_TICK_MS, boundaryMs - now))
+        : PEAK_CLOCK_TICK_MS
+      timer = window.setTimeout(tick, delayMs)
+    }
+    const resync = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      tick()
+    }
+    tick()
+    window.addEventListener('focus', resync)
+    document.addEventListener('visibilitychange', resync)
+    return () => {
+      clear()
+      window.removeEventListener('focus', resync)
+      document.removeEventListener('visibilitychange', resync)
+    }
   }, [nowMs, peakSchedule])
 
   // Body-portaled fixed placement (escapes composerSeat's `will-change: transform`
