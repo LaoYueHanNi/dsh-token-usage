@@ -4,8 +4,9 @@
  * putting that id list back on the request URL.
  */
 import { describe, expect, it } from 'vitest'
-import { buildLineageIndex, buildSubagentRoster, lineageRootOf, resolveSessionScope } from '../src/stats.ts'
+import { buildLineageIndex, buildSideConversationRoster, buildSubagentRoster, lineageRootOf, resolveParentSessionRef, resolveSessionScope } from '../src/stats.ts'
 import type { SessionMetaEntry } from '../src/stats.ts'
+import { buildSideConversationRows, derivedParentOf, directSideIds, subtreeIdsWithSide } from '../src/client/session-stats.ts'
 
 /** A metadata index shaped like sessions.json's entries. */
 function metaOf(entries: Record<string, SessionMetaEntry>): Map<string, SessionMetaEntry> {
@@ -227,5 +228,62 @@ describe('team mode of the lineage root', () => {
     // The walk names the deleted ancestor: there is nothing above it to read.
     expect(lineageRootOf(parentOf, 'leaf')).toBe('deleted-root')
     expect(buildSubagentRoster(orphaned, 'leaf').teamMode).toBeUndefined()
+  })
+})
+
+describe('side conversations (origin: side)', () => {
+  it('folds origin: side into parent lineage and subtree without mixing into subagent roster', () => {
+    const meta = metaOf({
+      root: { title: 'Main task' },
+      sub: { origin: 'subagent', parentSession: 'root', subagentName: 'researcher' },
+      side1: { origin: 'side', parentSession: 'root', title: 'Side conversation' },
+      ordinaryFork: { parentSession: 'side1', title: 'Branched from side' },
+    })
+    expect([...buildLineageIndex(meta)]).toEqual([['sub', 'root'], ['side1', 'root']])
+    expect(resolveSessionScope(meta, 'root', 'subtree', true)).toEqual({
+      sessionIds: ['root', 'sub', 'side1'],
+      childGroups: [
+        { id: 'sub', sessionIds: ['sub'] },
+        { id: 'side1', sessionIds: ['side1'] },
+      ],
+    })
+    expect(buildSubagentRoster(meta, 'root')).toEqual({
+      children: [{ id: 'sub', name: 'researcher' }],
+    })
+    expect(buildSideConversationRoster(meta, 'root')).toEqual([
+      { id: 'side1', title: 'Side conversation' },
+    ])
+    expect(resolveParentSessionRef(meta, 'side1')).toEqual({ id: 'root', title: 'Main task' })
+    expect(resolveParentSessionRef(meta, 'ordinaryFork')).toBeUndefined()
+  })
+
+  it('builds drillable side-conversation rows from server roster + mirror and filters unused blank tabs', () => {
+    const mirror = {
+      root: { title: 'Main' },
+      sideLive: { origin: 'side', parentId: 'root', title: 'Side live', running: true },
+      sideBlank: { origin: 'side', parentId: 'root', title: 'Side blank' },
+    }
+    expect(directSideIds(mirror, 'root')).toEqual(['sideLive', 'sideBlank'])
+    expect(derivedParentOf(mirror, 'sideLive')).toBe('root')
+    expect(subtreeIdsWithSide(mirror, 'root')).toEqual(['root', 'sideLive', 'sideBlank'])
+    const rows = buildSideConversationRows(
+      ['sideLive', 'sideBlank'],
+      mirror,
+      [
+        { id: 'sideArchived', title: 'Archived side' },
+        { id: 'sideBlank', title: 'Side blank' },
+      ],
+      {
+        sideArchived: {
+          total: { requests: 2, inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          totalCost: 0.32,
+          unpricedModels: [],
+        },
+      },
+    )
+    expect(rows).toEqual([
+      { id: 'sideArchived', title: 'Archived side' },
+      { id: 'sideLive', title: 'Side live' },
+    ])
   })
 })

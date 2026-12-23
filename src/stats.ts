@@ -49,8 +49,10 @@ import type {
   RateKey,
   RequestAuxDetail,
   RequestPoint,
+  ParentSessionRef,
   SessionAuxSummary,
   SessionUsageRow,
+  SideConversationIdentity,
   SubagentIdentity,
   SubagentRoster,
   TokenSummary,
@@ -1489,19 +1491,21 @@ export type SessionMetaEntry = SessionMeta
 
 /**
  * Build the child → parent lineage index from the session-metadata index.
- * Strictly admits only sessions tagged `origin === 'subagent'`; ordinary forks
- * (including historical forks retaining `parentSession`) never collapse into a
- * parent. Shared by the session-table fold and the scope-rule expansion so
- * both see exactly the same ancestry (a parent the index never saw is a root).
- * An external subagent never joins either: its row carries the listing
- * parent but no `origin`.
+ * Strictly admits only sessions tagged `origin === 'subagent'` or
+ * `origin === 'side'`; ordinary forks (including historical forks retaining
+ * `parentSession`) never collapse into a parent. Shared by the session-table
+ * fold and the scope-rule expansion so both see exactly the same ancestry (a
+ * parent the index never saw is a root). An external subagent never joins
+ * either: its row carries the listing parent but no `origin`.
  */
 export function buildLineageIndex(
   meta: ReadonlyMap<string, SessionMetaEntry>,
 ): Map<string, string> {
   const parentOf = new Map<string, string>()
   for (const [id, entry] of meta) {
-    if (entry.origin === 'subagent' && entry.parentSession !== undefined && entry.parentSession !== '') {
+    if ((entry.origin === 'subagent' || entry.origin === 'side')
+      && entry.parentSession !== undefined
+      && entry.parentSession !== '') {
       parentOf.set(id, entry.parentSession)
     }
   }
@@ -1558,6 +1562,47 @@ export function buildSubagentRoster(
   return {
     ...(teamMode !== undefined ? { teamMode } : {}),
     children,
+  }
+}
+
+/**
+ * Direct side-conversation children of `id` from the metadata index, in index
+ * order. Authoritative even when a side conversation has been archived and is
+ * no longer present in the client's live session mirror.
+ */
+export function buildSideConversationRoster(
+  meta: ReadonlyMap<string, SessionMetaEntry>,
+  id: string,
+): SideConversationIdentity[] {
+  const out: SideConversationIdentity[] = []
+  for (const [childId, entry] of meta) {
+    if (childId === id || entry.parentSession !== id) continue
+    if (entry.origin !== 'side') continue
+    out.push({
+      id: childId,
+      ...(entry.title !== undefined ? { title: entry.title } : {}),
+    })
+  }
+  return out
+}
+
+/**
+ * Resolve the immediate parent session reference when `id` is a subagent or
+ * side conversation, so the usage view can navigate back even if `id` is
+ * archived and absent from the client session mirror.
+ */
+export function resolveParentSessionRef(
+  meta: ReadonlyMap<string, SessionMetaEntry>,
+  id: string,
+): ParentSessionRef | undefined {
+  const entry = meta.get(id)
+  if (entry === undefined || (entry.origin !== 'subagent' && entry.origin !== 'side')) return undefined
+  const parentId = entry.parentSession
+  if (parentId === undefined || parentId === '' || parentId === id) return undefined
+  const parentTitle = meta.get(parentId)?.title
+  return {
+    id: parentId,
+    ...(parentTitle !== undefined ? { title: parentTitle } : {}),
   }
 }
 
@@ -1795,24 +1840,34 @@ export function buildSessionRows(
   // Two-pass fold: group every session's accumulation under its root
   // first, then merge each group — order-independent, so iteration order
   // cannot double-count a root or drop a child that landed first.
-  const grouped = new Map<string, Accum[]>()
+  const grouped = new Map<string, Array<{ id: string; accum: Accum }>>()
   for (const [id, accum] of cells) {
     const root = rootOf(id)
     const bucket = grouped.get(root) ?? []
-    bucket.push(accum)
+    bucket.push({ id, accum })
     grouped.set(root, bucket)
   }
-  const rows = new Map<string, { accum: Accum; childCount: number; selfSuppliers: Map<string, SelfSupplierSpan> | undefined }>()
-  for (const [root, accums] of grouped) {
+  const rows = new Map<string, {
+    accum: Accum
+    childCount: number
+    sideCount: number
+    sideCost: number
+    selfSuppliers: Map<string, SelfSupplierSpan> | undefined
+  }>()
+  for (const [root, members] of grouped) {
+    const first = members[0]!.accum
     const merged: Accum = {
       totals: emptyTotals(),
       cost: 0,
-      firstTime: accums[0]!.firstTime,
-      lastTime: accums[0]!.lastTime,
+      firstTime: first.firstTime,
+      lastTime: first.lastTime,
       modelUsage: new Map<string, SessionModelAccumulator>(),
       selfSuppliers: new Map<string, SelfSupplierSpan>(),
     }
-    for (const accum of accums) {
+    let childCount = 0
+    let sideCount = 0
+    let sideCost = 0
+    for (const { id: memberId, accum } of members) {
       addTotals(merged.totals, accum.totals)
       merged.cost += accum.cost
       for (const entry of accum.modelUsage.values()) {
@@ -1820,23 +1875,34 @@ export function buildSessionRows(
       }
       if (accum.firstTime < merged.firstTime) merged.firstTime = accum.firstTime
       if (accum.lastTime > merged.lastTime) merged.lastTime = accum.lastTime
+      if (memberId !== root) {
+        if (meta.get(memberId)?.origin === 'side') {
+          sideCount += 1
+          sideCost += accum.cost
+        } else {
+          childCount += 1
+        }
+      }
     }
     // The root itself is one of the group's sessions (rootOf always lands
     // on a session that holds cells); the rest are its folded descendants.
     rows.set(root, {
       accum: merged,
-      childCount: accums.length - 1,
+      childCount,
+      sideCount,
+      sideCost,
       selfSuppliers: cells.get(root)?.selfSuppliers,
     })
   }
-  const entryOf = (id: string): SessionMetaEntry | undefined => {
+  const entryOf = (id: string): Pick<SessionMetaEntry, 'title' | 'cwd'> | undefined => {
     const entry = meta.get(id)
     return entry !== undefined && (entry.title !== undefined || entry.cwd !== undefined)
       ? { ...(entry.title !== undefined ? { title: entry.title } : {}), ...(entry.cwd !== undefined ? { cwd: entry.cwd } : {}) }
       : undefined
   }
-  const out: SessionUsageRow[] = [...rows.entries()].map(([sessionId, { accum, childCount, selfSuppliers }]) => {
+  const out: SessionUsageRow[] = [...rows.entries()].map(([sessionId, { accum, childCount, sideCount, sideCost, selfSuppliers }]) => {
     const entry = entryOf(sessionId)
+    const rootOrigin = meta.get(sessionId)?.origin
     const contextHealth = includeContextHealth
       ? (meta.get(sessionId)?.contextHealth ?? rollupContextHealth?.[sessionId])
       : undefined
@@ -1844,9 +1910,10 @@ export function buildSessionRows(
     const row: SessionUsageRow = {
       sessionId,
       ...(entry !== undefined ? entry : {}),
-      // The folded-descendants badge: a subagent subtree's only visibility
-      // in this table (count 0 omits the key entirely).
+      // The folded-descendants badges (count 0 omits each key entirely).
       ...(childCount > 0 ? { childCount } : {}),
+      ...(sideCount > 0 ? { sideCount, ...(sideCost > 0 ? { sideCost } : {}) } : {}),
+      ...(rootOrigin === 'side' ? { origin: 'side' as const } : {}),
       totals: accum.totals,
       cost: accum.cost,
       firstTime: accum.firstTime,

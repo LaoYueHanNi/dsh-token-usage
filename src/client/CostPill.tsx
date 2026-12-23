@@ -55,7 +55,7 @@ import { KPI_ICONS } from './StatCard.tsx'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { getPricingRevision, usePricingAssociationRefresh } from './pricing-associations.ts'
 import type { ModelDirectoryHandle, ModelSelectionSource } from './QuotaButton.tsx'
-import { buildChildIndex, buildStatsFreshnessKey, subtreeIds } from './session-stats.ts'
+import { buildChildIndex, buildStatsFreshnessKey, directSideIds, subtreeIds, subtreeIdsWithSide } from './session-stats.ts'
 import { getCostPillSelfCache, getUsageViewCache, setCostPillSelfCache, setUsageViewCache } from './usage-view-cache.ts'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
@@ -244,16 +244,23 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, modelService])
 
-  // Same membership as the Usage tab's "with subagents" scope: the active
-  // session plus every origin=subagent descendant. An ordinary fork is not
-  // a subagent and does not join the fold.
+  // Same membership as the Usage tab's subtree scope: the active session plus
+  // every origin=subagent descendant and direct origin=side conversation.
+  // Ordinary forks do not join the fold.
   const byId = useSessions(state => state.byId)
   const childIndex = useMemo(() => buildChildIndex(byId), [byId])
-  const scopeIds = useMemo(
-    () => (sessionId === '' ? [] : subtreeIds(byId, sessionId, childIndex)),
+  const subagentIds = useMemo(
+    () => (sessionId === '' ? [] : subtreeIds(byId, sessionId, childIndex).slice(1)),
     [byId, sessionId, childIndex],
   )
-  const hasSubs = scopeIds.length > 1
+  const localSideIds = useMemo(
+    () => (sessionId === '' ? [] : directSideIds(byId, sessionId)),
+    [byId, sessionId],
+  )
+  const scopeIds = useMemo(
+    () => (sessionId === '' ? [] : subtreeIdsWithSide(byId, sessionId, childIndex)),
+    [byId, sessionId, childIndex],
+  )
   const liveStats = useProjection('sessionStats')
   // Identity of the id SET: a late mirror delivery changes it, while a real
   // settled request only changes updatedAt / projection fingerprints.
@@ -341,8 +348,10 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
     writeCache: writeDetailCache,
     fetcher: fetchDetailSummary,
   })
+  const hasServerDerived = (summary?.sessionIds?.length ?? 0) > 1
+  const hasDerived = scopeIds.length > 1 || hasServerDerived
   const selfSummary = useLazyCachedSummary({
-    open: open && hasSubs,
+    open: open && hasDerived,
     sessionId,
     fetchKey: panelFetchKey,
     readCache: readSelfCache,
@@ -437,9 +446,63 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   )
   const tokensValue = formatTokens(totalTokens(summary.total))
   const hit = hitRateDisplay(summary.total)
-  const baseAriaLabel = hasSubs
-    ? t('pill.costWithSubs', { value: costText })
-    : t('pill.cost', { value: costText })
+  // Separate subagent descendants from direct side conversations, merging
+  // server-authoritative rosters from `detail` so archived side chats are
+  // recognized and unused blank side tabs (0 requests) are omitted.
+  const detailSideIds = detail?.sideConversations?.map(item => item.id) ?? []
+  const sideIdSet = new Set<string>([...localSideIds, ...detailSideIds])
+  const detailSubagentIds = detail?.subagents?.children
+    .filter(item => item.mode !== 'external')
+    .map(item => item.id) ?? []
+  const subagentIdSet = new Set<string>([...subagentIds, ...detailSubagentIds])
+  for (const id of sideIdSet) subagentIdSet.delete(id)
+
+  const detailChildren = detail?.children
+  let sideCount = sideIdSet.size
+  let sideCostFromDetail = 0
+  let sideTokensFromDetail = 0
+  if (detailChildren !== undefined && sideIdSet.size > 0) {
+    let activeSideCount = 0
+    for (const id of sideIdSet) {
+      const child = detailChildren[id]
+      if (child !== undefined && child.total.requests > 0) {
+        activeSideCount += 1
+        sideCostFromDetail += child.totalCost
+        sideTokensFromDetail += totalTokens(child.total)
+      }
+    }
+    sideCount = activeSideCount
+  }
+
+  let subCount = subagentIdSet.size
+  if (detailChildren !== undefined && subagentIdSet.size > 0 && sideCount > 0) {
+    const hasAnySubagentUsage = [...subagentIdSet].some(id => {
+      const child = detailChildren[id]
+      return child !== undefined && child.total.requests > 0
+    })
+    if (!hasAnySubagentUsage) subCount = 0
+  }
+  if (detail === null && subCount === 0 && sideCount === 0 && hasServerDerived) {
+    subCount = (summary.sessionIds?.length ?? 1) - 1
+  }
+
+  const hasSubagents = subCount > 0
+  const hasSideChats = sideCount > 0
+  const showSplitSection = hasSubagents || hasSideChats
+  const scopeTagText = hasSubagents && hasSideChats
+    ? t('pill.scopeTagBoth')
+    : hasSideChats
+      ? t('pill.scopeTagSide')
+      : hasSubagents
+        ? t('pill.scopeTag')
+        : null
+  const baseAriaLabel = hasSubagents && hasSideChats
+    ? t('pill.costWithBoth', { value: costText })
+    : hasSideChats
+      ? t('pill.costWithSide', { value: costText })
+      : hasSubagents
+        ? t('pill.costWithSubs', { value: costText })
+        : t('pill.cost', { value: costText })
   const budget = summary.budget
   const selectedProvider = chipSelection?.provider !== undefined && chipSelection.provider !== ''
     ? chipSelection.provider
@@ -492,10 +555,22 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
     .filter((part): part is string => part !== null && part !== '')
   const pillTitle = pillTitleParts.length > 0 ? pillTitleParts.join(' · ') : undefined
 
-  // Panel shares: the split waits on the solo read; per-model waits on the
-  // detail read. Only the very first uncached open shows a quiet ellipsis.
+  // Panel shares: the split waits on the solo read; when both subagents and
+  // side chats coexist, separating their shares also waits on `detail`.
   const split = selfSummary !== null ? splitUsage(summary, selfSummary) : null
-  const subCount = scopeIds.length - 1
+  const bothBreakdownReady = split !== null && detail !== null
+  const subagentsRowCost = hasSubagents && hasSideChats
+    ? (split !== null ? Math.max(0, split.subsCost - sideCostFromDetail) : 0)
+    : (split?.subsCost ?? 0)
+  const subagentsRowTokens = hasSubagents && hasSideChats
+    ? (split !== null ? Math.max(0, split.subsTokens - sideTokensFromDetail) : 0)
+    : (split?.subsTokens ?? 0)
+  const sideRowCost = hasSubagents && hasSideChats
+    ? sideCostFromDetail
+    : (split?.subsCost ?? 0)
+  const sideRowTokens = hasSubagents && hasSideChats
+    ? sideTokensFromDetail
+    : (split?.subsTokens ?? 0)
   const detailPeak = detail?.peakBreakdown
   const showDetailPeakShare = detailPeak !== undefined
     && detailPeak.peakCost > 0
@@ -524,7 +599,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
             <span className={styles.panelHead}>
               <span className={styles.panelTitle}>
                 {t('panel.self')}
-                {hasSubs && <span className={styles.scopeTag}>{t('pill.scopeTag')}</span>}
+                {scopeTagText !== null && <span className={styles.scopeTag}>{scopeTagText}</span>}
               </span>
               <span className={totalDisplay.valueMuted ? `${styles.panelTotal} ${styles.panelTotalMuted}` : styles.panelTotal}>
                 {totalDisplay.value}
@@ -591,7 +666,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
                 )}
               </div>
             )}
-            {hasSubs && (
+            {showSplitSection && (
               <div className={styles.sectionSep}>
                 <div className={styles.rows}>
                   <span className={styles.row}>
@@ -602,14 +677,26 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
                         : <>{costsAvailable(summary.costState) && costsAvailable(selfSummary?.costState) ? formatCost(split.selfCost, view) : '—'}<span className={styles.tok}>{t('panel.tokens', { value: formatTokens(split.selfTokens) })}</span></>}
                     </span>
                   </span>
-                  <span className={`${styles.row} ${styles.rowSub}`}>
-                    <span className={styles.rowLabel}>{t('panel.subs', { count: subCount })}</span>
-                    <span className={styles.rowValue}>
-                      {split === null
-                        ? <span className={styles.pending}>…</span>
-                        : <>{costsAvailable(summary.costState) && costsAvailable(selfSummary?.costState) ? formatCost(split.subsCost, view) : '—'}<span className={styles.tok}>{t('panel.tokens', { value: formatTokens(split.subsTokens) })}</span></>}
+                  {hasSubagents && (
+                    <span className={`${styles.row} ${styles.rowSub}`}>
+                      <span className={styles.rowLabel}>{t('panel.subs', { count: subCount })}</span>
+                      <span className={styles.rowValue}>
+                        {(hasSideChats ? !bothBreakdownReady : split === null)
+                          ? <span className={styles.pending}>…</span>
+                          : <>{costsAvailable(summary.costState) && costsAvailable(selfSummary?.costState) ? formatCost(subagentsRowCost, view) : '—'}<span className={styles.tok}>{t('panel.tokens', { value: formatTokens(subagentsRowTokens) })}</span></>}
+                      </span>
                     </span>
-                  </span>
+                  )}
+                  {hasSideChats && (
+                    <span className={`${styles.row} ${styles.rowSub}`}>
+                      <span className={styles.rowLabel}>{t('panel.side', { count: sideCount })}</span>
+                      <span className={styles.rowValue}>
+                        {(hasSubagents ? !bothBreakdownReady : split === null)
+                          ? <span className={styles.pending}>…</span>
+                          : <>{costsAvailable(summary.costState) && costsAvailable(selfSummary?.costState) ? formatCost(sideRowCost, view) : '—'}<span className={styles.tok}>{t('panel.tokens', { value: formatTokens(sideRowTokens) })}</span></>}
+                      </span>
+                    </span>
+                  )}
                 </div>
               </div>
             )}

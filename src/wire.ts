@@ -792,6 +792,22 @@ export interface SubagentRoster {
   children: readonly SubagentIdentity[]
 }
 
+/** One direct side-conversation child's identity as the usage tab's side
+ * conversation table renders its title column and drills into it. */
+export interface SideConversationIdentity {
+  /** The side conversation's local session id. */
+  id: string
+  /** The side conversation's latest `session/title` text, when recorded. */
+  title?: string
+}
+
+/** Immediate parent session identity for drilling back from a subagent or
+ * side conversation (even when archived and absent from the client mirror). */
+export interface ParentSessionRef {
+  id: string
+  title?: string
+}
+
 /** One per-hour × per-model × per-provider aggregation row, keyed by local `YYYY-MM-DDTHH`. */
 export interface UsageHourRow {
   hour: string
@@ -1645,9 +1661,16 @@ export interface SessionUsageRow {
   /** The session header's working directory, verbatim; omitted when the
    * header carried none. The client derives the tail segment and grouping. */
   cwd?: string
-  /** How many descendant sessions folded into this row (the subagent
-   * badge); omitted when the subtree holds none. */
+  /** How many subagent descendant sessions folded into this row (the
+   * subagent badge); omitted when the subtree holds none. */
   childCount?: number
+  /** How many side conversations folded into this row; omitted when none. */
+  sideCount?: number
+  /** Summed billed cost (¥) of folded side conversations when `sideCount > 0`. */
+  sideCost?: number
+  /** Present (`'side'`) only when an orphaned or single-window side
+   * conversation surfaces as its own top-level row. */
+  origin?: 'side'
   totals: UsageTotals
   /** Billed cost (¥) over the row's cells under the current table. */
   cost: number
@@ -2169,6 +2192,12 @@ export interface SessionDetailStatsPayload extends SessionChipStatsPayload {
   requestDetails?: SessionRequestDetails
   /** Direct-child identity block and lineage team-mode selection. */
   subagents?: SubagentRoster
+  /** Direct side-conversation children belonging to this session (authoritative
+   * from server metadata, so archived side chats remain drillable). */
+  sideConversations?: readonly SideConversationIdentity[]
+  /** Parent session identity when the focused session is a subagent or side
+   * conversation, enabling back navigation even when archived. */
+  parentSession?: ParentSessionRef
   /** Single-session runtime context health snapshot. */
   contextHealth?: SessionContextHealthSnapshot
 }

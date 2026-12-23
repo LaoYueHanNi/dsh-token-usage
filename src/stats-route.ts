@@ -15,7 +15,7 @@ import { consoleLogger, type LoggerLike } from './log.ts'
 import { readPricingContext } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
 import { resolvePeakRuleFor } from './peak-rules.ts'
-import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildSessionRows, buildSubagentRoster, dayRangeFilter, filterRecordsByRange, filterSummary, requestSeriesSplitOf, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
+import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildSessionRows, buildSideConversationRoster, buildSubagentRoster, dayRangeFilter, filterRecordsByRange, filterSummary, requestSeriesSplitOf, resolveParentSessionRef, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
 import type { RateResolver } from './stats.ts'
 import { createMetaStoreReader, isValidDayRange, loadAlertsStatsBase, loadCostedStats } from './stats-query.ts'
 import { buildSessionRequestDetails } from './session-request-details.ts'
@@ -42,7 +42,7 @@ import {
   resolveAlertsConfig,
 } from './alerts.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, serializeProviderCostMultipliers, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, PeakRuleOverride, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -577,13 +577,15 @@ function slimSessionPayload(input: {
   providerNames: Readonly<Record<string, string>> | undefined
   providerCostMultipliers: Readonly<Record<string, number>> | undefined
   subagents: SubagentRoster | undefined
+  sideConversations: readonly SideConversationIdentity[] | undefined
+  parentSession: ParentSessionRef | undefined
   contextHealth: SessionContextHealthSnapshot | undefined
   peakSchedule: ActivePeakSchedule | undefined
   activeProvider: string | undefined
   budget: BudgetSnapshot | undefined
   chipImageCompressions: readonly SessionImageCompressionSummaryItem[] | undefined
 }): SessionChipStatsPayload | SessionDetailStatsPayload | SessionFullStatsPayload {
-  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, providerCostMultipliers, subagents, contextHealth, peakSchedule, activeProvider, budget, chipImageCompressions } = input
+  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, providerCostMultipliers, subagents, sideConversations, parentSession, contextHealth, peakSchedule, activeProvider, budget, chipImageCompressions } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
@@ -665,6 +667,8 @@ function slimSessionPayload(input: {
     // The subagent table's identity block rides `session` only: the name
     // badge, the external rows and the team-mode badge are that table's.
     ...(subagents !== undefined ? { subagents } : {}),
+    ...(sideConversations !== undefined && sideConversations.length > 0 ? { sideConversations } : {}),
+    ...(parentSession !== undefined ? { parentSession } : {}),
     // Context health snapshot rides `session` only: chip and whole stay slim.
     ...(contextHealth !== undefined ? { contextHealth } : {}),
   } satisfies SessionDetailStatsPayload
@@ -1093,6 +1097,12 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const subagents = filter.root !== undefined && filter.fields === 'session'
           ? buildSubagentRoster(meta, filter.root)
           : undefined
+        const sideConversations = filter.root !== undefined && filter.fields === 'session'
+          ? buildSideConversationRoster(meta, filter.root)
+          : undefined
+        const parentSession = filter.root !== undefined && filter.fields === 'session'
+          ? resolveParentSessionRef(meta, filter.root)
+          : undefined
         // Single-session context health always evaluates the focused main session
         // (subagents own independent context windows and must not be summed).
         const contextHealthSessionId = filter.root ?? filter.sessionIds[0]
@@ -1372,6 +1382,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             providerNames,
             providerCostMultipliers: serializedMultipliers,
             subagents,
+            sideConversations,
+            parentSession,
             contextHealth,
             peakSchedule,
             activeProvider,

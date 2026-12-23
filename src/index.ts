@@ -1647,7 +1647,7 @@ export function apply(ctx: Context, config: Config = {}) {
         const header = (session as { header?: Session['header'] }).header
         const patch = header === undefined ? {} : {
           ...(typeof header.cwd === 'string' && header.cwd !== '' ? { cwd: header.cwd } : {}),
-          ...(header.origin === 'subagent' ? { origin: header.origin } : {}),
+          ...(header.origin === 'subagent' || header.origin === 'side' ? { origin: header.origin } : {}),
           ...(typeof header.parentSession === 'string' && header.parentSession !== ''
             ? { parentSession: header.parentSession } : {}),
         }

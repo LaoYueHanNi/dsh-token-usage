@@ -53,7 +53,7 @@ import { getPricingRevision, usePricingAssociationRefresh } from './pricing-asso
 import { HitRateText } from './HitRateText.tsx'
 import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, ContextHealthPill, type ManualCompactResult } from './ContextHealthCard.tsx'
 import { RequestPoolSections } from './RequestPool.tsx'
-import { aggregateScopedProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, hasScopedRunningSession, resolveHeaderTiming, subagentParentOf, subagentRowText, subtreeIds } from './session-stats.ts'
+import { aggregateScopedProjections, buildChildIndex, buildSideConversationRows, buildStatsFreshnessKey, buildSubagentRows, derivedParentOf, directSideIds, directSubagentIds, hasScopedRunningSession, resolveHeaderTiming, subagentRowText, subtreeIdsWithSide } from './session-stats.ts'
 import type { SubagentRow } from './session-stats.ts'
 import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
 import { BUCKET_DISPLAY_ORDER, COST_BUCKET_BY_TOKEN, TrendChart, activeCostOf, activeTokensOf, auxKindLabel, formatAuxBreakdown, formatMetricValue, hasBucketBreakdown, hasCostBreakdown, hitRatePct, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
@@ -1437,19 +1437,21 @@ export function UsageView({
   // three tree helpers — directSubagentIds / subtreeIds / per-row nested
   // counts — so a heavy subagent subtree doesn't pay O(n) per call.
   const childIndex = useMemo(() => buildChildIndex(byId), [byId])
-  // The scoped session ids: the focus alone, or the focus plus its subtree.
+  const localSideIds = useMemo(() => directSideIds(byId, focusId), [byId, focusId])
+  // The scoped session ids: the focus alone, or the focus plus its subtree
+  // (subagents + direct side conversations).
   const scopeIds = useMemo(
-    () => scope === 'tree' ? subtreeIds(byId, focusId, childIndex) : [focusId],
-    [byId, scope, focusId, childIndex],
+    () => scope === 'tree' ? subtreeIdsWithSide(byId, focusId, childIndex, localSideIds) : [focusId],
+    [byId, scope, focusId, childIndex, localSideIds],
   )
   const children = useMemo(() => directSubagentIds(byId, focusId, childIndex), [byId, focusId, childIndex])
   // The per-child breakdown is derived server-side from the same lineage;
   // the view only needs the child ids to render rows and drill in.
-  const backParent = subagentParentOf(byId, focusId)
+  const mirrorBackParent = derivedParentOf(byId, focusId)
   // Live sessionStats updates every request step; mirror updatedAt alone
   // does not — fold both into the debounce key (same cadence as TTFT).
   const liveStats = useProjection('sessionStats')
-  const scopedIds = [...new Set([...scopeIds, ...children])]
+  const scopedIds = [...new Set([...scopeIds, ...children, ...localSideIds])]
   const scopedRunning = hasScopedRunningSession(scopeIds, byId, sessionId, liveSessionRunning)
   // Identity of the id SET (not its per-id figures). A late mirror delivery
   // changes this; a real settled request only changes updatedAt / projection
@@ -1643,6 +1645,23 @@ export function UsageView({
   // refresh repaints names and numbers together.
   const roster = displaySummary?.subagents
   const subagentRows = useMemo(() => buildSubagentRows(children, byId, roster), [children, byId, roster])
+  const sideRoster = displaySummary?.sideConversations
+  const sideSessionIdSet = useMemo(() => {
+    const ids = new Set<string>(localSideIds)
+    for (const item of sideRoster ?? []) ids.add(item.id)
+    return ids
+  }, [localSideIds, sideRoster])
+  const activePoolSessionIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const item of displaySummary?.requestDetails?.items ?? []) {
+      if (item.state === 'waiting' || item.state === 'streaming') ids.add(item.sessionId)
+    }
+    return ids
+  }, [displaySummary?.requestDetails?.items])
+  const sideRows = useMemo(
+    () => buildSideConversationRows(localSideIds, byId, sideRoster, displaySummary?.children, activePoolSessionIds),
+    [localSideIds, byId, sideRoster, displaySummary?.children, activePoolSessionIds],
+  )
   // Running-state edge trigger: wake immediately when a turn starts (so a
   // `waiting` row lands without waiting for any interval) and perform one
   // closing refresh when it stops (catching cancelled/failed turns that emit
@@ -1698,7 +1717,9 @@ export function UsageView({
   const showDockToRail = effectiveDockMode !== 'rail' && effectiveCanDockToRail && onDockToRail !== undefined
   const showExpandToInline = effectiveDockMode === 'rail' && onExpandToInline !== undefined
   const sessionScopeLabel = t('view.scope.session')
-  const treeScopeLabel = t('view.scope.tree')
+  const treeScopeLabel = sideRows.length > 0
+    ? t(subagentRows.length > 0 ? 'view.scope.treeWithSide' : 'view.scope.treeSideOnly')
+    : t('view.scope.tree')
   const header = (
     <header className={styles['head']}>
       <div className={styles['segmented']} role="group" aria-label={t('view.scope.label')}>
@@ -2046,6 +2067,7 @@ export function UsageView({
         <RequestPoolSections
           details={summary.requestDetails}
           focusId={focusId}
+          {...(sideSessionIdSet.size > 0 ? { sideSessionIds: sideSessionIdSet } : {})}
           view={view}
           {...shouldAnimateReveal ? { revealFade: true } : {}}
           {...staleAt !== undefined ? { staleAt } : {}}
@@ -2086,11 +2108,14 @@ export function UsageView({
             )
             : null}
           {(() => {
-            // The up-navigation control sits with the subagent section it
-            // returns from: the drill-in entry point is the row below.
+            // The up-navigation control sits with the derived-sessions section
+            // it returns from; fall back to server-supplied parentSession so
+            // archived side conversations remain navigable back to main.
+            const backParent = mirrorBackParent ?? summary.parentSession?.id
             if (backParent === undefined) return null
             const parentSummary = byId[backParent as SessionId]
-            if (parentSummary === undefined) return null
+            const parentTitle = parentSummary?.displayTitle ?? summary.parentSession?.title ?? backParent
+            if (parentSummary === undefined && summary.parentSession === undefined) return null
             const parentId = backParent as SessionId
             return (
               <button
@@ -2098,7 +2123,7 @@ export function UsageView({
                 className={styles['back']}
                 onClick={() => setFocusId(parentId)}
               >
-                {t('view.back', { title: parentSummary.displayTitle ?? parentId })}
+                {t('view.back', { title: parentTitle })}
               </button>
             )
           })()}
@@ -2189,6 +2214,65 @@ export function UsageView({
             </div>
           )}
       </section>
+      {sideRows.length > 0 && (
+        <section className={revealClass ? `${styles['subagents']} ${revealClass}` : styles['subagents']} data-side-conversations="true">
+          <div className={styles['subagentsHead']}>
+            <h3 className={styles['subtitle']}>
+              {t('view.side.title', { count: String(sideRows.length) })}
+            </h3>
+          </div>
+          <div
+            className={styles['subagentsWrap']}
+            tabIndex={0}
+            role="region"
+            aria-label={t('view.side.scroll')}
+          >
+            <table className={styles['table']} aria-label={t('view.side.title', { count: String(sideRows.length) })}>
+              <thead>
+                <tr>
+                  <th className={styles['modelHead']}>{t('view.subagents.titleCol')}</th>
+                  <th>{t('stat.requests')}</th>
+                  <th>{t('stat.totalTokens')}</th>
+                  <th>{t('stat.cost')}</th>
+                  <th>{t('stat.hitRate')}</th>
+                  <th>{t('view.ttft')}</th>
+                  <th>{t('view.speed')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sideRows.map(row => {
+                  const rowSummary = byId[row.id as SessionId]
+                  const text = rowSummary?.title
+                    ?? (rowSummary?.displayTitle !== undefined && rowSummary.displayTitle !== row.id ? rowSummary.displayTitle : undefined)
+                    ?? row.title
+                    ?? row.id
+                  const usage = summary.children?.[row.id]
+                  const timing = usage?.timing
+                  return (
+                    <tr key={row.id}>
+                      <td className={styles['childCell']}>
+                        <SubagentNameCell
+                          text={text}
+                          title={t('view.side.tip', { id: row.id })}
+                          onDrill={() => setFocusId(row.id as SessionId)}
+                        />
+                      </td>
+                      <td>{usage?.total.requests.toLocaleString() ?? '—'}</td>
+                      <td>{usage !== undefined ? formatTokens(totalTokens(usage.total)) : '—'}</td>
+                      <td className={styles['costCol']}>
+                        {usage !== undefined && costsAvailable(summary.costState) && costsAvailable(usage.costState) ? formatCost(usage.totalCost, view) : '—'}
+                      </td>
+                      <td>{usage !== undefined ? <HitRateText totals={usage.total} /> : '—'}</td>
+                      <td>{timing !== undefined && timing.ttftSteps > 0 ? formatTtft(timing.ttftMs / timing.ttftSteps) : '—'}</td>
+                      <td>{timing !== undefined && timing.decodeMs > 0 ? `${formatSpeed(timing.decodeTokens / (timing.decodeMs / 1_000))} tok/s` : '—'}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       {(total.requests > 0 || (total.failures ?? 0) > 0) && <p className={styles['note']}>{t('view.note')}</p>}
     </PricingAssociationProvider>
     </div>

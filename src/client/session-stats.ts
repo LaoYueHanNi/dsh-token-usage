@@ -10,7 +10,7 @@
  */
 
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
-import type { ChildTiming, SubagentMode, SubagentRoster, UsageTotals } from '../wire.ts'
+import type { ChildTiming, ChildUsageSummary, SideConversationIdentity, SubagentMode, SubagentRoster, UsageTotals } from '../wire.ts'
 
 /** Structural mirror of DSH `TokenUsageProjection` (retained on `session.list`
  * summary rows in DSH 0.2.2+, unlike the summary-excluded `sessionStats`). */
@@ -36,7 +36,7 @@ export interface SubagentTimingProjectionLike {
  * and the retained host-projection values). */
 export interface SessionRowLike {
   parentId?: string | undefined
-  /** Host origin tag; newer hosts add values beyond `'subagent'` (e.g. `'side'`), only `'subagent'` is acted on. */
+  /** Host origin tag (`'subagent'` or `'side'`; ordinary forks omit it). */
   origin?: string | undefined
   running?: boolean | undefined
   updatedAt?: number | undefined
@@ -137,6 +137,99 @@ export function subagentParentOf(rows: SessionRows, id: string): string | undefi
   if (row?.origin !== 'subagent') return undefined
   const parent = row.parentId
   return parent === undefined || parent === id ? undefined : parent
+}
+
+/** Immediate parent of a derived session (`origin === 'subagent'` or
+ * `origin === 'side'`). Ordinary forks still return `undefined`. */
+export function derivedParentOf(rows: SessionRows, id: string): string | undefined {
+  const row = rows[id]
+  if (row?.origin !== 'subagent' && row?.origin !== 'side') return undefined
+  const parent = row.parentId
+  return parent === undefined || parent === id ? undefined : parent
+}
+
+/** Direct side-conversation children (`origin === 'side'`) of `parentId` in the mirror. */
+export function directSideIds(rows: SessionRows, parentId: string): string[] {
+  const out: string[] = []
+  for (const [id, summary] of Object.entries(rows)) {
+    if (summary.origin === 'side' && summary.parentId === parentId && id !== parentId) {
+      out.push(id)
+    }
+  }
+  return out
+}
+
+/** Subtree including both subagent descendants and direct side conversations. */
+export function subtreeIdsWithSide(
+  rows: SessionRows,
+  rootId: string,
+  subagentIndex: ChildIndex = buildChildIndex(rows),
+  extraSideIds: readonly string[] = [],
+): string[] {
+  const base = subtreeIds(rows, rootId, subagentIndex)
+  const seen = new Set(base)
+  for (const id of directSideIds(rows, rootId)) {
+    if (!seen.has(id)) {
+      seen.add(id)
+      base.push(id)
+    }
+  }
+  for (const id of extraSideIds) {
+    if (!seen.has(id)) {
+      seen.add(id)
+      base.push(id)
+    }
+  }
+  return base
+}
+
+/** One row of the usage tab's side-conversation table. */
+export interface SideConversationRow {
+  id: string
+  title?: string
+}
+
+/**
+ * Merge server-authoritative side-conversation roster (includes archived side
+ * chats) with the live client mirror, keeping only rows that have recorded
+ * usage or active/running requests (filtering out unused blank side tabs).
+ */
+export function buildSideConversationRows(
+  localSideIds: readonly string[],
+  rows: SessionRows,
+  roster: readonly SideConversationIdentity[] | undefined,
+  childrenUsage: Readonly<Record<string, ChildUsageSummary>> | undefined,
+  activeSessionIds?: ReadonlySet<string>,
+): SideConversationRow[] {
+  const byId = new Map<string, SideConversationRow>()
+  const order: string[] = []
+  const push = (id: string, title?: string): void => {
+    const existing = byId.get(id)
+    if (existing === undefined) {
+      order.push(id)
+      byId.set(id, { id, ...(title !== undefined ? { title } : {}) })
+    } else if (existing.title === undefined && title !== undefined) {
+      byId.set(id, { id, title })
+    }
+  }
+  for (const item of roster ?? []) {
+    const mirrorTitle = rows[item.id]?.title
+    push(item.id, mirrorTitle ?? item.title)
+  }
+  for (const id of localSideIds) {
+    const mirror = rows[id]
+    const title = mirror?.title ?? (mirror?.displayTitle !== undefined && mirror.displayTitle !== id ? mirror.displayTitle : undefined)
+    push(id, title)
+  }
+  const out: SideConversationRow[] = []
+  for (const id of order) {
+    const usage = childrenUsage?.[id]
+    const hasUsage = usage !== undefined && (usage.total.requests > 0 || (usage.total.failures ?? 0) > 0)
+    const isActive = rows[id]?.running === true || activeSessionIds?.has(id) === true
+    if (!hasUsage && !isActive) continue
+    out.push(byId.get(id)!)
+  }
+  return out
 }
 
 /** One row of the usage tab's subagent table. */

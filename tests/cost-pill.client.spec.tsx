@@ -1218,4 +1218,95 @@ describe('CostPill', () => {
     expect(pill2.className).toContain('pillExceeded')
     expect(pill2.getAttribute('title')).toContain(t('pill.budget.exceeded'))
   })
+
+  it('distinguishes side-conversation-only sessions with 含侧边 badge and 侧边对话 split row', async () => {
+    const sideOnlyById = {
+      'session-a': { id: 'session-a', displayTitle: 'Parent', parentId: undefined, blank: false, running: false, updatedAt: 1 },
+      'side-1': { id: 'side-1', displayTitle: 'Side conversation', parentId: 'session-a', origin: 'side', blank: false, running: false, updatedAt: 2 },
+    } as unknown as SessionListState['byId']
+
+    const sideDetail = {
+      ...TREE_DETAIL,
+      sideConversations: [{ id: 'side-1', title: 'Side conversation' }],
+      children: {
+        'side-1': {
+          total: { requests: 4, inputTokens: 40_000, outputTokens: 20_000, cacheReadTokens: 160_000, cacheWriteTokens: 450_000 },
+          totalCost: 5.34,
+          unpricedModels: [],
+        },
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const fields = url.searchParams.get('fields') ?? 'full'
+      const tree = url.searchParams.get('scope') === 'subtree'
+      const body = fields === 'session' ? sideDetail : tree ? TREE_SUMMARY : SELF_SUMMARY
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+
+    render(<CostPill {...propsOf('session-a', sideOnlyById)} />)
+    const pill = await screen.findByRole('button')
+    expect(pill.getAttribute('aria-label')).toBe('费用（含侧边）12.34￥，点击展开用量明细')
+
+    fireEvent.click(pill)
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => {
+      expect(dialog.textContent).toContain('侧边对话 ×1')
+    })
+    expect(dialog.textContent).toContain('含侧边')
+    expect(dialog.textContent).not.toContain('含子会话')
+    expect(dialog.textContent).not.toContain('子会话 ×')
+    expect(dialog.textContent).toContain('主会话')
+    expect(dialog.textContent).toContain('7.00￥')
+    expect(dialog.textContent).toContain('5.34￥')
+  })
+
+  it('splits subagents and side conversations separately when both exist', async () => {
+    const bothById = {
+      'session-a': { id: 'session-a', displayTitle: 'Parent', parentId: undefined, blank: false, running: false, updatedAt: 1 },
+      'sub-1': { id: 'sub-1', displayTitle: 'Subagent', parentId: 'session-a', origin: 'subagent', blank: false, running: false, updatedAt: 2 },
+      'side-1': { id: 'side-1', displayTitle: 'Side conversation', parentId: 'session-a', origin: 'side', blank: false, running: false, updatedAt: 3 },
+    } as unknown as SessionListState['byId']
+
+    const bothDetail = {
+      ...TREE_DETAIL,
+      subagents: { children: [{ id: 'sub-1', name: 'researcher' }] },
+      sideConversations: [{ id: 'side-1', title: 'Side conversation' }],
+      children: {
+        'sub-1': {
+          total: { requests: 2, inputTokens: 20_000, outputTokens: 10_000, cacheReadTokens: 100_000, cacheWriteTokens: 270_000 },
+          totalCost: 3.0,
+          unpricedModels: [],
+        },
+        'side-1': {
+          total: { requests: 2, inputTokens: 20_000, outputTokens: 10_000, cacheReadTokens: 60_000, cacheWriteTokens: 180_000 },
+          totalCost: 2.34,
+          unpricedModels: [],
+        },
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const fields = url.searchParams.get('fields') ?? 'full'
+      const tree = url.searchParams.get('scope') === 'subtree'
+      const body = fields === 'session' ? bothDetail : tree ? TREE_SUMMARY : SELF_SUMMARY
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+
+    render(<CostPill {...propsOf('session-a', bothById)} />)
+    const pill = await screen.findByRole('button')
+    expect(pill.getAttribute('aria-label')).toBe('费用（含子会话与侧边）12.34￥，点击展开用量明细')
+
+    fireEvent.click(pill)
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => {
+      expect(dialog.textContent).toContain('侧边对话 ×1')
+      expect(dialog.textContent).toContain('3.00￥')
+      expect(dialog.textContent).toContain('2.34￥')
+    })
+    expect(dialog.textContent).toContain('含子会话与侧边')
+    expect(dialog.textContent).toContain('主会话')
+    expect(dialog.textContent).toContain('子会话 ×1')
+    expect(dialog.textContent).toContain('7.00￥')
+  })
 })

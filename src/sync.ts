@@ -97,7 +97,7 @@ export interface SyncProgressTick {
  */
 export interface SessionHeaderFacts {
   cwd?: string
-  /** Host origin tag; newer hosts add values beyond `'subagent'` (e.g. `'side'`), only `'subagent'` is acted on. */
+  /** Host origin tag (`'subagent'` or `'side'`; ordinary forks omit it). */
   origin?: string | undefined
   parentSession?: string
   agentPreset?: string
@@ -443,7 +443,7 @@ async function readSessionForSync(
       const ownEvents = slice.events
       const needsTitle = options.needMeta && !ownEvents.some(event => titleOfEvent(event) !== undefined)
       const needsRoute = needsPrefixRouteForOwnEvents(ownEvents)
-      const needsHealthPrefix = options.needPrefixForContextHealth === true && handle.header?.origin !== 'subagent'
+      const needsHealthPrefix = options.needPrefixForContextHealth === true && handle.header?.origin === undefined
       let prefixEvents: readonly SessionEvent[] = []
       if (needsTitle || needsRoute || needsHealthPrefix || options.needPrefixForReconcile === true) {
         const prefixSlice = readOpts === undefined
@@ -586,7 +586,7 @@ export async function syncHistory(
     // `failure:`, `web:`) stay excluded so fork duplicates are still pruned.
     const collectHealthRecords = deps.meta !== undefined
       && deps.evaluateContextHealth !== undefined
-      && inspection.meta?.origin !== 'subagent'
+      && inspection.meta?.origin === undefined
     const sessionRecords: UsageRecord[] = []
     for (const event of inspection.prefixEvents) {
       signal?.throwIfAborted()
@@ -778,7 +778,7 @@ export async function syncHistory(
       const patch: SessionMeta = {
         ...(title !== undefined ? { title } : {}),
         ...(header?.cwd !== undefined && header.cwd !== '' ? { cwd: header.cwd } : {}),
-        ...(header?.origin === 'subagent' ? { origin: header.origin } : {}),
+        ...(header?.origin === 'subagent' || header?.origin === 'side' ? { origin: header.origin } : {}),
         ...(header?.parentSession !== undefined && header.parentSession !== '' ? { parentSession: header.parentSession } : {}),
         ...(teamMode !== undefined ? { teamMode } : {}),
         ...(contextHealth !== undefined ? { contextHealth } : {}),

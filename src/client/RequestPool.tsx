@@ -38,9 +38,11 @@ import surface from './surface.module.css'
 
 export interface RequestPoolProps {
   details: SessionRequestDetails
-  /** The focused session: rows from it are 「本会话」, from its descendants
-   * 「子会话」— the same mapping the subagent table's drill-in uses. */
+  /** The focused session: rows from it are 「本会话」, from side chats
+   * 「侧边对话」, and from subagent descendants 「子会话」. */
   focusId: string
+  /** Session ids known to be side conversations (`origin === 'side'`). */
+  sideSessionIds?: ReadonlySet<string>
   view: CurrencyView
   /** Epoch ms of the last successful refresh; set while the latest refresh
    * failed and the panel kept its previous snapshot (the stale notice). */
@@ -457,11 +459,22 @@ const POOL_COL_FLOOR_CACHE_WRITE = 56
 /** One history row: the metrics stay in the visible order cache hit, input,
  * output, cache read, optional cache write, first token, latency, speed, cost.
  * Numbers right-aligned via the shared table CSS. */
+function originLabelKeyOf(
+  sessionId: string,
+  focusId: string,
+  sideSessionIds?: ReadonlySet<string>,
+): 'pool.origin.self' | 'pool.origin.side' | 'pool.origin.child' {
+  if (sessionId === focusId) return 'pool.origin.self'
+  if (sideSessionIds?.has(sessionId) === true) return 'pool.origin.side'
+  return 'pool.origin.child'
+}
+
 function PoolRow({
-  detail, focusId, view, showCacheWrite, fresh, colCount, roi, roiCurrency, t,
+  detail, focusId, sideSessionIds, view, showCacheWrite, fresh, colCount, roi, roiCurrency, t,
 }: {
   detail: RequestDetailView
   focusId: string
+  sideSessionIds?: ReadonlySet<string>
   view: CurrencyView
   showCacheWrite: boolean
   fresh: boolean
@@ -470,7 +483,7 @@ function PoolRow({
   roiCurrency: 'CNY' | 'USD' | null
   t: TranslateNS<'token-usage'>
 }): ReactNode {
-  const origin = detail.sessionId === focusId
+  const originKey = originLabelKeyOf(detail.sessionId, focusId, sideSessionIds)
   const time = detail.orderBasis === 'record'
     ? detail.recordTime ?? detail.orderAt
     : detail.startedAt ?? detail.orderAt
@@ -480,7 +493,7 @@ function PoolRow({
   return (
     <Fragment>
       <tr className={fresh ? styles['poolRowFresh'] : undefined}>
-        <td data-label={t('pool.col.origin')} className={styles['poolOrigin']}>{t(origin ? 'pool.origin.self' : 'pool.origin.child')}</td>
+        <td data-label={t('pool.col.origin')} className={styles['poolOrigin']}>{t(originKey)}</td>
         <td data-label={t('pool.col.state')} className={`${styles['poolState']} ${stateClassOf(detail.state)}`}>{stateTextOf(detail, t)}</td>
         <td data-label={t('pool.col.time')} className={styles['poolTime']}><time dateTime={new Date(time).toISOString()}>{formatTimeOfDay(time)}</time></td>
         <td data-label={t('pool.col.model')} className={styles['poolModel']}><ModelCell detail={detail} cache={detail.cache} t={t} /></td>
@@ -575,7 +588,7 @@ function isLowCacheHistoryRow(detail: RequestDetailView): boolean {
  * zero completed requests but one waiting must still show the area, with
  * the waiting row in it.
  */
-export const RequestPoolSections = memo(function RequestPoolSections({ details, focusId, view, staleAt, compactionRois, compactionCurrency = null, revealFade = false, t }: RequestPoolProps): ReactNode {
+export const RequestPoolSections = memo(function RequestPoolSections({ details, focusId, sideSessionIds, view, staleAt, compactionRois, compactionCurrency = null, revealFade = false, t }: RequestPoolProps): ReactNode {
   const { items, limit, activeCount } = details
   const latest = items[0]
   const history = items.slice(1)
@@ -674,7 +687,7 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
         : (
             (() => {
               const inFlight = latest.state === 'waiting' || latest.state === 'streaming'
-              const origin = latest.sessionId === focusId
+              const originKey = originLabelKeyOf(latest.sessionId, focusId, sideSessionIds)
               const time = latest.orderBasis === 'record'
                 ? latest.recordTime ?? latest.orderAt
                 : latest.startedAt ?? latest.orderAt
@@ -704,7 +717,7 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
               return (
                 <div className={latestClass}>
                   <div className={styles['requestIdentity']}>
-                    <span className={styles['poolBadge']}>{t(origin ? 'pool.origin.self' : 'pool.origin.child')}</span>
+                    <span className={styles['poolBadge']}>{t(originKey)}</span>
                     <span className={`${styles['poolState']} ${stateClassOf(latest.state)}`}><span className={dotClass} aria-hidden="true" />{stateTextOf(latest, t)}</span>
                     <ModelCell detail={latest} cache={latest.cache} t={t} />
                     <span className={styles['poolContext']}><time dateTime={new Date(time).toISOString()}>{formatTimeOfDay(time)}</time></span>
@@ -873,6 +886,7 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
                       key={detail.id}
                       detail={detail}
                       focusId={focusId}
+                      {...(sideSessionIds !== undefined ? { sideSessionIds } : {})}
                       view={view}
                       showCacheWrite={showCacheWrite}
                       fresh={freshIds.has(detail.id)}

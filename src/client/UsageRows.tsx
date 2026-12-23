@@ -1038,6 +1038,29 @@ export function UsageRows({
                           </span>
                         )
                         : null}
+                      {session.sideCount !== undefined && session.sideCount > 0
+                        ? (
+                          <span
+                            className={styles['badge']}
+                            aria-label={t('view.side.nested', { count: String(session.sideCount) })}
+                            title={session.sideCost !== undefined
+                              ? t('view.side.splitTip', {
+                                  main: costText(Math.max(0, session.cost - session.sideCost)),
+                                  side: costText(session.sideCost),
+                                })
+                              : undefined}
+                          >
+                            {t('view.side.nested', { count: String(session.sideCount) })}
+                          </span>
+                        )
+                        : null}
+                      {session.origin === 'side'
+                        ? (
+                          <span className={styles['badge']} aria-label={t('view.side.badge')}>
+                            {t('view.side.badge')}
+                          </span>
+                        )
+                        : null}
                     </span>
                   </span>
                   {numsCell(session.totals)}

@@ -35,9 +35,10 @@ export interface SessionMeta {
   title?: string
   /** Session header's working directory; omitted when the header had none. */
   cwd?: string
-  /** Coarse subagent classification from the header; omitted for
-   * top-level sessions (the only value today is `'subagent'`). */
-  origin?: 'subagent'
+  /** Derived-session classification from the header (`'subagent'` for
+   * delegated subagents, `'side'` for side conversations); omitted for
+   * top-level sessions and ordinary forks. */
+  origin?: 'subagent' | 'side'
   /** The parent session of a subagent child. For a local child it is the
    * header's fact; for an external child (which has no session, so no
    * header) it is the session whose `subagent/catalog` lists it. An
@@ -79,7 +80,7 @@ function isMeta(value: unknown): SessionMeta | null {
     const field = raw[key]
     if (typeof field === 'string' && field !== '') meta[key] = field
   }
-  if (raw.origin === 'subagent') meta.origin = raw.origin
+  if (raw.origin === 'subagent' || raw.origin === 'side') meta.origin = raw.origin
   if (isSubagentMode(raw.subagentMode)) meta.subagentMode = raw.subagentMode
   if (typeof raw.teamMode === 'boolean') meta.teamMode = raw.teamMode
   const contextHealth = coerceContextHealthRollupSummary(raw.contextHealth)
