@@ -64,7 +64,19 @@ export interface ResolvedImageCompressionPolicy {
   readonly maxLongEdge: number
   readonly targetBytes: number
   readonly maxBytes: number
+  /**
+   * Optional relative byte budget as a fraction of the original attachment size
+   * (`(0, 1]`). Nudges DSH's `[85, 75, 60]` quality ladder past `q=85` when a
+   * source (such as a compact chart PNG) is already smaller than `targetBytes`.
+   */
+  readonly targetByteRatio?: number
 }
+
+/**
+ * Minimum source byte size for applying `targetByteRatio` when an image does
+ * not require downscaling, avoiding lossy re-encoding of tiny screenshots/icons.
+ */
+export const MIN_RATIO_TIGHTEN_BYTES_WITHOUT_RESIZE = 64 * 1024
 
 /** Built-in preset definitions tuned for low-bandwidth gateways without hurting legibility. */
 export const IMAGE_COMPRESSION_PRESET_SPECS: Readonly<Record<ImageCompressionPreset, ResolvedImageCompressionPolicy>> = {
@@ -73,18 +85,21 @@ export const IMAGE_COMPRESSION_PRESET_SPECS: Readonly<Record<ImageCompressionPre
     maxLongEdge: 1024,
     targetBytes: 150 * 1024,
     maxBytes: 250 * 1024,
+    targetByteRatio: 0.45,
   },
   balanced: {
     preset: 'balanced',
     maxLongEdge: 1280,
     targetBytes: 250 * 1024,
     maxBytes: 400 * 1024,
+    targetByteRatio: 0.60,
   },
   quality: {
     preset: 'quality',
     maxLongEdge: 1568,
     targetBytes: 450 * 1024,
     maxBytes: 700 * 1024,
+    targetByteRatio: 0.75,
   },
 }
 
@@ -165,7 +180,8 @@ export function resolveImageCompressionPolicy(
     : DEFAULT_IMAGE_COMPRESSION_PRESET
   const base = IMAGE_COMPRESSION_PRESET_SPECS[preset]
   const maxLongEdge = isPositiveSafeInt(config?.maxLongEdge) ? config.maxLongEdge : base.maxLongEdge
-  const rawTargetBytes = isPositiveSafeInt(config?.targetBytes) ? config.targetBytes : base.targetBytes
+  const explicitTargetBytes = isPositiveSafeInt(config?.targetBytes) ? config.targetBytes : undefined
+  const rawTargetBytes = explicitTargetBytes ?? base.targetBytes
   const rawMaxBytes = isPositiveSafeInt(config?.maxBytes) ? config.maxBytes : Math.max(base.maxBytes, rawTargetBytes)
   const maxBytes = Math.max(rawMaxBytes, rawTargetBytes)
   return {
@@ -173,6 +189,9 @@ export function resolveImageCompressionPolicy(
     maxLongEdge,
     targetBytes: rawTargetBytes,
     maxBytes,
+    ...(explicitTargetBytes === undefined && base.targetByteRatio !== undefined
+      ? { targetByteRatio: base.targetByteRatio }
+      : {}),
   }
 }
 
@@ -234,7 +253,18 @@ export function tightenImageRequestTarget<T extends ImageRequestTargetLike>(
   }
 
   const maxImageBytes = Math.max(1, Math.min(target.maxImageBytes, policy.maxBytes))
-  const imageTargetBytes = Math.max(1, Math.min(target.imageTargetBytes, policy.targetBytes, maxImageBytes))
+  const needsResize = width < sourceWidth || height < sourceHeight
+  let effectiveTargetBytes = policy.targetBytes
+  if (policy.targetByteRatio !== undefined
+    && Number.isFinite(policy.targetByteRatio)
+    && policy.targetByteRatio > 0
+    && policy.targetByteRatio < 1
+    && isPositiveSafeInt(ref.bytes)
+    && (needsResize || ref.bytes >= MIN_RATIO_TIGHTEN_BYTES_WITHOUT_RESIZE)) {
+    const relativeTarget = Math.max(1024, Math.floor(ref.bytes * policy.targetByteRatio))
+    effectiveTargetBytes = Math.min(effectiveTargetBytes, relativeTarget)
+  }
+  const imageTargetBytes = Math.max(1, Math.min(target.imageTargetBytes, effectiveTargetBytes, maxImageBytes))
 
   if (width === target.width
     && height === target.height
@@ -327,10 +357,30 @@ export interface RequestImageCompressionOptions {
 /** Bounded LRU capacity for per-session image compression dedupe sets. */
 export const REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX = 500
 
+function readResultBytes(rawResult: unknown): number | undefined {
+  if (typeof rawResult !== 'object' || rawResult === null) return undefined
+  const result = rawResult as RequestImageResultLike
+  const bytes = typeof result.bytes === 'number' ? result.bytes : result.data?.byteLength
+  return typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0 ? bytes : undefined
+}
+
+function canFallbackToOriginal(
+  ref: ImageAttachmentRefLike,
+  routeTarget: ImageRequestTargetLike,
+): ref is ImageAttachmentRefLike & { readonly bytes: number } {
+  return isPositiveSafeInt(ref.bytes)
+    && isPositiveSafeInt(ref.width)
+    && isPositiveSafeInt(ref.height)
+    && ref.width <= routeTarget.width
+    && ref.height <= routeTarget.height
+    && ref.bytes <= routeTarget.maxImageBytes
+}
+
 export function mountRequestImageCompression(options: RequestImageCompressionOptions): void {
   const { ctx, isEnabled, getPolicy, compressionLog, logger } = options
   const streamContext = new AsyncLocalStorage<ActiveStreamContext>()
   const recordedBySession = new Map<string, Set<string>>()
+  let disposed = false
   const getRecordedSession = (sessionId: string): Set<string> | undefined => {
     const existing = recordedBySession.get(sessionId)
     if (existing === undefined) return undefined
@@ -350,11 +400,47 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
     }
   }
 
-  const recordCompressionIfNeeded = (
+  // Hydrate the bounded in-memory dedupe cache once from the durable ledger so
+  // restarting DSH does not re-emit `kind: 'compressed'` for images that were
+  // already compressed in previous runs.
+  let hydrated = compressionLog === undefined
+  const hydrationPromise: Promise<void> = compressionLog === undefined
+    ? Promise.resolve()
+    : compressionLog.readAll().then((records) => {
+      if (disposed) return
+      const bySession = new Map<string, { lastTs: number; keys: Set<string> }>()
+      for (const rec of records) {
+        let entry = bySession.get(rec.sessionId)
+        if (entry === undefined) {
+          entry = { lastTs: rec.ts, keys: new Set<string>() }
+          bySession.set(rec.sessionId, entry)
+        } else if (rec.ts > entry.lastTs) {
+          entry.lastTs = rec.ts
+        }
+        entry.keys.add(dedupeKey(rec.attachmentId, rec.variantId))
+      }
+      const recentSessions = [...bySession.entries()]
+        .sort((a, b) => a[1].lastTs - b[1].lastTs)
+        .slice(-REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX)
+      for (const [sessionId, entry] of recentSessions) {
+        const existing = getRecordedSession(sessionId)
+        if (existing !== undefined) {
+          for (const key of entry.keys) existing.add(key)
+        } else {
+          setRecordedSession(sessionId, entry.keys)
+        }
+      }
+    }).catch(() => {
+      // Best-effort hydration: fall back to live in-memory dedupe on read error.
+    }).finally(() => {
+      hydrated = true
+    })
+
+  const recordCompressionIfNeeded = async (
     ref: ImageAttachmentRefLike,
     policy: ResolvedImageCompressionPolicy,
     rawResult: unknown,
-  ): void => {
+  ): Promise<void> => {
     const active = streamContext.getStore()
     if (active === undefined) return
     const attachmentId = typeof ref.attachmentId === 'string' && ref.attachmentId !== '' ? ref.attachmentId : undefined
@@ -389,8 +475,13 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
     const source = active.imageSources.get(attachmentId) ?? 'user'
     const mediaType = typeof result?.mediaType === 'string' ? result.mediaType : (ref.mediaType ?? 'image/jpeg')
     const name = typeof ref.name === 'string' && ref.name !== '' ? ref.name : undefined
+    const ts = Date.now()
 
-    const sessions = (ctx as unknown as { sessions?: SessionRegistryLike }).sessions
+    if (!hydrated) {
+      await hydrationPromise
+    }
+    if (disposed) return
+    const sessions = (ctx as unknown as { get?: (name: string) => unknown }).get?.('sessions') as SessionRegistryLike | undefined
     const session = sessions?.get?.(active.sessionId)
     let seen = getRecordedSession(active.sessionId)
     const key = dedupeKey(attachmentId, variantId)
@@ -411,7 +502,6 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
     }
 
     if (compressionLog !== undefined) {
-      const ts = Date.now()
       const stepInfo = (active.turn !== undefined && active.step !== undefined)
         ? { turn: active.turn, step: active.step }
         : latestSessionStep(session)
@@ -510,7 +600,29 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
         const tighter = tightenImageRequestTarget(ref, target, policy)
         const result = await original.call(attachments, ref, tighter, signal)
         if (tighter !== target) {
-          recordCompressionIfNeeded(ref, policy, result)
+          // Guard against size inflation (e.g. a compact chart PNG re-encoded
+          // as a larger JPEG): when the original image already fits the route's
+          // dimensions and hard byte cap, fall back to a zero-reencode
+          // pass-through of the original instead of transmitting a larger image.
+          const resultBytes = readResultBytes(result)
+          if (resultBytes !== undefined
+            && canFallbackToOriginal(ref, target)
+            && resultBytes >= ref.bytes) {
+            const passthroughTarget: ImageRequestTargetLike = {
+              ...target,
+              imageTargetBytes: Math.min(target.maxImageBytes, Math.max(target.imageTargetBytes, ref.bytes)),
+            }
+            try {
+              const fallback = await original.call(attachments, ref, passthroughTarget, signal)
+              const fallbackBytes = readResultBytes(fallback)
+              if (fallbackBytes !== undefined && fallbackBytes < resultBytes) {
+                return fallback
+              }
+            } catch {
+              // Keep the already-verified tightened result if fallback read fails.
+            }
+          }
+          await recordCompressionIfNeeded(ref, policy, result)
         }
         return result
       }
@@ -531,6 +643,7 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
   })
 
   ctx.effect(() => () => {
+    disposed = true
     recordedBySession.clear()
   }, 'token-usage-context-health: clear image compression dedupe cache')
 }

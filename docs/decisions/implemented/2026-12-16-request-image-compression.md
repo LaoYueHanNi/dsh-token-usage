@@ -16,15 +16,17 @@ Status: implemented
    - 使用 Cordis 可选注入 `ctx.inject(['attachments'], ...)` 探测 `attachments.readImageRequest`，缺失时静默降级，不阻塞无附件服务的 profile 启动。
    - 在 `ctx.effect()` 内包装 `readImageRequest(ref, target, signal)`，卸载时精确恢复原有自有属性描述符或原型方法。
    - 当 `imageCompression.enabled !== true` 时零开销直通原方法；开启时通过纯函数 `tightenImageRequestTarget(ref, target, policy)` **只收紧不放大**地裁剪 `width` / `height` / `imageTargetBytes` / `maxImageBytes`，随后委托给 DSH 原生 `LocalAttachmentStore.readImageRequest` 执行 `sharp` 缩放、WebP/JPEG 质量阶梯编码及按 `variantId` 的磁盘持久化缓存。
-2. **三档内置预设 + 可选组合层覆盖**：
-   - `compact`（省流）：长边 ≤ 1024px，目标 150 KB，硬上限 250 KB；
-   - `balanced`（均衡，默认）：长边 ≤ 1280px，目标 250 KB，硬上限 400 KB；
-   - `quality`（高清）：长边 ≤ 1568px，目标 450 KB，硬上限 700 KB；
-   - 保留 `maxLongEdge` / `targetBytes` / `maxBytes` 可选配置覆盖，UI 保存仅读写 `enabled` 与 `preset` 并保留用户层已有的高级数值字段。
+2. **三档内置预设（含按原图比例动态收紧）+ 可选组合层覆盖**：
+   - `compact`（省流）：长边 ≤ 1024px，目标 `min(150 KB, 原图 × 45%)`，硬上限 250 KB；
+   - `balanced`（均衡，默认）：长边 ≤ 1280px，目标 `min(250 KB, 原图 × 60%)`，硬上限 400 KB；
+   - `quality`（高清）：长边 ≤ 1568px，目标 `min(450 KB, 原图 × 75%)`，硬上限 700 KB；
+   - **为何引入按原图比例收紧**：DSH 原生质量阶梯为 `[85, 75, 60]` 且采用「首个 `<= imageTargetBytes` 即停」策略；对于本就小于固定绝对上限的图表/UI 截图 PNG（例如 `1440×1480` 仅 `167 KB`），仅用固定 `250 KB` 目标会导致编码器在 `q=85` 即满足上限而停止，甚至出现 PNG→JPEG 反向膨胀。结合原图字节比例收紧后，重编码会顺阶梯下探至 `q=75 / q=60`（且同一附件 `ref.bytes` 恒定，不破坏 Prompt Cache）；未触发缩放的极小图（`< 64 KB`）则保持绝对上限直通以免无谓损画质；
+   - **防反向膨胀回退**：当收紧后的重编码结果字节数仍 `>= ref.bytes` 且原图本身满足路由原始尺寸与硬字节上限时，回退请求原图零重编码直通版本，避免越压越大；
+   - 保留 `maxLongEdge` / `targetBytes` / `maxBytes` 可选配置覆盖（显式指定 `targetBytes` 时停用内置比例收紧，尊重用户绝对值设定），UI 保存仅读写 `enabled` 与 `preset` 并保留用户层已有的高级数值字段。
 3. **独立于「上下文体检」**：
    - 在 [TokenUsageCard.tsx](../../../src/client/TokenUsageCard.tsx) 的 Beta 区块内以虚线分隔为独立子块，用户可在不开启「上下文体检」与主动压缩的前提下单独启用图片压缩；仅随 `token-usage-context-health` 子组件整体停用而关闭。
 4. **对话过程显式感知与独立持久化台账（仅写 `image-compressions.jsonl`，绝不写宿主会话事件）**：
-   - 通过 `llm/stream` pass-through waterfall 配合 `AsyncLocalStorage` 将当前 `sessionId`、`turn`、`step`、`provider`、`model` 及每张图片的来源角色（`user` / `tool`）透传至 `readImageRequest`；当图片实际发生体积缩减时，同步通过 [image-compression-log.ts](../../../src/context-health/image-compression-log.ts) 写入插件数据目录独立台账 `<dataDir>/image-compressions.jsonl`（纳入 `migrate.ts` 迁移白名单，物理隔离于记账分片 `usage-*.jsonl`），并依托有界 LRU 内存集合（500 会话）区分 `kind: 'compressed' | 'reused'` 与 `turn`/`step` 锚点。
+   - 通过 `llm/stream` pass-through waterfall 配合 `AsyncLocalStorage` 将当前 `sessionId`、`turn`、`step`、`provider`、`model` 及每张图片的来源角色（`user` / `tool`）透传至 `readImageRequest`；当图片实际发生体积缩减时，同步通过 [image-compression-log.ts](../../../src/context-health/image-compression-log.ts) 写入插件数据目录独立台账 `<dataDir>/image-compressions.jsonl`（纳入 `migrate.ts` 迁移白名单，物理隔离于记账分片 `usage-*.jsonl`），并在启动时从台账预热最近 500 个活跃会话至有界 LRU 内存集合，避免进程重启后将已压缩过的历史图片重复记为 `kind: 'compressed'`。
    - **禁止向宿主 `Session` 日志写入自定义事件**：由于 DSH 宿主 `dsh-session-store` 的 `snapshotAppend()` 会静默丢弃 `opts.ignorable`（且未开放第三方插件写入 `ignorable: true` 持久化事件的公共 API），落盘的未知事件会在重开会话时触发 `dsh-session-persistence` 拒载整份历史日志。因此插件彻底停止调用 `session.append('token-usage/image-compressed', ...)`。
    - **前端零额外轮询驱动**：`fields=chip` 响应按主会话自身读取台账并按 `attachmentId` 去重保留最新一条，附带在可选字段 `imageCompressions` 上（无压图时省略字段）；`CostPill` 收到 `fields=chip` 响应时通过 `publishSessionImageCompressions()` 写入轻量模块级缓存，驱动 `ImageCompressionPill` 与明细浮层；同时保留 `ImageCompressedNodeView` 与事件流订阅仅用于只读兼容历史上已修复的 `ignorable: true` 事件。
    - **历史坏会话精准自愈**：新增 [session-log-repair.ts](../../../src/context-health/session-log-repair.ts) 在 `token-usage-context-health` 启动时幂等执行——仅依据 `image-compressions.jsonl` 中的 `sessionId` 集合定位候选会话（台账为空时零磁盘访问），仅对缺失 `ignorable: true` 的 `token-usage/image-compressed` JSONL 行补齐标记并保持其他行逐字符不变，修改前备份一次 `.pre-ignorable-repair.bak`，并通过同目录临时文件 + `rename` 原子替换（支持 `.zstd` 与纯文本 `.jsonl`）。

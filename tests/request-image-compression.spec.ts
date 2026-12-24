@@ -937,6 +937,261 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
     }
   })
 
+  it('tightens imageTargetBytes proportionally for compact sources below preset cap while keeping tiny unresized images passthrough', () => {
+    const balanced = resolveImageCompressionPolicy({ preset: 'balanced' })
+    const compact = resolveImageCompressionPolicy({ preset: 'compact' })
+    const routeTarget: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 2 * 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+
+    // 1440x1480 171KB chart PNG (smaller than 250KB preset cap, but needs resize):
+    // balanced ratio 0.60 clamps targetBytes to floor(171242 * 0.60) = 102745 so DSH drops past q=85.
+    const chartBalanced = tightenImageRequestTarget({
+      width: 1440,
+      height: 1480,
+      bytes: 171_242,
+    }, routeTarget, balanced)
+    expect(chartBalanced).toEqual({
+      width: 1245,
+      height: 1280,
+      maxImageBytes: 400 * 1024,
+      imageTargetBytes: Math.floor(171_242 * 0.60),
+    })
+
+    // Under compact (ratio 0.45): clamps to floor(171242 * 0.45) = 77058.
+    const chartCompact = tightenImageRequestTarget({
+      width: 1440,
+      height: 1480,
+      bytes: 171_242,
+    }, routeTarget, compact)
+    expect(chartCompact).toEqual({
+      width: 996,
+      height: 1024,
+      maxImageBytes: 250 * 1024,
+      imageTargetBytes: Math.floor(171_242 * 0.45),
+    })
+
+    // Unresized medium PNG (>= 64KB, e.g. 1200x900 180KB) also tightens proportionally.
+    const mediumUnresized = tightenImageRequestTarget({
+      width: 1200,
+      height: 900,
+      bytes: 180_000,
+    }, routeTarget, balanced)
+    expect(mediumUnresized.imageTargetBytes).toBe(Math.floor(180_000 * 0.60))
+
+    // Tiny unresized screenshot (< 64KB, e.g. 674x173 50KB) keeps absolute preset cap so DSH passes through losslessly.
+    const tinyUnresized = tightenImageRequestTarget({
+      width: 674,
+      height: 173,
+      bytes: 50_682,
+    }, routeTarget, balanced)
+    expect(tinyUnresized.imageTargetBytes).toBe(250 * 1024)
+
+    // Large source (2MB) stays bounded by absolute preset cap (250KB < 2MB * 0.60).
+    const largeSource = tightenImageRequestTarget({
+      width: 2560,
+      height: 1440,
+      bytes: 2_000_000,
+    }, routeTarget, balanced)
+    expect(largeSource.imageTargetBytes).toBe(250 * 1024)
+
+    // Explicit targetBytes override disables relative ratio clamping.
+    const explicitPolicy = resolveImageCompressionPolicy({ preset: 'balanced', targetBytes: 200 * 1024 })
+    expect(explicitPolicy.targetByteRatio).toBeUndefined()
+    const explicitResult = tightenImageRequestTarget({
+      width: 1440,
+      height: 1480,
+      bytes: 171_242,
+    }, routeTarget, explicitPolicy)
+    expect(explicitResult.imageTargetBytes).toBe(200 * 1024)
+  })
+
+  it('falls back to original pass-through when re-encoding inflates size and original fits route limits', async () => {
+    const ctx = new Context()
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'llm' as never, true) }
+    })(ctx)
+    const calls: ImageRequestTargetLike[] = []
+    const attachments = new (class extends Service {
+      constructor(c: Context) { super(c, 'attachments' as never, true) }
+      async readImageRequest(ref: ImageAttachmentRefLike, target: ImageRequestTargetLike) {
+        calls.push(target)
+        // Simulate DSH pass-through when target covers ref dimensions and byte size.
+        if (target.width >= ref.width && target.height >= ref.height && (ref.bytes ?? 0) <= target.imageTargetBytes) {
+          return {
+            variantId: 'var:original',
+            width: ref.width,
+            height: ref.height,
+            bytes: ref.bytes,
+            mediaType: ref.mediaType,
+          }
+        }
+        // Simulate JPEG inflation (140KB PNG -> 145KB JPEG).
+        return {
+          variantId: 'var:inflated-jpeg',
+          width: target.width,
+          height: target.height,
+          bytes: 145_000,
+          mediaType: 'image/jpeg',
+        }
+      }
+    })(ctx)
+
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-img-inflate-'))
+    const compressionLog = new ImageCompressionLog(() => dataDir)
+    const fork = ctx.plugin({
+      name: 'test-image-inflation-fallback',
+      apply(subCtx) {
+        mountRequestImageCompression({
+          ctx: subCtx,
+          isEnabled: () => true,
+          getPolicy: () => resolveImageCompressionPolicy({ preset: 'balanced' }),
+          compressionLog,
+        })
+      },
+    })
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
+
+    const ref: ImageAttachmentRefLike = {
+      attachmentId: 'sha256:compact-png',
+      width: 1440,
+      height: 1480,
+      bytes: 140_000,
+      mediaType: 'image/png',
+    }
+    const routeTarget: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+
+    try {
+      const result = await attachments.readImageRequest(ref, routeTarget) as {
+        variantId: string
+        bytes: number
+        mediaType: string
+      }
+      expect(calls).toHaveLength(2)
+      expect(result).toMatchObject({
+        variantId: 'var:original',
+        bytes: 140_000,
+        mediaType: 'image/png',
+      })
+      await compressionLog.flush()
+      expect(await compressionLog.readAll()).toHaveLength(0)
+
+      // When original exceeds route dimension cap (3000 > 2048), NEVER fall back to original.
+      calls.length = 0
+      const oversizedRef: ImageAttachmentRefLike = {
+        attachmentId: 'sha256:oversized-png',
+        width: 3000,
+        height: 1500,
+        bytes: 140_000,
+        mediaType: 'image/png',
+      }
+      const oversizedResult = await attachments.readImageRequest(oversizedRef, routeTarget) as {
+        variantId: string
+        bytes: number
+      }
+      expect(calls).toHaveLength(1)
+      expect(oversizedResult.variantId).toBe('var:inflated-jpeg')
+    } finally {
+      await fork.dispose()
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('hydrates per-session dedupe state from durable ledger across restarts so existing images record as reused', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-img-hydrate-'))
+    const compressionLog = new ImageCompressionLog(() => dataDir)
+    const ref: ImageAttachmentRefLike = {
+      attachmentId: 'sha256:restart-img',
+      width: 1440,
+      height: 1480,
+      bytes: 171_000,
+      mediaType: 'image/png',
+      name: 'preview.png',
+    }
+    const routeTarget: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 2 * 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+
+    const runOneLifecycle = async () => {
+      const ctx = new Context()
+      new (class extends Service {
+        constructor(c: Context) { super(c, 'sessions' as never, true) }
+        get() { return { events: [] as Array<{ type: string; data: unknown }> } }
+      })(ctx)
+      new (class extends Service {
+        constructor(c: Context) { super(c, 'llm' as never, true) }
+      })(ctx)
+      const attachments = new (class extends Service {
+        constructor(c: Context) { super(c, 'attachments' as never, true) }
+        async readImageRequest(_r: ImageAttachmentRefLike, target: ImageRequestTargetLike) {
+          return {
+            variantId: `var:${target.width}x${target.height}`,
+            width: target.width,
+            height: target.height,
+            bytes: 97_000,
+            mediaType: 'image/jpeg',
+          }
+        }
+      })(ctx)
+      const fork = ctx.plugin({
+        name: 'test-image-hydrate',
+        apply(subCtx) {
+          mountRequestImageCompression({
+            ctx: subCtx,
+            isEnabled: () => true,
+            getPolicy: () => resolveImageCompressionPolicy({ preset: 'balanced' }),
+            compressionLog,
+          })
+        },
+      })
+      await fork
+      await vi.waitFor(() => {
+        expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+      }, { timeout: 5_000 })
+
+      const iterable = (ctx as unknown as {
+        waterfall: (name: string, options: unknown, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>
+      }).waterfall('llm/stream', {
+        sessionId: 'sess-restart',
+        turn: 1,
+        step: 0,
+        messages: [{ role: 'tool', content: [{ type: 'image', attachment: ref }] }],
+      }, async function* () {
+        await attachments.readImageRequest(ref, routeTarget)
+        yield { type: 'finish' }
+      })
+      for await (const _chunk of iterable) {
+        // drain
+      }
+      await compressionLog.flush()
+      await fork.dispose()
+    }
+
+    try {
+      await runOneLifecycle()
+      // Simulated restart with fresh Context and fresh in-memory Map over same ledger.
+      await runOneLifecycle()
+      const ledger = await compressionLog.readForSessions(['sess-restart'])
+      expect(ledger.map(r => r.kind)).toEqual(['compressed', 'reused'])
+    } finally {
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  })
+
   it('bounds the per-session dedupe cache to 500 entries using LRU eviction', async () => {
     expect(REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX).toBe(500)
     const ctx = new Context()
