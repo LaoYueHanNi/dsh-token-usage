@@ -9,9 +9,22 @@
 
 import type { AuxKind, UsageRecord, WebTool } from './usage-record.ts'
 import type { CompactionAttributionItem } from './compaction-attribution.ts'
+import type { CacheSurvivalOverviewRow, PreSendCacheSnapshot } from './cache-survival.ts'
 
 export type { AuxKind, UsageFields, UsageRecord, WebTool } from './usage-record.ts'
 export type { CompactionAttributionItem, CompactionSourceKind } from './compaction-attribution.ts'
+export type {
+  CacheIdleWindow,
+  CachePredictionMeta,
+  CachePredictionReason,
+  CachePredictionTier,
+  CachePredictionVerdict,
+  CacheSurvivalModel,
+  CacheSurvivalOverviewRow,
+  PreSendCacheSnapshot,
+  PreSendCacheStatus,
+  SessionCacheAnchor,
+} from './cache-survival.ts'
 
 /**
  * Normalize a list of excluded-cost provider route keys: drop non-strings and
@@ -294,7 +307,7 @@ export interface PricingSyncResult {
  * is the header strip (totals only); `providers` is the lightweight whole-ledger
  * provider list for settings; `alerts` is the lightweight budget + peak-schedule
  * snapshot for proactive reminders. */
-export type StatsFields = 'chip' | 'session' | 'full' | 'providers' | 'alerts'
+export type StatsFields = 'chip' | 'session' | 'full' | 'providers' | 'alerts' | 'cache-survival'
 
 /**
  * How a session-scoped read describes its range. `self` is the root session
@@ -2161,6 +2174,9 @@ export interface SessionChipStatsPayload extends StatsCostTotalsFields {
   /** Deduplicated (latest per `attachmentId`) request-image compression items
    * for the focused root session; omitted when none exist. */
   imageCompressions?: readonly SessionImageCompressionSummaryItem[]
+  /** Pre-send prompt-cache survival anchor and hierarchical prediction for the
+   * focused root session (`fields=chip`); omitted when the session has no valid anchor. */
+  cacheSurvival?: PreSendCacheSnapshot
 }
 
 /** Session-detail payload (`fields=session` with a session selector): extends
@@ -2253,11 +2269,25 @@ export interface AlertsStatsPayload {
   contextAnomaly?: ContextAnomalySignal
 }
 
+/** Lightweight cache-expiry observation overview (`fields=cache-survival`):
+ * filter-free rolling-window summary across every observed `(provider, modelFamily)`. */
+export interface CacheSurvivalOverviewPayload {
+  scope: 'cache-survival'
+  asOf: number
+  windowDays: number
+  minHits: number
+  minMisses: number
+  strategy: string
+  rows: readonly CacheSurvivalOverviewRow[]
+  providerNames?: Readonly<Record<string, string>>
+}
+
 /** Exact union of every response shape served at {@link STATS_PATH}. */
 export type StatsPayload =
   | WholeStatsPayload
   | ProvidersStatsPayload
   | AlertsStatsPayload
+  | CacheSurvivalOverviewPayload
   | SessionChipStatsPayload
   | SessionDetailStatsPayload
   | SessionFullStatsPayload

@@ -42,12 +42,14 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-session-stats/client'
 // Type-only: pulls the `conversation.composer.dock` SlotMap key.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { evaluatePreSendCacheStatus, type PreSendCacheStatus, type SessionCacheAnchor } from '../cache-survival.ts'
 import type { BudgetLevel, CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, SessionChipStatsPayload, SessionDetailStatsPayload } from '../wire.ts'
 import { formatUtcOffset, localDayKey, localWeekday, peakScheduleStatus, SLOT_TZ_OFFSET_HOURS, slotTzOffsetHours } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import { fetchStats } from './stats-client.ts'
 import { totalTokens } from './day.ts'
 import { currencyViewOf, formatBudgetPair, formatCost, formatTokens, hitRateDisplay, localizedProviderLabel } from './format.ts'
+import { HoverHint } from './HoverHint.tsx'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import { costCardDisplay, ExcludedCostValue, excludedCostSubline } from './ExcludedCostText.tsx'
 import { hasModelAssociation, ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
@@ -165,6 +167,70 @@ function peakTransitionSummary(
     return `${head} · ${t('panel.peak.remaining', { duration: formatPeakCountdown(next.deltaMs) })}`
   }
   return head
+}
+
+function formatCacheMissThreshold(windowMs: number): string {
+  const formatted = formatPeakCountdown(windowMs)
+  if (formatted.startsWith('<')) return '>1m'
+  return `>${formatted}`
+}
+
+function cachePredictionWindowMs(prediction: PreSendCacheStatus): number | undefined {
+  const windowMs = prediction.verdict === 'miss' && prediction.reason === 'idle-expired'
+    ? prediction.window?.missFromMs
+    : undefined
+  return windowMs !== undefined && windowMs > 0 ? windowMs : undefined
+}
+
+function cachePredictionReasonText(
+  prediction: PreSendCacheStatus,
+  t: TranslateNS<'token-usage'>,
+): string | null {
+  switch (prediction.reason) {
+    case 'model-switch':
+      return t('panel.cache.reason.modelSwitch')
+    case 'compaction':
+      return t('panel.cache.reason.compaction')
+    case 'idle-expired':
+      return t('panel.cache.reason.idleExpired')
+    default:
+      return null
+  }
+}
+
+function cachePredictionHintText(
+  prediction: PreSendCacheStatus,
+  anchor: SessionCacheAnchor | undefined,
+  effectiveNowMs: number,
+  selected: { readonly provider?: string; readonly model?: string } | undefined,
+  t: TranslateNS<'token-usage'>,
+): string {
+  if (prediction.tier === 'deterministic') {
+    if (prediction.reason === 'compaction') {
+      return t('panel.cache.hint.compaction')
+    }
+    if (prediction.reason === 'model-switch' && anchor !== undefined) {
+      const prevModel = anchor.requestModel
+      const currProvider = selected?.provider !== undefined && selected.provider !== '' ? selected.provider : anchor.provider
+      const currModel = selected?.model !== undefined && selected.model !== '' ? selected.model : prevModel
+      if (currProvider !== anchor.provider || currModel !== prevModel) {
+        const prevLabel = currProvider !== anchor.provider ? `${anchor.provider} / ${prevModel}` : prevModel
+        const currLabel = currProvider !== anchor.provider ? `${currProvider} / ${currModel}` : currModel
+        return t('panel.cache.hint.modelSwitch', { prev: prevLabel, curr: currLabel })
+      }
+    }
+    return t('panel.cache.hint.deterministic')
+  }
+  if (prediction.tier === 'provider-model') {
+    const count = String(prediction.meta?.sampleCount ?? 0)
+    const misses = String(prediction.meta?.expiredMissCount ?? prediction.meta?.missCount ?? 0)
+    const idleMs = anchor !== undefined ? Math.max(0, effectiveNowMs - anchor.endedAt) : 0
+    const idle = formatPeakCountdown(idleMs)
+    const windowMs = cachePredictionWindowMs(prediction)
+    const windowText = windowMs !== undefined ? formatPeakCountdown(windowMs) : '<1m'
+    return t('panel.cache.hint.providerModel', { idle, count, misses, window: windowText })
+  }
+  return ''
 }
 
 /**
@@ -366,14 +432,18 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   }, [sessionId])
 
   const peakSchedule = summary?.peakSchedule
-  // Run a lightweight ticker ONLY when the active model carries daily peak
-  // slots and no deterministic `nowMs` override was passed. Each wake takes
-  // the earlier of the 30s cadence and the next boundary (`atMs - now`) so
-  // the badge flips within milliseconds of 18:00 rather than lagging up to a
-  // full tick behind the alert toast. Focus / visibility regain resyncs the
-  // clock immediately because background tabs throttle timers.
+  // Evaluated before the timer effect: when idle has not yet reached
+  // `missFromMs`, `nextCheckAtMs` drives a single boundary-aligned wake.
+  const cachePrediction = evaluatePreSendCacheStatus(summary?.cacheSurvival, nowMs ?? clockMs, chipSelection)
+  const cacheNextCheckAtMs = cachePrediction?.nextCheckAtMs
+  // Run a boundary-aligned timer when either a peak schedule or a cache
+  // verdict flip timestamp is active (and no deterministic `nowMs` override
+  // was passed). Peak-scheduled models keep the 30s countdown cadence clamped
+  // to the earlier of the peak boundary and `cacheNextCheckAtMs`; cache-only
+  // sessions schedule a single wake at `cacheNextCheckAtMs` (zero polling).
+  // Focus / visibility regain resyncs immediately against throttled tabs.
   useEffect(() => {
-    if (nowMs !== undefined || peakSchedule === undefined) return
+    if (nowMs !== undefined || (peakSchedule === undefined && cacheNextCheckAtMs === undefined)) return
     let timer: number | undefined
     const clear = (): void => {
       if (timer !== undefined) {
@@ -385,11 +455,24 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
       clear()
       const now = Date.now()
       setClockMs(now)
-      const boundaryMs = peakScheduleStatus(peakSchedule, now).nextTransition?.atMs
-      const delayMs = boundaryMs !== undefined
-        ? Math.max(0, Math.min(PEAK_CLOCK_TICK_MS, boundaryMs - now))
-        : PEAK_CLOCK_TICK_MS
-      timer = window.setTimeout(tick, delayMs)
+      const peakBoundaryMs = peakSchedule !== undefined
+        ? peakScheduleStatus(peakSchedule, now).nextTransition?.atMs
+        : undefined
+      const activeCacheCheckMs = cacheNextCheckAtMs !== undefined && cacheNextCheckAtMs > now
+        ? cacheNextCheckAtMs
+        : undefined
+      const nextBoundaryMs = peakBoundaryMs !== undefined && activeCacheCheckMs !== undefined
+        ? Math.min(peakBoundaryMs, activeCacheCheckMs)
+        : (peakBoundaryMs ?? activeCacheCheckMs)
+      if (peakSchedule !== undefined) {
+        const delayMs = nextBoundaryMs !== undefined
+          ? Math.max(0, Math.min(PEAK_CLOCK_TICK_MS, nextBoundaryMs - now))
+          : PEAK_CLOCK_TICK_MS
+        timer = window.setTimeout(tick, delayMs)
+      } else if (nextBoundaryMs !== undefined) {
+        const delayMs = Math.max(0, Math.min(2_147_483_647, nextBoundaryMs - now))
+        timer = window.setTimeout(tick, delayMs)
+      }
     }
     const resync = (): void => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
@@ -403,7 +486,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
       window.removeEventListener('focus', resync)
       document.removeEventListener('visibilitychange', resync)
     }
-  }, [nowMs, peakSchedule])
+  }, [nowMs, peakSchedule, cacheNextCheckAtMs])
 
   // Body-portaled fixed placement (escapes composerSeat's `will-change: transform`
   // and `z-index: 9` stacking context), outside-pointer/Escape dismissal, and
@@ -420,6 +503,26 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   if (summary === null || summary.total.requests === 0) return null
 
   const effectiveNowMs = nowMs ?? clockMs
+  const cacheAnchor = summary.cacheSurvival?.anchor
+  const isCacheMiss = cachePrediction?.verdict === 'miss'
+  const isDeterministicCacheMiss = isCacheMiss && cachePrediction?.tier === 'deterministic'
+  const cacheMissText = isCacheMiss
+    ? t(isDeterministicCacheMiss ? 'panel.cache.deterministicMiss' : 'panel.cache.likelyMiss')
+    : null
+  const cacheWindowMs = cachePrediction !== undefined
+    ? cachePredictionWindowMs(cachePrediction)
+    : undefined
+  const cacheReasonText = isCacheMiss && cachePrediction !== undefined
+    ? cachePredictionReasonText(cachePrediction, t)
+    : null
+  const cacheRightText = !isCacheMiss || cachePrediction === undefined
+    ? null
+    : cachePrediction.reason === 'idle-expired' && cacheWindowMs !== undefined
+      ? formatCacheMissThreshold(cacheWindowMs)
+      : cacheReasonText
+  const cacheHintText = isCacheMiss && cachePrediction !== undefined
+    ? cachePredictionHintText(cachePrediction, cacheAnchor, effectiveNowMs, chipSelection, t)
+    : ''
   const peakTz = peakSchedule !== undefined
     ? (peakSchedule.tzOffsetHours ?? slotTzOffsetHours(peakSchedule.slots[0], SLOT_TZ_OFFSET_HOURS))
     : SLOT_TZ_OFFSET_HOURS
@@ -542,6 +645,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   const ariaLabelParts = [
     baseAriaLabel,
     peakStatus !== undefined ? t(peakStatus.isPeak ? 'pill.peak.ariaPeak' : 'pill.peak.ariaOffPeak') : null,
+    isCacheMiss ? t(isDeterministicCacheMiss ? 'pill.cache.ariaDeterministicMiss' : 'pill.cache.ariaLikelyMiss') : null,
     budgetStateLabel,
   ].filter((part): part is string => part !== null && part !== '')
   const ariaLabel = ariaLabelParts.join(' · ')
@@ -552,7 +656,10 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
         t('panel.peak.tzHint'),
       ]
     : []
-  const pillTitleParts = [...peakTitleParts, budgetTitleLabel]
+  const cacheTitleLabel = isCacheMiss && cacheMissText !== null
+    ? (cacheReasonText !== null ? `${cacheMissText} · ${cacheReasonText}` : cacheMissText)
+    : null
+  const pillTitleParts = [...peakTitleParts, cacheTitleLabel, budgetTitleLabel]
     .filter((part): part is string => part !== null && part !== '')
   const pillTitle = pillTitleParts.length > 0 ? pillTitleParts.join(' · ') : undefined
 
@@ -665,6 +772,39 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
                     )}
                   </div>
                 )}
+              </div>
+            )}
+            {isCacheMiss && cachePrediction !== undefined && cacheMissText !== null && (
+              <div
+                className={`${styles.cacheBanner} ${styles.cacheBannerMiss}`}
+                data-cache-banner="miss"
+                data-cache-tier={cachePrediction.tier}
+              >
+                <div className={styles.peakBannerMain}>
+                  <span className={styles.peakBannerState}>
+                    <span className={styles.peakDot} aria-hidden="true" />
+                    <span>{cacheMissText}</span>
+                  </span>
+                  {(cacheRightText !== null || cacheHintText !== '') && (
+                    <span className={styles.cacheBannerRight}>
+                      {cacheRightText !== null && (
+                        <span className={styles.peakBannerNext}>{cacheRightText}</span>
+                      )}
+                      {cacheHintText !== '' && (
+                        <HoverHint label={cacheHintText} side="top" maxWidth={260}>
+                          <button
+                            type="button"
+                            className={styles.cacheHintBtn}
+                            aria-label={t('card.hintBadgeAria')}
+                            onClick={event => { event.stopPropagation() }}
+                          >
+                            ?
+                          </button>
+                        </HoverHint>
+                      )}
+                    </span>
+                  )}
+                </div>
               </div>
             )}
             {showSplitSection && (
@@ -837,6 +977,12 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
             <span className={styles.peakLabel}>
               {t(peakStatus.isPeak ? 'pill.peak.badge' : 'pill.offPeak.badge')}
             </span>
+          </span>
+        )}
+        {isCacheMiss && (
+          <span className={styles.cacheMissBadge} data-cache-state="miss">
+            <span className={styles.peakDot} aria-hidden="true" />
+            <span className={styles.peakLabel}>{t('pill.cache.missBadge')}</span>
           </span>
         )}
       </button>

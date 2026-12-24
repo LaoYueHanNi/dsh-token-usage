@@ -41,8 +41,20 @@ import {
   evaluateCacheCollapseAlert,
   resolveAlertsConfig,
 } from './alerts.ts'
+import {
+  DEFAULT_MIN_HITS,
+  DEFAULT_MIN_MISSES,
+  DEFAULT_SAMPLE_MAX_AGE_DAYS,
+  extractSessionCacheAnchor,
+  fitCacheSurvival,
+  summarizeCacheSurvivalOverview,
+  SURVIVAL_CURVE_STRATEGY,
+  type CacheHitPredictor,
+  type PreSendCacheSnapshot,
+} from './cache-survival.ts'
+import { readRecentCacheSamples } from './cache-survival-store.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, serializeProviderCostMultipliers, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, CacheSurvivalOverviewPayload, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -117,7 +129,11 @@ function readFilters(req: IncomingMessage): RawFilter {
     scope: scopeRule?.scope ?? 'self',
     sessionIds: decodeSessionScope(params),
     childGroups: decodeChildGroups(params),
-    fields: fields === 'chip' || fields === 'session' || fields === 'providers' || fields === 'alerts'
+    fields: fields === 'chip'
+      || fields === 'session'
+      || fields === 'providers'
+      || fields === 'alerts'
+      || fields === 'cache-survival'
       ? fields
       : 'full',
   }
@@ -209,6 +225,9 @@ export interface StatsRouteOptions {
   activeProviders?: () => readonly string[] | undefined
   /** Diagnostic sink for data reads; defaults to console. */
   logger?: LoggerLike
+  /** Optional pluggable pre-send cache hit predictor; defaults to the
+   * recency-weighted survival-curve predictor. */
+  cacheHitPredictor?: CacheHitPredictor
   /** Reads the live request-pool display cap (default `REQUEST_POOL_LIMIT` = 20)
    * per request, so a settings update lands without re-registering the route. */
   requestPoolLimit?: () => number
@@ -584,8 +603,9 @@ function slimSessionPayload(input: {
   activeProvider: string | undefined
   budget: BudgetSnapshot | undefined
   chipImageCompressions: readonly SessionImageCompressionSummaryItem[] | undefined
+  cacheSurvival: PreSendCacheSnapshot | undefined
 }): SessionChipStatsPayload | SessionDetailStatsPayload | SessionFullStatsPayload {
-  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, providerCostMultipliers, subagents, sideConversations, parentSession, contextHealth, peakSchedule, activeProvider, budget, chipImageCompressions } = input
+  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, providerCostMultipliers, subagents, sideConversations, parentSession, contextHealth, peakSchedule, activeProvider, budget, chipImageCompressions, cacheSurvival } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
@@ -618,6 +638,7 @@ function slimSessionPayload(input: {
     ...(fields === 'chip' && chipImageCompressions !== undefined && chipImageCompressions.length > 0
       ? { imageCompressions: chipImageCompressions }
       : {}),
+    ...(fields === 'chip' && cacheSurvival !== undefined ? { cacheSurvival } : {}),
   } satisfies SessionChipStatsPayload
   if (fields === 'chip') return chip
   const allSeries = series ?? []
@@ -720,6 +741,37 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const isProvidersOnly = filter.fields === 'providers'
         const isAlertsOnly = filter.fields === 'alerts'
         const asOf = Date.now()
+        if (filter.fields === 'cache-survival') {
+          const [samples, providerNames] = await Promise.all([
+            readRecentCacheSamples(dataDir, { nowMs: asOf, logger }).catch((error: unknown) => {
+              logger.warn('[token-usage] cache survival overview sample read failed:', error)
+              return []
+            }),
+            options.providerNames !== undefined
+              ? options.providerNames().catch(() => undefined)
+              : Promise.resolve(undefined),
+          ])
+          const predictor = options.cacheHitPredictor
+          const rows = summarizeCacheSurvivalOverview(samples, {
+            nowMs: asOf,
+            ...(predictor !== undefined ? { predictor } : {}),
+          })
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          })
+          res.end(JSON.stringify({
+            scope: 'cache-survival' as const,
+            asOf,
+            windowDays: DEFAULT_SAMPLE_MAX_AGE_DAYS,
+            minHits: DEFAULT_MIN_HITS,
+            minMisses: DEFAULT_MIN_MISSES,
+            strategy: predictor?.name ?? SURVIVAL_CURVE_STRATEGY,
+            rows,
+            ...(providerNames !== undefined ? { providerNames } : {}),
+          } satisfies CacheSurvivalOverviewPayload))
+          return
+        }
         if (isAlertsOnly) {
           const { context, whole, allRecords, scoped } = await loadAlertsStatsBase({
             dataDir,
@@ -1366,6 +1418,26 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             return row?.provider
           })()
           : undefined
+        let cacheSurvival: PreSendCacheSnapshot | undefined
+        if (scoped !== undefined && filter.fields === 'chip' && contextHealthSessionId !== undefined) {
+          const anchor = extractSessionCacheAnchor(scoped, contextHealthSessionId)
+          if (anchor !== undefined) {
+            const samples = await readRecentCacheSamples(dataDir, {
+              nowMs: asOf,
+              logger,
+            }).catch((error: unknown) => {
+              logger.warn('[token-usage] cache survival sample read failed:', error)
+              return []
+            })
+            const survival = fitCacheSurvival({
+              anchor,
+              nowMs: asOf,
+              samples,
+              ...(options.cacheHitPredictor !== undefined ? { predictor: options.cacheHitPredictor } : {}),
+            })
+            cacheSurvival = { anchor, survival }
+          }
+        }
         const payload = scoped !== undefined
           ? slimSessionPayload({
             summary,
@@ -1389,6 +1461,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             activeProvider,
             budget,
             chipImageCompressions,
+            cacheSurvival,
           })
           : {
             ...summaryRest,

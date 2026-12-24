@@ -59,6 +59,7 @@ import { classifyAuxRequest, recordFromAuxRequest } from './aux-request.ts'
 import { markContextHealthSynced, markFieldCompletionOutcome, markTimingSynced, pendingCompleterIds, readSyncState } from './sync-state.ts'
 import { autoSyncIfNeeded, isOwnSessionEvent, subagentCatalogOfEvent, subagentDescriptorOfEvent, syncHistory, teamModeOfEvent, titleOfEvent } from './sync.ts'
 import { clearRecordCache, readCachedRecords, warmRecordCache } from './record-cache.ts'
+import { clearCacheSurvivalStore } from './cache-survival-store.ts'
 import { invalidateSummary } from './stats.ts'
 import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, createPricingRoute, createPricingSyncRoute, createStatsRoute, type FullSyncTrigger } from './stats-route.ts'
 import { createExportRoute } from './export-route.ts'
@@ -896,6 +897,7 @@ export function apply(ctx: Context, config: Config = {}) {
       notifyInvalidated()
       budgetGuard.clear()
       clearRecordCache(previous.dir)
+      clearCacheSurvivalStore(previous.dir)
       if (moved > 0) invalidateDerivedState(nextDir)
       void warmRecordCache(nextDir, undefined, logger)
 
@@ -1535,6 +1537,7 @@ export function apply(ctx: Context, config: Config = {}) {
    */
   const invalidateDerivedState = (dir: string): void => {
     clearRecordCache(dir)
+    clearCacheSurvivalStore(dir)
     void invalidateSummary(dir).catch(error => logger.error('[token-usage] cannot invalidate rollup:', error))
   }
 

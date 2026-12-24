@@ -39,16 +39,37 @@ interface FileEntry {
 interface DirCache {
   files: Map<string, FileEntry>
   inflight: Promise<UsageRecord[]> | undefined
+  /** Process-unique stamp, replaced whenever `files` gains, re-parses, or drops an entry. */
+  generation: number
 }
 
 const dirs = new Map<string, DirCache>()
+/** Monotonic across directories and clears, so a recreated cache never reuses an old stamp. */
+let generationSeq = 0
 
 function stateOf(dir: string): DirCache {
   const existing = dirs.get(dir)
   if (existing !== undefined) return existing
-  const created: DirCache = { files: new Map(), inflight: undefined }
+  generationSeq += 1
+  const created: DirCache = { files: new Map(), inflight: undefined, generation: generationSeq }
   dirs.set(dir, created)
   return created
+}
+
+function bumpGeneration(cache: DirCache): void {
+  generationSeq += 1
+  cache.generation = generationSeq
+}
+
+/**
+ * Content stamp of the cached parse for `dir`: equal stamps mean the last
+ * `readCachedRecords` result is unchanged. Read it after awaiting
+ * `readCachedRecords`; an uncached directory returns `undefined`.
+ * @param dir - the plugin's data directory.
+ * @returns the current generation stamp, or `undefined` when nothing is cached.
+ */
+export function recordCacheGeneration(dir: string): number | undefined {
+  return dirs.get(dir)?.generation
 }
 
 /**
@@ -116,7 +137,10 @@ async function loadDir(dir: string, cache: DirCache, now: () => Date, logger: Lo
   const names = await listDayFiles(dir)
   const live = new Set(names)
   for (const name of cache.files.keys()) {
-    if (!live.has(name)) cache.files.delete(name)
+    if (!live.has(name)) {
+      cache.files.delete(name)
+      bumpGeneration(cache)
+    }
   }
   const out: UsageRecord[] = []
   for (const name of names) {
@@ -130,7 +154,7 @@ async function loadDir(dir: string, cache: DirCache, now: () => Date, logger: Lo
     }
     const stamp = await fileStamp(dir, name)
     if (stamp === null) {
-      cache.files.delete(name)
+      if (cache.files.delete(name)) bumpGeneration(cache)
       continue
     }
     if (cached !== undefined && cached.size === stamp.size && cached.mtimeMs === stamp.mtimeMs) {
@@ -139,6 +163,7 @@ async function loadDir(dir: string, cache: DirCache, now: () => Date, logger: Lo
     }
     const records = await readDayFile(dir, name, logger)
     cache.files.set(name, { records, size: stamp.size, mtimeMs: stamp.mtimeMs })
+    bumpGeneration(cache)
     out.push(...records)
   }
   return out

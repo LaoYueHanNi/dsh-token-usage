@@ -1369,4 +1369,78 @@ describe('CostPill', () => {
     expect(dialog.textContent).toContain('子会话 ×1')
     expect(dialog.textContent).toContain('7.00￥')
   })
+
+  it('renders one-way pre-send cache miss warning when crossing expiry threshold or switching model (never promising warm cache)', async () => {
+    const base = 1_700_000_000_000
+    const cacheChipSummary = {
+      ...TREE_SUMMARY,
+      cacheSurvival: {
+        anchor: {
+          endedAt: base,
+          provider: 'magpie',
+          model: 'remote-magpie/minimax-cn/MiniMax-M4',
+          requestModel: 'remote-magpie/minimax-cn/MiniMax-M4',
+          promptTokens: 8_000,
+        },
+        survival: {
+          kind: 'fitted' as const,
+          tier: 'provider-model' as const,
+          window: {
+            missFromMs: 28 * 60_000,
+          },
+          meta: {
+            sampleCount: 52,
+            hitCount: 50,
+            missCount: 2,
+            expiredMissCount: 2,
+            strategy: 'weighted-pava-miss-v3',
+          },
+        },
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const fields = url.searchParams.get('fields') ?? 'full'
+      const body = fields === 'session' ? TREE_DETAIL : cacheChipSummary
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+
+    // 1. Before missFromMs: silent (no warm-cache promise banner, no miss badge)
+    const { rerender } = render(<CostPill {...propsOf('session-cache')} nowMs={base + 10 * 60_000} />)
+    const pill = await screen.findByRole('button')
+    expect(pill.querySelector('[data-cache-state="miss"]')).toBeNull()
+
+    fireEvent.click(pill)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('[data-cache-banner]')).toBeNull()
+
+    // 2. Crossing missFromMs: flips to miss badge on pill + probable idle-expired warning in panel
+    rerender(<CostPill {...propsOf('session-cache')} nowMs={base + 30 * 60_000} />)
+    expect(pill.querySelector('[data-cache-state="miss"]')?.textContent).toContain('无缓存')
+    expect(pill.getAttribute('aria-label')).toContain('下条可能丢失缓存')
+    const missBanner = dialog.querySelector('[data-cache-banner="miss"]')
+    expect(missBanner).not.toBeNull()
+    expect(missBanner?.getAttribute('data-cache-tier')).toBe('provider-model')
+    expect(missBanner?.textContent).toContain('下条可能丢失缓存')
+    expect(missBanner?.textContent).toContain('>28m')
+
+    // 3. Switching model in composer before threshold: immediate deterministic miss wording
+    const modelDirectory = {
+      service: {
+        directoryFor: () => ({
+          store: {
+            getSnapshot: () => ({ current: { provider: 'magpie', model: 'deepseek-reasoner' } }),
+            subscribe: () => () => {},
+          },
+        }),
+      },
+    }
+    rerender(<CostPill {...propsOf('session-cache')} nowMs={base + 5 * 60_000} modelDirectory={modelDirectory} />)
+    expect(pill.querySelector('[data-cache-state="miss"]')).not.toBeNull()
+    expect(pill.getAttribute('aria-label')).toContain('下条将丢失缓存')
+    const detBanner = dialog.querySelector('[data-cache-banner="miss"]')
+    expect(detBanner?.getAttribute('data-cache-tier')).toBe('deterministic')
+    expect(detBanner?.textContent).toContain('下条将丢失缓存')
+    expect(detBanner?.textContent).toContain('已切模型/渠道')
+  })
 })

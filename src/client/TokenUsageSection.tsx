@@ -63,6 +63,7 @@ import { OverheadRows } from './OverheadRows.tsx'
 import { OverviewBoard } from './OverviewBoard.tsx'
 import { PricingDialog } from './PricingDialog.tsx'
 import { PricingOverviewDialog } from './PricingOverviewDialog.tsx'
+import { CacheSurvivalDialog } from './CacheSurvivalDialog.tsx'
 import { PricingAssociationProvider } from './PricingAssociations.tsx'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
 import { UsageRows, RowSortControl, PerfToggle } from './UsageRows.tsx'
@@ -232,6 +233,7 @@ function FilterBar({
   onExportError,
   onExportNotice,
   onOpenShare,
+  onCacheSurvival,
   onPricingTable,
   t,
 }: {
@@ -249,6 +251,7 @@ function FilterBar({
   onExportError: (message: string) => void
   onExportNotice: (message: string) => void
   onOpenShare: () => void
+  onCacheSurvival: () => void
   onPricingTable: () => void
   t: TranslateNS<'token-usage'>
 }): ReactNode {
@@ -339,6 +342,9 @@ function FilterBar({
             />
           )
           : null}
+        <button type="button" data-cache-survival-trigger className={styles['pricingLink']} onClick={onCacheSurvival}>
+          {t('cacheOverview.entry')}
+        </button>
         <button type="button" data-pricing-overview-trigger className={styles['pricingLink']} onClick={onPricingTable}>
           {t('pricing.table')}
         </button>
@@ -590,6 +596,7 @@ export function TokenUsageSection({
   // snapshot stays stable for the whole dialog session. The link renders
   // only in the ready branch, so the summary is always at hand here.
   const [pricingTableOpen, setPricingTableOpen] = useState(false)
+  const [cacheSurvivalOpen, setCacheSurvivalOpen] = useState(false)
   const [usedSnapshot, setUsedSnapshot] = useState<ReadonlySet<string>>(() => new Set())
   const annualWindow = useMemo(
     () => (variant === 'page' ? resolveAnnualWindow() : { active: false, year: null, preview: false }),
@@ -799,6 +806,9 @@ export function TokenUsageSection({
   const retainedView = lastSummary.current !== null ? currencyViewOf(lastSummary.current) : { symbol: '￥' as const, rate: 1 }
   const pricingOverview = pricingTableOpen ? <PricingOverviewDialog usedModels={usedSnapshot} view={retainedView}
     onClose={() => setPricingTableOpen(false)} t={t} /> : null
+  const cacheSurvivalDialog = cacheSurvivalOpen
+    ? <CacheSurvivalDialog onClose={() => setCacheSurvivalOpen(false)} t={t} />
+    : null
   const pageHeader = variant === 'page'
     ? (
       <div className={styles['pageHeaderRow']}>
@@ -892,6 +902,7 @@ export function TokenUsageSection({
       <div ref={rootRef} className={rootClass}>
         <PricingAssociationProvider resolutions={lastSummary.current?.modelResolutions} feedVersion={lastSummary.current?.feedVersion} view={retainedView} t={t}>
           {pricingOverview}
+          {cacheSurvivalDialog}
           {pageHeader}
           <GlobalQuotaPanel
             openPluginSettings={openPluginSettingsAction}
@@ -913,6 +924,7 @@ export function TokenUsageSection({
       <div ref={rootRef} className={rootClass}>
         <PricingAssociationProvider resolutions={lastSummary.current?.modelResolutions} feedVersion={lastSummary.current?.feedVersion} view={retainedView} t={t}>
           {pricingOverview}
+          {cacheSurvivalDialog}
           {pageHeader}
           <p className={styles['muted']}>{t('loading')}</p>
           {annualModal}
@@ -926,6 +938,7 @@ export function TokenUsageSection({
       <div ref={rootRef} className={rootClass}>
         <PricingAssociationProvider resolutions={lastSummary.current?.modelResolutions} feedVersion={lastSummary.current?.feedVersion} view={retainedView} t={t}>
           {pricingOverview}
+          {cacheSurvivalDialog}
           {variant === 'page'
             ? (
               <>
@@ -987,6 +1000,7 @@ export function TokenUsageSection({
     <div ref={rootRef} className={rootClass}>
     <PricingAssociationProvider resolutions={state.value.modelResolutions} feedVersion={state.value.feedVersion} view={view} t={t}>
       {pricingOverview}
+      {cacheSurvivalDialog}
       {pageHeader}
       <div className={styles['metaRow']}>
         <p className={styles['muted']}>{t('dataDir', { path: state.value.dataDir })}</p>
@@ -1023,6 +1037,7 @@ export function TokenUsageSection({
         onExportError={showToast}
         onExportNotice={showToast}
         onOpenShare={() => setShareModalOpen(true)}
+        onCacheSurvival={() => setCacheSurvivalOpen(true)}
         onPricingTable={() => {
           setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
           setPricingTableOpen(true)

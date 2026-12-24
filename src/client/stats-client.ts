@@ -30,6 +30,8 @@ import {
   type BillShareSummary,
   type BucketCosts,
   type BudgetSnapshot,
+  type CacheSurvivalOverviewPayload,
+  type CacheSurvivalOverviewRow,
   type ChildTiming,
   type ChildUsageSummary,
   type ContextAnomalySignal,
@@ -42,6 +44,7 @@ import {
   type GlobalToolAttributionOverview,
   type ModelResolution,
   type PeakCostBreakdown,
+  type PreSendCacheSnapshot,
   type PricingTable,
   type PricingUnavailableReason,
   type ProjectUsageRow,
@@ -81,6 +84,7 @@ export type StatsQueryRequest =
   }
   | { intent: 'providers' }
   | { intent: 'alerts'; root?: string | undefined; model?: string | undefined; provider?: string | undefined }
+  | { intent: 'cache-survival' }
   | { intent: 'chip'; root: string; scope: StatsScope }
   | { intent: 'session'; root: string; scope: StatsScope }
 
@@ -89,6 +93,7 @@ export interface StatsResponseMap {
   whole: WholeStatsView
   providers: ProvidersStatsPayload
   alerts: AlertsStatsPayload
+  'cache-survival': CacheSurvivalOverviewPayload
   chip: SessionChipStatsPayload
   session: SessionDetailStatsPayload
 }
@@ -289,6 +294,8 @@ export function statsQueryUrl(request: StatsQueryRequest): string {
   switch (request.intent) {
     case 'providers':
       return STATS_PATH + encodeStatsQuery({ fields: 'providers' })
+    case 'cache-survival':
+      return STATS_PATH + encodeStatsQuery({ fields: 'cache-survival' })
     case 'alerts':
       return STATS_PATH + encodeStatsQuery({
         fields: 'alerts',
@@ -482,6 +489,8 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
     ? undefined
     : decodeCheckedArray(value['imageCompressions'], isSessionImageCompressionSummaryItem, false)
   if (imageCompressions === null) throw invalidResponse('chip', 'invalid imageCompressions')
+  const cacheSurvival = decodeOptionalObject<PreSendCacheSnapshot>(value['cacheSurvival'])
+  if (cacheSurvival === null) throw invalidResponse('chip', 'invalid cacheSurvival')
 
   return {
     scope: 'session',
@@ -514,6 +523,7 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
       : {}),
     ...(budget !== undefined ? { budget } : {}),
     ...(imageCompressions !== undefined && imageCompressions.length > 0 ? { imageCompressions } : {}),
+    ...(cacheSurvival !== undefined ? { cacheSurvival } : {}),
   }
 }
 
@@ -782,6 +792,52 @@ function notifyStatsListeners(payload: StatsPayload): void {
   }
 }
 
+function isCacheSurvivalOverviewRow(value: unknown): value is CacheSurvivalOverviewRow {
+  return isPlainObject(value)
+    && typeof value['provider'] === 'string'
+    && value['provider'] !== ''
+    && typeof value['model'] === 'string'
+    && value['model'] !== ''
+    && (value['status'] === 'fitted' || value['status'] === 'collecting')
+    && (value['missFromMs'] === undefined || (isFiniteNumber(value['missFromMs']) && value['missFromMs'] > 0))
+    && isFiniteNumber(value['sampleCount'])
+    && isFiniteNumber(value['hitCount'])
+    && isFiniteNumber(value['missCount'])
+    && isFiniteNumber(value['expiredMissCount'])
+    && isFiniteNumber(value['absorbedMissCount'])
+    && (value['maxHitIdleMs'] === undefined || isFiniteNumber(value['maxHitIdleMs']))
+    && (value['minExpiredMissIdleMs'] === undefined || isFiniteNumber(value['minExpiredMissIdleMs']))
+    && (value['maxExpiredMissIdleMs'] === undefined || isFiniteNumber(value['maxExpiredMissIdleMs']))
+    && isFiniteNumber(value['lastSampleAt'])
+}
+
+/** Decode a `fields=cache-survival` response into {@link CacheSurvivalOverviewPayload}. */
+export function decodeCacheSurvivalOverview(value: unknown): CacheSurvivalOverviewPayload {
+  if (!isPlainObject(value)) throw invalidResponse('cache-survival', 'body must be an object')
+  if (value['scope'] !== 'cache-survival') throw invalidResponse('cache-survival', 'scope mismatch')
+  if (!isFiniteNumber(value['asOf'])) throw invalidResponse('cache-survival', 'invalid asOf')
+  if (!isFiniteNumber(value['windowDays'])) throw invalidResponse('cache-survival', 'invalid windowDays')
+  if (!isFiniteNumber(value['minHits']) || !isFiniteNumber(value['minMisses'])) {
+    throw invalidResponse('cache-survival', 'invalid thresholds')
+  }
+  if (typeof value['strategy'] !== 'string' || value['strategy'] === '') {
+    throw invalidResponse('cache-survival', 'invalid strategy')
+  }
+  const rows = decodeCheckedArray(value['rows'], isCacheSurvivalOverviewRow, true)
+  if (rows === null) throw invalidResponse('cache-survival', 'invalid rows')
+  const providerNames = decodeProviderNamesMap(value['providerNames'])
+  return {
+    scope: 'cache-survival',
+    asOf: value['asOf'],
+    windowDays: value['windowDays'],
+    minHits: value['minHits'],
+    minMisses: value['minMisses'],
+    strategy: value['strategy'],
+    rows,
+    ...(providerNames !== undefined ? { providerNames } : {}),
+  }
+}
+
 export async function fetchStats<R extends StatsQueryRequest>(
   request: R,
   options: FetchStatsOptions = {},
@@ -799,6 +855,9 @@ export async function fetchStats<R extends StatsQueryRequest>(
   switch (request.intent) {
     case 'providers':
       decoded = decodeProvidersStats(body) as StatsResponseMap[R['intent']]
+      break
+    case 'cache-survival':
+      decoded = decodeCacheSurvivalOverview(body) as StatsResponseMap[R['intent']]
       break
     case 'alerts':
       decoded = decodeAlertsStats(body) as StatsResponseMap[R['intent']]
