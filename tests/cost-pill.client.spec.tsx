@@ -380,6 +380,35 @@ describe('CostPill', () => {
     expect(dialog.textContent).toContain('仅计 token')
   })
 
+  it('keeps long model ids single-line with the full name in title and requests unbroken', async () => {
+    const longModel = 'deepseek-v4.1-flash'
+    const longDetail: UsageSummary = {
+      ...TREE_DETAIL,
+      byModel: [
+        { model: longModel, totals: { requests: 124, inputTokens: 1_000_000, outputTokens: 500_000, cacheReadTokens: 2_000_000, cacheWriteTokens: 0 }, cost: 1.51 },
+        ...TREE_DETAIL.byModel,
+      ],
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const fields = url.searchParams.get('fields') ?? 'full'
+      const tree = url.searchParams.get('scope') === 'subtree'
+      const body = fields === 'session' ? longDetail : tree ? TREE_SUMMARY : SELF_SUMMARY
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+
+    render(<CostPill {...propsOf('session-a', TREE_BY_ID)} />)
+    openPanel()
+    const dialog = await screen.findByRole('dialog', { name: t('panel.title') })
+    const name = await within(dialog).findByText(longModel)
+    // A dedicated single-line ellipsis slot (not raw text in the flex label)
+    // keeps the full id available via title without wrapping the row.
+    expect(name.tagName).toBe('SPAN')
+    expect(name.getAttribute('title')).toBe(longModel)
+    expect(name.parentElement?.textContent).toContain('× 124')
+    expect(within(name.parentElement!).getByText('× 124')).toBeTruthy()
+  })
+
   it('hides split and by-model sections for a solo session with a single priced model and skips self fetch', async () => {
     const singleModelDetail: UsageSummary = {
       ...TREE_SUMMARY,
@@ -542,8 +571,12 @@ describe('CostPill', () => {
     const panel = await screen.findByRole('dialog') as HTMLElement
     expect(panel.parentElement).toBe(document.body)
     expect(panel.style.colorScheme).toBe('dark')
-    // Centered on the 80px pill: 600 + (80 - 248) / 2 = 516px; placed above: 720 - 640 + 8 = 88px.
-    expect(panel.style.left).toBe('516px')
+    // Content-sized panels get a max-width cap instead of a fixed width.
+    expect(panel.style.width).toBe('')
+    expect(panel.style.maxWidth).toBe('min(300px, calc(100vw - 32px))')
+    // jsdom has no layout width, so the cap is the fallback width when centering
+    // on the 80px pill: 600 + (80 - 300) / 2 = 490px; placed above: 720 - 640 + 8 = 88px.
+    expect(panel.style.left).toBe('490px')
     expect(panel.style.bottom).toBe('88px')
     expect(panel.style.maxHeight).toBe('576px')
 
@@ -555,15 +588,16 @@ describe('CostPill', () => {
     expect(tip.parentElement).toBe(document.body)
     expect(container.contains(tip)).toBe(false)
     expect(tip.textContent).toBe(associationTip)
-    expect(tip.style.maxWidth).toBe('min(360px, calc(100vw - 24px))')
+    expect(tip.style.maxWidth).toBe('calc(100vw - 24px)')
+    expect(tip.style.whiteSpace).toBe('nowrap')
     fireEvent.mouseLeave(badge)
     expect(screen.queryByRole('tooltip')).toBeNull()
 
     // Moving the trigger near the top flips the panel below with updated headroom.
     rect.mockReturnValue({ left: 950, width: 80, top: 70, bottom: 94 } as DOMRect)
     act(() => { window.dispatchEvent(new Event('resize')) })
-    // Clamped to viewport right margin: 1024 - 16 - 248 = 760px.
-    expect(panel.style.left).toBe('760px')
+    // Clamped to viewport right margin: 1024 - 16 - 300 = 708px.
+    expect(panel.style.left).toBe('708px')
     expect(panel.style.top).toBe('102px')
     expect(panel.style.bottom).toBe('')
     expect(panel.style.maxHeight).toBe('582px')
@@ -571,6 +605,32 @@ describe('CostPill', () => {
     window.innerWidth = origWidth
     window.innerHeight = origHeight
     document.documentElement.style.removeProperty('color-scheme')
+  })
+
+  it('centers the content-sized panel from its measured width and re-anchors on resize', async () => {
+    stubFetchRouted()
+    const { container } = render(<div style={{ overflowY: 'auto' }}><CostPill {...propsOf('session-a', TREE_BY_ID)} /></div>)
+    await screen.findByRole('button')
+    const clip = container.firstChild as HTMLElement
+    vi.spyOn(clip, 'getBoundingClientRect').mockReturnValue({ top: 40, bottom: 700 } as DOMRect)
+    const wrapper = clip.firstChild as HTMLElement
+    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({ left: 600, width: 80, top: 640, bottom: 664 } as DOMRect)
+    const origWidth = window.innerWidth
+    window.innerWidth = 1024
+    try {
+      openPanel()
+      const panel = await screen.findByRole('dialog') as HTMLElement
+      // Measure a narrower content-driven width (e.g. fewer/short model rows)
+      // than the 300px cap, then trigger a layout re-measure.
+      vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 260, height: 300 } as DOMRect)
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      // Centered from the measured content width: 600 + (80 - 260) / 2 = 510px.
+      expect(panel.style.left).toBe('510px')
+      expect(panel.style.width).toBe('')
+      expect(panel.style.maxWidth).toBe('min(300px, calc(100vw - 32px))')
+    } finally {
+      window.innerWidth = origWidth
+    }
   })
 
   it('closes the panel when the session switches', async () => {

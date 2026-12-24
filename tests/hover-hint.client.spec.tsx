@@ -113,6 +113,20 @@ describe('HoverHint', () => {
     expect(tip.style.maxWidth).toBe('min(420px, calc(100vw - 24px))')
   })
 
+  it('keeps single-line nowrap copy on one line and ignores fixed maxWidth caps', () => {
+    render(
+      <HoverHint label="此模型含手动关联：[remote-magpie/qoder-cn/mmodel_latest]" maxWidth={360} nowrap>
+        <span>关联</span>
+      </HoverHint>,
+    )
+    fireEvent.mouseEnter(screen.getByText('关联'))
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toBe('此模型含手动关联：[remote-magpie/qoder-cn/mmodel_latest]')
+    expect(tip.style.whiteSpace).toBe('nowrap')
+    expect(tip.style.overflowWrap).toBe('normal')
+    expect(tip.style.maxWidth).toBe('calc(100vw - 24px)')
+  })
+
   it('preserves existing trigger handlers, tabIndex, and aria-describedby', () => {
     const onMouseEnter = vi.fn()
     const onMouseLeave = vi.fn()

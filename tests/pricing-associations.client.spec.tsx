@@ -382,7 +382,9 @@ describe('saved association management', () => {
     const tip = screen.getByRole('tooltip')
     expect(tip.textContent).toBe(label)
     expect(tip.parentElement).toBe(document.body)
-    expect(tip.style.maxWidth).toBe('min(360px, calc(100vw - 24px))')
+    // The single-line association copy never wraps; only the viewport caps it.
+    expect(tip.style.maxWidth).toBe('calc(100vw - 24px)')
+    expect(tip.style.whiteSpace).toBe('nowrap')
     expect(icon.getAttribute('aria-describedby')).toBe(tip.id)
     fireEvent.mouseLeave(icon)
     expect(screen.queryByRole('tooltip')).toBeNull()

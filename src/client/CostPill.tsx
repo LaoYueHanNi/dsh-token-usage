@@ -72,8 +72,9 @@ const REFRESH_DEBOUNCE_MS = 250
  * request churn, so they never reach the error state. */
 export const FETCH_FAILURE_RETRY_MS = 3_000
 
-/** Detail panel width (px); the viewport-clamped centering uses it. */
-const PANEL_WIDTH = 248
+/** Detail panel max width (px); content-sized centering falls back to it
+ * before the panel has a laid-out width. */
+const PANEL_MAX_WIDTH = 300
 const PANEL_VIEWPORT_MARGIN = 16
 
 /** Live clock tick interval (ms) while a peak-scheduled model is active; the
@@ -411,7 +412,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
     open,
     anchorRef: rootRef,
     panelRef,
-    width: PANEL_WIDTH,
+    maxWidth: PANEL_MAX_WIDTH,
     onClose: () => { setOpen(false) },
     margin: PANEL_VIEWPORT_MARGIN,
   })
@@ -893,7 +894,7 @@ function ModelRow({
   return (
     <span className={styles.row}>
       <span className={styles.rowLabel}>
-        {row.model}
+        <span className={styles.modelName} title={row.model}>{row.model}</span>
         {unpriced && <UnpricedModelTag model={row.model} t={t} />}
         <ModelAssociationBadge model={row.model} t={t} />
         <span className={styles.requests}>× {row.totals.requests}</span>

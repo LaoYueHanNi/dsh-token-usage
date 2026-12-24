@@ -133,6 +133,7 @@
   position: fixed;
   z-index: 1100;
   box-sizing: border-box;
+  width: max-content;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
   overflow-y: auto;

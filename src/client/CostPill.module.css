@@ -70,7 +70,7 @@ button.pill[aria-expanded='true'] {
   position: fixed;
   z-index: 1100;
   box-sizing: border-box;
-  width: 248px;
+  width: max-content;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
   display: flex;
@@ -205,6 +205,16 @@ button.pill[aria-expanded='true'] {
   min-width: 0;
 }
 
+/* Long model ids stay on one line and ellipsis once the content-sized panel
+ * reaches its 300px cap; the full id remains available through the native
+ * title tooltip. */
+.modelName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .rowValue {
   color: var(--dsw-alias-label-primary);
   display: inline-flex;
@@ -235,8 +245,10 @@ button.pill[aria-expanded='true'] {
 }
 
 .requests {
+  flex: none;
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .unpriced .rowLabel,

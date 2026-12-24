@@ -180,7 +180,7 @@ export type ImageCompressionPillProps =
 const EMPTY_WINDOW = Object.freeze({ entries: [] as readonly [] })
 const EMPTY_RECORDS: readonly ImageCompressedRecord[] = Object.freeze([])
 const NOOP_SUBSCRIBE = (): (() => void) => () => {}
-const PANEL_WIDTH = 316
+const PANEL_MAX_WIDTH = 280
 const PANEL_VIEWPORT_MARGIN = 16
 const COMPACT_DOCK_CONTAINER_WIDTH_PX = 460
 const SESSION_IMAGE_COMPRESSION_CACHE_MAX = 64
@@ -434,7 +434,7 @@ export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNod
     open: open && hasItems,
     anchorRef: triggerRef,
     panelRef,
-    width: PANEL_WIDTH,
+    maxWidth: PANEL_MAX_WIDTH,
     margin: PANEL_VIEWPORT_MARGIN,
     onClose: () => { setOpen(false) },
   })
@@ -524,7 +524,7 @@ export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNod
                     </div>
                     <div className={css.itemMeta}>
                       <span>
-                        {`${String(item.originalWidth)}×${String(item.originalHeight)} (${formatCompactBytes(item.originalBytes)}) → ${String(item.compressedWidth)}×${String(item.compressedHeight)} (${formatCompactBytes(item.compressedBytes)})`}
+                        {`${formatCompactBytes(item.originalBytes)} → ${formatCompactBytes(item.compressedBytes)}`}
                       </span>
                     </div>
                   </div>

@@ -432,6 +432,9 @@ describe('narrow viewport (<= 390px) clamping & layout', () => {
     expect(costPillCss).toMatch(/\.root\s*\{[^}]*flex:\s*0\s+1\s+auto;[^}]*min-width:\s*0;/s)
     expect(costPillCss).toMatch(/\.pill\s*\{[^}]*max-width:\s*100%;[^}]*min-width:\s*0;/s)
     expect(costPillCss).toMatch(/\.cost\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/s)
+    expect(costPillCss).toMatch(/\.panel\s*\{[^}]*width:\s*max-content;[^}]*max-width:\s*calc\(100vw - 32px\);/s)
+    expect(costPillCss).toMatch(/\.modelName\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s)
+    expect(costPillCss).toMatch(/\.requests\s*\{[^}]*flex:\s*none;[^}]*white-space:\s*nowrap;/s)
     expect(costPillCss).toMatch(/@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*?\.peakLabel\s*\{[^}]*display:\s*none;/s)
 
     const budgetBarCss = readClientCss('BudgetBar.module.css')

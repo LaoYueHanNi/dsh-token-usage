@@ -127,7 +127,13 @@ describe('ImageCompressedViews', () => {
     fireEvent.click(pill)
     const dialog = screen.getByRole('dialog', { name: '请求图片压缩明细' })
     expect(dialog.textContent).toContain('用户上传 · review.png')
-    expect(dialog.textContent).toContain('1718×1194 (1.51 MB) → 1280×890 (71 KB)')
+    // Detail rows show file sizes only; resolution is intentionally omitted.
+    expect(dialog.textContent).toContain('1.51 MB → 71 KB')
+    expect(dialog.textContent).not.toContain('1718×1194')
+    expect(dialog.textContent).not.toContain('1280×890')
+    // Content-sized popover capped at 280px instead of a fixed 316px width.
+    expect(dialog.style.width).toBe('')
+    expect(dialog.style.maxWidth).toBe('min(280px, calc(100vw - 32px))')
 
     // Adding a second image updates pill to multi-image aggregate.
     act(() => {
@@ -184,7 +190,8 @@ describe('ImageCompressedViews', () => {
     expect(dialog.textContent).toContain('×5')
     expect(dialog.textContent).toContain('累计省流')
     expect(dialog.textContent).toContain('7.21 MB')
-    expect(dialog.textContent).toContain('1718×1194 (1.51 MB) → 1280×890 (71 KB)')
+    expect(dialog.textContent).toContain('1.51 MB → 71 KB')
+    expect(dialog.textContent).not.toContain('1718×1194')
 
     // Adding a second record and clearing back to empty updates reactively.
     act(() => {
@@ -289,8 +296,10 @@ describe('ImageCompressedViews', () => {
     const pill = screen.getByRole('button', { name: /已压 2 张 · 4\.24 MB → 144 KB/ })
     fireEvent.click(pill)
     const dialog = screen.getByRole('dialog', { name: '请求图片压缩明细' })
-    expect(dialog.textContent).toContain('1024×712 (50 KB)')
-    expect(dialog.textContent).not.toContain('1280×890 (71 KB)')
+    expect(dialog.textContent).toContain('1.51 MB → 50 KB')
+    expect(dialog.textContent).not.toContain('1.51 MB → 71 KB')
+    expect(dialog.textContent).not.toContain('1024×712')
+    expect(dialog.textContent).not.toContain('1280×890')
   })
 
   it('collapses to icon-only mode in narrow composer columns while preserving title and popover', () => {

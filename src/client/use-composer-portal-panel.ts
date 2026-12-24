@@ -38,8 +38,12 @@ export interface ComposerPortalPanelOptions {
   readonly anchorRef: RefObject<HTMLElement | null>
   /** Portaled panel element (exempt from outside-pointer dismissal and themed). */
   readonly panelRef: RefObject<HTMLElement | null>
-  /** Target panel width in pixels (clamped to the viewport when narrower). */
-  readonly width: number
+  /** Fixed panel width in pixels (clamped to the viewport when narrower).
+   * Mutually exclusive with `maxWidth`. */
+  readonly width?: number
+  /** Cap in pixels for a content-sized panel (`width: max-content`, clamped
+   * to the viewport when narrower). Mutually exclusive with `width`. */
+  readonly maxWidth?: number
   /** Callback invoked on outside pointerdown or Escape. */
   readonly onClose: () => void
   /** Distance (px) between trigger edge and panel edge (default 8). */
@@ -67,6 +71,7 @@ export function useComposerPortalPanel({
   anchorRef,
   panelRef,
   width,
+  maxWidth,
   onClose,
   gap = DEFAULT_GAP,
   margin = DEFAULT_MARGIN,
@@ -83,7 +88,13 @@ export function useComposerPortalPanel({
     const anchor = anchorRef.current
     if (anchor === null) return
     const { left: anchorLeft, width: anchorWidth, top, bottom } = anchor.getBoundingClientRect()
-    const clampedWidth = Math.min(width, Math.max(0, window.innerWidth - 2 * margin))
+    const viewportLimit = Math.max(0, window.innerWidth - 2 * margin)
+    // Fixed panels reserve their requested width. Content-sized panels read
+    // their laid-out width instead; before first layout (or without layout in
+    // jsdom) they fall back to their cap so centering stays deterministic.
+    const measuredWidth = width ?? Math.max(0, panelRef.current?.getBoundingClientRect().width ?? 0)
+    const effectiveWidth = width ?? (measuredWidth > 0 ? measuredWidth : (maxWidth ?? 0))
+    const clampedWidth = Math.min(effectiveWidth, viewportLimit)
     const desiredLeft = anchorLeft + (anchorWidth - clampedWidth) / 2
     const minLeft = margin
     const maxLeft = Math.max(minLeft, window.innerWidth - margin - clampedWidth)
@@ -107,11 +118,12 @@ export function useComposerPortalPanel({
     } else {
       setPlacement({ left, bottom: window.innerHeight - top + gap, maxHeight })
     }
-  }, [anchorRef, gap, margin, width])
+  }, [anchorRef, gap, margin, maxWidth, panelRef, width])
 
-  // Measure synchronously before paint on open/width change, and keep tracking
-  // viewport resizes or external ancestor scrolls while open (ignoring scrolls
-  // inside the panel itself and coalescing events via animation frame).
+  // Measure synchronously before paint on open/size change, and keep tracking
+  // viewport resizes, external ancestor scrolls, and content-driven panel
+  // width changes while open (ignoring scrolls inside the panel itself and
+  // coalescing events via animation frame).
   useLayoutEffect(() => {
     if (!open) {
       setPlacement(undefined)
@@ -136,7 +148,13 @@ export function useComposerPortalPanel({
     }
     window.addEventListener('resize', measure)
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver === 'function' && panelRef.current !== null) {
+      observer = new ResizeObserver(() => { scheduleMeasure() })
+      observer.observe(panelRef.current)
+    }
     return () => {
+      observer?.disconnect()
       if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(rafId)
       }
@@ -166,11 +184,19 @@ export function useComposerPortalPanel({
     }
   }, [open, anchorRef, panelRef])
 
+  // Fixed-width callers keep the inline width they always had. Content-sized
+  // callers only receive a cap; the stylesheet's `width: max-content` drives
+  // the actual width and the cap carries its own viewport clamp.
+  const sizeStyle: CSSProperties = width !== undefined
+    ? { width: `${String(width)}px` }
+    : maxWidth !== undefined
+      ? { maxWidth: `min(${String(maxWidth)}px, calc(100vw - ${String(2 * margin)}px))` }
+      : {}
   if (placement === undefined) {
-    return { width: `${String(width)}px`, visibility: 'hidden' }
+    return { ...sizeStyle, visibility: 'hidden' }
   }
   return {
-    width: `${String(width)}px`,
+    ...sizeStyle,
     left: `${String(placement.left)}px`,
     maxHeight: `${String(placement.maxHeight)}px`,
     ...(placement.top !== undefined ? { top: `${String(placement.top)}px` } : {}),

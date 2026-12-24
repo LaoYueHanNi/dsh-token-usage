@@ -147,7 +147,7 @@ export function ModelAssociationBadge({ model, t }: { model: string; t: Translat
   // HoverHint portals to document.body: this badge renders inside CostPill's
   // backdrop-filter panel (itself inside composerSeat's `will-change: transform`),
   // where an in-place fixed tooltip would be trapped by the containing block.
-  return <span className={styles.badgeWrap}><HoverHint label={label} side="top" maxWidth={360}>
+  return <span className={styles.badgeWrap}><HoverHint label={label} side="top" nowrap>
     <span className={styles.badge} role="img" aria-label={label} tabIndex={0}>
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <circle cx="8" cy="8" r="6" stroke="currentColor" />

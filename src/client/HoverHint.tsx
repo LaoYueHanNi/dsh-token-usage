@@ -34,6 +34,8 @@ export interface HoverHintProps {
   tone?: HoverHintTone | undefined
   /** Optional cap (px) for wider copy such as paths; viewport-clamped. */
   maxWidth?: number | undefined
+  /** Keep short single-line copy on one line; only the viewport caps width. */
+  nowrap?: boolean | undefined
   /** Suppress the card (e.g. while an adjacent dialog is open). */
   disabled?: boolean | undefined
 }
@@ -57,6 +59,7 @@ export function HoverHint({
   align = 'center',
   tone = 'neutral',
   maxWidth,
+  nowrap = false,
   disabled = false,
 }: HoverHintProps): ReactNode {
   const anchorRef = useRef<HTMLElement | null>(null)
@@ -154,7 +157,11 @@ export function HoverHint({
                 left: `${overlay.left}px`,
                 top: `${overlay.top}px`,
                 ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
-                ...(maxWidth !== undefined ? { maxWidth: `min(${maxWidth}px, calc(100vw - 24px))` } : {}),
+                ...(nowrap
+                  ? { maxWidth: 'calc(100vw - 24px)', whiteSpace: 'nowrap', overflowWrap: 'normal' }
+                  : maxWidth !== undefined
+                    ? { maxWidth: `min(${maxWidth}px, calc(100vw - 24px))` }
+                    : {}),
               }}
             >
               {label}
