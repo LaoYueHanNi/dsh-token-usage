@@ -555,8 +555,8 @@ export function createSurvivalCurvePredictor(
         missCount,
         strategy: SURVIVAL_CURVE_STRATEGY,
       }
-      if (hitCount < minHits || missCount < minMisses) {
-        return { status: 'insufficient-data', meta: baseMeta }
+      if (missCount === 0) {
+        return { status: 'insufficient-data', meta: { ...baseMeta, expiredMissCount: 0 } }
       }
 
       const blocks = fitMonotoneSurvival(obs)
@@ -602,7 +602,7 @@ export function createSurvivalCurvePredictor(
         ...(minExpiredMissIdleMs !== undefined ? { minExpiredMissIdleMs } : {}),
         ...(maxExpiredMissIdleMs !== undefined ? { maxExpiredMissIdleMs } : {}),
       }
-      if (expiredMissCount < minMisses) {
+      if (hitCount < minHits || expiredMissCount < minMisses) {
         return { status: 'insufficient-data', meta }
       }
 

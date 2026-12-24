@@ -116,7 +116,7 @@ Each conversation gains a **Usage** tab beside **Chat** and **Trajectory**:
 
 - **Right-sidebar docking**: dock any session's Usage view to the right rail (native rightbar or `dsh-better-sidebar`) to track live tokens, cost, and requests while chatting, then expand back with filters intact.
 - **Overview band, trends & streaming estimates**: pairs 6 KPI cards with an interactive 4-bucket **Token mix** filter; supports **Time | Order** axes, an embedded model band, and a **With aux** toggle; estimates streaming output tokens and tok/s live (`~` prefix) over a 3-second window before switching to exact provider figures on completion.
-- **Subagent drill-down & live pool**: switch **Session / With subagents** and drill into child sessions (with semantic subagent names and Team mode badges); track waiting, streaming, failed, and cancelled attempts with peak badges, low cache-hit diagnostics, and quick status filters (**All / Failed only / Low cache**).
+- **Subagent & side-conversation drill-down & live pool**: switch **Session / With subagents / With side chats** and drill into child or side sessions (with semantic subagent names, Team mode badges, and back navigation even for archived side conversations); track waiting, streaming, failed, and cancelled attempts with peak badges, low cache-hit diagnostics, and quick status filters (**All / Failed only / Low cache**).
 
 <p align="center">
   <img src="docs/images/usage-tab.png" alt="Session Usage tab with slim overview band, interactive token-mix card, full-width trend chart, live request pool, and 5-bucket context composition & two-column breakdown card" width="100%" />
@@ -158,8 +158,8 @@ Switch any model table to **mean output speed (tok/s)**, **time to first token (
 Every request is priced at its own timestamp with full **DeepSeek V4 weekday peak & holiday off-peak** support:
 
 - **Beijing time & holiday calendar**: evaluates weekday peak windows (`09:00–12:00`, `14:00–18:00` UTC+8) against the [model-price-table](https://github.com/LaoYueHanNi/model-price-table) holiday calendar — statutory holidays and weekends (including make-up workdays) bill off-peak all day.
-- **End-to-end peak visibility**: Cost card hover popovers show peak/off-peak splits and potential off-peak savings; trend charts overlay peak shading and dual-color cost bars; the composer pill shows live **Peak / Off-peak** badges, countdowns, and budget status.
-- **Live pricing overview & aliases**: open **Pricing table** to search cloud models, inspect active peak/off-peak rates, simulate costs, and map local aliases for unpriced models.
+- **End-to-end peak visibility & pre-send cache-loss warnings**: Cost card hover popovers show peak/off-peak splits and potential off-peak savings; trend charts overlay peak shading and dual-color cost bars; the composer pill shows live **Peak / Off-peak** badges, countdowns, budget status, and one-way **Cold** warnings when switching routes, after compaction, or past a model family's learned idle-expiry bound (never promising warm cache).
+- **Live pricing overview, aliases & cache watch**: open **Pricing table** to search cloud models, inspect active peak/off-peak rates, simulate costs, and map local aliases; open **Cache watch** right beside it to inspect 45-day per-provider expiry thresholds, hit/timeout counts, and observed idle gaps.
 
 <p align="center">
   <img src="docs/images/peak-pricing.png" alt="DeepSeek V4 peak/off-peak cost breakdown popover (64% peak share, save ¥2.07 off-peak) over Beijing-time peak-shaded dual-color trend bars" width="100%" />

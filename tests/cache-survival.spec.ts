@@ -721,4 +721,46 @@ describe('summarizeCacheSurvivalOverview', () => {
       absorbedMissCount: 1,
     })
   })
+
+  it('counts a single post-alive timeout miss accurately instead of reporting it as absorbed jitter', () => {
+    const nowMs = 1_700_000_000_000
+    const samples: CacheTransitionSample[] = [
+      // 4 short hits + 1 clean 60m timeout miss (below minMisses=2, still collecting 1/2)
+      { provider: 'p1', model: 'm-one-miss', at: nowMs - DAY, idleMs: 1 * MIN, prevPrompt: 10_000, retention: 0.96 },
+      { provider: 'p1', model: 'm-one-miss', at: nowMs - DAY, idleMs: 2 * MIN, prevPrompt: 10_000, retention: 0.95 },
+      { provider: 'p1', model: 'm-one-miss', at: nowMs - DAY, idleMs: 3 * MIN, prevPrompt: 10_000, retention: 0.94 },
+      { provider: 'p1', model: 'm-one-miss', at: nowMs - DAY, idleMs: 4 * MIN, prevPrompt: 10_000, retention: 0.93 },
+      { provider: 'p1', model: 'm-one-miss', at: nowMs - DAY, idleMs: 60 * MIN, prevPrompt: 10_000, retention: 0.0 },
+      // 2 short hits (< minHits=3) + 2 long misses: stays collecting, reports both timeout misses honestly
+      { provider: 'p2', model: 'm-low-hits', at: nowMs - DAY, idleMs: 1 * MIN, prevPrompt: 10_000, retention: 0.96 },
+      { provider: 'p2', model: 'm-low-hits', at: nowMs - DAY, idleMs: 2 * MIN, prevPrompt: 10_000, retention: 0.95 },
+      { provider: 'p2', model: 'm-low-hits', at: nowMs - DAY, idleMs: 40 * MIN, prevPrompt: 10_000, retention: 0.0 },
+      { provider: 'p2', model: 'm-low-hits', at: nowMs - DAY, idleMs: 90 * MIN, prevPrompt: 10_000, retention: 0.0 },
+    ]
+    const rows = summarizeCacheSurvivalOverview(samples, { nowMs })
+    const oneMiss = rows.find(r => r.model === 'm-one-miss')
+    expect(oneMiss).toMatchObject({
+      status: 'collecting',
+      hitCount: 4,
+      missCount: 1,
+      expiredMissCount: 1,
+      absorbedMissCount: 0,
+      maxHitIdleMs: 4 * MIN,
+      minExpiredMissIdleMs: 60 * MIN,
+      maxExpiredMissIdleMs: 60 * MIN,
+    })
+    expect(oneMiss?.missFromMs).toBeUndefined()
+
+    const lowHits = rows.find(r => r.model === 'm-low-hits')
+    expect(lowHits).toMatchObject({
+      status: 'collecting',
+      hitCount: 2,
+      missCount: 2,
+      expiredMissCount: 2,
+      absorbedMissCount: 0,
+      minExpiredMissIdleMs: 40 * MIN,
+      maxExpiredMissIdleMs: 90 * MIN,
+    })
+    expect(lowHits?.missFromMs).toBeUndefined()
+  })
 })

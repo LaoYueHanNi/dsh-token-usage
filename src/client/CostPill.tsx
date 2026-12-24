@@ -43,7 +43,7 @@ import type {} from '@deepseek-ai/dsh-session-stats/client'
 // Type-only: pulls the `conversation.composer.dock` SlotMap key.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { evaluatePreSendCacheStatus, type PreSendCacheStatus, type SessionCacheAnchor } from '../cache-survival.ts'
-import type { BudgetLevel, CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, SessionChipStatsPayload, SessionDetailStatsPayload } from '../wire.ts'
+import type { BudgetLevel, ChildUsageSummary, CostedModelRow, PeakScheduleStatus, PeakScheduleTransition, SessionChipStatsPayload, SessionDetailStatsPayload } from '../wire.ts'
 import { formatUtcOffset, localDayKey, localWeekday, peakScheduleStatus, SLOT_TZ_OFFSET_HOURS, slotTzOffsetHours } from '../wire.ts'
 import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import { fetchStats } from './stats-client.ts'
@@ -102,6 +102,23 @@ export type CostPillProps =
 export function formatPeakCountdown(deltaMs: number): string {
   if (!Number.isFinite(deltaMs) || deltaMs < 60_000) return '<1m'
   const totalMinutes = Math.ceil(deltaMs / 60_000)
+  if (totalMinutes < 60) return `${totalMinutes}m`
+  const totalHours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (totalHours < 24) return minutes > 0 ? `${totalHours}h ${minutes}m` : `${totalHours}h`
+  const days = Math.floor(totalHours / 24)
+  const hours = totalHours % 24
+  return hours > 0 ? `${days}d ${hours}h` : `${days}d`
+}
+
+/**
+ * Format an elapsed duration or lower-bound threshold using floor-to-minute
+ * rounding (`<1m`, `28m`, `1h 12m`, `1d 4h`) so inequalities like `>28m` /
+ * `≥28m` never overstate the actual trigger instant by up to 59 seconds.
+ */
+export function formatIdleDurationFloor(deltaMs: number): string {
+  if (!Number.isFinite(deltaMs) || deltaMs < 60_000) return '<1m'
+  const totalMinutes = Math.floor(deltaMs / 60_000)
   if (totalMinutes < 60) return `${totalMinutes}m`
   const totalHours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
@@ -170,7 +187,7 @@ function peakTransitionSummary(
 }
 
 function formatCacheMissThreshold(windowMs: number): string {
-  const formatted = formatPeakCountdown(windowMs)
+  const formatted = formatIdleDurationFloor(windowMs)
   if (formatted.startsWith('<')) return '>1m'
   return `>${formatted}`
 }
@@ -225,9 +242,9 @@ function cachePredictionHintText(
     const count = String(prediction.meta?.sampleCount ?? 0)
     const misses = String(prediction.meta?.expiredMissCount ?? prediction.meta?.missCount ?? 0)
     const idleMs = anchor !== undefined ? Math.max(0, effectiveNowMs - anchor.endedAt) : 0
-    const idle = formatPeakCountdown(idleMs)
+    const idle = formatIdleDurationFloor(idleMs)
     const windowMs = cachePredictionWindowMs(prediction)
-    const windowText = windowMs !== undefined ? formatPeakCountdown(windowMs) : '<1m'
+    const windowText = windowMs !== undefined ? formatIdleDurationFloor(windowMs) : '<1m'
     return t('panel.cache.hint.providerModel', { idle, count, misses, window: windowText })
   }
   return ''
@@ -488,6 +505,22 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
     }
   }, [nowMs, peakSchedule, cacheNextCheckAtMs])
 
+  // Refresh the local clock whenever the panel opens (and while it stays open
+  // for non-peak sessions with a cache anchor) so elapsed `已静默 {idle}` copy
+  // stays current even after `cacheNextCheckAtMs` has already passed, without
+  // adding any background polling while the panel is closed.
+  const hasCacheAnchor = summary?.cacheSurvival?.anchor !== undefined
+  useEffect(() => {
+    if (nowMs !== undefined || !open) return
+    setClockMs(Date.now())
+    if (peakSchedule !== undefined || !hasCacheAnchor) return
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      setClockMs(Date.now())
+    }, PEAK_CLOCK_TICK_MS)
+    return () => { window.clearInterval(timer) }
+  }, [nowMs, open, peakSchedule, hasCacheAnchor])
+
   // Body-portaled fixed placement (escapes composerSeat's `will-change: transform`
   // and `z-index: 9` stacking context), outside-pointer/Escape dismissal, and
   // dark-mode color-scheme mirroring.
@@ -562,6 +595,8 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   for (const id of sideIdSet) subagentIdSet.delete(id)
 
   const detailChildren = detail?.children
+  const hasChildActivity = (child: ChildUsageSummary | undefined): boolean =>
+    child !== undefined && (child.total.requests > 0 || (child.total.failures ?? 0) > 0)
   let sideCount = sideIdSet.size
   let sideCostFromDetail = 0
   let sideTokensFromDetail = 0
@@ -569,10 +604,10 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
     let activeSideCount = 0
     for (const id of sideIdSet) {
       const child = detailChildren[id]
-      if (child !== undefined && child.total.requests > 0) {
+      if (hasChildActivity(child)) {
         activeSideCount += 1
-        sideCostFromDetail += child.totalCost
-        sideTokensFromDetail += totalTokens(child.total)
+        sideCostFromDetail += child!.totalCost
+        sideTokensFromDetail += totalTokens(child!.total)
       }
     }
     sideCount = activeSideCount
@@ -580,10 +615,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
 
   let subCount = subagentIdSet.size
   if (detailChildren !== undefined && subagentIdSet.size > 0 && sideCount > 0) {
-    const hasAnySubagentUsage = [...subagentIdSet].some(id => {
-      const child = detailChildren[id]
-      return child !== undefined && child.total.requests > 0
-    })
+    const hasAnySubagentUsage = [...subagentIdSet].some(id => hasChildActivity(detailChildren[id]))
     if (!hasAnySubagentUsage) subCount = 0
   }
   if (detail === null && subCount === 0 && sideCount === 0 && hasServerDerived) {

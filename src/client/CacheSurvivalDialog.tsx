@@ -13,7 +13,7 @@ import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CacheSurvivalOverviewPayload, CacheSurvivalOverviewRow } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
-import { formatPeakCountdown } from './CostPill.tsx'
+import { formatIdleDurationFloor, formatPeakCountdown } from './CostPill.tsx'
 import { localizedProviderLabel } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
 import { fetchStats } from './stats-client.ts'
@@ -42,14 +42,14 @@ function formatObservedTime(ms: number): string {
 }
 
 function formatIdleBound(ms: number): string {
-  const formatted = formatPeakCountdown(ms)
+  const formatted = formatIdleDurationFloor(ms)
   return formatted.startsWith('<') ? '1m' : formatted
 }
 
 function formatMissRange(row: CacheSurvivalOverviewRow): string | null {
   if (row.minExpiredMissIdleMs === undefined || row.maxExpiredMissIdleMs === undefined) return null
   if (row.maxExpiredMissIdleMs <= row.minExpiredMissIdleMs) return null
-  const minText = formatPeakCountdown(row.minExpiredMissIdleMs)
+  const minText = formatIdleDurationFloor(row.minExpiredMissIdleMs)
   const maxText = formatPeakCountdown(row.maxExpiredMissIdleMs)
   return minText === maxText ? null : `${minText}–${maxText}`
 }
@@ -281,7 +281,7 @@ export function CacheSurvivalDialog({ onClose, t }: {
                           const missKey = row.expiredMissCount > 1
                             ? 'cacheOverview.obs.missFrom'
                             : 'cacheOverview.obs.missAt'
-                          obsParts.push(t(missKey, { duration: formatPeakCountdown(row.minExpiredMissIdleMs) }))
+                          obsParts.push(t(missKey, { duration: formatIdleDurationFloor(row.minExpiredMissIdleMs) }))
                         }
                         const rowHint = buildRowHint(row, payload.minMisses, t)
                         return (

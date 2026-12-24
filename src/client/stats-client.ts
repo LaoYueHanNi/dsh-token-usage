@@ -43,6 +43,7 @@ import {
   type GlobalContextHealthOverview,
   type GlobalToolAttributionOverview,
   type ModelResolution,
+  type ParentSessionRef,
   type PeakCostBreakdown,
   type PreSendCacheSnapshot,
   type PricingTable,
@@ -58,6 +59,7 @@ import {
   type SessionRequestDetails,
   type SessionToolAttributionSnapshot,
   type SessionUsageRow,
+  type SideConversationIdentity,
   type StatsScope,
   type StatsPayload,
   type SubagentRoster,
@@ -571,6 +573,39 @@ export function decodeSessionDetailStats(value: unknown): SessionDetailStatsPayl
   if (requestDetails === null) throw invalidResponse('session', 'invalid requestDetails')
   const subagents = decodeOptionalObject<SubagentRoster>(raw['subagents'])
   if (subagents === null) throw invalidResponse('session', 'invalid subagents')
+  const rawSideConversations = decodeOptionalArray<unknown>(raw['sideConversations'])
+  if (rawSideConversations === null) throw invalidResponse('session', 'invalid sideConversations')
+  let sideConversations: SideConversationIdentity[] | undefined
+  if (rawSideConversations !== undefined) {
+    sideConversations = []
+    for (const item of rawSideConversations) {
+      if (!isPlainObject(item) || typeof item['id'] !== 'string' || item['id'] === '') {
+        throw invalidResponse('session', 'invalid sideConversations')
+      }
+      if (item['title'] !== undefined && typeof item['title'] !== 'string') {
+        throw invalidResponse('session', 'invalid sideConversations')
+      }
+      sideConversations.push(
+        item['title'] !== undefined
+          ? { id: item['id'], title: item['title'] }
+          : { id: item['id'] },
+      )
+    }
+  }
+  const rawParentSession = decodeOptionalObject<Record<string, unknown>>(raw['parentSession'])
+  if (rawParentSession === null) throw invalidResponse('session', 'invalid parentSession')
+  let parentSession: ParentSessionRef | undefined
+  if (rawParentSession !== undefined) {
+    if (typeof rawParentSession['id'] !== 'string' || rawParentSession['id'] === '') {
+      throw invalidResponse('session', 'invalid parentSession')
+    }
+    if (rawParentSession['title'] !== undefined && typeof rawParentSession['title'] !== 'string') {
+      throw invalidResponse('session', 'invalid parentSession')
+    }
+    parentSession = rawParentSession['title'] !== undefined
+      ? { id: rawParentSession['id'], title: rawParentSession['title'] }
+      : { id: rawParentSession['id'] }
+  }
   const rawContextHealth = decodeOptionalObject<SessionContextHealthSnapshot>(raw['contextHealth'])
   if (rawContextHealth === null) throw invalidResponse('session', 'invalid contextHealth')
   let contextHealth: SessionContextHealthSnapshot | undefined
@@ -606,6 +641,8 @@ export function decodeSessionDetailStats(value: unknown): SessionDetailStatsPayl
     ...(timing !== undefined ? { timing } : {}),
     ...(requestDetails !== undefined ? { requestDetails } : {}),
     ...(subagents !== undefined ? { subagents } : {}),
+    ...(sideConversations !== undefined && sideConversations.length > 0 ? { sideConversations } : {}),
+    ...(parentSession !== undefined ? { parentSession } : {}),
     ...(contextHealth !== undefined ? { contextHealth } : {}),
   }
 }

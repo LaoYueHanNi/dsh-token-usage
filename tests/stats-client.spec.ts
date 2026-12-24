@@ -245,8 +245,22 @@ describe('stats contracts & client decoders', () => {
     expect(() => decodeSessionChipStats({ scope: 'session', total: validTotals, totalCost: Number.POSITIVE_INFINITY })).toThrow(/totalCost/)
     expect(() => decodeSessionDetailStats({ scope: 'session', total: validTotals, totalCost: 1 })).toThrow(/byModel/)
     expect(() => decodeSessionDetailStats({ scope: 'session', total: validTotals, totalCost: 1, byModel: [{ model: 'm', totals: validTotals, cost: Number.NaN }] })).toThrow(/byModel/)
+    expect(() => decodeSessionDetailStats({ scope: 'session', total: validTotals, totalCost: 1, byModel: [], sideConversations: [{ id: '' }] })).toThrow(/sideConversations/)
+    expect(() => decodeSessionDetailStats({ scope: 'session', total: validTotals, totalCost: 1, byModel: [], parentSession: { id: '' } })).toThrow(/parentSession/)
     expect(() => decodeWholeStats({ scope: 'whole', total: validTotals, totalCost: 1, byModel: 'nope', byDay: [], byHour: [] })).toThrow(/byModel/)
     expect(() => decodeWholeStats({ scope: 'whole', total: validTotals, totalCost: 1, byModel: [], byDay: [], byHour: null })).toThrow(/byHour/)
+
+    // Preserves authoritative sideConversations and parentSession for archived drill-down / back nav.
+    const withSide = decodeSessionDetailStats({
+      scope: 'session',
+      total: validTotals,
+      totalCost: 1,
+      byModel: [],
+      sideConversations: [{ id: 'side-archived', title: 'Archived side' }],
+      parentSession: { id: 'root-parent', title: 'Root chat' },
+    })
+    expect(withSide.sideConversations).toEqual([{ id: 'side-archived', title: 'Archived side' }])
+    expect(withSide.parentSession).toEqual({ id: 'root-parent', title: 'Root chat' })
   })
 
   it('forwards AbortSignal and surfaces HTTP failures in fetchStats', async () => {

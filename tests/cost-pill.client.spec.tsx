@@ -1443,4 +1443,94 @@ describe('CostPill', () => {
     expect(detBanner?.textContent).toContain('下条将丢失缓存')
     expect(detBanner?.textContent).toContain('已切模型/渠道')
   })
+
+  it('recognizes archived side conversations (including failure-only billed attempts) via decoded server detail', async () => {
+    const parentOnlyById = {
+      'session-a': { id: 'session-a', displayTitle: 'Parent', parentId: undefined, blank: false, running: false, updatedAt: 1 },
+    } as unknown as SessionListState['byId']
+
+    const archivedTreeSummary = {
+      ...TREE_SUMMARY,
+      sessionIds: ['session-a', 'side-archived'],
+      totalCost: 7.42,
+    }
+    const archivedSideDetail = {
+      ...TREE_DETAIL,
+      sessionIds: ['session-a', 'side-archived'],
+      totalCost: 7.42,
+      sideConversations: [{ id: 'side-archived', title: 'Archived side' }],
+      children: {
+        'side-archived': {
+          total: { requests: 0, failures: 1, inputTokens: 10_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          totalCost: 0.42,
+          unpricedModels: [],
+        },
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const fields = url.searchParams.get('fields') ?? 'full'
+      const tree = url.searchParams.get('scope') === 'subtree'
+      const body = fields === 'session' ? archivedSideDetail : tree ? archivedTreeSummary : SELF_SUMMARY
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+
+    render(<CostPill {...propsOf('session-a', parentOnlyById)} />)
+    const pill = await screen.findByRole('button')
+    fireEvent.click(pill)
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => {
+      expect(dialog.textContent).toContain('侧边对话 ×1')
+      expect(dialog.textContent).toContain('0.42￥')
+    })
+    expect(dialog.textContent).toContain('7.00￥')
+  })
+
+  it('refreshes elapsed idle copy when reopening the panel after missFromMs has passed on non-peak models', async () => {
+    const base = Date.UTC(2026, 4, 1, 10, 0, 0)
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(base + 30 * 60_000)
+    try {
+      const chipWithCache = {
+        ...SELF_SUMMARY,
+        cacheSurvival: {
+          anchor: {
+            provider: 'magpie',
+            model: 'MiniMax-M4',
+            requestModel: 'MiniMax-M4',
+            endedAt: base,
+            promptTokens: 8000,
+          },
+          survival: {
+            kind: 'fitted' as const,
+            tier: 'provider-model' as const,
+            window: { missFromMs: 28 * 60_000 },
+            meta: { sampleCount: 52, hitCount: 50, missCount: 2, expiredMissCount: 2, strategy: 'weighted-pava-miss-v3' },
+          },
+        },
+      }
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), 'http://localhost')
+        const fields = url.searchParams.get('fields') ?? 'full'
+        const body = fields === 'session' ? TREE_DETAIL : chipWithCache
+        return new Response(JSON.stringify(body), { status: 200 })
+      }))
+
+      render(<CostPill {...propsOf('session-idle-refresh')} />)
+      const pill = await screen.findByRole('button')
+      expect(pill.querySelector('[data-cache-state="miss"]')?.textContent).toContain('无缓存')
+
+      // Advance wall clock by 2 hours while panel is closed, then open and hover `?`
+      dateNowSpy.mockReturnValue(base + 150 * 60_000)
+      fireEvent.click(pill)
+      const dialog = await screen.findByRole('dialog')
+      const hintBtn = dialog.querySelector('[data-cache-banner="miss"] button')
+      expect(hintBtn).not.toBeNull()
+      fireEvent.mouseEnter(hintBtn!)
+      await waitFor(() => {
+        expect(screen.getByRole('tooltip').textContent).toContain('已静默 2h 30m')
+      })
+    } finally {
+      dateNowSpy.mockRestore()
+    }
+  })
 })

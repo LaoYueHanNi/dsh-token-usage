@@ -108,9 +108,9 @@ describe('CacheSurvivalDialog', () => {
     })
     expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('fields=cache-survival')
     expect(screen.getByText('已生效 1 / 3')).toBeTruthy()
-    expect(screen.getByText('已生效 >29m')).toBeTruthy()
+    expect(screen.getByText('已生效 >28m')).toBeTruthy()
     expect(screen.getByText('收集中 (1/2)')).toBeTruthy()
-    expect(screen.getByText('≤3m 命中 · ≥29m 丢失')).toBeTruthy()
+    expect(screen.getByText('≤3m 命中 · ≥28m 丢失')).toBeTruthy()
     expect(screen.getByText('≤23h 命中 · 1d 4h 丢失')).toBeTruthy()
     expect(screen.getByText('≤17m 命中')).toBeTruthy()
 
