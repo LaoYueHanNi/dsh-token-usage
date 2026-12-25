@@ -151,6 +151,24 @@ describe('CacheSurvivalDialog', () => {
     })
   })
 
+  it('formats nearby hit/miss idle bounds with second precision to prevent inverted minute rounding', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      ...SAMPLE_PAYLOAD,
+      rows: [
+        {
+          ...SAMPLE_PAYLOAD.rows[0]!,
+          maxHitIdleMs: 130_000, // 2m 10s
+          minExpiredMissIdleMs: 170_000, // 2m 50s
+        },
+      ],
+    })))
+
+    render(<CacheSurvivalDialog onClose={() => {}} t={t} />)
+    await waitFor(() => {
+      expect(screen.getByText('≤2m 10s 命中 · ≥2m 50s 丢失')).toBeTruthy()
+    })
+  })
+
   it('shows empty state and error retry cleanly', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('err', { status: 500 })))
     render(<CacheSurvivalDialog onClose={() => {}} t={t} />)

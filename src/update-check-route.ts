@@ -50,7 +50,9 @@ export function createUpdateCheckRoute(
         return
       }
       try {
-        const payload = await check()
+        const params = new URL(req.url ?? '/', 'http://localhost').searchParams
+        const forceOnFailure = params.get('refresh') === '1'
+        const payload = await check(forceOnFailure ? { forceOnFailure: true } : undefined)
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',

@@ -32,7 +32,7 @@ import {
   signVolcengineOpenApiRequest,
   VOLCENGINE_ARK_API_VERSION,
   VOLCENGINE_DEFAULT_REGION,
-  VOLCENGINE_OPENAPI_HOST,
+  volcengineOpenApiHostForRegion,
 } from './volcengine-sigv4.ts'
 
 /** Credential record scope owned by the `token-usage-quota` sub-component. */
@@ -252,16 +252,18 @@ async function callVolcengineArkAction(
     Region: region,
     Version: VOLCENGINE_ARK_API_VERSION,
   })
+  const host = volcengineOpenApiHostForRegion(region)
   const requestBody = '{}'
   const signed = signVolcengineOpenApiRequest({
     accessKeyId,
     secretAccessKey,
     region,
+    host,
     canonicalQuery,
     body: requestBody,
     ...(ctx.now !== undefined ? { now: ctx.now() } : {}),
   })
-  const url = `https://${VOLCENGINE_OPENAPI_HOST}/?${canonicalQuery}`
+  const url = `https://${host}/?${canonicalQuery}`
 
   let response: Response
   try {

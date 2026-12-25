@@ -166,6 +166,7 @@ export function CustomPricingDialog({
   }
 
   const startEdit = (entry: CustomModelPriceStatus): void => {
+    setOverride(null)
     setError(null)
     setNotice(null)
     setFormInitializedFor(null)
@@ -173,6 +174,7 @@ export function CustomPricingDialog({
   }
 
   const backToList = (): void => {
+    setOverride(null)
     setError(null)
     setNotice(null)
     setFormInitializedFor(null)

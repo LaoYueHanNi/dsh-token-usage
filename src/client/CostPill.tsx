@@ -512,13 +512,20 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   const hasCacheAnchor = summary?.cacheSurvival?.anchor !== undefined
   useEffect(() => {
     if (nowMs !== undefined || !open) return
-    setClockMs(Date.now())
-    if (peakSchedule !== undefined || !hasCacheAnchor) return
-    const timer = window.setInterval(() => {
+    const refreshClock = (): void => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       setClockMs(Date.now())
-    }, PEAK_CLOCK_TICK_MS)
-    return () => { window.clearInterval(timer) }
+    }
+    setClockMs(Date.now())
+    if (peakSchedule !== undefined || !hasCacheAnchor) return
+    const timer = window.setInterval(refreshClock, PEAK_CLOCK_TICK_MS)
+    window.addEventListener('focus', refreshClock)
+    document.addEventListener('visibilitychange', refreshClock)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refreshClock)
+      document.removeEventListener('visibilitychange', refreshClock)
+    }
   }, [nowMs, open, peakSchedule, hasCacheAnchor])
 
   // Body-portaled fixed placement (escapes composerSeat's `will-change: transform`
@@ -559,6 +566,9 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   const peakTz = peakSchedule !== undefined
     ? (peakSchedule.tzOffsetHours ?? slotTzOffsetHours(peakSchedule.slots[0], SLOT_TZ_OFFSET_HOURS))
     : SLOT_TZ_OFFSET_HOURS
+  const peakTzHintText = peakTz === SLOT_TZ_OFFSET_HOURS
+    ? t('panel.peak.tzHint')
+    : t('panel.peak.tzHintCustom', { offset: formatUtcOffset(peakTz) })
   const peakStatus = peakSchedule !== undefined && costsAvailable(summary.costState)
     ? peakScheduleStatus(peakSchedule, effectiveNowMs)
     : undefined
@@ -597,7 +607,15 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
   const detailChildren = detail?.children
   const hasChildActivity = (child: ChildUsageSummary | undefined): boolean =>
     child !== undefined && (child.total.requests > 0 || (child.total.failures ?? 0) > 0)
-  let sideCount = sideIdSet.size
+  const serverSessionIdSet = summary.sessionIds !== undefined ? new Set(summary.sessionIds) : null
+  const isConfirmedBlankLocal = (id: string): boolean => {
+    if (serverSessionIdSet !== null && serverSessionIdSet.has(id)) return false
+    const row = (byId as Record<string, { blank?: boolean } | undefined>)[id]
+    return row?.blank === true
+  }
+  let sideCount = detail === null
+    ? [...sideIdSet].filter(id => !isConfirmedBlankLocal(id)).length
+    : sideIdSet.size
   let sideCostFromDetail = 0
   let sideTokensFromDetail = 0
   if (detailChildren !== undefined && sideIdSet.size > 0) {
@@ -613,8 +631,10 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
     sideCount = activeSideCount
   }
 
-  let subCount = subagentIdSet.size
-  if (detailChildren !== undefined && subagentIdSet.size > 0 && sideCount > 0) {
+  let subCount = detail === null
+    ? [...subagentIdSet].filter(id => !isConfirmedBlankLocal(id)).length
+    : subagentIdSet.size
+  if (detailChildren !== undefined && subagentIdSet.size > 0) {
     const hasAnySubagentUsage = [...subagentIdSet].some(id => hasChildActivity(detailChildren[id]))
     if (!hasAnySubagentUsage) subCount = 0
   }
@@ -685,7 +705,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
     ? [
         `${t(peakStatus.isPeak ? 'panel.peak.activePeak' : 'panel.peak.activeOffPeak')}${peakStatus.isPeak && peakStatus.multiplier !== undefined ? ` ×${peakStatus.multiplier}` : ''}`,
         peakTransitionText,
-        t('panel.peak.tzHint'),
+        peakTzHintText,
       ]
     : []
   const cacheTitleLabel = isCacheMiss && cacheMissText !== null
@@ -779,7 +799,7 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
             {peakStatus !== undefined && (
               <div
                 className={`${styles.peakBanner} ${peakStatus.isPeak ? styles.peakBannerPeak : styles.peakBannerOffPeak}`}
-                title={t('panel.peak.tzHint')}
+                title={peakTzHintText}
                 data-peak-banner={peakStatus.isPeak ? 'peak' : 'off-peak'}
               >
                 <div className={styles.peakBannerMain}>
@@ -923,17 +943,23 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
               {budget.blocked === true && (
                 <div className={styles.budgetBlockedNote}>{t('panel.budget.blocked')}</div>
               )}
-              {activeProviderBudget !== undefined && (
+              {activeProviderBudget !== undefined && (() => {
+                const providerBudgetHeaderText = t('panel.budget.providerHeader', {
+                  provider: localizedProviderLabel(
+                    activeProviderBudget.provider,
+                    activeProviderBudget.displayName ?? detail?.providerNames?.[activeProviderBudget.provider],
+                    t,
+                  ),
+                })
+                return (
                 <>
-                  <div className={styles.budgetFooterRow} data-budget-provider-header={activeProviderBudget.provider}>
-                    <span className={styles.budgetFooterLabel}>
-                      {t('panel.budget.providerHeader', {
-                        provider: localizedProviderLabel(
-                          activeProviderBudget.provider,
-                          activeProviderBudget.displayName ?? detail?.providerNames?.[activeProviderBudget.provider],
-                          t,
-                        ),
-                      })}
+                  <div
+                    className={styles.budgetFooterHeaderRow}
+                    data-budget-provider-header={activeProviderBudget.provider}
+                    title={providerBudgetHeaderText}
+                  >
+                    <span className={styles.budgetFooterHeaderLabel}>
+                      {providerBudgetHeaderText}
                     </span>
                   </div>
                   {activeProviderBudget.periods.map(item => {
@@ -964,7 +990,8 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
                     <div className={styles.budgetBlockedNote}>{t('panel.budget.providerBlocked')}</div>
                   )}
                 </>
-              )}
+                )
+              })()}
             </div>
           )}
         </div>

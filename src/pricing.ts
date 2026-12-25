@@ -788,9 +788,6 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
     if (automatic.modelId !== undefined) {
       return { ...saved, state: 'cloud-available', cloudModelId: automatic.modelId }
     }
-    if (feed === null) {
-      return { ...saved, state: 'pricing-unavailable' }
-    }
     if (savedByName.get(modelKey(saved.modelId))?.state === 'active') {
       return { ...saved, state: 'shadowed-by-association' }
     }

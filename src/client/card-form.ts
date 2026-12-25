@@ -1708,7 +1708,9 @@ export class CardForm {
   /** The resolved (draft-free) text of one field; '' means inherited. */
   private effectiveOf(field: CardField): string {
     const value = this.snapshot().value?.[field]
-    return typeof value === 'string' ? value : ''
+    if (typeof value !== 'string') return ''
+    if (field === 'updateChannel' && value === 'auto') return ''
+    return value
   }
 
   /** The effective (draft-or-resolved) text of one field; '' means inherited. */

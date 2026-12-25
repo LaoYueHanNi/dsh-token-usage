@@ -162,6 +162,8 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
           ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
           ...(peakRules !== undefined ? { peakRules } : {}),
+          includeHeatmap: false,
+          includeComparison: false,
           logger,
         })
         const { meta, context, summary } = loaded

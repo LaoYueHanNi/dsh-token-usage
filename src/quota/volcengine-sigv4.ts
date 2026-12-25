@@ -13,8 +13,16 @@
 
 import { createHash, createHmac } from 'node:crypto'
 
-/** Public Volcengine OpenAPI control-plane gateway host. */
+/** Public Volcengine OpenAPI control-plane gateway host (China mainland). */
 export const VOLCENGINE_OPENAPI_HOST = 'open.volcengineapi.com'
+
+/** Public BytePlus OpenAPI control-plane gateway host (international regions). */
+export const BYTEPLUS_OPENAPI_HOST = 'open.byteplusapi.com'
+
+/** Resolve the control-plane OpenAPI gateway host for a normalized Ark region. */
+export function volcengineOpenApiHostForRegion(region: string): string {
+  return region.toLowerCase().startsWith('cn-') ? VOLCENGINE_OPENAPI_HOST : BYTEPLUS_OPENAPI_HOST
+}
 
 /** Ark OpenAPI version for Coding Plan & Agent Plan usage queries. */
 export const VOLCENGINE_ARK_API_VERSION = '2024-01-01'

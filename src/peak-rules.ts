@@ -255,21 +255,27 @@ export function expandPeakWindows(windows: readonly PeakRuleWindow[]): RateWindo
       expanded.push({ startMinute: start, endMinute: end })
     } else {
       expanded.push({ startMinute: start, endMinute: 1440 })
-      if (end > 0) expanded.push({ startMinute: 0, endMinute: end })
+      if (end > 0) expanded.push({ startMinute: 0, endMinute: end, inheritedFromPreviousDay: true })
     }
   }
   if (expanded.length <= 1) return expanded
-  expanded.sort((a, b) => a.startMinute - b.startMinute || a.endMinute - b.endMinute)
+  expanded.sort((a, b) =>
+    Number(a.inheritedFromPreviousDay === true) - Number(b.inheritedFromPreviousDay === true)
+    || a.startMinute - b.startMinute
+    || a.endMinute - b.endMinute,
+  )
   const merged: RateWindow[] = [{ ...expanded[0]! }]
   for (let i = 1; i < expanded.length; i += 1) {
     const next = expanded[i]!
     const prev = merged[merged.length - 1]!
-    if (next.startMinute <= prev.endMinute) {
+    const sameOrigin = Boolean(prev.inheritedFromPreviousDay) === Boolean(next.inheritedFromPreviousDay)
+    if (sameOrigin && next.startMinute <= prev.endMinute) {
       if (next.endMinute > prev.endMinute) prev.endMinute = next.endMinute
     } else {
       merged.push({ ...next })
     }
   }
+  merged.sort((a, b) => a.startMinute - b.startMinute || a.endMinute - b.endMinute)
   return merged
 }
 

@@ -172,40 +172,21 @@
   background: light-dark(#92400e, #fbbf24);
 }
 
-/* Hover/focus popover anchored to the active cell with horizontal & vertical flip. */
+/* Hover/focus popover portaled to document.body and positioned via useFloatingOverlay. */
 .tooltip {
-  position: absolute;
-  bottom: calc(100% + 7px);
-  z-index: 20;
+  position: fixed;
+  z-index: 60;
   pointer-events: none;
+  max-width: min(280px, calc(100vw - 24px));
   padding: 6px 8px;
   border-radius: 7px;
   border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
   background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, light-dark(#ffffff, #18181b)));
   color: var(--dsw-alias-label-primary);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
-  white-space: nowrap;
   font-size: 11px;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
-}
-
-.tooltipBelow {
-  bottom: auto;
-  top: calc(100% + 7px);
-}
-
-.tooltipLeft {
-  left: 0;
-}
-
-.tooltipCenter {
-  left: 50%;
-  transform: translateX(-50%);
-}
-
-.tooltipRight {
-  right: 0;
 }
 
 .tipDay {
@@ -237,11 +218,4 @@
   height: 9px;
   border-radius: 2px;
   flex: none;
-}
-
-.empty {
-  margin: 0;
-  text-align: center;
-  font-size: 12px;
-  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
 }

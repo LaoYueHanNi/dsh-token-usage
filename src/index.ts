@@ -1083,7 +1083,8 @@ export function apply(ctx: Context, config: Config = {}) {
    *   effective URL, so post-startup edits re-sync at most once per burst.
    */
   const requestSync = (): void => {
-    if (lastSyncedUrl !== undefined && Date.now() < startupUntil) return
+    const nextUrl = resolvePricingUrls(effectiveInput())[0]
+    if (lastSyncedUrl !== undefined && lastSyncedUrl === nextUrl && Date.now() < startupUntil) return
     if (pendingSync !== undefined) return
     retryAttempt = 0
     clearRetryTimer()

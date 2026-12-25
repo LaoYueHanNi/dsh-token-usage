@@ -915,6 +915,12 @@ export interface ModelPricing {
 export interface RateWindow {
   startMinute: number
   endMinute: number
+  /**
+   * True for the post-midnight tail (`[0, end)`) split from an overnight peak
+   * window (`start > end`): date/weekday filters (`daysOfWeek`, `offDays`,
+   * `workDays`) evaluate against the previous calendar day when true.
+   */
+  inheritedFromPreviousDay?: boolean
 }
 
 /** Named holiday/exception calendar from the cloud pricing feed. */
@@ -1110,7 +1116,15 @@ export function scheduleAppliesOnEpochDay(
     const tz = slotTzOffsetHours(slot, tzOffsetHours)
     const dayKey = localDayKey(epochSeconds, tz)
     const weekday = localWeekday(epochSeconds, tz)
-    if (slotAppliesOnDay(slot, dayKey, weekday)) return true
+    if (slot.windows.some(w => w.inheritedFromPreviousDay !== true) && slotAppliesOnDay(slot, dayKey, weekday)) {
+      return true
+    }
+    if (slot.windows.some(w => w.inheritedFromPreviousDay === true)) {
+      const prevEpoch = epochSeconds - 86400
+      if (slotAppliesOnDay(slot, localDayKey(prevEpoch, tz), localWeekday(prevEpoch, tz))) {
+        return true
+      }
+    }
   }
   return false
 }
@@ -1137,6 +1151,8 @@ export function matchingDailySlot(
   let minute = 0
   let weekday = 1
   let dayKey = ''
+  let prevWeekday = 1
+  let prevDayKey = ''
   for (let index = 0; index < slots.length; index++) {
     const slot = slots[index]!
     const tz = slotTzOffsetHours(slot, tzOffsetHours)
@@ -1145,10 +1161,21 @@ export function matchingDailySlot(
       minute = localMinuteOfDay(epochSeconds, tz)
       weekday = localWeekday(epochSeconds, tz)
       dayKey = localDayKey(epochSeconds, tz)
+      const prevEpoch = epochSeconds - 86400
+      prevWeekday = localWeekday(prevEpoch, tz)
+      prevDayKey = localDayKey(prevEpoch, tz)
     }
-    if (!slotAppliesOnDay(slot, dayKey, weekday)) continue
+    let todayAllowed: boolean | undefined
+    let prevDayAllowed: boolean | undefined
     for (const window of slot.windows) {
-      if (window.startMinute <= minute && minute < window.endMinute) return index
+      if (window.startMinute > minute || minute >= window.endMinute) continue
+      if (window.inheritedFromPreviousDay === true) {
+        if (prevDayAllowed === undefined) prevDayAllowed = slotAppliesOnDay(slot, prevDayKey, prevWeekday)
+        if (prevDayAllowed) return index
+      } else {
+        if (todayAllowed === undefined) todayAllowed = slotAppliesOnDay(slot, dayKey, weekday)
+        if (todayAllowed) return index
+      }
     }
   }
   return -1
@@ -1289,9 +1316,20 @@ export function peakWindowsInEpochSpan(
     for (let day = startDay; day <= endDay; day++) {
       const weekday = (((day + 3) % 7) + 7) % 7 + 1
       const dayKey = dayKeyFromLocalDayNumber(day)
-      if (!slotAppliesOnDay(slot, dayKey, weekday)) continue
+      const prevDay = day - 1
+      const prevWeekday = (((prevDay + 3) % 7) + 7) % 7 + 1
+      const prevDayKey = dayKeyFromLocalDayNumber(prevDay)
+      let todayAllowed: boolean | undefined
+      let prevDayAllowed: boolean | undefined
       for (const win of slot.windows) {
         if (win.endMinute <= win.startMinute) continue
+        if (win.inheritedFromPreviousDay === true) {
+          if (prevDayAllowed === undefined) prevDayAllowed = slotAppliesOnDay(slot, prevDayKey, prevWeekday)
+          if (!prevDayAllowed) continue
+        } else {
+          if (todayAllowed === undefined) todayAllowed = slotAppliesOnDay(slot, dayKey, weekday)
+          if (!todayAllowed) continue
+        }
         const winStartMs = (day * 86400 + win.startMinute * 60 - offsetSec) * 1000
         const winEndMs = (day * 86400 + win.endMinute * 60 - offsetSec) * 1000
         const s = Math.max(startMs, winStartMs)

@@ -11,14 +11,16 @@
  * @module token-usage/client/ActivityHeatmap
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { UsageDayRow, UsageHeatmapDay } from '../wire.ts'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatTokens } from './format.ts'
 import { dayKeyOf, totalTokens } from './day.ts'
 import type { TrendActiveSummary, TrendChartMetric } from './TrendChart.tsx'
+import { useFloatingOverlay } from './use-floating-overlay.ts'
 import styles from './ActivityHeatmap.module.css'
 
 /** Minimum visible week columns (fits comfortably in 390px viewports). */
@@ -210,18 +212,34 @@ export function buildHeatmapGrid(input: {
   let lastMonth = -1
   let lastLabeledCol = -MIN_MONTH_LABEL_GAP_COLS
   for (let col = 0; col < rawCols.length; col += 1) {
-    const firstSlot = rawCols[col]!.find(slot => slot !== null)
-    if (firstSlot === undefined || firstSlot === null) {
+    const validSlots = rawCols[col]!.filter((slot): slot is NonNullable<typeof slot> => slot !== null)
+    const firstSlot = validSlots[0]
+    if (firstSlot === undefined) {
       monthLabels.push('')
       continue
     }
-    const month = firstSlot.date.getMonth()
+    let month = firstSlot.date.getMonth()
+    // If column 0 only carries a 1–3 day remnant of the previous month while
+    // the majority of the week belongs to the new month, attribute column 0 to
+    // the majority month so the new month's label is never suppressed.
+    if (col === 0 && validSlots.length >= 4) {
+      const counts = new Map<number, number>()
+      for (const slot of validSlots) {
+        const m = slot.date.getMonth()
+        counts.set(m, (counts.get(m) ?? 0) + 1)
+      }
+      for (const [m, count] of counts) {
+        if (count >= 4) {
+          month = m
+          break
+        }
+      }
+    }
     if (month !== lastMonth && col - lastLabeledCol >= MIN_MONTH_LABEL_GAP_COLS) {
       lastMonth = month
       lastLabeledCol = col
       monthLabels.push(monthLabel(month))
     } else {
-      if (month !== lastMonth) lastMonth = month
       monthLabels.push('')
     }
   }
@@ -242,12 +260,6 @@ function levelClassOf(level: HeatmapLevel, metric: TrendChartMetric): string {
   if (level === 0) return styles['lvl0'] ?? ''
   const key = metric === 'cost' ? `cost${level}` : `tok${level}`
   return styles[key as keyof typeof styles] ?? ''
-}
-
-function tooltipAlignClassOf(colIndex: number, totalCols: number): string {
-  if (colIndex <= 2) return styles['tooltipLeft'] ?? ''
-  if (colIndex >= totalCols - 3) return styles['tooltipRight'] ?? ''
-  return styles['tooltipCenter'] ?? ''
 }
 
 /** Compact 5-step intensity scale legend for the trend card header. */
@@ -323,9 +335,13 @@ export function ActivityHeatmap({
   t,
 }: ActivityHeatmapProps): ReactNode {
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const cellButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
+  const activeAnchorRef = useRef<HTMLElement | null>(null)
+  const tooltipRef = useRef<HTMLDivElement | null>(null)
   const fallbackWeeks = compact ? 16 : 26
   const [weeks, setWeeks] = useState<number>(fallbackWeeks)
   const [activeDay, setActiveDay] = useState<string | null>(null)
+  const [focusedDay, setFocusedDay] = useState<string | null>(null)
 
   useEffect(() => {
     const node = rootRef.current
@@ -367,6 +383,62 @@ export function ActivityHeatmap({
     [resolvedDays, resolvedEndDay, weeks, effectiveMetric, from, to, t],
   )
 
+  const flatCells = useMemo(() => {
+    const list: HeatmapCellData[] = []
+    for (const column of grid.columns) {
+      for (const cell of column) {
+        if (cell !== null) list.push(cell)
+      }
+    }
+    return list
+  }, [grid.columns])
+
+  const cellByDay = useMemo(() => {
+    const map = new Map<string, HeatmapCellData>()
+    for (const cell of flatCells) map.set(cell.day, cell)
+    return map
+  }, [flatCells])
+
+  const defaultFocusDay = useMemo(() => {
+    const selected = flatCells.find(cell => cell.isSelectedDay)
+    if (selected !== undefined) return selected.day
+    for (let i = flatCells.length - 1; i >= 0; i -= 1) {
+      if (flatCells[i]!.hasActivity) return flatCells[i]!.day
+    }
+    return flatCells[flatCells.length - 1]?.day ?? null
+  }, [flatCells])
+
+  const effectiveFocusDay = focusedDay !== null && cellByDay.has(focusedDay)
+    ? focusedDay
+    : defaultFocusDay
+
+  const activeCell = activeDay !== null ? (cellByDay.get(activeDay) ?? null) : null
+  activeAnchorRef.current = activeCell !== null
+    ? (cellButtonRefs.current.get(activeCell.day) ?? null)
+    : null
+
+  const dismissActive = useCallback(() => {
+    setActiveDay(null)
+    onActiveChange?.(null)
+  }, [onActiveChange])
+
+  const overlay = useFloatingOverlay({
+    open: activeCell !== null,
+    anchor: activeAnchorRef,
+    panelRef: tooltipRef,
+    preferredSide: 'top',
+    align: 'center',
+    gap: 8,
+    margin: 12,
+    estimatedWidth: 230,
+    estimatedHeight: 54,
+    constrainHeight: false,
+    onOutsideScroll: 'close',
+    onResize: 'close',
+    onDismiss: dismissActive,
+    layoutDeps: [activeCell?.day ?? ''],
+  })
+
   useEffect(() => {
     onSummaryChange?.({ weeks: grid.weeks, activeDays: grid.activeDays })
   }, [grid.weeks, grid.activeDays, onSummaryChange])
@@ -377,10 +449,10 @@ export function ActivityHeatmap({
 
   const activateCell = (cell: HeatmapCellData | null): void => {
     if (cell === null) {
-      setActiveDay(null)
-      onActiveChange?.(null)
+      dismissActive()
       return
     }
+    activeAnchorRef.current = cellButtonRefs.current.get(cell.day) ?? null
     setActiveDay(cell.day)
     if (!cell.hasActivity) {
       onActiveChange?.({
@@ -399,6 +471,13 @@ export function ActivityHeatmap({
     })
   }
 
+  const moveFocusTo = (target: HeatmapCellData | null | undefined): void => {
+    if (target === null || target === undefined) return
+    setFocusedDay(target.day)
+    const button = cellButtonRefs.current.get(target.day)
+    button?.focus()
+  }
+
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, cell: HeatmapCellData): void => {
     if (event.key === 'Escape') {
       activateCell(null)
@@ -408,6 +487,31 @@ export function ActivityHeatmap({
       event.preventDefault()
       activateCell(null)
       onDayClick(cell.day)
+      return
+    }
+    const idx = flatCells.findIndex(item => item.day === cell.day)
+    if (idx < 0) return
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      moveFocusTo(flatCells[idx - 1])
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      moveFocusTo(flatCells[idx + 1])
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      const targetCol = grid.columns[cell.colIndex - 1]
+      moveFocusTo(targetCol?.[cell.rowIndex] ?? flatCells[Math.max(0, idx - 7)])
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      const targetCol = grid.columns[cell.colIndex + 1]
+      const fallbackLast = targetCol?.reduce<HeatmapCellData | null>((acc, slot) => slot ?? acc, null)
+      moveFocusTo(targetCol?.[cell.rowIndex] ?? fallbackLast)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      moveFocusTo(flatCells[0])
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      moveFocusTo(flatCells[flatCells.length - 1])
     }
   }
 
@@ -442,15 +546,14 @@ export function ActivityHeatmap({
                 <span key={idx} className={styles['weekdayLabel']}>{label}</span>
               ))}
             </div>
-            <div className={styles['weeks']} role="grid" aria-label={t('chart.heatmap.aria', { weeks: String(grid.weeks) })}>
+            <div className={styles['weeks']} role="group" aria-label={t('chart.heatmap.aria', { weeks: String(grid.weeks) })}>
               {grid.columns.map((column, colIndex) => (
-                <div key={colIndex} className={styles['weekCol']} role="row">
+                <div key={colIndex} className={styles['weekCol']}>
                   {column.map((cell, rowIndex) => {
                     if (cell === null) {
                       return <span key={rowIndex} className={styles['cellSpacer']} aria-hidden="true" />
                     }
                     const clickable = cell.hasActivity && onDayClick !== undefined
-                    const isActive = activeDay === cell.day
                     const cellClass = [
                       styles['cell'],
                       levelClassOf(cell.level, effectiveMetric),
@@ -464,12 +567,15 @@ export function ActivityHeatmap({
                         requests: cell.requests.toLocaleString(),
                       })
                       : t('chart.heatmap.cellAriaEmpty', { day: cell.day })
-                    const alignClass = tooltipAlignClassOf(colIndex, grid.columns.length)
-                    const belowClass = rowIndex <= 1 ? styles['tooltipBelow'] : ''
                     return (
-                      <div key={cell.day} className={styles['cellWrap']} role="gridcell">
+                      <div key={cell.day} className={styles['cellWrap']}>
                         <button
+                          ref={el => {
+                            if (el !== null) cellButtonRefs.current.set(cell.day, el)
+                            else cellButtonRefs.current.delete(cell.day)
+                          }}
                           type="button"
+                          tabIndex={cell.day === effectiveFocusDay ? 0 : -1}
                           className={cellClass}
                           data-heatmap-day={cell.day}
                           data-heatmap-level={String(cell.level)}
@@ -479,7 +585,10 @@ export function ActivityHeatmap({
                           aria-disabled={clickable ? undefined : true}
                           onMouseEnter={() => activateCell(cell)}
                           onMouseLeave={() => { if (activeDay === cell.day) activateCell(null) }}
-                          onFocus={() => activateCell(cell)}
+                          onFocus={() => {
+                            setFocusedDay(cell.day)
+                            activateCell(cell)
+                          }}
                           onBlur={() => { if (activeDay === cell.day) activateCell(null) }}
                           onKeyDown={event => handleKeyDown(event, cell)}
                           onClick={() => {
@@ -489,29 +598,6 @@ export function ActivityHeatmap({
                             }
                           }}
                         />
-                        {isActive && (
-                          <div
-                            role="tooltip"
-                            className={`${styles['tooltip']} ${alignClass} ${belowClass ?? ''}`}
-                          >
-                            <div className={styles['tipDay']}>{cell.day}</div>
-                            {cell.hasActivity
-                              ? (
-                                <>
-                                  <div className={styles['tipMeta']}>
-                                    {formatTokens(cell.tokens)}
-                                    {costAvailable && cell.cost !== undefined ? ` · ${formatCost(cell.cost, view)}` : ''}
-                                    {' · '}
-                                    {t('chart.tooltip.requests', { count: cell.requests.toLocaleString() })}
-                                  </div>
-                                  {clickable && (
-                                    <div className={styles['tipHint']}>{t('chart.heatmap.drillHint')}</div>
-                                  )}
-                                </>
-                              )
-                              : <div className={styles['tipMeta']}>{t('chart.heatmap.emptyDay')}</div>}
-                          </div>
-                        )}
                       </div>
                     )
                   })}
@@ -521,6 +607,33 @@ export function ActivityHeatmap({
           </div>
         </div>
       </div>
+      {activeCell !== null && overlay.portalTarget !== null && createPortal(
+        <div
+          ref={tooltipRef}
+          role="tooltip"
+          data-side={overlay.side}
+          className={styles['tooltip']}
+          style={{ left: `${overlay.left}px`, top: `${overlay.top}px` }}
+        >
+          <div className={styles['tipDay']}>{activeCell.day}</div>
+          {activeCell.hasActivity
+            ? (
+              <>
+                <div className={styles['tipMeta']}>
+                  {formatTokens(activeCell.tokens)}
+                  {costAvailable && activeCell.cost !== undefined ? ` · ${formatCost(activeCell.cost, view)}` : ''}
+                  {' · '}
+                  {t('chart.tooltip.requests', { count: activeCell.requests.toLocaleString() })}
+                </div>
+                {onDayClick !== undefined && (
+                  <div className={styles['tipHint']}>{t('chart.heatmap.drillHint')}</div>
+                )}
+              </>
+            )
+            : <div className={styles['tipMeta']}>{t('chart.heatmap.emptyDay')}</div>}
+        </div>,
+        overlay.portalTarget,
+      )}
     </div>
   )
 }

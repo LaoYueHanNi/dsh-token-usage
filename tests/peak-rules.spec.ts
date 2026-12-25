@@ -151,13 +151,31 @@ describe('peak-rules validation and normalization', () => {
 
   it('expands cross-midnight windows and merges overlapping spans', () => {
     expect(expandPeakWindows([{ startMinute: 1320, endMinute: 120 }])).toEqual([
-      { startMinute: 0, endMinute: 120 },
+      { startMinute: 0, endMinute: 120, inheritedFromPreviousDay: true },
       { startMinute: 1320, endMinute: 1440 },
     ])
     expect(expandPeakWindows([
       { startMinute: 540, endMinute: 720 },
       { startMinute: 660, endMinute: 900 },
     ])).toEqual([{ startMinute: 540, endMinute: 900 }])
+  })
+
+  it('evaluates weekday/holiday filters against the originating day for cross-midnight tails', () => {
+    const slot = {
+      windows: expandPeakWindows([{ startMinute: 1320, endMinute: 120 }]),
+      rates: { input: 2, output: 4 },
+      daysOfWeek: [1, 2, 3, 4, 5],
+      tzOffsetHours: 8,
+    }
+    // Friday 2026-12-25 23:00 UTC+8 -> peak
+    const friNight = Date.UTC(2026, 11, 25, 15, 0, 0) / 1000
+    // Saturday 2026-12-26 01:00 UTC+8 (tail of Friday) -> still peak
+    const satEarly = Date.UTC(2026, 11, 25, 17, 0, 0) / 1000
+    // Monday 2026-12-28 01:00 UTC+8 (tail of Sunday) -> off-peak
+    const monEarly = Date.UTC(2026, 11, 27, 17, 0, 0) / 1000
+    expect(matchingDailySlot([slot], friNight, 8)).toBe(0)
+    expect(matchingDailySlot([slot], satEarly, 8)).toBe(0)
+    expect(matchingDailySlot([slot], monEarly, 8)).toBe(-1)
   })
 
   it('normalizes and compares rules deterministically', () => {

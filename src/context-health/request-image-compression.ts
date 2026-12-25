@@ -607,7 +607,7 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
           const resultBytes = readResultBytes(result)
           if (resultBytes !== undefined
             && canFallbackToOriginal(ref, target)
-            && resultBytes >= ref.bytes) {
+            && resultBytes > ref.bytes) {
             const passthroughTarget: ImageRequestTargetLike = {
               ...target,
               imageTargetBytes: Math.min(target.maxImageBytes, Math.max(target.imageTargetBytes, ref.bytes)),

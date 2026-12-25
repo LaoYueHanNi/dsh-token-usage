@@ -113,6 +113,8 @@ async function loadBillShare(
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
     ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     ...(peakRules !== undefined ? { peakRules } : {}),
+    includeHeatmap: false,
+    includeComparison: false,
     nowMs: now.getTime(),
     logger,
   }

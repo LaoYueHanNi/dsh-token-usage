@@ -237,8 +237,14 @@ export interface UpdateCheckerOptions {
   logger?: LoggerLike
 }
 
+/** Optional flags for a single update-check invocation. */
+export interface UpdateCheckCallOptions {
+  /** When true, bypass an active offline/failure backoff cache entry and probe immediately. */
+  forceOnFailure?: boolean
+}
+
 /** Host-side cached update checker function. */
-export type UpdateChecker = () => Promise<UpdateCheckPayload>
+export type UpdateChecker = (options?: UpdateCheckCallOptions) => Promise<UpdateCheckPayload>
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -336,9 +342,10 @@ export function createUpdateChecker(options: UpdateCheckerOptions = {}): UpdateC
     }
   }
 
-  return async (): Promise<UpdateCheckPayload> => {
+  return async (callOptions?: UpdateCheckCallOptions): Promise<UpdateCheckPayload> => {
     const currentMs = now()
-    if (cached !== undefined && currentMs < cached.expiresAt) {
+    const skipFailedCache = callOptions?.forceOnFailure === true && cached?.distTags === null
+    if (cached !== undefined && currentMs < cached.expiresAt && !skipFailedCache) {
       return buildPayload(cached.distTags, cached.checkedAt)
     }
     if (inflight !== undefined) {

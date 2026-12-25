@@ -39,7 +39,7 @@ export interface UpdateBadgeProps {
   /** Host plugin manager updater bridge; when omitted, degrades to Plugins-page hint. */
   updater?: PluginUpdater | undefined
   /** Optional update-check loader override (defaults to `fetchUpdateCheck`). */
-  checkUpdate?: ((signal?: AbortSignal) => Promise<UpdateCheckPayload | null>) | undefined
+  checkUpdate?: ((signal?: AbortSignal, options?: { readonly refresh?: boolean }) => Promise<UpdateCheckPayload | null>) | undefined
   /** Timeout guard (ms) while awaiting `updateBundle`; defaults to 3 minutes. */
   timeoutMs?: number | undefined
 }
@@ -75,6 +75,9 @@ export function UpdateBadge({
   const [info, setInfo] = useState<UpdateCheckPayload | null>(null)
   const [capability, setCapability] = useState<PluginUpdateCapability | null>(null)
   const [phase, setPhase] = useState<BadgePhase>('idle')
+  const [lockedVersion, setLockedVersion] = useState<string | null>(null)
+  const lockedVersionRef = useRef<string | null>(null)
+  lockedVersionRef.current = lockedVersion
   const [restartRequired, setRestartRequired] = useState(false)
   const [errorReason, setErrorReason] = useState<string>('')
 
@@ -96,10 +99,18 @@ export function UpdateBadge({
   useEffect(() => {
     const controller = new AbortController()
     let alive = true
-    void checkUpdate(controller.signal).then((payload) => {
+    const refresh = checkSeq > 0
+    void checkUpdate(controller.signal, refresh ? { refresh: true } : undefined).then((payload) => {
       if (!alive) return
       setInfo(payload)
-      setPhase(current => (current === 'updating' ? current : 'idle'))
+      setPhase(current => {
+        if (current === 'updating') return current
+        if (current === 'success') {
+          const nextCandidate = payload?.candidateVersion ?? null
+          if (nextCandidate === null || nextCandidate === lockedVersionRef.current) return current
+        }
+        return 'idle'
+      })
     })
     return () => {
       alive = false
@@ -152,6 +163,7 @@ export function UpdateBadge({
       clearTimeout(timeoutRef.current)
       timeoutRef.current = undefined
     }
+    setLockedVersion(candidateVersion)
     setPhase('updating')
     setErrorReason('')
 
@@ -210,6 +222,40 @@ export function UpdateBadge({
     }
   }, [cancelConfirm])
 
+  const dismissToIdle = useCallback(() => {
+    setErrorReason('')
+    setPhase('idle')
+  }, [])
+
+  if (phase === 'updating' && lockedVersion !== null) {
+    return (
+      <div className={styles['wrap']} data-update-badge="updating">
+        <button
+          type="button"
+          className={styles['badgeBtn']}
+          disabled
+          aria-busy="true"
+        >
+          <SpinnerIcon />
+          <span className={styles['label']}>{t('update.updating', { version: lockedVersion })}</span>
+        </button>
+      </div>
+    )
+  }
+
+  if (phase === 'success' && lockedVersion !== null) {
+    const text = restartRequired
+      ? t('update.successRestart', { version: lockedVersion })
+      : t('update.successReload', { version: lockedVersion })
+    return (
+      <div className={styles['wrap']} data-update-badge="success">
+        <span className={`${styles['staticBadge']} ${styles['successBadge']}`} role="status">
+          <span className={styles['label']}>{text}</span>
+        </span>
+      </div>
+    )
+  }
+
   if (info === null || candidateVersion === null || capability === null) {
     return null
   }
@@ -244,40 +290,13 @@ export function UpdateBadge({
     )
   }
 
-  if (phase === 'updating') {
-    return (
-      <div className={styles['wrap']} data-update-badge="updating">
-        <button
-          type="button"
-          className={styles['badgeBtn']}
-          disabled
-          aria-busy="true"
-        >
-          <SpinnerIcon />
-          <span className={styles['label']}>{t('update.updating', { version: candidateVersion })}</span>
-        </button>
-      </div>
-    )
-  }
-
-  if (phase === 'success') {
-    const text = restartRequired
-      ? t('update.successRestart', { version: candidateVersion })
-      : t('update.successReload', { version: candidateVersion })
-    return (
-      <div className={styles['wrap']} data-update-badge="success">
-        <span className={`${styles['staticBadge']} ${styles['successBadge']}`} role="status">
-          <span className={styles['label']}>{text}</span>
-        </span>
-      </div>
-    )
-  }
-
   if (phase === 'error') {
-    const message = t('update.failed', { reason: errorReason || t('update.error.unknown') })
+    const reasonText = errorReason || t('update.error.unknown')
+    const message = t('update.failed', { reason: reasonText })
+    const retryHint = t('update.tooltip.retry', { version: candidateVersion })
     return (
-      <div className={styles['wrap']} data-update-badge="error">
-        <HoverHint label={t('update.tooltip.retry', { version: candidateVersion })} side="bottom" tone="error">
+      <div className={`${styles['wrap']} ${styles['confirmGroup']}`} data-update-badge="error">
+        <HoverHint label={`${reasonText}\n${retryHint}`} side="bottom" tone="error" maxWidth={320}>
           <button
             type="button"
             className={`${styles['badgeBtn']} ${styles['errorBtn']}`}
@@ -286,6 +305,14 @@ export function UpdateBadge({
             <span className={styles['label']}>{message}</span>
           </button>
         </HoverHint>
+        <button
+          type="button"
+          className={styles['cancelBtn']}
+          aria-label={t('update.cancel')}
+          onClick={dismissToIdle}
+        >
+          ×
+        </button>
       </div>
     )
   }

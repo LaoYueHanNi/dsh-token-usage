@@ -104,9 +104,13 @@ export function decodeUpdateCheckPayload(raw: unknown): UpdateCheckPayload | nul
  * Never throws: older hosts (404), network failures, or malformed responses
  * silently resolve to `null` so the main dashboard is unaffected.
  */
-export async function fetchUpdateCheck(signal?: AbortSignal): Promise<UpdateCheckPayload | null> {
+export async function fetchUpdateCheck(
+  signal?: AbortSignal,
+  options?: { readonly refresh?: boolean },
+): Promise<UpdateCheckPayload | null> {
   try {
-    const response = await fetch(UPDATE_CHECK_PATH, {
+    const url = options?.refresh === true ? `${UPDATE_CHECK_PATH}?refresh=1` : UPDATE_CHECK_PATH
+    const response = await fetch(url, {
       method: 'GET',
       credentials: 'same-origin',
       headers: { accept: 'application/json' },

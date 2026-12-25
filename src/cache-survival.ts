@@ -702,7 +702,7 @@ export function summarizeCacheSurvivalOverview(
       }
     }
     const sampleCount = hitCount + missCount
-    if (sampleCount === 0) continue
+    if (sampleCount === 0 || hitCount === 0) continue
 
     const fit = predictor.fit({ provider, model, nowMs: options.nowMs }, list)
     const meta = fit.meta

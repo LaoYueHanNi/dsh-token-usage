@@ -8,6 +8,7 @@ const TABLE_CHANGED_EVENT = 'token-usage:pricing-table-changed'
 const EXCLUDED_COST_PROVIDERS_CHANGED_EVENT = 'token-usage:excluded-cost-providers-changed'
 const PROVIDER_COST_MULTIPLIERS_CHANGED_EVENT = 'token-usage:provider-cost-multipliers-changed'
 const PEAK_RULES_CHANGED_EVENT = 'token-usage:peak-rules-changed'
+const BUDGET_CHANGED_EVENT = 'token-usage:budget-changed'
 let pricingRevision = 0
 
 export function getPricingRevision(): number { return pricingRevision }
@@ -27,6 +28,7 @@ export function pricingTableChanged(): void { publishPricingChange(TABLE_CHANGED
 export function excludedCostProvidersChanged(): void { publishPricingChange(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT) }
 export function providerCostMultipliersChanged(): void { publishPricingChange(PROVIDER_COST_MULTIPLIERS_CHANGED_EVENT) }
 export function peakRulesChanged(): void { publishPricingChange(PEAK_RULES_CHANGED_EVENT) }
+export function budgetChanged(): void { publishPricingChange(BUDGET_CHANGED_EVENT) }
 
 export function usePricingAssociationRefresh(refresh: () => void): void {
   const latest = useRef(refresh)
@@ -39,6 +41,7 @@ export function usePricingAssociationRefresh(refresh: () => void): void {
     window.addEventListener(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT, changed)
     window.addEventListener(PROVIDER_COST_MULTIPLIERS_CHANGED_EVENT, changed)
     window.addEventListener(PEAK_RULES_CHANGED_EVENT, changed)
+    window.addEventListener(BUDGET_CHANGED_EVENT, changed)
     return () => {
       window.removeEventListener(CHANGED_EVENT, changed)
       window.removeEventListener(CUSTOM_PRICING_CHANGED_EVENT, changed)
@@ -46,6 +49,7 @@ export function usePricingAssociationRefresh(refresh: () => void): void {
       window.removeEventListener(EXCLUDED_COST_PROVIDERS_CHANGED_EVENT, changed)
       window.removeEventListener(PROVIDER_COST_MULTIPLIERS_CHANGED_EVENT, changed)
       window.removeEventListener(PEAK_RULES_CHANGED_EVENT, changed)
+      window.removeEventListener(BUDGET_CHANGED_EVENT, changed)
     }
   }, [])
 }

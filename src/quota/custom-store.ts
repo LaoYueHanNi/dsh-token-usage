@@ -330,6 +330,11 @@ export class CustomQuotaManager {
         template: template.id,
         secrets: merged,
       })
+    } else if (this.#deps.credentialStore.writable) {
+      const existing = await this.#deps.credentialStore.read(provider)
+      if (existing !== undefined && existing.template !== '' && existing.template !== template.id) {
+        await this.#deps.credentialStore.remove(provider)
+      }
     }
 
     const nextRules: CustomQuotaConfigMap = {

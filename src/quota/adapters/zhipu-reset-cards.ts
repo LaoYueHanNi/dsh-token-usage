@@ -108,7 +108,14 @@ export function parseGlmWallClockMs(value: unknown): number | undefined {
     return value < 1e11 ? value * 1000 : value
   }
   if (typeof value !== 'string') return undefined
-  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?$/u.exec(value.trim())
+  const trimmed = value.trim()
+  if (trimmed === '') return undefined
+  // Explicit ISO-8601 timezone suffix (`Z` or `±HH:MM` / `±HHMM`): trust the offset.
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/iu.test(trimmed)) {
+    const parsed = Date.parse(trimmed)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?)?$/u.exec(trimmed)
   if (match === null) return undefined
   const y = Number(match[1])
   const mo = Number(match[2])
@@ -116,8 +123,9 @@ export function parseGlmWallClockMs(value: unknown): number | undefined {
   const h = Number(match[4] ?? '0')
   const mi = Number(match[5] ?? '0')
   const s = Number(match[6] ?? '0')
+  const msFrac = match[7] !== undefined ? Number(match[7].padEnd(3, '0')) : 0
   if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return undefined
-  const ms = Date.UTC(y, mo - 1, d, h, mi, s)
+  const ms = Date.UTC(y, mo - 1, d, h, mi, s, msFrac)
   const check = new Date(ms)
   if (
     check.getUTCFullYear() !== y
@@ -271,7 +279,7 @@ export function pickExpiringGlmResetCard(
       if (recordId === null) continue
       const expireAt = row.expireAt ?? parseGlmWallClockMs(row.expireTime)
       if (expireAt === undefined || !Number.isFinite(expireAt)) continue
-      if (expireAt - now > beforeMs) continue
+      if (expireAt <= now || expireAt - now > beforeMs) continue
       candidates.push({
         kind: spec.kind,
         resetType: spec.resetType,

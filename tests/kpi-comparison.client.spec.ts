@@ -204,4 +204,28 @@ describe('kpi-comparison helpers', () => {
       t: tZh,
     })).toEqual({})
   })
+
+  it('annotates both period day counts and daily averages in tooltips when comparing unequal spans', () => {
+    const partialWeek = buildOverviewKpiComparisons({
+      total: { requests: 40, inputTokens: 1_000_000, outputTokens: 200_000, cacheReadTokens: 800_000, cacheWriteTokens: 0 },
+      totalCost: 20,
+      canPlotCost: true,
+      periodComparison: {
+        currentFrom: '2026-12-21',
+        currentTo: '2026-12-22',
+        spanDays: 2,
+        previousFrom: '2026-12-14',
+        previousTo: '2026-12-20',
+        previousTotal: { requests: 140, inputTokens: 3_500_000, outputTokens: 700_000, cacheReadTokens: 2_800_000, cacheWriteTokens: 0 },
+        previousCost: 70,
+      },
+      view: CNY,
+      t: tZh,
+    })
+    expect(partialWeek.cost?.deltaText).toBe('↓71%')
+    expect(partialWeek.cost?.tooltip).toContain('本期（12-21–12-22，2 天）')
+    expect(partialWeek.cost?.tooltip).toContain('上期（12-14–12-20，7 天）')
+    expect(partialWeek.cost?.tooltip).toContain('日均对比：10.00￥ vs 上期 10.00￥')
+    expect(partialWeek.requests?.tooltip).toContain('日均对比：20 vs 上期 20')
+  })
 })

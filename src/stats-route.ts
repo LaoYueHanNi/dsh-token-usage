@@ -923,6 +923,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           sessionIds: isProvidersOnly ? [] : filter.sessionIds,
           childGroups: isProvidersOnly ? [] : filter.childGroups,
           needAllRecords: !isProvidersOnly && filter.root === undefined && filter.sessionIds.length === 0,
+          includeHeatmap: !isProvidersOnly && filter.fields === 'full' && filter.root === undefined && filter.sessionIds.length === 0,
+          includeComparison: !isProvidersOnly && filter.fields === 'full' && filter.root === undefined && filter.sessionIds.length === 0,
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
           ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
           ...(peakRules !== undefined ? { peakRules } : {}),

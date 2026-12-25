@@ -529,7 +529,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     intervalSec,
   })
 
-  const readFreshGlmInventory = async (): Promise<GlmInventoryTarget | null> => {
+  const readFreshGlmInventories = async (): Promise<GlmInventoryTarget[]> => {
     const candidates = quotaProviderCandidates?.() ?? []
     const matched: Array<{
       provider: string
@@ -556,19 +556,31 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
         canonical,
       })
     }
-    if (matched.length === 0) return null
+    if (matched.length === 0) return []
     matched.sort((left, right) => (left.canonical === right.canonical ? 0 : left.canonical ? -1 : 1))
-    const chosen = matched[0]!
-    const resetCards = await fetchGlmResetCards(
-      { apiKey: chosen.apiKey, fetchFn: globalThis.fetch },
-      chosen.baseUrl,
-    )
-    return {
-      provider: chosen.provider,
-      baseUrl: chosen.baseUrl,
-      apiKey: chosen.apiKey,
-      resetCards,
+    const seen = new Set<string>()
+    const targets: GlmInventoryTarget[] = []
+    for (const item of matched) {
+      const dedupeKey = `${item.baseUrl}\0${item.apiKey.trim()}`
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
+      const resetCards = await fetchGlmResetCards(
+        { apiKey: item.apiKey, fetchFn: globalThis.fetch },
+        item.baseUrl,
+      )
+      targets.push({
+        provider: item.provider,
+        baseUrl: item.baseUrl,
+        apiKey: item.apiKey,
+        resetCards,
+      })
     }
+    return targets
+  }
+
+  const readFreshGlmInventory = async (): Promise<GlmInventoryTarget | null> => {
+    const list = await readFreshGlmInventories()
+    return list[0] ?? null
   }
 
   const mountGlmScheduler = (dataDir: string): void => {
@@ -580,6 +592,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     glmScheduler = createGlmAutoRedeemScheduler({
       getConfig: readGlmAutoRedeem,
       readFreshInventory: readFreshGlmInventory,
+      readFreshInventories: readFreshGlmInventories,
       peekResetCards: () => quotaService.peekResetCardsByAdapter(zhipuAdapter.id),
       onRedeemed: () => { quotaService.clearCache() },
       journal,

@@ -46,6 +46,39 @@ function formatIdleBound(ms: number): string {
   return formatted.startsWith('<') ? '1m' : formatted
 }
 
+/** Format an idle duration with second precision when minute rounding would invert hit/miss bounds. */
+function formatIdleSeconds(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0s'
+  const totalSeconds = Math.max(1, Math.round(ms / 1000))
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const totalMinutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  if (totalMinutes < 60) return seconds > 0 ? `${totalMinutes}m ${seconds}s` : `${totalMinutes}m`
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+}
+
+function formatObservedBounds(
+  maxHitIdleMs: number | undefined,
+  minExpiredMissIdleMs: number | undefined,
+): { maxHitText?: string; minMissText?: string } {
+  if (maxHitIdleMs !== undefined && minExpiredMissIdleMs !== undefined) {
+    const ceilHitMin = Math.ceil(maxHitIdleMs / 60_000)
+    const floorMissMin = Math.floor(minExpiredMissIdleMs / 60_000)
+    if (maxHitIdleMs < minExpiredMissIdleMs && ceilHitMin > floorMissMin) {
+      return {
+        maxHitText: formatIdleSeconds(maxHitIdleMs),
+        minMissText: formatIdleSeconds(minExpiredMissIdleMs),
+      }
+    }
+  }
+  return {
+    ...(maxHitIdleMs !== undefined ? { maxHitText: formatPeakCountdown(maxHitIdleMs) } : {}),
+    ...(minExpiredMissIdleMs !== undefined ? { minMissText: formatIdleDurationFloor(minExpiredMissIdleMs) } : {}),
+  }
+}
+
 function formatMissRange(row: CacheSurvivalOverviewRow): string | null {
   if (row.minExpiredMissIdleMs === undefined || row.maxExpiredMissIdleMs === undefined) return null
   if (row.maxExpiredMissIdleMs <= row.minExpiredMissIdleMs) return null
@@ -274,14 +307,15 @@ export function CacheSurvivalDialog({ onClose, t }: {
                           ? row.model
                           : tail
                         const obsParts: string[] = []
-                        if (row.maxHitIdleMs !== undefined) {
-                          obsParts.push(t('cacheOverview.obs.maxHit', { duration: formatPeakCountdown(row.maxHitIdleMs) }))
+                        const bounds = formatObservedBounds(row.maxHitIdleMs, row.minExpiredMissIdleMs)
+                        if (bounds.maxHitText !== undefined) {
+                          obsParts.push(t('cacheOverview.obs.maxHit', { duration: bounds.maxHitText }))
                         }
-                        if (row.minExpiredMissIdleMs !== undefined) {
+                        if (bounds.minMissText !== undefined) {
                           const missKey = row.expiredMissCount > 1
                             ? 'cacheOverview.obs.missFrom'
                             : 'cacheOverview.obs.missAt'
-                          obsParts.push(t(missKey, { duration: formatIdleDurationFloor(row.minExpiredMissIdleMs) }))
+                          obsParts.push(t(missKey, { duration: bounds.minMissText }))
                         }
                         const rowHint = buildRowHint(row, payload.minMisses, t)
                         return (

@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto'
 import {
   closeSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -82,6 +83,7 @@ export interface GlmAutoRedeemUseEntry {
   kind: GlmResetCardKind
   recordId: number
   expireTime: string
+  provider?: string
 }
 
 /** Last failed auto-redeem attempt stored in the persistent journal. */
@@ -92,12 +94,14 @@ export interface GlmAutoRedeemErrorEntry {
   expireTime: string
   message: string
   attempts: number
+  provider?: string
 }
 
 /** Persistent journal state. */
 interface JournalState {
   uses: GlmAutoRedeemUseEntry[]
   lastError: GlmAutoRedeemErrorEntry | null
+  failedAttempts: Record<string, number>
 }
 
 /** Cross-process lock handle. */
@@ -112,6 +116,8 @@ export interface GlmAutoRedeemJournal {
   readonly file: string | null
   uses(): readonly GlmAutoRedeemUseEntry[]
   lastError(): GlmAutoRedeemErrorEntry | null
+  /** Persisted per-card failure counts keyed by `String(recordId)` across restarts. */
+  failedAttempts?(): Readonly<Record<string, number>>
   /** Re-read disk when modified by another instance (single `statSync` when unchanged). */
   refresh(): void
   recordUse(entry: GlmAutoRedeemUseEntry): void
@@ -143,6 +149,8 @@ export interface GlmAutoRedeemSchedulerOptions {
   getConfig: () => GlmAutoRedeemConfig | null
   /** Force a fresh upstream GLM inventory + credential read (never cached). */
   readFreshInventory: () => Promise<GlmInventoryTarget | null>
+  /** Optional multi-account GLM inventory reader; when supplied, every distinct account is evaluated. */
+  readFreshInventories?: () => Promise<readonly GlmInventoryTarget[]>
   /** Peek the latest cached GLM snapshot produced by UI polling (zero network). */
   peekResetCards?: () => QuotaResetCardsSummary | undefined
   /** Called after a successful redemption so cached quota snapshots refresh. */
@@ -164,7 +172,7 @@ export interface GlmAutoRedeemSchedulerOptions {
 /** Public scheduler handle returned by {@link createGlmAutoRedeemScheduler}. */
 export interface GlmAutoRedeemScheduler {
   heartbeat(): Promise<GlmAutoRedeemHeartbeatResult>
-  view(resetCards: QuotaResetCardsSummary | undefined): GlmAutoRedeemStatusView
+  view(resetCards: QuotaResetCardsSummary | undefined, provider?: string): GlmAutoRedeemStatusView
   decorateSnapshot(snapshot: QuotaSnapshot): QuotaSnapshot
   invalidateConfig(): void
   start(): void
@@ -262,12 +270,22 @@ export function createGlmAutoRedeemLock(
     if (target === null) return ''
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
     const token = randomUUID()
-    const fd = openSync(target, 'wx', 0o600)
+    const temp = `${target}.${String(process.pid)}.${token}.tmp`
+    const fd = openSync(temp, 'wx', 0o600)
     try {
       writeSync(fd, `${JSON.stringify({ pid: process.pid, at: now(), token })}\n`, undefined, 'utf8')
       fsyncSync(fd)
     } finally {
       closeSync(fd)
+    }
+    try {
+      linkSync(temp, target)
+    } finally {
+      try {
+        unlinkSync(temp)
+      } catch {
+        // best-effort temp link cleanup
+      }
     }
     return token
   }
@@ -314,6 +332,9 @@ function normalizeUses(value: unknown): GlmAutoRedeemUseEntry[] {
     const kind = raw['kind']
     const recordId = raw['recordId']
     const expireTime = raw['expireTime']
+    const provider = typeof raw['provider'] === 'string' && raw['provider'].trim() !== ''
+      ? raw['provider'].trim()
+      : undefined
     if (
       typeof at === 'number'
       && Number.isFinite(at)
@@ -323,7 +344,7 @@ function normalizeUses(value: unknown): GlmAutoRedeemUseEntry[] {
       && recordId > 0
       && typeof expireTime === 'string'
     ) {
-      out.push({ at, kind, recordId, expireTime })
+      out.push({ at, kind, recordId, expireTime, ...(provider !== undefined ? { provider } : {}) })
     }
   }
   out.sort((left, right) => right.at - left.at)
@@ -338,6 +359,9 @@ function normalizeErrorEntry(raw: unknown): GlmAutoRedeemErrorEntry | null {
   const expireTime = raw['expireTime']
   const message = raw['message']
   const attempts = raw['attempts']
+  const provider = typeof raw['provider'] === 'string' && raw['provider'].trim() !== ''
+    ? raw['provider'].trim()
+    : undefined
   if (
     typeof at !== 'number'
     || !Number.isFinite(at)
@@ -353,7 +377,31 @@ function normalizeErrorEntry(raw: unknown): GlmAutoRedeemErrorEntry | null {
   ) {
     return null
   }
-  return { at, recordId, kind, expireTime, message, attempts }
+  return { at, recordId, kind, expireTime, message, attempts, ...(provider !== undefined ? { provider } : {}) }
+}
+
+function normalizeFailedAttempts(raw: unknown, lastError: GlmAutoRedeemErrorEntry | null): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (isRecord(raw)) {
+    for (const [key, val] of Object.entries(raw)) {
+      const id = Number(key)
+      if (
+        Number.isSafeInteger(id)
+        && id > 0
+        && String(id) === key
+        && typeof val === 'number'
+        && Number.isInteger(val)
+        && val >= 1
+      ) {
+        out[key] = val
+      }
+    }
+  }
+  if (lastError !== null) {
+    const key = String(lastError.recordId)
+    out[key] = Math.max(out[key] ?? 0, lastError.attempts)
+  }
+  return out
 }
 
 function pruneUses(uses: GlmAutoRedeemUseEntry[]): GlmAutoRedeemUseEntry[] {
@@ -371,7 +419,7 @@ export function createGlmAutoRedeemJournal(
   warn?: ((message: string) => void) | null,
 ): GlmAutoRedeemJournal {
   const target = typeof file === 'string' && file.trim() !== '' ? file.trim() : null
-  const empty = (): JournalState => ({ uses: [], lastError: null })
+  const empty = (): JournalState => ({ uses: [], lastError: null, failedAttempts: {} })
   let stamp = ''
   let warned = false
 
@@ -410,9 +458,11 @@ export function createGlmAutoRedeemJournal(
     try {
       const parsed: unknown = JSON.parse(text)
       if (!isRecord(parsed)) return empty()
+      const lastError = normalizeErrorEntry(parsed['lastError'])
       return {
         uses: pruneUses(normalizeUses(parsed['uses'])),
-        lastError: normalizeErrorEntry(parsed['lastError']),
+        lastError,
+        failedAttempts: normalizeFailedAttempts(parsed['failedAttempts'], lastError),
       }
     } catch (error) {
       warnOnce(`ignoring corrupt ${target}: ${errorMessage(error)}`)
@@ -433,12 +483,20 @@ export function createGlmAutoRedeemJournal(
     const ours = state.lastError
     const theirs = disk.lastError
     const lastError = theirs !== null && (ours === null || theirs.at > ours.at) ? theirs : ours
-    return { uses, lastError }
+    const failedAttempts: Record<string, number> = { ...disk.failedAttempts }
+    for (const [key, count] of Object.entries(state.failedAttempts)) {
+      failedAttempts[key] = Math.max(failedAttempts[key] ?? 0, count)
+    }
+    for (const use of uses) {
+      delete failedAttempts[String(use.recordId)]
+    }
+    return { uses, lastError, failedAttempts }
   }
 
   const save = (): void => {
     if (target === null) return
-    state = { ...merge(load()), lastError: state.lastError }
+    const merged = merge(load())
+    state = { ...merged, lastError: state.lastError }
     let temp: string | null = null
     let fd: number | null = null
     try {
@@ -481,6 +539,7 @@ export function createGlmAutoRedeemJournal(
     file: target,
     uses: () => state.uses,
     lastError: () => state.lastError,
+    failedAttempts: () => state.failedAttempts,
     refresh(): void {
       if (target === null || stampOf() === stamp) return
       state = merge(load())
@@ -490,11 +549,17 @@ export function createGlmAutoRedeemJournal(
       const lastError = state.lastError !== null && state.lastError.recordId === entry.recordId
         ? null
         : state.lastError
-      state = { uses: pruneUses([entry, ...others]), lastError }
+      const failedAttempts = { ...state.failedAttempts }
+      delete failedAttempts[String(entry.recordId)]
+      state = { uses: pruneUses([entry, ...others]), lastError, failedAttempts }
       save()
     },
     recordError(entry: GlmAutoRedeemErrorEntry): void {
-      state = { ...state, lastError: entry }
+      const failedAttempts = {
+        ...state.failedAttempts,
+        [String(entry.recordId)]: Math.max(state.failedAttempts[String(entry.recordId)] ?? 0, entry.attempts),
+      }
+      state = { ...state, lastError: entry, failedAttempts }
       save()
     },
   }
@@ -543,6 +608,7 @@ export function createGlmAutoRedeemScheduler(
       : createGlmAutoRedeemLock(options.lockFile, warn, { now })
 
   let timer: ReturnType<typeof setInterval> | null = null
+  let disposed = false
   let busy = false
   let nextRefreshAt = mono() + GLM_AUTO_REDEEM_INITIAL_DELAY_MS
   let blockedUntil = 0
@@ -684,18 +750,34 @@ export function createGlmAutoRedeemScheduler(
     )
   }
 
-  const readInventorySafe = async (): Promise<GlmInventoryTarget | null> => {
+  const readInventoriesSafe = async (): Promise<readonly GlmInventoryTarget[] | null> => {
     try {
-      return await options.readFreshInventory()
+      if (typeof options.readFreshInventories === 'function') {
+        const list = await options.readFreshInventories()
+        return list.length > 0 ? list : null
+      }
+      const single = await options.readFreshInventory()
+      return single === null ? null : [single]
     } catch {
       return null
     }
+  }
+
+  const readSingleInventorySafe = async (provider?: string): Promise<GlmInventoryTarget | null> => {
+    const list = await readInventoriesSafe()
+    if (list === null || list.length === 0) return null
+    if (provider !== undefined) {
+      const found = list.find(item => item.provider === provider)
+      if (found !== undefined) return found
+    }
+    return list[0] ?? null
   }
 
   const spend = async (
     target: GlmInventoryTarget,
     card: ExpiringGlmResetCard,
   ): Promise<GlmAutoRedeemHeartbeatResult> => {
+    if (disposed) return { outcome: 'skipped' }
     if (!isValidHttpBaseUrl(target.baseUrl) || target.apiKey.trim() === '') {
       blockedUntil = mono() + GLM_AUTO_REDEEM_RETRY_MIN_MS
       return { outcome: 'skipped' }
@@ -710,6 +792,7 @@ export function createGlmAutoRedeemScheduler(
       kind: card.kind,
       recordId: card.recordId,
       expireTime: card.expireTime,
+      ...(target.provider !== '' ? { provider: target.provider } : {}),
     }
 
     let failure: unknown = null
@@ -729,7 +812,7 @@ export function createGlmAutoRedeemScheduler(
       failure = error
     }
 
-    const after = await readInventorySafe()
+    const after = disposed ? null : await readSingleInventorySafe(target.provider)
     if (after !== null) adopt(after.resetCards)
 
     if (failure === null) {
@@ -751,36 +834,74 @@ export function createGlmAutoRedeemScheduler(
     return { outcome: 'failed', message }
   }
 
+  const mergeResetCards = (targets: readonly GlmInventoryTarget[]): QuotaResetCardsSummary | undefined => {
+    const fiveHour: GlmResetCardItem[] = []
+    const week: GlmResetCardItem[] = []
+    for (const target of targets) {
+      if (target.resetCards === undefined) continue
+      fiveHour.push(...target.resetCards.fiveHour)
+      week.push(...target.resetCards.week)
+    }
+    if (fiveHour.length === 0 && week.length === 0) return undefined
+    return {
+      fiveHourCount: fiveHour.length,
+      weekCount: week.length,
+      fiveHour,
+      week,
+    }
+  }
+
+  const syncPersistedAttempts = (cards: QuotaResetCardsSummary | undefined): void => {
+    const persisted = journal.failedAttempts?.() ?? {}
+    for (const [key, count] of Object.entries(persisted)) {
+      const id = Number(key)
+      if (!Number.isSafeInteger(id) || id <= 0 || !listsCard(cards, id)) continue
+      if (count >= GLM_AUTO_REDEEM_MAX_ATTEMPTS) {
+        exhausted.add(id)
+      } else {
+        const current = attempts.get(id)
+        if (current === undefined || current.count < count) {
+          attempts.set(id, { count, nextAt: current?.nextAt ?? 0 })
+        }
+      }
+    }
+    const givenUp = journal.lastError()
+    if (givenUp !== null && listsCard(cards, givenUp.recordId)) {
+      if (givenUp.attempts >= GLM_AUTO_REDEEM_MAX_ATTEMPTS) {
+        exhausted.add(givenUp.recordId)
+      } else {
+        const current = attempts.get(givenUp.recordId)
+        if (current === undefined || current.count < givenUp.attempts) {
+          attempts.set(givenUp.recordId, { count: givenUp.attempts, nextAt: current?.nextAt ?? 0 })
+        }
+      }
+    }
+  }
+
   const run = async (): Promise<GlmAutoRedeemHeartbeatResult> => {
+    if (disposed) return { outcome: 'skipped' }
     const config = readConfig()
     if (config === null || !config.enabled) return { outcome: 'disabled' }
 
     journal.refresh()
 
     // Mandatory confirming read before any redemption decision.
-    const fresh = await readInventorySafe()
-    if (fresh === null) {
+    const targets = await readInventoriesSafe()
+    if (disposed) return { outcome: 'skipped' }
+    if (targets === null || targets.length === 0) {
       blockedUntil = mono() + GLM_AUTO_REDEEM_RETRY_MIN_MS
       return { outcome: 'unreadable' }
     }
 
     nextRefreshAt = mono() + GLM_AUTO_REDEEM_REFRESH_MS
-    adopt(fresh.resetCards)
-
-    // Respect per-card retry cap across processes via shared journal.
-    const givenUp = journal.lastError()
-    if (
-      givenUp !== null
-      && givenUp.attempts >= GLM_AUTO_REDEEM_MAX_ATTEMPTS
-      && listsCard(fresh.resetCards, givenUp.recordId)
-    ) {
-      exhausted.add(givenUp.recordId)
-    }
+    const combinedCards = mergeResetCards(targets)
+    adopt(combinedCards)
+    syncPersistedAttempts(combinedCards)
 
     if (pendingUnknown !== null) {
       const pending = pendingUnknown
       pendingUnknown = null
-      if (!listsCard(fresh.resetCards, pending.card.recordId)) {
+      if (!listsCard(combinedCards, pending.card.recordId)) {
         recordUse(pending.entry)
         return { outcome: 'used', card: pending.card, verified: true }
       }
@@ -789,16 +910,22 @@ export function createGlmAutoRedeemScheduler(
     const wallAt = now()
     const monoAt = mono()
     const beforeMs = GLM_AUTO_REDEEM_BEFORE_MS[config.before]
-    const card = pickExpiringGlmResetCard(
-      withoutRetry(withoutExhausted(fresh.resetCards), monoAt),
-      beforeMs,
-      wallAt,
-    )
-    return card === null ? { outcome: 'idle' } : spend(fresh, card)
+    for (const target of targets) {
+      if (disposed) return { outcome: 'skipped' }
+      const card = pickExpiringGlmResetCard(
+        withoutRetry(withoutExhausted(target.resetCards), monoAt),
+        beforeMs,
+        wallAt,
+      )
+      if (card !== null) {
+        return spend(target, card)
+      }
+    }
+    return { outcome: 'idle' }
   }
 
   async function heartbeat(): Promise<GlmAutoRedeemHeartbeatResult> {
-    if (busy) return null
+    if (disposed || busy) return null
     const config = cachedSettings()
     if (config === null || !config.enabled) return null
     learnFromPeek()
@@ -830,7 +957,7 @@ export function createGlmAutoRedeemScheduler(
     }
   }
 
-  function view(resetCards: QuotaResetCardsSummary | undefined): GlmAutoRedeemStatusView {
+  function view(resetCards: QuotaResetCardsSummary | undefined, provider?: string): GlmAutoRedeemStatusView {
     journal.refresh()
     const config = cachedSettings()
     const enabled = config?.enabled === true
@@ -840,8 +967,13 @@ export function createGlmAutoRedeemScheduler(
     const next = enabled
       ? pickExpiringGlmResetCard(withoutExhausted(resetCards), beforeMs, wallAt)
       : null
-    const uses = journal.uses().filter(use => wallAt - use.at < GLM_AUTO_REDEEM_RECENT_MS)
-    const failure = journal.lastError()
+    const matchesProvider = (entryProvider: string | undefined): boolean =>
+      provider === undefined || entryProvider === undefined || entryProvider === provider
+    const uses = journal.uses().filter(use =>
+      wallAt - use.at < GLM_AUTO_REDEEM_RECENT_MS && matchesProvider(use.provider),
+    )
+    const rawFailure = journal.lastError()
+    const failure = rawFailure !== null && matchesProvider(rawFailure.provider) ? rawFailure : null
     return {
       enabled,
       before,
@@ -867,7 +999,7 @@ export function createGlmAutoRedeemScheduler(
 
   function decorateSnapshot(snapshot: QuotaSnapshot): QuotaSnapshot {
     if (snapshot.adapterId !== 'zhipu-coding-plan') return snapshot
-    const autoRedeem = view(snapshot.resetCards)
+    const autoRedeem = view(snapshot.resetCards, snapshot.provider)
     if (snapshot.resetCards === undefined && autoRedeem.used === null && autoRedeem.error === null) {
       return snapshot
     }
@@ -894,7 +1026,7 @@ export function createGlmAutoRedeemScheduler(
       cachedConfig = null
     },
     start(): void {
-      if (timer !== null) return
+      if (disposed || timer !== null) return
       timer = setInterval(() => {
         void heartbeat().catch(() => {
           // failed evaluation retries on next heartbeat
@@ -903,6 +1035,7 @@ export function createGlmAutoRedeemScheduler(
       timer.unref?.()
     },
     stop(): void {
+      disposed = true
       if (timer === null) return
       clearInterval(timer)
       timer = null

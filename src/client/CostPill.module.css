@@ -97,6 +97,7 @@ button.pill[aria-expanded='true'] {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
+  gap: 8px;
 }
 
 .panelTitle {
@@ -140,6 +141,7 @@ button.pill[aria-expanded='true'] {
   margin-top: 4px;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-variant-numeric: tabular-nums;
 }
@@ -526,6 +528,21 @@ button.pill.pillExceeded[aria-expanded='true'] {
   grid-template-columns: auto 1fr auto;
   align-items: center;
   gap: 8px;
+}
+
+.budgetFooterHeaderRow {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.budgetFooterHeaderLabel {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .budgetFooterLabel {

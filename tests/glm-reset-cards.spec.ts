@@ -130,6 +130,19 @@ describe('GLM reset-card parsing, selection and safe redemption', () => {
     expect(picked?.resetType).toBe('FIVE_HOUR')
   })
 
+  it('parses ISO-8601 timestamps with offsets/ms and skips already-expired cards', () => {
+    expect(parseGlmWallClockMs('2026-12-22T01:05:00.000Z')).toBe(Date.UTC(2026, 11, 22, 1, 5, 0))
+    expect(parseGlmWallClockMs('2026-12-22 09:05:00.500')).toBe(Date.UTC(2026, 11, 22, 1, 5, 0, 500))
+
+    const now = Date.UTC(2026, 11, 22, 1, 5, 0) // 09:05:00 UTC+8
+    const summary = makeSummary({
+      fiveHour: [{ recordId: 11, expireTime: '2026-12-22 09:04:59' }], // already expired
+      week: [{ recordId: 22, expireTime: '2026-12-22 09:07:00' }],
+    })
+    const picked = pickExpiringGlmResetCard(summary, 5 * 60_000, now)
+    expect(picked?.recordId).toBe(22)
+  })
+
   it('refuses to call upstream when recordId is missing or non-positive', async () => {
     const fetchFn = vi.fn()
     for (const badId of [undefined, null, 0, -1, 1.5, 'abc']) {

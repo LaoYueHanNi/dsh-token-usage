@@ -201,6 +201,10 @@ export interface LoadCostedStatsOptions {
   excludedCostProviders?: ReadonlySet<string>
   providerCostMultipliers?: ReadonlyMap<string, number>
   peakRules?: readonly PeakRuleOverride[]
+  /** Whether to compute multi-week `heatmapDays` for whole-scope views (default `true`). */
+  includeHeatmap?: boolean
+  /** Whether to compute `periodComparison` for bounded whole-scope ranges (default `true`). */
+  includeComparison?: boolean
   /** Anchor wall-clock timestamp so rollup day boundary matches caller's budget/date evaluation. */
   nowMs?: number
   logger?: LoggerLike
@@ -402,27 +406,29 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
   let heatmapEndDay: string | undefined
   let periodComparison: PeriodComparison | undefined
   if (scoped === undefined) {
-    const today = localDayAndMonthKeys(options.nowMs ?? Date.now()).day
-    const anchorFloor = shiftDay(today, -HEATMAP_ANCHOR_WINDOW_DAYS)
     const to = options.to !== undefined && options.to !== '' ? options.to : undefined
-    heatmapEndDay = to !== undefined && (to > today || to < anchorFloor) ? to : today
-    const heatmapStartDay = shiftDay(heatmapEndDay, -HEATMAP_LOOKBACK_DAYS)
-    heatmapDays = buildHeatmapDays({
-      rateRows: filteredBase.rateRows,
-      from: heatmapStartDay,
-      to: heatmapEndDay,
-      costState: summary.costState,
-      pricing,
-      canonical,
-      context,
-      ...(options.model !== undefined && options.model !== '' ? { model: options.model } : {}),
-      ...(activeProvider !== undefined ? { provider: activeProvider } : {}),
-      ...(options.excludedCostProviders !== undefined ? { excludedCostProviders: options.excludedCostProviders } : {}),
-      ...(options.providerCostMultipliers !== undefined ? { providerCostMultipliers: options.providerCostMultipliers } : {}),
-    })
+    if (options.includeHeatmap !== false) {
+      const today = localDayAndMonthKeys(options.nowMs ?? Date.now()).day
+      const anchorFloor = shiftDay(today, -HEATMAP_ANCHOR_WINDOW_DAYS)
+      heatmapEndDay = to !== undefined && (to > today || to < anchorFloor) ? to : today
+      const heatmapStartDay = shiftDay(heatmapEndDay, -HEATMAP_LOOKBACK_DAYS)
+      heatmapDays = buildHeatmapDays({
+        rateRows: filteredBase.rateRows,
+        from: heatmapStartDay,
+        to: heatmapEndDay,
+        costState: summary.costState,
+        pricing,
+        canonical,
+        context,
+        ...(options.model !== undefined && options.model !== '' ? { model: options.model } : {}),
+        ...(activeProvider !== undefined ? { provider: activeProvider } : {}),
+        ...(options.excludedCostProviders !== undefined ? { excludedCostProviders: options.excludedCostProviders } : {}),
+        ...(options.providerCostMultipliers !== undefined ? { providerCostMultipliers: options.providerCostMultipliers } : {}),
+      })
+    }
 
     const from = options.from !== undefined && options.from !== '' ? options.from : undefined
-    if (from !== undefined && to !== undefined) {
+    if (options.includeComparison !== false && from !== undefined && to !== undefined) {
       const spanDays = daysInclusive(from, to)
       if (spanDays >= 1 && spanDays <= MAX_PERIOD_COMPARISON_DAYS) {
         const previousRange = comparisonRangeOf(from, to, options.compare)

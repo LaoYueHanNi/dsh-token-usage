@@ -145,7 +145,13 @@ import {
 import { UsageView } from './UsageView.tsx'
 import { USAGE_RAIL_TAB_ID, UsageDockController } from './usage-dock.ts'
 import { clearUsageViewCache } from './usage-view-cache.ts'
-import { peakRulesChanged, providerCostMultipliersChanged } from './pricing-associations.ts'
+import {
+  budgetChanged,
+  excludedCostProvidersChanged,
+  peakRulesChanged,
+  pricingTableChanged,
+  providerCostMultipliersChanged,
+} from './pricing-associations.ts'
 import { updateUiPrefs } from './ui-prefs.ts'
 import { en, NS, zh } from './locales.ts'
 
@@ -812,15 +818,15 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
 
   ctx.effect(() => {
     const unsubPricing = pricingRegionRef?.subscribe(() => {
-      clearUsageViewCache()
+      pricingTableChanged()
       void alertsController.refreshFromServer()
     })
     const unsubBudget = budgetRef?.subscribe(() => {
-      clearUsageViewCache()
+      budgetChanged()
       void alertsController.refreshFromServer()
     })
     const unsubExcluded = excludedProvidersRef?.subscribe(() => {
-      clearUsageViewCache()
+      excludedCostProvidersChanged()
       void alertsController.refreshFromServer()
     })
     const unsubMultipliers = providerMultipliersRef?.subscribe(() => {

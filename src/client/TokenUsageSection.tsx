@@ -667,6 +667,17 @@ export function TokenUsageSection({
   const activeFetchId = useRef(0)
   const lastSummary = useRef<WholeStatsView | null>(null)
   const retry = useCallback(() => { setRetryToken(previous => previous + 1) }, [])
+  const handleManualRefresh = useCallback(() => {
+    if (drillOrigin === null && datePreset !== 'all' && datePreset !== 'custom') {
+      const fresh = rangeForDatePreset(datePreset)
+      setFilters(previous => (
+        previous.from === fresh.from && previous.to === fresh.to
+          ? previous
+          : { ...previous, from: fresh.from, to: fresh.to }
+      ))
+    }
+    setRetryToken(previous => previous + 1)
+  }, [drillOrigin, datePreset])
   usePricingAssociationRefresh(retry)
 
   useEffect(() => {
@@ -682,7 +693,8 @@ export function TokenUsageSection({
   // Context Analysis evaluates whole sessions (including mid-session model
   // switches), so it intentionally omits any model filter from the stats query.
   const activePreset = detectDatePreset(filters, datePreset)
-  const compareMode = drillOrigin === null ? compareModeForPreset(activePreset) : undefined
+  const isDateDrilled = drillOrigin !== null && (drillOrigin.from !== filters.from || drillOrigin.to !== filters.to)
+  const compareMode = !isDateDrilled ? compareModeForPreset(activePreset) : undefined
   const request = buildWholeRequest(filters, !showContextPage, compareMode)
   const lastValidRequestRef = useRef<WholeStatsRequest>(request ?? { intent: 'whole' })
   if (request !== null) lastValidRequestRef.current = request
@@ -1065,7 +1077,7 @@ export function TokenUsageSection({
             className={styles['refreshBtn']}
             disabled={refreshing}
             aria-label={refreshing ? t('stats.refreshing') : t('stats.refresh')}
-            onClick={retry}
+            onClick={handleManualRefresh}
           >
             <RefreshIcon spinning={refreshing} />
             <span>{refreshing ? t('stats.refreshing') : t('stats.refresh')}</span>
