@@ -7,7 +7,7 @@
  */
 
 import { consoleLogger, type LoggerLike } from './log.ts'
-import { shiftDay } from './bill-share.ts'
+import { daysInclusive, previousRangeOf, shiftDay } from './bill-share.ts'
 import { localDayAndMonthKeys } from './budget.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import { readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
@@ -17,6 +17,7 @@ import {
   attachCosts,
   buildHeatmapDays,
   buildLineageIndex,
+  buildPeriodTotals,
   buildSummary,
   dayRangeFilter,
   filterRecordsByRange,
@@ -37,6 +38,7 @@ import {
   type ChildGroup,
   type CostedSummary,
   type PeakRuleOverride,
+  type PeriodComparison,
   type StatsScope,
   type TokenSummary,
   type UsageHeatmapDay,
@@ -50,6 +52,8 @@ import {
 const HEATMAP_LOOKBACK_DAYS = 370
 /** Threshold for anchoring the heatmap to today vs. a historical `to` bound. */
 const HEATMAP_ANCHOR_WINDOW_DAYS = 363
+/** Maximum bounded window span (inclusive days) for computing KPI previous-period comparison. */
+const MAX_PERIOD_COMPARISON_DAYS = 366
 
 /** A day query key must be exactly `YYYY-MM-DD`. */
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/u
@@ -223,6 +227,8 @@ export interface LoadedCostedStats {
   heatmapDays: UsageHeatmapDay[] | undefined
   /** Inclusive right-end local day (`YYYY-MM-DD`) of `heatmapDays`. */
   heatmapEndDay: string | undefined
+  /** Equal-length previous-period comparison for bounded whole-scope ranges. */
+  periodComparison: PeriodComparison | undefined
 }
 
 /** Lightweight stats context for `fields=alerts`: skips filtered summary & cost attachment. */
@@ -391,6 +397,7 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
 
   let heatmapDays: UsageHeatmapDay[] | undefined
   let heatmapEndDay: string | undefined
+  let periodComparison: PeriodComparison | undefined
   if (scoped === undefined) {
     const today = localDayAndMonthKeys(options.nowMs ?? Date.now()).day
     const anchorFloor = shiftDay(today, -HEATMAP_ANCHOR_WINDOW_DAYS)
@@ -410,6 +417,36 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
       ...(options.excludedCostProviders !== undefined ? { excludedCostProviders: options.excludedCostProviders } : {}),
       ...(options.providerCostMultipliers !== undefined ? { providerCostMultipliers: options.providerCostMultipliers } : {}),
     })
+
+    const from = options.from !== undefined && options.from !== '' ? options.from : undefined
+    if (from !== undefined && to !== undefined) {
+      const spanDays = daysInclusive(from, to)
+      if (spanDays >= 1 && spanDays <= MAX_PERIOD_COMPARISON_DAYS) {
+        const previousRange = previousRangeOf(from, to)
+        const previous = buildPeriodTotals({
+          rateRows: filteredBase.rateRows,
+          from: previousRange.from,
+          to: previousRange.to,
+          costState: summary.costState,
+          pricing,
+          canonical,
+          context,
+          ...(options.model !== undefined && options.model !== '' ? { model: options.model } : {}),
+          ...(activeProvider !== undefined ? { provider: activeProvider } : {}),
+          ...(options.excludedCostProviders !== undefined ? { excludedCostProviders: options.excludedCostProviders } : {}),
+          ...(options.providerCostMultipliers !== undefined ? { providerCostMultipliers: options.providerCostMultipliers } : {}),
+        })
+        periodComparison = {
+          currentFrom: from,
+          currentTo: to,
+          spanDays,
+          previousFrom: previousRange.from,
+          previousTo: previousRange.to,
+          previousTotal: previous.total,
+          ...(previous.cost !== undefined ? { previousCost: previous.cost } : {}),
+        }
+      }
+    }
   }
 
   return {
@@ -419,5 +456,6 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
     projectSessionIds,
     heatmapDays,
     heatmapEndDay,
+    periodComparison,
   }
 }

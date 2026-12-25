@@ -664,6 +664,26 @@ export interface UsageHeatmapDay {
   cost?: number
 }
 
+/** Equal-length previous-period aggregate backing KPI delta (%) and daily
+ * average captions on the whole-scope dashboard. */
+export interface PeriodComparison {
+  /** Inclusive start day (`YYYY-MM-DD`) of the active window. */
+  currentFrom: string
+  /** Inclusive end day (`YYYY-MM-DD`) of the active window. */
+  currentTo: string
+  /** Inclusive calendar day count of the active window (`>= 1`). */
+  spanDays: number
+  /** Inclusive start day (`YYYY-MM-DD`) of the equal-length previous window. */
+  previousFrom: string
+  /** Inclusive end day (`YYYY-MM-DD`) of the equal-length previous window. */
+  previousTo: string
+  /** Aggregated token and request totals for the previous period. */
+  previousTotal: UsageTotals
+  /** Billed cost (¥) of the previous period under the active pricing,
+   * exclusion, and multiplier rules; omitted when `costState !== 'ready'`. */
+  previousCost?: number
+}
+
 /** Folded summary of auxiliary (bypass) model calls grouped by {@link AuxKind}.
  * Attached to nearby main-conversation points when aux bars are hidden, or to
  * folded buckets/bars when aux calls are displayed inline. */
@@ -2135,6 +2155,10 @@ export type WholeStatsPayload = CostedSummaryWire & {
   heatmapDays?: readonly UsageHeatmapDay[]
   /** Inclusive right-end local day (`YYYY-MM-DD`) of `heatmapDays`. */
   heatmapEndDay?: string
+  /** Equal-length previous-period totals and cost for KPI delta (%) and daily
+   * average display; present when both `from` and `to` define a bounded window
+   * (`1..366` days), omitted for `all` and legacy host payloads. */
+  periodComparison?: PeriodComparison
 }
 
 /** Client-decoded whole-log payload preserving the legacy fallback when an

@@ -45,6 +45,7 @@ import {
   type ModelResolution,
   type ParentSessionRef,
   type PeakCostBreakdown,
+  type PeriodComparison,
   type PreSendCacheSnapshot,
   type PricingTable,
   type PricingUnavailableReason,
@@ -221,6 +222,23 @@ function isUsageHeatmapDay(value: unknown): value is UsageHeatmapDay {
     && isFiniteNumber(value['requests'])
     && value['requests'] >= 0
     && (value['cost'] === undefined || (isFiniteNumber(value['cost']) && value['cost'] >= 0))
+}
+
+function isPeriodComparison(value: unknown): value is PeriodComparison {
+  return isPlainObject(value)
+    && typeof value['currentFrom'] === 'string'
+    && HEATMAP_DAY_KEY.test(value['currentFrom'])
+    && typeof value['currentTo'] === 'string'
+    && HEATMAP_DAY_KEY.test(value['currentTo'])
+    && isFiniteNumber(value['spanDays'])
+    && Number.isInteger(value['spanDays'])
+    && value['spanDays'] >= 1
+    && typeof value['previousFrom'] === 'string'
+    && HEATMAP_DAY_KEY.test(value['previousFrom'])
+    && typeof value['previousTo'] === 'string'
+    && HEATMAP_DAY_KEY.test(value['previousTo'])
+    && isUsageTotals(value['previousTotal'])
+    && (value['previousCost'] === undefined || (isFiniteNumber(value['previousCost']) && value['previousCost'] >= 0))
 }
 
 function isUsageHourRow(value: unknown): value is UsageHourRow {
@@ -773,6 +791,10 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     throw invalidResponse('whole', 'invalid heatmapEndDay')
   }
   const heatmapEndDay = value['heatmapEndDay'] as string | undefined
+  if (value['periodComparison'] !== undefined && !isPeriodComparison(value['periodComparison'])) {
+    throw invalidResponse('whole', 'invalid periodComparison')
+  }
+  const periodComparison = value['periodComparison'] as PeriodComparison | undefined
 
   return {
     scope: 'whole',
@@ -823,6 +845,7 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     ...(activePeakSlots !== undefined ? { activePeakSlots } : {}),
     ...(heatmapDays !== undefined ? { heatmapDays } : {}),
     ...(heatmapEndDay !== undefined ? { heatmapEndDay } : {}),
+    ...(periodComparison !== undefined ? { periodComparison } : {}),
   }
 }
 

@@ -2674,4 +2674,100 @@ describe('createStatsRoute session table', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('computes equal-length periodComparison for bounded whole ranges and omits it for all-dates', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-period-cmp-'))
+    const pricing = {
+      version: 10,
+      updatedAt: 1_780_000_000,
+      currency: 'RMB',
+      usdExchangeRate: 7.2,
+      models: [{
+        modelId: 'deepseek-chat',
+        inputCostPerMillion: 2,
+        outputCostPerMillion: 8,
+        cacheReadCostPerMillion: 0.2,
+        cacheWriteCostPerMillion: 2,
+      }],
+    }
+    const recPrevBilled: UsageRecord = {
+      requestId: 'cmp-prev-1',
+      time: new Date(2026, 11, 14, 12).getTime(), // 2026-12-14 (in prev 7d: 12-12..12-18)
+      sessionId: 's-cmp',
+      model: 'deepseek-chat',
+      provider: 'p-billed',
+      usage: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }
+    const recPrevExcluded: UsageRecord = {
+      requestId: 'cmp-prev-2',
+      time: new Date(2026, 11, 15, 12).getTime(), // 2026-12-15
+      sessionId: 's-cmp',
+      model: 'deepseek-chat',
+      provider: 'p-excluded',
+      usage: { inputTokens: 500_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }
+    const recCur: UsageRecord = {
+      requestId: 'cmp-cur-1',
+      time: new Date(2026, 11, 22, 12).getTime(), // 2026-12-22 (in cur 7d: 12-19..12-25)
+      sessionId: 's-cmp',
+      model: 'deepseek-chat',
+      provider: 'p-billed',
+      usage: { inputTokens: 2_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }
+    try {
+      await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify(pricing))
+      await writeFile(join(dir, 'usage-2026-12-14.jsonl'), JSON.stringify(recPrevBilled) + '\n')
+      await writeFile(join(dir, 'usage-2026-12-15.jsonl'), JSON.stringify(recPrevExcluded) + '\n')
+      await writeFile(join(dir, 'usage-2026-12-22.jsonl'), JSON.stringify(recCur) + '\n')
+
+      const route = createStatsRoute(() => dir, {
+        excludedCostProviders: () => new Set(['p-excluded']),
+        providerCostMultipliers: () => new Map([['p-billed', 0.5]]),
+      })
+
+      // Bounded 7-day range returns equal-length previous 7d with matching multiplier & exclusion rules.
+      const { res: res7d, captured: cap7d } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?from=2026-12-19&to=2026-12-25` }), res7d)
+      expect(cap7d.status).toBe(200)
+      const body7d = JSON.parse(cap7d.body) as {
+        totalCost: number
+        periodComparison?: {
+          currentFrom: string
+          currentTo: string
+          spanDays: number
+          previousFrom: string
+          previousTo: string
+          previousTotal: { requests: number; inputTokens: number }
+          previousCost?: number
+        }
+      }
+      expect(body7d.totalCost).toBeCloseTo(2, 6) // 2M * 2 * 0.5 = 2.0
+      expect(body7d.periodComparison).toMatchObject({
+        currentFrom: '2026-12-19',
+        currentTo: '2026-12-25',
+        spanDays: 7,
+        previousFrom: '2026-12-12',
+        previousTo: '2026-12-18',
+        previousTotal: { requests: 2, inputTokens: 1_500_000 },
+        previousCost: 1, // 1M * 2 * 0.5 = 1.0; excluded 500k billed as 0
+      })
+
+      // Provider filter scopes both current and previous period identically.
+      const { res: resProv, captured: capProv } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?from=2026-12-19&to=2026-12-25&provider=p-billed` }), resProv)
+      const bodyProv = JSON.parse(capProv.body) as {
+        periodComparison?: { previousTotal: { requests: number; inputTokens: number }; previousCost?: number }
+      }
+      expect(bodyProv.periodComparison?.previousTotal).toMatchObject({ requests: 1, inputTokens: 1_000_000 })
+      expect(bodyProv.periodComparison?.previousCost).toBeCloseTo(1, 6)
+
+      // Unbounded all-dates range omits periodComparison.
+      const { res: resAll, captured: capAll } = fakeResponse()
+      await route.handler(fakeRequest({ url: STATS_PATH }), resAll)
+      const bodyAll = JSON.parse(capAll.body) as Record<string, unknown>
+      expect('periodComparison' in bodyAll).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

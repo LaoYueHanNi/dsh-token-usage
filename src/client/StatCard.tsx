@@ -78,6 +78,9 @@ export interface StatCardProps {
   accent?: 'cost' | 'hit' | undefined
   /** Optional muted secondary caption below the value (omitted renders nothing). */
   subline?: ReactNode | undefined
+  /** Optional multi-line HoverHint bound to the secondary caption (avoids colliding
+   * with interactive pills inside the main value/label rows). */
+  sublineTooltip?: string | undefined
   /** Dim the main value ink (e.g. when every billed route is excluded from cost). */
   valueMuted?: boolean | undefined
 }
@@ -86,7 +89,7 @@ export interface StatCardProps {
  * Render one stat card. The value uses the standard label-primary color.
  * The label clamps to one line and ellipsizes if the column is squeezed.
  */
-export function StatCard({ label, value, size, labelExtra, icon, accent, subline, valueMuted }: StatCardProps): ReactNode {
+export function StatCard({ label, value, size, labelExtra, icon, accent, subline, sublineTooltip, valueMuted }: StatCardProps): ReactNode {
   const sizeClass = size === 'lg' ? styles['cardLg']
     : size === 'sm' ? styles['cardSm'] : undefined
   const accentClass = accent === 'cost' ? styles['cardAccentCost']
@@ -99,6 +102,15 @@ export function StatCard({ label, value, size, labelExtra, icon, accent, subline
       {label}
     </span>
   )
+  const sublineNode = subline === undefined
+    ? null
+    : sublineTooltip !== undefined && sublineTooltip !== ''
+      ? (
+        <HoverHint label={sublineTooltip} side="bottom" tone="neutral">
+          <span className={`${styles['cardSubline']} ${styles['cardSublineHint']}`}>{subline}</span>
+        </HoverHint>
+      )
+      : <span className={styles['cardSubline']}>{subline}</span>
   return (
     <div className={card}>
       {labelExtra === undefined
@@ -110,7 +122,7 @@ export function StatCard({ label, value, size, labelExtra, icon, accent, subline
           </span>
         )}
       <span className={valueClass}>{value}</span>
-      {subline !== undefined ? <span className={styles['cardSubline']}>{subline}</span> : null}
+      {sublineNode}
     </div>
   )
 }
@@ -259,6 +271,10 @@ export interface RequestsStatCardProps {
   failureBare?: boolean | undefined
   /** Optional subtle 12px linear icon leading the label line. */
   icon?: ReactNode | undefined
+  /** Optional muted secondary caption below the value (e.g. delta & daily average). */
+  subline?: ReactNode | undefined
+  /** Optional HoverHint bound to the secondary caption. */
+  sublineTooltip?: string | undefined
 }
 
 /**
@@ -279,6 +295,8 @@ export function RequestsStatCard({
   labelExtra,
   failureBare = false,
   icon,
+  subline,
+  sublineTooltip,
 }: RequestsStatCardProps): ReactNode {
   return (
     <StatCard
@@ -286,6 +304,8 @@ export function RequestsStatCard({
       size={size}
       labelExtra={labelExtra}
       icon={icon}
+      subline={subline}
+      sublineTooltip={sublineTooltip}
       value={(
         <>
           <span className={styles['cardValueMain']}>{requests.toLocaleString()}</span>

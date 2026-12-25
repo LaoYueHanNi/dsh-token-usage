@@ -1120,6 +1120,7 @@ export function TokenUsageSection({
               byHour={state.value.byHour}
               heatmapDays={state.value.heatmapDays}
               heatmapEndDay={state.value.heatmapEndDay}
+              periodComparison={state.value.periodComparison}
               trendMode={trendMode}
               onTrendModeChange={setTrendMode}
               from={filters.from}

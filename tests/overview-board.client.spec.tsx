@@ -348,4 +348,52 @@ describe('OverviewBoard', () => {
     fireEvent.click(screen.getByRole('button', { name: zh['chart.mode.interval'] }))
     expect(onTrendModeChange).toHaveBeenCalledWith('interval')
   })
+
+  it('renders Style-1 KPI delta and daily average sublines on the 4 headline cards with HoverHint breakdown', () => {
+    const { container } = render(board({
+      from: '2026-10-18',
+      to: '2026-10-24',
+      totalCost: 70,
+      peakBreakdown: {
+        peakCost: 42,
+        offPeakCost: 28,
+        peakRequests: 300,
+        peakTokens: 10_000_000,
+        offPeakSaving: 21,
+      },
+      periodComparison: {
+        currentFrom: '2026-10-18',
+        currentTo: '2026-10-24',
+        spanDays: 7,
+        previousFrom: '2026-10-11',
+        previousTo: '2026-10-17',
+        previousTotal: {
+          requests: 900,
+          inputTokens: 1_500_000,
+          outputTokens: 300_000,
+          cacheReadTokens: 28_500_000,
+          cacheWriteTokens: 0,
+        },
+        previousCost: 87.5, // current 70 vs 87.5 -> -20% (good), avg 10.0￥/日
+      },
+    }))
+
+    // Peak pill remains intact alongside the Style-1 bottom comparison subline.
+    expect(screen.getByRole('button', { name: '峰 60%' })).toBeTruthy()
+    expect(screen.getByText('↓20%').getAttribute('data-kpi-delta-tone')).toBe('good')
+    expect(screen.getByText('10.0￥/日')).toBeTruthy()
+    expect(screen.getByText('日均 155')).toBeTruthy()
+    expect(screen.getByText('+2.8pp').getAttribute('data-kpi-delta-tone')).toBe('good')
+
+    // Only the 4 headline cards carry sublines; the 4 token bucket tiles stay clean.
+    const sublines = container.querySelectorAll('[class*="cardSubline"]')
+    expect(sublines).toHaveLength(4)
+
+    // Hovering the cost subline opens the shared HoverHint comparison breakdown.
+    fireEvent.mouseEnter(sublines[1]!)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toContain('70.00￥')
+    expect(tip.textContent).toContain('87.50￥')
+    expect(tip.textContent).toContain('10.00￥')
+  })
 })

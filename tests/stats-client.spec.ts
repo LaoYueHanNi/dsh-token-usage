@@ -251,6 +251,22 @@ describe('stats contracts & client decoders', () => {
     expect(() => decodeWholeStats({ scope: 'whole', total: validTotals, totalCost: 1, byModel: [], byDay: [], byHour: null })).toThrow(/byHour/)
     expect(() => decodeWholeStats({ scope: 'whole', total: validTotals, totalCost: 1, byModel: [], byDay: [], byHour: [], heatmapDays: [{ day: 'bad', tokens: 1, requests: 1 }] })).toThrow(/heatmapDays/)
     expect(() => decodeWholeStats({ scope: 'whole', total: validTotals, totalCost: 1, byModel: [], byDay: [], byHour: [], heatmapEndDay: 'bad-day' })).toThrow(/heatmapEndDay/)
+    expect(() => decodeWholeStats({
+      scope: 'whole',
+      total: validTotals,
+      totalCost: 1,
+      byModel: [],
+      byDay: [],
+      byHour: [],
+      periodComparison: {
+        currentFrom: '2026-12-19',
+        currentTo: '2026-12-25',
+        spanDays: 0,
+        previousFrom: '2026-12-12',
+        previousTo: '2026-12-18',
+        previousTotal: validTotals,
+      },
+    })).toThrow(/periodComparison/)
 
     const withHeatmap = decodeWholeStats({
       scope: 'whole',
@@ -261,9 +277,27 @@ describe('stats contracts & client decoders', () => {
       byHour: [],
       heatmapDays: [{ day: '2026-12-25', tokens: 15, requests: 1, cost: 0.12 }],
       heatmapEndDay: '2026-12-25',
+      periodComparison: {
+        currentFrom: '2026-12-19',
+        currentTo: '2026-12-25',
+        spanDays: 7,
+        previousFrom: '2026-12-12',
+        previousTo: '2026-12-18',
+        previousTotal: validTotals,
+        previousCost: 0.8,
+      },
     })
     expect(withHeatmap.heatmapDays).toEqual([{ day: '2026-12-25', tokens: 15, requests: 1, cost: 0.12 }])
     expect(withHeatmap.heatmapEndDay).toBe('2026-12-25')
+    expect(withHeatmap.periodComparison).toEqual({
+      currentFrom: '2026-12-19',
+      currentTo: '2026-12-25',
+      spanDays: 7,
+      previousFrom: '2026-12-12',
+      previousTo: '2026-12-18',
+      previousTotal: validTotals,
+      previousCost: 0.8,
+    })
 
     // Preserves authoritative sideConversations and parentSession for archived drill-down / back nav.
     const withSide = decodeSessionDetailStats({

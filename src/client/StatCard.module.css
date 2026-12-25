@@ -214,6 +214,18 @@
   line-height: 13px;
 }
 
+.cardSublineHint {
+  cursor: default;
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.cardSublineHint:focus-visible {
+  outline: 1.5px solid var(--dsw-alias-border-l2);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
 /* Hero figure inside a requests card; ellipsizes before the pill shrinks. */
 .cardValueMain {
   white-space: nowrap;

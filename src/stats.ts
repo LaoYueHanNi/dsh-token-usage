@@ -1573,6 +1573,53 @@ export function buildHeatmapDays(options: BuildHeatmapDaysOptions): UsageHeatmap
     ))
 }
 
+/**
+ * Aggregate token totals and billed cost over one inclusive day range directly
+ * from `rateRows`, honoring the exact same model/provider filters, cost
+ * exclusions, and custom multipliers as {@link attachCosts}.
+ * Used for equal-length previous-period KPI comparisons without duplicating
+ * full session/hourly/auxiliary folding.
+ */
+export function buildPeriodTotals(options: BuildHeatmapDaysOptions): {
+  total: UsageTotals
+  cost?: number
+} {
+  const {
+    rateRows,
+    from,
+    to,
+    costState,
+    pricing,
+    canonical = new Map(),
+    context,
+    model,
+    provider,
+    excludedCostProviders,
+    providerCostMultipliers,
+  } = options
+  const activeModel = model !== undefined && model !== '' ? model : undefined
+  const activeProvider = provider !== undefined && provider !== '' ? provider : undefined
+  const rulesOf = (name: string, routeProvider?: string): ModelRates | undefined => costState !== 'ready' ? undefined
+    : context !== undefined ? context.ratesForModel(name, routeProvider) : pricing[name]
+
+  const total = emptyTotals()
+  let cost = 0
+  for (const row of rateRows) {
+    if (row.day < from || row.day > to) continue
+    if (!matchesModel(row.model, activeModel, canonical)) continue
+    if (!matchesProvider(row.provider, activeProvider)) continue
+    addTotals(total, row.totals)
+    if (costState === 'ready' && !isProviderCostExcluded(row.provider, excludedCostProviders)) {
+      const rules = rulesOf(row.model, row.provider)
+      if (rules !== undefined) {
+        const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
+        cost += totalBucketCost(scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier))
+      }
+    }
+  }
+  return costState === 'ready' ? { total, cost } : { total }
+}
+
 export function buildLineageIndex(
   meta: ReadonlyMap<string, SessionMetaEntry>,
 ): Map<string, string> {

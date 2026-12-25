@@ -196,3 +196,23 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.kpiDeltaGood {
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  font-weight: 500;
+}
+
+.kpiDeltaWarn {
+  color: light-dark(#b45309, #f59e0b);
+  font-weight: 500;
+}
+
+.kpiDeltaNeutral {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+
+.kpiSublineSep {
+  opacity: 0.45;
+  margin: 0 3px;
+}

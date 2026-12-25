@@ -13,10 +13,11 @@
 import { useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AssociationStorageError, AuxSummary, BucketCosts, BudgetSnapshot, CostState, DailySlot, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHeatmapDay, UsageHourRow, UsageTotals } from '../wire.ts'
+import type { AssociationStorageError, AuxSummary, BucketCosts, BudgetSnapshot, CostState, DailySlot, PeakCostBreakdown, PeriodComparison, PricingUnavailableReason, UsageDayRow, UsageHeatmapDay, UsageHourRow, UsageTotals } from '../wire.ts'
 import { ActivityHeatmap, HeatmapLegend } from './ActivityHeatmap.tsx'
 import { BudgetBar } from './BudgetBar.tsx'
 import { costCardDisplay, excludedCostSubline } from './ExcludedCostText.tsx'
+import { buildOverviewKpiComparisons, type KpiComparisonDisplay, type KpiDeltaTone } from './kpi-comparison.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { PricingStatus } from './PricingStatus.tsx'
 import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill, PeakCostPill } from './StatCard.tsx'
@@ -66,6 +67,8 @@ export interface OverviewBoardProps {
   heatmapDays?: readonly UsageHeatmapDay[] | undefined
   /** Inclusive right-end local day (`YYYY-MM-DD`) of `heatmapDays`. */
   heatmapEndDay?: string | undefined
+  /** Equal-length previous-period aggregate powering KPI delta (%) and daily average sublines. */
+  periodComparison?: PeriodComparison | undefined
   /** Controlled trend mode (`interval` | `cumulative` | `heatmap`); falls back
    * to internal state when omitted. */
   trendMode?: OverviewTrendMode | undefined
@@ -119,6 +122,7 @@ export function OverviewBoard({
   byHour,
   heatmapDays,
   heatmapEndDay,
+  periodComparison,
   trendMode,
   onTrendModeChange,
   from,
@@ -186,6 +190,62 @@ export function OverviewBoard({
     view,
   })
   const costSubline = excludedCostSubline(excludedCost, excludedProviderCount, costState, view, t)
+  const kpiComparisons = buildOverviewKpiComparisons({
+    total,
+    totalCost,
+    excludedCost,
+    excludedSubline: costSubline,
+    canPlotCost,
+    periodComparison,
+    view,
+    t,
+  })
+  const deltaToneClass = (tone: KpiDeltaTone | undefined): string => (
+    tone === 'good'
+      ? (styles['kpiDeltaGood'] ?? '')
+      : tone === 'warn'
+        ? (styles['kpiDeltaWarn'] ?? '')
+        : (styles['kpiDeltaNeutral'] ?? '')
+  )
+  const renderKpiSubline = (item: KpiComparisonDisplay | undefined): ReactNode => {
+    if (item === undefined) return undefined
+    const deltaNode = item.deltaText !== undefined
+      ? (
+        <span
+          className={deltaToneClass(item.deltaTone)}
+          data-kpi-delta-tone={item.deltaTone ?? 'neutral'}
+        >
+          {item.deltaText}
+        </span>
+      )
+      : null
+    if (deltaNode !== null && item.avgText !== undefined) {
+      return (
+        <>
+          {deltaNode}
+          <span className={styles['kpiSublineSep']} aria-hidden="true">·</span>
+          <span>{item.avgText}</span>
+        </>
+      )
+    }
+    if (deltaNode !== null && item.prefixVsPrev === true) {
+      const template = t('stat.delta.vsPrev', { delta: '__DELTA__' })
+      const [prefix, suffix] = template.split('__DELTA__')
+      return (
+        <>
+          {prefix}
+          {deltaNode}
+          {suffix}
+        </>
+      )
+    }
+    if (deltaNode !== null) return deltaNode
+    return item.avgText
+  }
+  const resolvedCostSubline = kpiComparisons.cost !== undefined
+    ? renderKpiSubline(kpiComparisons.cost)
+    : costSubline
+  const resolvedCostTooltip = kpiComparisons.cost?.tooltip
   const scrubText = scrub !== null
     ? `${scrub.label} · ${scrub.valueText}${scrub.requests !== undefined ? ` · ${t('chart.tooltip.requests', { count: String(scrub.requests) })}` : ''}`
     : defaultScrub
@@ -225,6 +285,8 @@ export function OverviewBoard({
                 })}
             size={cardSize}
             icon={KPI_ICONS.requests}
+            subline={renderKpiSubline(kpiComparisons.requests)}
+            sublineTooltip={kpiComparisons.requests?.tooltip}
             t={t}
           />
         </div>
@@ -236,14 +298,30 @@ export function OverviewBoard({
             label={t('stat.cost')}
             value={costDisplay.value}
             valueMuted={costDisplay.valueMuted}
-            subline={costSubline}
+            subline={resolvedCostSubline}
+            sublineTooltip={resolvedCostTooltip}
             {...(canPlotCost && peakBreakdown !== undefined && peakBreakdown.peakCost > 0 && totalCost > 0
               ? { labelExtra: <PeakCostPill breakdown={peakBreakdown} totalCost={totalCost} view={view} t={t} /> }
               : {})}
           />
         </div>
-        <StatCard size={cardSize} icon={KPI_ICONS.tokens} label={t('stat.totalTokens')} value={formatTokens(totalTokens(total))} />
-        <StatCard size={cardSize} icon={KPI_ICONS.hit} accent="hit" label={t('stat.hitRate')} value={<HitRateText totals={total} />} />
+        <StatCard
+          size={cardSize}
+          icon={KPI_ICONS.tokens}
+          label={t('stat.totalTokens')}
+          value={formatTokens(totalTokens(total))}
+          subline={renderKpiSubline(kpiComparisons.tokens)}
+          sublineTooltip={kpiComparisons.tokens?.tooltip}
+        />
+        <StatCard
+          size={cardSize}
+          icon={KPI_ICONS.hit}
+          accent="hit"
+          label={t('stat.hitRate')}
+          value={<HitRateText totals={total} />}
+          subline={renderKpiSubline(kpiComparisons.hit)}
+          sublineTooltip={kpiComparisons.hit?.tooltip}
+        />
         <StatCard size={cardSize} icon={BUCKET_DOTS.input} label={t('stat.input')} value={formatTokens(total.inputTokens)} />
         <StatCard size={cardSize} icon={BUCKET_DOTS.output} label={t('stat.output')} value={formatTokens(total.outputTokens)} />
         <StatCard size={cardSize} icon={BUCKET_DOTS.cacheRead} label={t('stat.cacheRead')} value={formatTokens(total.cacheReadTokens)} />
