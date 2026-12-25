@@ -304,4 +304,48 @@ describe('OverviewBoard', () => {
     expect(allExcluded.container.querySelector('[class*="cardValueMuted"]')).not.toBeNull()
     expect(allExcluded.container.querySelector('[role="switch"]')).toBeNull()
   })
+
+  it('switches into heatmap mode with scale legend, metric sync, and single-day drill-down', () => {
+    const onDrillDay = vi.fn()
+    const onTrendModeChange = vi.fn()
+    const heatmapDays = [
+      { day: '2026-10-20', tokens: 1_500_000, requests: 18, cost: 2.4 },
+      { day: '2026-10-24', tokens: 6_000_000, requests: 45, cost: 9.1 },
+    ]
+
+    const { container, rerender } = render(board({
+      from: '2026-10-18',
+      to: '2026-10-24',
+      heatmapDays,
+      heatmapEndDay: '2026-10-24',
+      onDrillDay,
+    }))
+
+    fireEvent.click(screen.getByRole('button', { name: zh['chart.mode.heatmap'] }))
+    expect(screen.queryByTestId('trend')).toBeNull()
+    expect(screen.queryByRole('group', { name: zh['chart.legend.label'] })).toBeNull()
+    expect(screen.getByLabelText(zh['chart.heatmap.legendAria'])).toBeTruthy()
+
+    const dayCell = container.querySelector('[data-heatmap-day="2026-10-20"]') as HTMLButtonElement
+    expect(dayCell).not.toBeNull()
+    fireEvent.click(dayCell)
+    expect(onDrillDay).toHaveBeenCalledWith('2026-10-20')
+
+    // Metric toggle updates heatmap metric attribute live.
+    fireEvent.click(screen.getByRole('button', { name: zh['chart.metric.cost'] }))
+    expect(container.querySelector('[data-heatmap-metric="cost"]')).not.toBeNull()
+
+    // Controlled trendMode notifies parent callback.
+    rerender(board({
+      from: '2026-10-18',
+      to: '2026-10-24',
+      heatmapDays,
+      heatmapEndDay: '2026-10-24',
+      trendMode: 'heatmap',
+      onTrendModeChange,
+      onDrillDay,
+    }))
+    fireEvent.click(screen.getByRole('button', { name: zh['chart.mode.interval'] }))
+    expect(onTrendModeChange).toHaveBeenCalledWith('interval')
+  })
 })

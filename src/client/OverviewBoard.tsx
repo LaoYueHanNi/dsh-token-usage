@@ -10,10 +10,11 @@
  * @module token-usage/client/OverviewBoard
  */
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AssociationStorageError, AuxSummary, BucketCosts, BudgetSnapshot, CostState, DailySlot, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import type { AssociationStorageError, AuxSummary, BucketCosts, BudgetSnapshot, CostState, DailySlot, PeakCostBreakdown, PricingUnavailableReason, UsageDayRow, UsageHeatmapDay, UsageHourRow, UsageTotals } from '../wire.ts'
+import { ActivityHeatmap, HeatmapLegend } from './ActivityHeatmap.tsx'
 import { BudgetBar } from './BudgetBar.tsx'
 import { costCardDisplay, excludedCostSubline } from './ExcludedCostText.tsx'
 import { costsAvailable } from './PricingStatus.tsx'
@@ -27,6 +28,9 @@ import { formatCost, formatTokens, auxCallCount } from './format.ts'
 import { totalTokens } from './day.ts'
 import styles from './OverviewBoard.module.css'
 import surface from './surface.module.css'
+
+/** Trend modes offered in the OverviewBoard trend card header. */
+export type OverviewTrendMode = TrendChartMode | 'heatmap'
 
 /** Props for the overview board — every field is derived data the section
  * (which owns the fetch and the filter state) passes down; the board never
@@ -58,6 +62,15 @@ export interface OverviewBoardProps {
   byDay: readonly UsageDayRow[]
   /** The trend's hourly points (a single-day window only). */
   byHour: readonly UsageHourRow[]
+  /** Multi-week active day cells backing the trend card's heatmap mode. */
+  heatmapDays?: readonly UsageHeatmapDay[] | undefined
+  /** Inclusive right-end local day (`YYYY-MM-DD`) of `heatmapDays`. */
+  heatmapEndDay?: string | undefined
+  /** Controlled trend mode (`interval` | `cumulative` | `heatmap`); falls back
+   * to internal state when omitted. */
+  trendMode?: OverviewTrendMode | undefined
+  /** Notifies parent when the user switches trend mode. */
+  onTrendModeChange?: ((mode: OverviewTrendMode) => void) | undefined
   /** The active window bounds ('' = whole range). A single-day selection
    * (from === to, both non-empty) offers the hourly toggle. */
   from: string
@@ -104,6 +117,10 @@ export function OverviewBoard({
   aux,
   byDay,
   byHour,
+  heatmapDays,
+  heatmapEndDay,
+  trendMode,
+  onTrendModeChange,
   from,
   to,
   onOverheadActivate,
@@ -116,10 +133,26 @@ export function OverviewBoard({
   onOpenSettings,
   t,
 }: OverviewBoardProps): ReactNode {
-  const [chartMode, setChartMode] = useState<TrendChartMode>('interval')
+  const [internalMode, setInternalMode] = useState<OverviewTrendMode>('interval')
   const [chartMetric, setChartMetric] = useState<TrendChartMetric>('tokens')
   const [hiddenBuckets, setHiddenBuckets] = useState<ReadonlySet<BucketKey>>(() => new Set())
   const [scrub, setScrub] = useState<TrendActiveSummary | null>(null)
+  const [heatmapSummary, setHeatmapSummary] = useState<{ weeks: number; activeDays: number } | null>(null)
+  const handleHeatmapSummary = useCallback((next: { weeks: number; activeDays: number }) => {
+    setHeatmapSummary(prev => (
+      prev !== null && prev.weeks === next.weeks && prev.activeDays === next.activeDays ? prev : next
+    ))
+  }, [])
+  const activeMode: OverviewTrendMode = trendMode ?? internalMode
+  const isHeatmap = activeMode === 'heatmap'
+  const setActiveMode = (next: OverviewTrendMode): void => {
+    setScrub(null)
+    if (onTrendModeChange !== undefined) {
+      onTrendModeChange(next)
+    } else {
+      setInternalMode(next)
+    }
+  }
   // A single-day window plots the day's 24 hours; any other window plots daily rows.
   const singleDay = from !== '' && from === to
   const canPlotCost = costsAvailable(costState)
@@ -127,7 +160,7 @@ export function OverviewBoard({
   const hasCostBuckets = bucketCosts !== undefined
     || byDay.some(hasCostBreakdown)
     || byHour.some(hasCostBreakdown)
-  const showBucketLegend = effectiveMetric === 'tokens' || hasCostBuckets
+  const showBucketLegend = !isHeatmap && (effectiveMetric === 'tokens' || hasCostBuckets)
   const cardSize = compact ? ('sm' as const) : ('lg' as const)
   const effectiveTokens = hiddenBuckets.size === 0
     ? totalTokens(total)
@@ -135,9 +168,16 @@ export function OverviewBoard({
   const effectiveCost = hiddenBuckets.size === 0 || bucketCosts === undefined
     ? totalCost
     : BUCKET_DISPLAY_ORDER.reduce((sum, key) => hiddenBuckets.has(key) ? sum : sum + bucketCosts[COST_BUCKET_BY_TOKEN[key]], 0)
-  const defaultScrub = effectiveMetric === 'cost'
-    ? t('chart.scrub.summary', { value: formatCost(effectiveCost, view), count: String(total.requests) })
-    : t('chart.scrub.summary', { value: formatTokens(effectiveTokens), count: String(total.requests) })
+  const defaultScrub = isHeatmap
+    ? (heatmapSummary !== null
+      ? t('chart.heatmap.summary', {
+        weeks: String(heatmapSummary.weeks),
+        days: heatmapSummary.activeDays.toLocaleString(),
+      })
+      : '')
+    : effectiveMetric === 'cost'
+      ? t('chart.scrub.summary', { value: formatCost(effectiveCost, view), count: String(total.requests) })
+      : t('chart.scrub.summary', { value: formatTokens(effectiveTokens), count: String(total.requests) })
   const costDisplay = costCardDisplay({
     totalCost,
     excludedCost,
@@ -232,17 +272,19 @@ export function OverviewBoard({
             {!compact ? <span className={styles['trendScrub']}>{scrubText}</span> : null}
           </div>
           <div className={styles['trendHeadRight']}>
-            {showBucketLegend
-              ? (
-                <BucketLegend
-                  hiddenBuckets={hiddenBuckets}
-                  onToggle={bucket => setHiddenBuckets(current => toggleHiddenBucket(current, bucket))}
-                  onSolo={bucket => setHiddenBuckets(current => soloBucket(current, bucket))}
-                  onReset={() => setHiddenBuckets(new Set())}
-                  t={t}
-                />
-              )
-              : null}
+            {isHeatmap
+              ? <HeatmapLegend metric={effectiveMetric} t={t} />
+              : showBucketLegend
+                ? (
+                  <BucketLegend
+                    hiddenBuckets={hiddenBuckets}
+                    onToggle={bucket => setHiddenBuckets(current => toggleHiddenBucket(current, bucket))}
+                    onSolo={bucket => setHiddenBuckets(current => soloBucket(current, bucket))}
+                    onReset={() => setHiddenBuckets(new Set())}
+                    t={t}
+                  />
+                )
+                : null}
             {canPlotCost
               ? (
                 <div className={styles['segmented']} role="group" aria-label={t('chart.metric.label')}>
@@ -268,37 +310,65 @@ export function OverviewBoard({
             <div className={styles['segmented']} role="group" aria-label={t('chart.mode.label')}>
               <button
                 type="button"
-                className={chartMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                aria-pressed={chartMode === 'interval'}
-                onClick={() => setChartMode('interval')}
+                className={activeMode === 'interval' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                aria-pressed={activeMode === 'interval'}
+                onClick={() => setActiveMode('interval')}
               >
                 {t('chart.mode.interval')}
               </button>
               <button
                 type="button"
-                className={chartMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
-                aria-pressed={chartMode === 'cumulative'}
-                onClick={() => setChartMode('cumulative')}
+                className={activeMode === 'cumulative' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                aria-pressed={activeMode === 'cumulative'}
+                onClick={() => setActiveMode('cumulative')}
               >
                 {t('chart.mode.cumulative')}
+              </button>
+              <button
+                type="button"
+                className={activeMode === 'heatmap' ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+                aria-pressed={activeMode === 'heatmap'}
+                onClick={() => setActiveMode('heatmap')}
+              >
+                {t('chart.mode.heatmap')}
               </button>
             </div>
           </div>
         </div>
-        <TrendChart
-          rows={byDay}
-          mode={chartMode}
-          metric={effectiveMetric}
-          view={view}
-          costAvailable={canPlotCost}
-          hiddenBuckets={hiddenBuckets}
-          peakSlots={peakSlots}
-          onActiveChange={setScrub}
-          t={t}
-          {...from !== '' ? { from } : {}}
-          {...to !== '' ? { to } : {}}
-          {...(singleDay ? { hours: byHour } : (onDrillDay !== undefined ? { onDayClick: onDrillDay } : {}))}
-        />
+        {isHeatmap
+          ? (
+            <ActivityHeatmap
+              heatmapDays={heatmapDays}
+              fallbackDays={byDay}
+              endDay={heatmapEndDay}
+              metric={effectiveMetric}
+              costAvailable={canPlotCost}
+              view={view}
+              from={from}
+              to={to}
+              compact={compact}
+              onDayClick={onDrillDay}
+              onActiveChange={setScrub}
+              onSummaryChange={handleHeatmapSummary}
+              t={t}
+            />
+          )
+          : (
+            <TrendChart
+              rows={byDay}
+              mode={activeMode}
+              metric={effectiveMetric}
+              view={view}
+              costAvailable={canPlotCost}
+              hiddenBuckets={hiddenBuckets}
+              peakSlots={peakSlots}
+              onActiveChange={setScrub}
+              t={t}
+              {...from !== '' ? { from } : {}}
+              {...to !== '' ? { to } : {}}
+              {...(singleDay ? { hours: byHour } : (onDrillDay !== undefined ? { onDayClick: onDrillDay } : {}))}
+            />
+          )}
       </div>
     </div>
   )

@@ -48,6 +48,7 @@ describe('ui-prefs', () => {
       modelPerfView: true,
       providerSort: 'cost',
       sessionSort: 'recent',
+      trendMode: 'heatmap',
       quotaIntervalSec: 300,
     })
 
@@ -63,6 +64,7 @@ describe('ui-prefs', () => {
       modelPerfView: true,
       providerSort: 'cost',
       sessionSort: 'recent',
+      trendMode: 'heatmap',
       quotaIntervalSec: 300,
     })
   })
@@ -100,6 +102,7 @@ describe('ui-prefs', () => {
       modelPerfView: 'yes',
       providerSort: 'loss',
       sessionSort: 'invalid',
+      trendMode: 'radar',
       quotaIntervalSec: 45,
     }))
     expect(loadUiPrefs()).toEqual(DEFAULT_UI_PREFS)

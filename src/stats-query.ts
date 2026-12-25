@@ -7,12 +7,15 @@
  */
 
 import { consoleLogger, type LoggerLike } from './log.ts'
+import { shiftDay } from './bill-share.ts'
+import { localDayAndMonthKeys } from './budget.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import { readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
 import { readCachedRecords } from './record-cache.ts'
 import { SessionMetaStore } from './session-meta.ts'
 import {
   attachCosts,
+  buildHeatmapDays,
   buildLineageIndex,
   buildSummary,
   dayRangeFilter,
@@ -36,9 +39,17 @@ import {
   type PeakRuleOverride,
   type StatsScope,
   type TokenSummary,
+  type UsageHeatmapDay,
   type UsageProviderRow,
   type UsageSessionRow,
 } from './wire.ts'
+
+/** Span (in days before `heatmapEndDay`) covered by the multi-week heatmap
+ * payload: 371 inclusive days = 53 full weeks so any weekday alignment yields
+ * at least 52 complete Monday–Sunday columns. */
+const HEATMAP_LOOKBACK_DAYS = 370
+/** Threshold for anchoring the heatmap to today vs. a historical `to` bound. */
+const HEATMAP_ANCHOR_WINDOW_DAYS = 363
 
 /** A day query key must be exactly `YYYY-MM-DD`. */
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/u
@@ -208,6 +219,10 @@ export interface LoadedCostedStats {
   allRecords: UsageRecord[] | undefined
   scoped: UsageRecord[] | undefined
   projectSessionIds: readonly string[] | undefined
+  /** Multi-week daily activity matrix for whole-scope stats views. */
+  heatmapDays: UsageHeatmapDay[] | undefined
+  /** Inclusive right-end local day (`YYYY-MM-DD`) of `heatmapDays`. */
+  heatmapEndDay: string | undefined
 }
 
 /** Lightweight stats context for `fields=alerts`: skips filtered summary & cost attachment. */
@@ -374,10 +389,35 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
     options.providerCostMultipliers,
   )
 
+  let heatmapDays: UsageHeatmapDay[] | undefined
+  let heatmapEndDay: string | undefined
+  if (scoped === undefined) {
+    const today = localDayAndMonthKeys(options.nowMs ?? Date.now()).day
+    const anchorFloor = shiftDay(today, -HEATMAP_ANCHOR_WINDOW_DAYS)
+    const to = options.to !== undefined && options.to !== '' ? options.to : undefined
+    heatmapEndDay = to !== undefined && (to > today || to < anchorFloor) ? to : today
+    const heatmapStartDay = shiftDay(heatmapEndDay, -HEATMAP_LOOKBACK_DAYS)
+    heatmapDays = buildHeatmapDays({
+      rateRows: filteredBase.rateRows,
+      from: heatmapStartDay,
+      to: heatmapEndDay,
+      costState: summary.costState,
+      pricing,
+      canonical,
+      context,
+      ...(options.model !== undefined && options.model !== '' ? { model: options.model } : {}),
+      ...(activeProvider !== undefined ? { provider: activeProvider } : {}),
+      ...(options.excludedCostProviders !== undefined ? { excludedCostProviders: options.excludedCostProviders } : {}),
+      ...(options.providerCostMultipliers !== undefined ? { providerCostMultipliers: options.providerCostMultipliers } : {}),
+    })
+  }
+
   return {
     ...baseLoaded,
     summary,
     availableProviders,
     projectSessionIds,
+    heatmapDays,
+    heatmapEndDay,
   }
 }

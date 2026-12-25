@@ -19,6 +19,7 @@ export type DetailModePref = 'project' | 'model' | 'session' | 'provider' | 'aux
 export type PageViewPref = 'usage' | 'context' | 'quota'
 export type TokenCostSort = 'tokens' | 'cost'
 export type SessionSortPref = 'tokens' | 'cost' | 'recent' | 'loss'
+export type TrendModePref = 'interval' | 'cumulative' | 'heatmap'
 export type QuotaIntervalSec = 0 | 30 | 60 | 300 | 900
 
 export interface CustomDateRange {
@@ -36,6 +37,7 @@ export interface UiPrefs {
   modelPerfView: boolean
   providerSort: TokenCostSort
   sessionSort: SessionSortPref
+  trendMode: TrendModePref
   quotaIntervalSec: QuotaIntervalSec
 }
 
@@ -48,6 +50,7 @@ export const DEFAULT_UI_PREFS: Readonly<UiPrefs> = {
   modelPerfView: false,
   providerSort: 'tokens',
   sessionSort: 'cost',
+  trendMode: 'interval',
   quotaIntervalSec: 60,
 }
 
@@ -56,6 +59,7 @@ const DETAIL_MODES = new Set<DetailModePref>(['project', 'model', 'session', 'pr
 const PAGE_VIEWS = new Set<PageViewPref>(['usage', 'context', 'quota'])
 const TOKEN_COST_SORTS = new Set<TokenCostSort>(['tokens', 'cost'])
 const SESSION_SORTS = new Set<SessionSortPref>(['tokens', 'cost', 'recent', 'loss'])
+const TREND_MODES = new Set<TrendModePref>(['interval', 'cumulative', 'heatmap'])
 const QUOTA_INTERVALS = new Set<QuotaIntervalSec>([0, 30, 60, 300, 900])
 
 const DAY_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
@@ -103,6 +107,7 @@ export function sanitizeUiPrefs(raw: unknown): UiPrefs {
     modelPerfView: typeof record['modelPerfView'] === 'boolean' ? record['modelPerfView'] : DEFAULT_UI_PREFS.modelPerfView,
     providerSort: pickFromSet(record['providerSort'], TOKEN_COST_SORTS, DEFAULT_UI_PREFS.providerSort),
     sessionSort: pickFromSet(record['sessionSort'], SESSION_SORTS, DEFAULT_UI_PREFS.sessionSort),
+    trendMode: pickFromSet(record['trendMode'], TREND_MODES, DEFAULT_UI_PREFS.trendMode),
     quotaIntervalSec: pickFromSet(record['quotaIntervalSec'], QUOTA_INTERVALS, DEFAULT_UI_PREFS.quotaIntervalSec),
   }
 }

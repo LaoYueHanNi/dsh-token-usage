@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -2556,6 +2556,120 @@ describe('createStatsRoute session table', () => {
       expect(capEmpty.status).toBe(200)
       const bodyEmpty = JSON.parse(capEmpty.body) as Record<string, unknown>
       expect('imageCompressions' in bodyEmpty).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('serves multi-week heatmapDays synchronized with provider filters, cost exclusions, multipliers, and historical anchor', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-heatmap-'))
+    const pricing = {
+      version: 10,
+      updatedAt: 1_780_000_000,
+      currency: 'RMB',
+      usdExchangeRate: 7.2,
+      models: [{
+        modelId: 'deepseek-chat',
+        inputCostPerMillion: 2,
+        outputCostPerMillion: 8,
+        cacheReadCostPerMillion: 0.2,
+        cacheWriteCostPerMillion: 2,
+      }],
+    }
+    const todayKey = localDayAndMonthKeys(Date.now()).day
+    const [ty, tm, td] = todayKey.split('-').map(Number) as [number, number, number]
+    const makeLocalDate = (deltaDays: number) => new Date(ty, tm - 1, td + deltaDays, 12)
+    const d0 = makeLocalDate(0)
+    const d20 = makeLocalDate(-20)
+    const dOld = new Date(2024, 5, 10, 12)
+    const day0Key = localDayAndMonthKeys(d0.getTime()).day
+    const day20Key = localDayAndMonthKeys(d20.getTime()).day
+
+    const recToday: UsageRecord = {
+      requestId: 'hm-1',
+      time: d0.getTime(),
+      sessionId: 's-hm',
+      model: 'deepseek-chat',
+      provider: 'p-billed',
+      usage: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }
+    const rec20DaysAgo: UsageRecord = {
+      requestId: 'hm-2',
+      time: d20.getTime(),
+      sessionId: 's-hm',
+      model: 'deepseek-chat',
+      provider: 'p-billed',
+      usage: { inputTokens: 500_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }
+    const recExcluded: UsageRecord = {
+      requestId: 'hm-3',
+      time: d20.getTime() + 1000,
+      sessionId: 's-hm',
+      model: 'deepseek-chat',
+      provider: 'p-excluded',
+      usage: { inputTokens: 500_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }
+    const recOld: UsageRecord = {
+      requestId: 'hm-old',
+      time: dOld.getTime(),
+      sessionId: 's-hm',
+      model: 'deepseek-chat',
+      provider: 'p-billed',
+      usage: { inputTokens: 250_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }
+
+    try {
+      await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify(pricing))
+      await writeFile(join(dir, `usage-${day0Key}.jsonl`), JSON.stringify(recToday) + '\n')
+      await writeFile(join(dir, `usage-${day20Key}.jsonl`), [JSON.stringify(rec20DaysAgo), JSON.stringify(recExcluded)].join('\n') + '\n')
+      await writeFile(join(dir, 'usage-2024-06-10.jsonl'), JSON.stringify(recOld) + '\n')
+
+      const route = createStatsRoute(() => dir, {
+        excludedCostProviders: () => new Set(['p-excluded']),
+        providerCostMultipliers: () => new Map([['p-billed', 0.5]]),
+      })
+
+      // Single-day query (`from=to=today`) still returns multi-week heatmapDays anchored to today.
+      const { res: resToday, captured: capToday } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?from=${day0Key}&to=${day0Key}` }), resToday)
+      expect(capToday.status).toBe(200)
+      const bodyToday = JSON.parse(capToday.body) as {
+        byDay: Array<{ day: string }>
+        heatmapDays?: Array<{ day: string; tokens: number; requests: number; cost?: number }>
+        heatmapEndDay?: string
+      }
+      expect(bodyToday.byDay.map(row => row.day)).toEqual([day0Key])
+      expect(bodyToday.heatmapEndDay).toBe(day0Key)
+      expect(bodyToday.heatmapDays).toEqual([
+        // day20: 500k billed at 2/1M * 0.5 = 0.5, plus 500k excluded at 0 -> tokens 1M, cost 0.5
+        { day: day20Key, tokens: 1_000_000, requests: 2, cost: 0.5 },
+        // day0: 1M billed at 2/1M * 0.5 = 1.0
+        { day: day0Key, tokens: 1_000_000, requests: 1, cost: 1 },
+      ])
+
+      // Provider filter narrows heatmapDays to that provider only.
+      const { res: resProv, captured: capProv } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?from=${day0Key}&to=${day0Key}&provider=p-excluded` }), resProv)
+      expect(capProv.status).toBe(200)
+      const bodyProv = JSON.parse(capProv.body) as {
+        heatmapDays?: Array<{ day: string; tokens: number; requests: number; cost?: number }>
+      }
+      expect(bodyProv.heatmapDays).toEqual([
+        { day: day20Key, tokens: 500_000, requests: 1, cost: 0 },
+      ])
+
+      // Historical custom range older than 1 year anchors heatmapEndDay to `to`.
+      const { res: resOld, captured: capOld } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?from=2024-06-01&to=2024-06-30` }), resOld)
+      expect(capOld.status).toBe(200)
+      const bodyOld = JSON.parse(capOld.body) as {
+        heatmapDays?: Array<{ day: string; tokens: number; requests: number; cost?: number }>
+        heatmapEndDay?: string
+      }
+      expect(bodyOld.heatmapEndDay).toBe('2024-06-30')
+      expect(bodyOld.heatmapDays).toEqual([
+        { day: '2024-06-10', tokens: 250_000, requests: 1, cost: 0.25 },
+      ])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

@@ -1477,6 +1477,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             ...(budget !== undefined ? { budget } : {}),
             ...(activity !== undefined ? { activity } : {}),
             ...(wholeActivePeakSlots !== undefined ? { activePeakSlots: wholeActivePeakSlots } : {}),
+            ...(loaded.heatmapDays !== undefined ? { heatmapDays: loaded.heatmapDays } : {}),
+            ...(loaded.heatmapEndDay !== undefined ? { heatmapEndDay: loaded.heatmapEndDay } : {}),
           } satisfies WholeStatsPayload
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',

@@ -52,6 +52,7 @@ import {
   type DatePreset,
   type DetailModePref,
   type PageViewPref,
+  type TrendModePref,
   type UiPrefs,
 } from './ui-prefs.ts'
 import { BudgetBar } from './BudgetBar.tsx'
@@ -480,7 +481,19 @@ export function TokenUsageSection({
     model: '',
     ...rangeForDatePreset(initialPrefs.datePreset, initialPrefs.customRange),
   }))
-  const [drillOrigin, setDrillOrigin] = useState<{ from: string; to: string } | null>(null)
+  const [drillOrigin, setDrillOrigin] = useState<{ from: string; to: string; trendMode?: TrendModePref } | null>(null)
+  const [trendMode, setTrendModeState] = useState<TrendModePref>(initialPrefs.trendMode)
+  const trendModeRef = useRef<TrendModePref>(trendMode)
+  trendModeRef.current = trendMode
+  const setTrendMode = useCallback((next: TrendModePref) => {
+    setTrendModeState(next)
+    updateUiPrefs({ trendMode: next })
+    if (next === 'heatmap') {
+      setDrillOrigin(origin => (
+        origin !== null && origin.from === filters.from && origin.to === filters.to ? null : origin
+      ))
+    }
+  }, [filters.from, filters.to])
   const handleFilterChange = useCallback((next: Filters, presetHint?: DatePreset) => {
     setDrillOrigin(null)
     setFilters(next)
@@ -493,9 +506,18 @@ export function TokenUsageSection({
     )
   }, [])
   const handleDrillDay = useCallback((day: string) => {
+    const originMode = trendModeRef.current
+    if (originMode === 'heatmap') {
+      setTrendModeState('interval')
+    }
     setFilters(previous => {
-      if (previous.from === day && previous.to === day) return previous
-      setDrillOrigin({ from: previous.from, to: previous.to })
+      if (previous.from === day && previous.to === day) {
+        if (originMode === 'heatmap') {
+          setDrillOrigin({ from: previous.from, to: previous.to, trendMode: 'heatmap' })
+        }
+        return previous
+      }
+      setDrillOrigin({ from: previous.from, to: previous.to, trendMode: originMode })
       return { ...previous, from: day, to: day }
     })
   }, [])
@@ -503,6 +525,9 @@ export function TokenUsageSection({
     setDrillOrigin(origin => {
       if (origin !== null) {
         setFilters(previous => ({ ...previous, from: origin.from, to: origin.to }))
+        if (origin.trendMode === 'heatmap') {
+          setTrendModeState('heatmap')
+        }
       }
       return null
     })
@@ -1093,6 +1118,10 @@ export function TokenUsageSection({
               aux={state.value.aux}
               byDay={state.value.byDay}
               byHour={state.value.byHour}
+              heatmapDays={state.value.heatmapDays}
+              heatmapEndDay={state.value.heatmapEndDay}
+              trendMode={trendMode}
+              onTrendModeChange={setTrendMode}
               from={filters.from}
               to={filters.to}
               onOverheadActivate={activateOverhead}

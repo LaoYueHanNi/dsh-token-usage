@@ -65,6 +65,7 @@ import {
   type SubagentRoster,
   type UsageAuxRow,
   type UsageDayRow,
+  type UsageHeatmapDay,
   type UsageHourRow,
   type UsageRateRow,
   type UsageTotals,
@@ -207,6 +208,19 @@ function isUsageDayRow(value: unknown): value is UsageDayRow {
   return isPlainObject(value)
     && typeof value['day'] === 'string'
     && isUsageTotals(value['totals'])
+}
+
+const HEATMAP_DAY_KEY = /^\d{4}-\d{2}-\d{2}$/u
+
+function isUsageHeatmapDay(value: unknown): value is UsageHeatmapDay {
+  return isPlainObject(value)
+    && typeof value['day'] === 'string'
+    && HEATMAP_DAY_KEY.test(value['day'])
+    && isFiniteNumber(value['tokens'])
+    && value['tokens'] >= 0
+    && isFiniteNumber(value['requests'])
+    && value['requests'] >= 0
+    && (value['cost'] === undefined || (isFiniteNumber(value['cost']) && value['cost'] >= 0))
 }
 
 function isUsageHourRow(value: unknown): value is UsageHourRow {
@@ -750,6 +764,15 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
   if (activity === null) throw invalidResponse('whole', 'invalid activity')
   const activePeakSlots = decodeOptionalArray<DailySlot>(value['activePeakSlots'])
   if (activePeakSlots === null) throw invalidResponse('whole', 'invalid activePeakSlots')
+  const heatmapDays = value['heatmapDays'] === undefined
+    ? undefined
+    : decodeCheckedArray(value['heatmapDays'], isUsageHeatmapDay, false)
+  if (heatmapDays === null) throw invalidResponse('whole', 'invalid heatmapDays')
+  if (value['heatmapEndDay'] !== undefined
+    && (typeof value['heatmapEndDay'] !== 'string' || !HEATMAP_DAY_KEY.test(value['heatmapEndDay']))) {
+    throw invalidResponse('whole', 'invalid heatmapEndDay')
+  }
+  const heatmapEndDay = value['heatmapEndDay'] as string | undefined
 
   return {
     scope: 'whole',
@@ -798,6 +821,8 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     ...(budget !== undefined ? { budget } : {}),
     ...(activity !== undefined ? { activity } : {}),
     ...(activePeakSlots !== undefined ? { activePeakSlots } : {}),
+    ...(heatmapDays !== undefined ? { heatmapDays } : {}),
+    ...(heatmapEndDay !== undefined ? { heatmapEndDay } : {}),
   }
 }
 

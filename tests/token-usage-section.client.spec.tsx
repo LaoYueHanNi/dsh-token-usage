@@ -1952,4 +1952,42 @@ describe('TokenUsageSection provider cost integration', () => {
     fireEvent.click(clearBtn)
     await waitFor(() => expect(screen.getByRole('button', { name: '供应商' }).textContent).toContain(zh['filter.allProviders']))
   })
+
+  it('persists heatmap trend mode, temporarily drills down into 24h interval, and restores heatmap on exit', async () => {
+    const fetchUrls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      fetchUrls.push(url)
+      return Response.json({
+        ...SUMMARY,
+        heatmapEndDay: '2026-10-24',
+        heatmapDays: [
+          { day: '2026-10-20', tokens: 1_200_000, requests: 14, cost: 1.8 },
+          { day: '2026-10-24', tokens: 3_400_000, requests: 28, cost: 4.5 },
+        ],
+      })
+    }))
+
+    const { container } = render(<TokenUsageSection t={t} variant="page" />)
+    await screen.findAllByText('总 token')
+
+    // Switch trend card into heatmap mode.
+    const heatmapBtn = screen.getByRole('button', { name: zh['chart.mode.heatmap'] })
+    fireEvent.click(heatmapBtn)
+    expect(heatmapBtn.getAttribute('aria-pressed')).toBe('true')
+    const dayCell = container.querySelector('[data-heatmap-day="2026-10-20"]') as HTMLButtonElement
+    expect(dayCell).not.toBeNull()
+
+    // Click an active heatmap cell: drills into that day's 24h interval view.
+    fireEvent.click(dayCell)
+    await waitFor(() => expect(fetchUrls.some(u => u.includes('from=2026-10-20&to=2026-10-20'))).toBe(true))
+    expect(screen.getByRole('button', { name: zh['chart.mode.interval'] }).getAttribute('aria-pressed')).toBe('true')
+
+    // Exit drill-down: restores the original date range and returns to heatmap mode.
+    const backBtn = screen.getByRole('button', { name: `← ${zh['chart.drill.back']}` })
+    fireEvent.click(backBtn)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: zh['chart.mode.heatmap'] }).getAttribute('aria-pressed')).toBe('true')
+    })
+  })
 })

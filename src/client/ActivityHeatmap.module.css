@@ -1,0 +1,247 @@
+/* Multi-week activity heatmap inside the OverviewBoard trend card.
+ * Uses DSH alias tokens & light-dark() only — no hardcoded single-theme colors. */
+
+.root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 154px;
+  padding: 6px 0 4px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.stage {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+}
+
+.matrix {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  user-select: none;
+  max-width: 100%;
+}
+
+.monthRow {
+  display: flex;
+  align-items: flex-end;
+  padding-left: 30px;
+  height: 14px;
+  gap: 3px;
+}
+
+.monthCell {
+  width: 13px;
+  flex: none;
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  white-space: nowrap;
+  overflow: visible;
+}
+
+.body {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.weekdayCol {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 24px;
+  flex: none;
+}
+
+.weekdayLabel {
+  height: 13px;
+  line-height: 13px;
+  font-size: 10px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  text-align: right;
+}
+
+.weeks {
+  display: flex;
+  gap: 3px;
+}
+
+.weekCol {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cellSpacer {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.cellWrap {
+  position: relative;
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.cell {
+  display: block;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 3px;
+  appearance: none;
+  font: inherit;
+  cursor: default;
+  transition: transform 0.12s ease;
+}
+
+.cellClickable {
+  cursor: pointer;
+}
+
+.cell:hover,
+.cell:focus-visible {
+  transform: scale(1.16);
+  position: relative;
+  z-index: 2;
+}
+
+.cell:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, var(--dsw-alias-label-primary));
+  outline-offset: 1px;
+}
+
+/* Active filter highlights: subtle inner ring for multi-day ranges, crisp
+ * outer outline for a focused single day. */
+.inRange {
+  box-shadow: inset 0 0 0 1.5px light-dark(rgba(37, 99, 235, 0.8), rgba(96, 165, 250, 0.85));
+}
+
+.selectedDay {
+  outline: 1.5px solid var(--dsw-alias-label-primary);
+  outline-offset: 0.5px;
+}
+
+/* Color scales: GitHub-aligned solid stepped palettes (darker-is-more in light
+ * mode, brighter-is-more in dark mode) for crisp 4-tier contrast. */
+.lvl0 {
+  background: light-dark(#ebedf0, #202026);
+}
+
+.tok1 {
+  background: light-dark(#9be9a8, #0e4429);
+}
+
+.tok2 {
+  background: light-dark(#40c463, #006d32);
+}
+
+.tok3 {
+  background: light-dark(#30a14e, #26a641);
+}
+
+.tok4 {
+  background: light-dark(#216e39, #39d353);
+}
+
+.cost1 {
+  background: light-dark(#fde68a, #4a2507);
+}
+
+.cost2 {
+  background: light-dark(#fbbf24, #854d0e);
+}
+
+.cost3 {
+  background: light-dark(#d97706, #d97706);
+}
+
+.cost4 {
+  background: light-dark(#92400e, #fbbf24);
+}
+
+/* Hover/focus popover anchored to the active cell with horizontal & vertical flip. */
+.tooltip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  z-index: 20;
+  pointer-events: none;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, light-dark(#ffffff, #18181b)));
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.tooltipBelow {
+  bottom: auto;
+  top: calc(100% + 7px);
+}
+
+.tooltipLeft {
+  left: 0;
+}
+
+.tooltipCenter {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.tooltipRight {
+  right: 0;
+}
+
+.tipDay {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.tipMeta {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.tipHint {
+  margin-top: 2px;
+  color: light-dark(#2563eb, #60a5fa);
+}
+
+/* Compact scale legend rendered in the OverviewBoard trend card header. */
+.legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  white-space: nowrap;
+}
+
+.legendSwatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.empty {
+  margin: 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}

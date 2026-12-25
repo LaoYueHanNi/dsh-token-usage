@@ -58,6 +58,7 @@ import type {
   TokenSummary,
   UsageAuxRow,
   UsageDayRow,
+  UsageHeatmapDay,
   UsageHourRateRow,
   UsageHourRow,
   UsageModelRow,
@@ -1498,6 +1499,80 @@ export type SessionMetaEntry = SessionMeta
  * parent the index never saw is a root). An external subagent never joins
  * either: its row carries the listing parent but no `origin`.
  */
+export interface BuildHeatmapDaysOptions {
+  rateRows: readonly UsageRateRow[]
+  from: string
+  to: string
+  costState: CostState
+  pricing: PricingTable
+  canonical?: ReadonlyMap<string, string>
+  context?: PricingContext
+  model?: string
+  provider?: string
+  excludedCostProviders?: ReadonlySet<string>
+  providerCostMultipliers?: ReadonlyMap<string, number>
+}
+
+/**
+ * Aggregate per-day token, request, and billed-cost totals over a multi-week
+ * window directly from `rateRows`, honoring the same model/provider filters,
+ * cost exclusions, and custom multipliers as {@link attachCosts}.
+ *
+ * Returns only active days (`tokens > 0 || requests > 0`) sorted ascending by
+ * day key so the wire payload stays compact.
+ */
+export function buildHeatmapDays(options: BuildHeatmapDaysOptions): UsageHeatmapDay[] {
+  const {
+    rateRows,
+    from,
+    to,
+    costState,
+    pricing,
+    canonical = new Map(),
+    context,
+    model,
+    provider,
+    excludedCostProviders,
+    providerCostMultipliers,
+  } = options
+  const activeModel = model !== undefined && model !== '' ? model : undefined
+  const activeProvider = provider !== undefined && provider !== '' ? provider : undefined
+  const rulesOf = (name: string, routeProvider?: string): ModelRates | undefined => costState !== 'ready' ? undefined
+    : context !== undefined ? context.ratesForModel(name, routeProvider) : pricing[name]
+
+  const byDay = new Map<string, { tokens: number; requests: number; cost: number }>()
+  for (const row of rateRows) {
+    if (row.day < from || row.day > to) continue
+    if (!matchesModel(row.model, activeModel, canonical)) continue
+    if (!matchesProvider(row.provider, activeProvider)) continue
+    const tokens = row.totals.inputTokens
+      + row.totals.outputTokens
+      + row.totals.cacheReadTokens
+      + row.totals.cacheWriteTokens
+    const requests = row.totals.requests
+    if (tokens <= 0 && requests <= 0) continue
+    const cell = byDay.get(row.day) ?? { tokens: 0, requests: 0, cost: 0 }
+    cell.tokens += tokens
+    cell.requests += requests
+    if (costState === 'ready' && !isProviderCostExcluded(row.provider, excludedCostProviders)) {
+      const rules = rulesOf(row.model, row.provider)
+      if (rules !== undefined) {
+        const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
+        cell.cost += totalBucketCost(scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier))
+      }
+    }
+    byDay.set(row.day, cell)
+  }
+
+  return [...byDay.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([day, cell]) => (
+      costState === 'ready'
+        ? { day, tokens: cell.tokens, requests: cell.requests, cost: cell.cost }
+        : { day, tokens: cell.tokens, requests: cell.requests }
+    ))
+}
+
 export function buildLineageIndex(
   meta: ReadonlyMap<string, SessionMetaEntry>,
 ): Map<string, string> {

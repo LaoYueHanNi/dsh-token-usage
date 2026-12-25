@@ -651,6 +651,19 @@ export interface UsageDayRow {
   peakCost?: number
 }
 
+/** One active calendar day cell in the trend card's multi-week heatmap. */
+export interface UsageHeatmapDay {
+  /** Local calendar day key `YYYY-MM-DD`. */
+  day: string
+  /** Total tokens across all four buckets on this day. */
+  tokens: number
+  /** Completed request count on this day. */
+  requests: number
+  /** Billed cost (¥) of this day under the active pricing, exclusion, and
+   * multiplier rules; omitted when `costState !== 'ready'`. */
+  cost?: number
+}
+
 /** Folded summary of auxiliary (bypass) model calls grouped by {@link AuxKind}.
  * Attached to nearby main-conversation points when aux bars are hidden, or to
  * folded buckets/bars when aux calls are displayed inline. */
@@ -2116,6 +2129,12 @@ export type WholeStatsPayload = CostedSummaryWire & {
    * window (honoring `(provider, model)` peak overrides); absent when flat-rate
    * or on legacy host payloads. */
   activePeakSlots?: readonly DailySlot[]
+  /** Active calendar day rows across up to 53 recent weeks (aligned to the
+   * active project/provider/model filters and exclusion/multiplier rules),
+   * backing the trend card's multi-week heatmap; absent on legacy host payloads. */
+  heatmapDays?: readonly UsageHeatmapDay[]
+  /** Inclusive right-end local day (`YYYY-MM-DD`) of `heatmapDays`. */
+  heatmapEndDay?: string
 }
 
 /** Client-decoded whole-log payload preserving the legacy fallback when an

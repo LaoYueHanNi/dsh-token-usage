@@ -249,6 +249,21 @@ describe('stats contracts & client decoders', () => {
     expect(() => decodeSessionDetailStats({ scope: 'session', total: validTotals, totalCost: 1, byModel: [], parentSession: { id: '' } })).toThrow(/parentSession/)
     expect(() => decodeWholeStats({ scope: 'whole', total: validTotals, totalCost: 1, byModel: 'nope', byDay: [], byHour: [] })).toThrow(/byModel/)
     expect(() => decodeWholeStats({ scope: 'whole', total: validTotals, totalCost: 1, byModel: [], byDay: [], byHour: null })).toThrow(/byHour/)
+    expect(() => decodeWholeStats({ scope: 'whole', total: validTotals, totalCost: 1, byModel: [], byDay: [], byHour: [], heatmapDays: [{ day: 'bad', tokens: 1, requests: 1 }] })).toThrow(/heatmapDays/)
+    expect(() => decodeWholeStats({ scope: 'whole', total: validTotals, totalCost: 1, byModel: [], byDay: [], byHour: [], heatmapEndDay: 'bad-day' })).toThrow(/heatmapEndDay/)
+
+    const withHeatmap = decodeWholeStats({
+      scope: 'whole',
+      total: validTotals,
+      totalCost: 1,
+      byModel: [],
+      byDay: [],
+      byHour: [],
+      heatmapDays: [{ day: '2026-12-25', tokens: 15, requests: 1, cost: 0.12 }],
+      heatmapEndDay: '2026-12-25',
+    })
+    expect(withHeatmap.heatmapDays).toEqual([{ day: '2026-12-25', tokens: 15, requests: 1, cost: 0.12 }])
+    expect(withHeatmap.heatmapEndDay).toBe('2026-12-25')
 
     // Preserves authoritative sideConversations and parentSession for archived drill-down / back nav.
     const withSide = decodeSessionDetailStats({
