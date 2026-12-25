@@ -2766,6 +2766,30 @@ describe('createStatsRoute session table', () => {
       await route.handler(fakeRequest({ url: STATS_PATH }), resAll)
       const bodyAll = JSON.parse(capAll.body) as Record<string, unknown>
       expect('periodComparison' in bodyAll).toBe(false)
+
+      // Natural-period alignment: compare=prev-week maps WTD Mon..Fri 12-21..12-25 -> full last week Mon..Sun 12-14..12-20.
+      const { res: resWtd, captured: capWtd } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?from=2026-12-21&to=2026-12-25&compare=prev-week` }), resWtd)
+      const bodyWtd = JSON.parse(capWtd.body) as {
+        periodComparison?: { previousFrom: string; previousTo: string; previousTotal: { requests: number }; previousCost?: number }
+      }
+      expect(bodyWtd.periodComparison).toMatchObject({
+        previousFrom: '2026-12-14',
+        previousTo: '2026-12-20',
+        previousTotal: { requests: 2 },
+        previousCost: 1,
+      })
+
+      // compare=prev-month maps both MTD (Mar 1..15) and full month (Dec 1..31) to the full previous calendar month.
+      const { res: resMtd, captured: capMtd } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?from=2026-03-01&to=2026-03-15&compare=prev-month` }), resMtd)
+      expect((JSON.parse(capMtd.body) as { periodComparison?: { previousFrom: string; previousTo: string } }).periodComparison)
+        .toMatchObject({ previousFrom: '2026-02-01', previousTo: '2026-02-28' })
+
+      const { res: resPrevMonth, captured: capPrevMonth } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?from=2026-12-01&to=2026-12-31&compare=prev-month` }), resPrevMonth)
+      expect((JSON.parse(capPrevMonth.body) as { periodComparison?: { previousFrom: string; previousTo: string } }).periodComparison)
+        .toMatchObject({ previousFrom: '2026-11-01', previousTo: '2026-11-30' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

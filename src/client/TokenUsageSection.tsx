@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AnnualReportPayload, DailySlot, ExportKind, WholeStatsView } from '../wire.ts'
+import type { AnnualReportPayload, DailySlot, ExportKind, PeriodCompareMode, WholeStatsView } from '../wire.ts'
 import { activePeakScheduleOf, MISSING_PROVIDER_KEY } from '../wire.ts'
 import { useAsyncResource } from './async-resource.ts'
 import { fetchAnnualReport, fetchStats, statsQueryUrl, type StatsQueryRequest } from './stats-client.ts'
@@ -41,7 +41,7 @@ import {
   type SectionValue,
 } from './card-form.ts'
 import { DateRangePicker } from './DateRangePicker.tsx'
-import { monthToDateRange, shiftedDayKey, yesterdayRange } from './day.ts'
+import { lastMonthRange, lastWeekRange, monthToDateRange, shiftedDayKey, weekToDateRange, yesterdayRange } from './day.ts'
 import { ExportMenu } from './ExportMenu.tsx'
 import { auxCallCount, currencyViewOf, localizedProviderLabel } from './format.ts'
 import { formatQuotaClock } from './quota-format.ts'
@@ -133,12 +133,23 @@ type WholeStatsRequest = Extract<StatsQueryRequest, { intent: 'whole' }>
  * through inverted ranges, and fetching those would only flash an HTTP 400 —
  * the request waits until the range settles.
  */
-function buildWholeRequest(filters: Filters, includeModel: boolean): WholeStatsRequest | null {
+function compareModeForPreset(preset: DatePreset): PeriodCompareMode | undefined {
+  if (preset === 'thisWeek') return 'prev-week'
+  if (preset === 'thisMonth' || preset === 'lastMonth') return 'prev-month'
+  return undefined
+}
+
+function buildWholeRequest(
+  filters: Filters,
+  includeModel: boolean,
+  compare?: PeriodCompareMode,
+): WholeStatsRequest | null {
   if (filters.from !== '' && filters.to !== '' && filters.from > filters.to) return null
   return {
     intent: 'whole',
     ...(filters.from !== '' ? { from: filters.from } : {}),
     ...(filters.to !== '' ? { to: filters.to } : {}),
+    ...(compare !== undefined && compare !== 'contiguous' ? { compare } : {}),
     ...(filters.project !== '' ? { project: filters.project } : {}),
     ...(filters.provider !== '' ? { provider: filters.provider } : {}),
     ...(includeModel && filters.model !== '' ? { model: filters.model } : {}),
@@ -153,9 +164,12 @@ function quickRange(days: number): { from: string; to: string } {
 const PRESET_CHECK_ORDER: readonly Exclude<DatePreset, 'all' | 'custom'>[] = [
   '1d',
   'yesterday',
+  'thisWeek',
   '7d',
+  'lastWeek',
   '30d',
   'thisMonth',
+  'lastMonth',
 ]
 
 /** Resolve a {@link DatePreset} into concrete local `YYYY-MM-DD` bounds. */
@@ -165,12 +179,18 @@ function rangeForDatePreset(preset: DatePreset, customRange?: CustomDateRange): 
       return quickRange(1)
     case 'yesterday':
       return yesterdayRange()
+    case 'thisWeek':
+      return weekToDateRange()
     case '7d':
       return quickRange(7)
+    case 'lastWeek':
+      return lastWeekRange()
     case '30d':
       return quickRange(30)
     case 'thisMonth':
       return monthToDateRange()
+    case 'lastMonth':
+      return lastMonthRange()
     case 'all':
       return { from: '', to: '' }
     case 'custom':
@@ -265,9 +285,12 @@ function FilterBar({
         options={[
           { value: '1d', label: '1d' },
           { value: 'yesterday', label: t('filter.yesterday') },
+          { value: 'thisWeek', label: t('filter.thisWeek') },
           { value: '7d', label: '7d' },
+          { value: 'lastWeek', label: t('filter.lastWeek') },
           { value: '30d', label: '30d' },
           { value: 'thisMonth', label: t('filter.thisMonth') },
+          { value: 'lastMonth', label: t('filter.lastMonth') },
           { value: 'all', label: t('filter.allDates') },
           { value: 'custom', label: t('filter.custom') },
         ]}
@@ -658,7 +681,9 @@ export function TokenUsageSection({
   const showQuotaPage = variant === 'page' && pageView === 'quota'
   // Context Analysis evaluates whole sessions (including mid-session model
   // switches), so it intentionally omits any model filter from the stats query.
-  const request = buildWholeRequest(filters, !showContextPage)
+  const activePreset = detectDatePreset(filters, datePreset)
+  const compareMode = drillOrigin === null ? compareModeForPreset(activePreset) : undefined
+  const request = buildWholeRequest(filters, !showContextPage, compareMode)
   const lastValidRequestRef = useRef<WholeStatsRequest>(request ?? { intent: 'whole' })
   if (request !== null) lastValidRequestRef.current = request
   const activeRequest = request ?? lastValidRequestRef.current
@@ -666,7 +691,7 @@ export function TokenUsageSection({
   // Cache settled responses across Usage <-> Context Health tab switches only
   // while the user's filter selection, refresh generation, and feature toggle
   // remain unchanged (Context Health omits `model` to evaluate whole sessions).
-  const filterCacheKey = JSON.stringify([filters.from, filters.to, filters.project, filters.provider, filters.model])
+  const filterCacheKey = JSON.stringify([filters.from, filters.to, compareMode ?? '', filters.project, filters.provider, filters.model])
   const queryCacheRef = useRef<{
     filterKey: string
     retryToken: number

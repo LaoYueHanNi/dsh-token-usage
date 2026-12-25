@@ -45,6 +45,7 @@ import {
   type ModelResolution,
   type ParentSessionRef,
   type PeakCostBreakdown,
+  type PeriodCompareMode,
   type PeriodComparison,
   type PreSendCacheSnapshot,
   type PricingTable,
@@ -82,6 +83,7 @@ export type StatsQueryRequest =
     intent: 'whole'
     from?: string | undefined
     to?: string | undefined
+    compare?: PeriodCompareMode | undefined
     model?: string | undefined
     project?: string | undefined
     provider?: string | undefined
@@ -345,6 +347,7 @@ export function statsQueryUrl(request: StatsQueryRequest): string {
       const params = new URLSearchParams()
       if (request.from !== undefined && request.from !== '') params.set('from', request.from)
       if (request.to !== undefined && request.to !== '') params.set('to', request.to)
+      if (request.compare !== undefined && request.compare !== 'contiguous') params.set('compare', request.compare)
       if (request.project !== undefined && request.project !== '') params.set('project', request.project)
       if (request.model !== undefined && request.model !== '') params.set('model', request.model)
       if (request.provider !== undefined && request.provider !== '') params.set('provider', request.provider)

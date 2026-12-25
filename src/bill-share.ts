@@ -21,6 +21,7 @@ import {
   type BillShareModelRow,
   type BillShareSummary,
   type CostedSummary,
+  type PeriodCompareMode,
   type UsageTotals,
 } from './wire.ts'
 
@@ -85,6 +86,44 @@ export function eachDay(from: string, to: string): string[] {
 /** The equal-length range immediately before `[from, to]`. */
 export function previousRangeOf(from: string, to: string): BillShareRange {
   return { from: shiftDay(from, -daysInclusive(from, to)), to: shiftDay(from, -1) }
+}
+
+/**
+ * Resolve the comparison baseline range for `[from, to]` under a comparison
+ * alignment strategy:
+ * - `'prev-week'`: the full previous Monday–Sunday calendar week preceding
+ *   `from`'s week (e.g. WTD Mon–Fri vs. full last week Mon–Sun).
+ * - `'prev-month'`: the full previous calendar month (e.g. MTD Dec 1–25 or
+ *   Dec 1–31 vs. full Nov 1–30); falls back to contiguous when `[from, to]`
+ *   crosses months.
+ * - `'contiguous'` (default): equal-length range immediately preceding `from`.
+ */
+export function comparisonRangeOf(
+  from: string,
+  to: string,
+  mode: PeriodCompareMode = 'contiguous',
+): BillShareRange {
+  if (mode === 'prev-week') {
+    const [fy, fm, fd] = from.split('-').map(Number)
+    if (fy !== undefined && fm !== undefined && fd !== undefined) {
+      const dowMon = (new Date(Date.UTC(fy, fm - 1, fd)).getUTCDay() + 6) % 7
+      const weekMonday = shiftDay(from, -dowMon)
+      return { from: shiftDay(weekMonday, -7), to: shiftDay(weekMonday, -1) }
+    }
+    return { from: shiftDay(from, -7), to: shiftDay(from, -1) }
+  }
+  if (mode === 'prev-month') {
+    const [fy, fm] = from.split('-').map(Number)
+    const [ty, tm] = to.split('-').map(Number)
+    if (fy !== undefined && fm !== undefined && fy === ty && fm === tm) {
+      const prevYear = fm === 1 ? fy - 1 : fy
+      const prevMonth = fm === 1 ? 12 : fm - 1
+      const prevLastDay = new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate()
+      const ym = `${String(prevYear).padStart(4, '0')}-${pad2(prevMonth)}`
+      return { from: `${ym}-01`, to: `${ym}-${pad2(prevLastDay)}` }
+    }
+  }
+  return previousRangeOf(from, to)
 }
 
 function tokenTotal(totals: UsageTotals): number {

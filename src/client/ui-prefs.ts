@@ -14,7 +14,7 @@
 
 export const UI_PREFS_STORAGE_KEY = 'dsh-token-usage:ui-prefs:v1'
 
-export type DatePreset = '1d' | 'yesterday' | '7d' | '30d' | 'thisMonth' | 'all' | 'custom'
+export type DatePreset = '1d' | 'yesterday' | 'thisWeek' | '7d' | 'lastWeek' | '30d' | 'thisMonth' | 'lastMonth' | 'all' | 'custom'
 export type DetailModePref = 'project' | 'model' | 'session' | 'provider' | 'aux'
 export type PageViewPref = 'usage' | 'context' | 'quota'
 export type TokenCostSort = 'tokens' | 'cost'
@@ -54,7 +54,7 @@ export const DEFAULT_UI_PREFS: Readonly<UiPrefs> = {
   quotaIntervalSec: 60,
 }
 
-const DATE_PRESETS = new Set<DatePreset>(['1d', 'yesterday', '7d', '30d', 'thisMonth', 'all', 'custom'])
+const DATE_PRESETS = new Set<DatePreset>(['1d', 'yesterday', 'thisWeek', '7d', 'lastWeek', '30d', 'thisMonth', 'lastMonth', 'all', 'custom'])
 const DETAIL_MODES = new Set<DetailModePref>(['project', 'model', 'session', 'provider', 'aux'])
 const PAGE_VIEWS = new Set<PageViewPref>(['usage', 'context', 'quota'])
 const TOKEN_COST_SORTS = new Set<TokenCostSort>(['tokens', 'cost'])

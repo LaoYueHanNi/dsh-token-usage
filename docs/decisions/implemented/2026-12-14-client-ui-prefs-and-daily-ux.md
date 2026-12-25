@@ -13,9 +13,9 @@ Status: implemented
 1. **双层前端 UI 偏好缓存（`src/client/ui-prefs.ts`）**：
    - 采用「模块级内存缓存 + `try/catch` 包裹的版本化 `localStorage`（key 为 `dsh-token-usage:ui-prefs:v1`）」双层存储：在单次运行生命周期内由内存缓存 100% 兜底，在固定 origin 环境下通过 `localStorage` 跨重启落盘。
    - 读写均执行严格的白名单枚举与类型校验，损坏或旧格式静默回退默认值。
-   - **存储边界**：快捷日期预设按相对枚举（`'1d' | 'yesterday' | '7d' | '30d' | 'thisMonth' | 'all' | 'custom'`）存储而非固定日期，确保次日打开自动跟随最新日期；仅在 `custom` 时保存 `customRange`。记忆视图与排序偏好（`detailMode`、`pageView`、`projectSort`、`modelSort`、`modelPerfView`、`providerSort`、`sessionSort`）及配额页 `quotaIntervalSec`。明确不记忆瞬时的 `filters.project`、`filters.model`、`drillOrigin` 及错误态，避免用户误判数据缺失。
+   - **存储边界**：快捷日期预设按相对枚举（`'1d' | 'yesterday' | 'thisWeek' | '7d' | 'lastWeek' | '30d' | 'thisMonth' | 'lastMonth' | 'all' | 'custom'`）存储而非固定日期，确保次日打开自动跟随最新日期；仅在 `custom` 时保存 `customRange`。记忆视图与排序偏好（`detailMode`、`pageView`、`projectSort`、`modelSort`、`modelPerfView`、`providerSort`、`sessionSort`、`trendMode`）及配额页 `quotaIntervalSec`。明确不记忆瞬时的 `filters.project`、`filters.model`、`drillOrigin` 及错误态，避免用户误判数据缺失。
 2. **快捷日期补齐与重叠消歧（`src/client/day.ts`、`src/client/TokenUsageSection.tsx`）**：
-   - 新增纯函数 `yesterdayRange` 与 `monthToDateRange`（支持注入 `now` 作为测试 seam）。
+   - 新增纯函数 `yesterdayRange`、`weekToDateRange`（本周一至今天）、`lastWeekRange`（上周一至上周日）、`monthToDateRange` 与 `lastMonthRange`（支持注入 `now` 作为测试 seam）。
    - `detectDatePreset` 在匹配具体日期范围时优先尊重当前选中的预设，避免每月 1 日「本月」与 `1d` 重合时下拉框错跳回 `1d`。
 3. **主统计页手动刷新与更新时间（`src/client/TokenUsageSection.tsx`）**：
    - 在数据目录提示行右侧对齐展示最近一次 `ready` 完成时间戳（`HH:mm`）与复用 `retry` 回调的刷新按钮，风格与 `GlobalQuotaPanel` 保持一致。

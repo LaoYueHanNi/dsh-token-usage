@@ -10,7 +10,8 @@ Status: implemented
 
 1. **服务端同路由聚合上期汇总（零额外网络请求）**：
    - 在 `src/wire.ts` 新增 `PeriodComparison` 类型，并在 `WholeStatsPayload` 扩展可选字段 `periodComparison`。
-   - 在 `src/stats.ts` 新增轻量纯函数 `buildPeriodTotals`，在 `loadCostedStats`（`src/stats-query.ts`，仅 `scope=whole` 全量路径）对同时指定 `from` 与 `to` 且跨度在 `1..366` 天的有界区间复用 `previousRangeOf(from, to)` 与 `daysInclusive(from, to)`，直接基于已按项目与供应商收敛的 `filteredBase.rateRows` 一次聚合上期 `previousTotal` 与 `previousCost`（完整复用模型/供应商过滤、排费、自定义倍率与 `costState` 规则）；`all` 全部日期、单边半开区间与 session/chip 路径省略该字段。
+   - 在 `src/stats.ts` 新增轻量纯函数 `buildPeriodTotals`，在 `loadCostedStats`（`src/stats-query.ts`，仅 `scope=whole` 全量路径）对同时指定 `from` 与 `to` 且跨度在 `1..366` 天的有界区间调用 `comparisonRangeOf(from, to, compare)` 与 `daysInclusive(from, to)`，直接基于已按项目与供应商收敛的 `filteredBase.rateRows` 一次聚合上期 `previousTotal` 与 `previousCost`（完整复用模型/供应商过滤、排费、自定义倍率与 `costState` 规则）；`all` 全部日期、单边半开区间与 session/chip 路径省略该字段。
+   - **自然周期对齐策略（可选白名单参数 `compare`）**：默认（`1d` / `昨天` / `7d` / `上周` / `30d` / 自定义）沿用紧邻等长上一周期（`contiguous`）；选中自然周期快捷预设时前端自动传入 `compare` 白名单值以对齐完整自然周期：`thisWeek` → `prev-week`（上周完整周一至周日，如 `12-21–12-25` 对比 `12-14–12-20`）、`thisMonth` / `lastMonth` → `prev-month`（上个完整自然月，如 `12-01–12-25` 或 `12-01–12-31` 均对比 `11-01–11-30`）。
    - `src/client/stats-client.ts` 的 `decodeWholeStats` 严格校验 `periodComparison`，旧版宿主省略时前端静默不渲染次行。
 2. **前端「样式 1」单行底行合排 + 次行共享 HoverHint 对照**：
    - 仅在 4 张主 KPI 卡片（请求数、费用、总 Token、缓存命中率）展示，4 张 Token 明细桶（输入/输出/缓存读/写）保持纯净不叠加百分比噪音。

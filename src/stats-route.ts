@@ -54,7 +54,7 @@ import {
 } from './cache-survival.ts'
 import { readRecentCacheSamples } from './cache-survival-store.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, serializeProviderCostMultipliers, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, CacheSurvivalOverviewPayload, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, CacheSurvivalOverviewPayload, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PeriodCompareMode, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -91,6 +91,7 @@ export { MISSING_PROVIDER_KEY } from './wire.ts'
 interface RawFilter {
   from: string | undefined
   to: string | undefined
+  compare: PeriodCompareMode | undefined
   model: string | undefined
   /** Optional provider route hint accompanying `model` on `fields=alerts` requests. */
   provider: string | undefined
@@ -118,10 +119,15 @@ function readFilters(req: IncomingMessage): RawFilter {
     return value === null || value === '' ? undefined : value
   }
   const fields = pick('fields')
+  const rawCompare = pick('compare')
+  const compare: PeriodCompareMode | undefined = rawCompare === 'prev-week' || rawCompare === 'prev-month'
+    ? rawCompare
+    : undefined
   const scopeRule = decodeStatsScope(params)
   return {
     from: pick('from'),
     to: pick('to'),
+    compare,
     model: pick('model'),
     provider: pick('provider'),
     project: pick('project'),
@@ -907,6 +913,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           metaStoreOf,
           ...(filter.from !== undefined ? { from: filter.from } : {}),
           ...(filter.to !== undefined ? { to: filter.to } : {}),
+          ...(filter.compare !== undefined ? { compare: filter.compare } : {}),
           ...(filter.model !== undefined ? { model: filter.model } : {}),
           ...(!isProvidersOnly && filter.provider !== undefined ? { provider: filter.provider } : {}),
           ...(!isProvidersOnly && filter.project !== undefined ? { project: filter.project } : {}),

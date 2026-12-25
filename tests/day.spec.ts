@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { daySeries, hourSeries, hourKeyOf, monthToDateRange, shiftedDayKey, yesterdayRange } from '../src/client/day.ts'
+import { daySeries, hourSeries, hourKeyOf, lastMonthRange, lastWeekRange, monthToDateRange, shiftedDayKey, weekToDateRange, yesterdayRange } from '../src/client/day.ts'
 import type { UsageDayRow, UsageHourRow } from '../src/wire.ts'
 
 function dayRow(day: string, tokens: number): UsageDayRow {
@@ -112,5 +112,38 @@ describe('monthToDateRange', () => {
     expect(monthToDateRange(() => new Date(2026, 11, 14, 21, 0))).toEqual({ from: '2026-12-01', to: '2026-12-14' })
     expect(monthToDateRange(() => new Date(2024, 1, 29, 12, 0))).toEqual({ from: '2024-02-01', to: '2024-02-29' })
     expect(monthToDateRange(() => new Date(2026, 0, 15, 8, 0))).toEqual({ from: '2026-01-01', to: '2026-01-15' })
+  })
+})
+
+describe('weekToDateRange', () => {
+  it('returns [this Monday, today] across Monday, Sunday, month, and year boundaries', () => {
+    expect(weekToDateRange(() => new Date(2026, 11, 21, 9, 0))).toEqual({ from: '2026-12-21', to: '2026-12-21' })
+    expect(weekToDateRange(() => new Date(2026, 11, 25, 21, 0))).toEqual({ from: '2026-12-21', to: '2026-12-25' })
+    expect(weekToDateRange(() => new Date(2026, 11, 27, 23, 59))).toEqual({ from: '2026-12-21', to: '2026-12-27' })
+    expect(weekToDateRange(() => new Date(2026, 0, 2, 10, 0))).toEqual({ from: '2025-12-29', to: '2026-01-02' })
+  })
+})
+
+describe('lastWeekRange', () => {
+  it('returns [last Monday, last Sunday] across Monday, Sunday, month, year, and leap boundaries', () => {
+    // 2026-12-25 is Friday -> current week Mon 12-21..Sun 12-27 -> last week Mon 12-14..Sun 12-20
+    expect(lastWeekRange(() => new Date(2026, 11, 25, 12, 0))).toEqual({ from: '2026-12-14', to: '2026-12-20' })
+    // 2026-12-21 is Monday -> last week Mon 12-14..Sun 12-20
+    expect(lastWeekRange(() => new Date(2026, 11, 21, 0, 1))).toEqual({ from: '2026-12-14', to: '2026-12-20' })
+    // 2026-12-27 is Sunday -> last week still Mon 12-14..Sun 12-20
+    expect(lastWeekRange(() => new Date(2026, 11, 27, 23, 59))).toEqual({ from: '2026-12-14', to: '2026-12-20' })
+    // 2026-01-02 is Friday -> current week started Mon 2025-12-29 -> last week Mon 2025-12-22..Sun 2025-12-28
+    expect(lastWeekRange(() => new Date(2026, 0, 2, 10, 0))).toEqual({ from: '2025-12-22', to: '2025-12-28' })
+    // 2024-03-04 is Monday (leap year) -> last week Mon 2024-02-26..Sun 2024-03-03
+    expect(lastWeekRange(() => new Date(2024, 2, 4, 9, 0))).toEqual({ from: '2024-02-26', to: '2024-03-03' })
+  })
+})
+
+describe('lastMonthRange', () => {
+  it('returns the full previous calendar month across year and leap-February boundaries', () => {
+    expect(lastMonthRange(() => new Date(2026, 11, 25, 12, 0))).toEqual({ from: '2026-11-01', to: '2026-11-30' })
+    expect(lastMonthRange(() => new Date(2026, 0, 5, 9, 0))).toEqual({ from: '2025-12-01', to: '2025-12-31' })
+    expect(lastMonthRange(() => new Date(2026, 2, 15, 9, 0))).toEqual({ from: '2026-02-01', to: '2026-02-28' })
+    expect(lastMonthRange(() => new Date(2024, 2, 15, 9, 0))).toEqual({ from: '2024-02-01', to: '2024-02-29' })
   })
 })

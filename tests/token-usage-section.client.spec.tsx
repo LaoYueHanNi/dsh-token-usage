@@ -13,8 +13,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CardFormTarget, CardFormTargetSnapshot, SectionValue } from '../src/client/card-form.ts'
 import { formatHitRate, formatTokens, TokenUsageSection, totalTokens } from '../src/client/TokenUsageSection.tsx'
-import { shiftedDayKey } from '../src/client/day.ts'
-import { clearUiPrefsCache } from '../src/client/ui-prefs.ts'
+import { lastMonthRange, lastWeekRange, shiftedDayKey, weekToDateRange } from '../src/client/day.ts'
+import { clearUiPrefsCache, loadUiPrefs } from '../src/client/ui-prefs.ts'
 import { zh } from '../src/client/locales.ts'
 import { ASSOCIATIONS_PATH, PRICING_PATH, QUOTAS_PATH, STATS_PATH } from '../src/wire.ts'
 import type { PricingOverviewPayload, PricingAssociationsPayload, ModelResolution, QuotaOverviewPayload, UsageSummary } from '../src/wire.ts'
@@ -1338,11 +1338,14 @@ describe('MenuSelect', () => {
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     expect((document.activeElement as HTMLElement).textContent).toContain('昨天')
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect((document.activeElement as HTMLElement).textContent).toContain('本周')
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     expect((document.activeElement as HTMLElement).textContent).toContain('7d')
     fireEvent.keyDown(document.activeElement!, { key: 'End' })
     expect((document.activeElement as HTMLElement).textContent).toContain('自定义')
     fireEvent.keyDown(document.activeElement!, { key: 'Home' })
     expect((document.activeElement as HTMLElement).textContent).toContain('1d')
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
@@ -1989,5 +1992,49 @@ describe('TokenUsageSection provider cost integration', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: zh['chart.mode.heatmap'] }).getAttribute('aria-pressed')).toBe('true')
     })
+  })
+
+  it('supports thisWeek, lastWeek, and lastMonth quick presets and persists them to ui-prefs', async () => {
+    const fetch = vi.fn(async () => Response.json(SUMMARY))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<TokenUsageSection close={() => {}} t={t} />)
+    await screen.findAllByText('总 token')
+
+    // Switch to '本周'.
+    fireEvent.click(screen.getByRole('button', { name: '快捷区间' }))
+    fireEvent.click(screen.getByRole('option', { name: zh['filter.thisWeek'] }))
+    await waitForCall(fetch, 2)
+    const expectedThisWeek = weekToDateRange()
+    const twUrl = new URL(String(fetch.mock.calls[1]![0]), 'http://localhost')
+    expect(twUrl.searchParams.get('from')).toBe(expectedThisWeek.from)
+    expect(twUrl.searchParams.get('to')).toBe(expectedThisWeek.to)
+    expect(twUrl.searchParams.get('compare')).toBe('prev-week')
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe(zh['filter.thisWeek'])
+    expect(loadUiPrefs().datePreset).toBe('thisWeek')
+
+    // Switch to '上周'.
+    fireEvent.click(screen.getByRole('button', { name: '快捷区间' }))
+    fireEvent.click(screen.getByRole('option', { name: zh['filter.lastWeek'] }))
+    await waitForCall(fetch, 3)
+    const expectedLastWeek = lastWeekRange()
+    const lwUrl = new URL(String(fetch.mock.calls[2]![0]), 'http://localhost')
+    expect(lwUrl.searchParams.get('from')).toBe(expectedLastWeek.from)
+    expect(lwUrl.searchParams.get('to')).toBe(expectedLastWeek.to)
+    expect(lwUrl.searchParams.get('compare')).toBeNull()
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe(zh['filter.lastWeek'])
+    expect(loadUiPrefs().datePreset).toBe('lastWeek')
+
+    // Switch to '上月'.
+    fireEvent.click(screen.getByRole('button', { name: '快捷区间' }))
+    fireEvent.click(screen.getByRole('option', { name: zh['filter.lastMonth'] }))
+    await waitForCall(fetch, 4)
+    const expectedLastMonth = lastMonthRange()
+    const lmUrl = new URL(String(fetch.mock.calls[3]![0]), 'http://localhost')
+    expect(lmUrl.searchParams.get('from')).toBe(expectedLastMonth.from)
+    expect(lmUrl.searchParams.get('to')).toBe(expectedLastMonth.to)
+    expect(lmUrl.searchParams.get('compare')).toBe('prev-month')
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe(zh['filter.lastMonth'])
+    expect(loadUiPrefs().datePreset).toBe('lastMonth')
   })
 })

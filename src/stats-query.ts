@@ -7,7 +7,7 @@
  */
 
 import { consoleLogger, type LoggerLike } from './log.ts'
-import { daysInclusive, previousRangeOf, shiftDay } from './bill-share.ts'
+import { comparisonRangeOf, daysInclusive, shiftDay } from './bill-share.ts'
 import { localDayAndMonthKeys } from './budget.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import { readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
@@ -38,6 +38,7 @@ import {
   type ChildGroup,
   type CostedSummary,
   type PeakRuleOverride,
+  type PeriodCompareMode,
   type PeriodComparison,
   type StatsScope,
   type TokenSummary,
@@ -186,6 +187,8 @@ export interface LoadCostedStatsOptions {
   metaStoreOf: (dataDir: string) => SessionMetaStore
   from?: string
   to?: string
+  /** Optional alignment strategy for `periodComparison` (defaults to `'contiguous'`). */
+  compare?: PeriodCompareMode
   model?: string
   provider?: string
   project?: string
@@ -422,7 +425,7 @@ export async function loadCostedStats(options: LoadCostedStatsOptions): Promise<
     if (from !== undefined && to !== undefined) {
       const spanDays = daysInclusive(from, to)
       if (spanDays >= 1 && spanDays <= MAX_PERIOD_COMPARISON_DAYS) {
-        const previousRange = previousRangeOf(from, to)
+        const previousRange = comparisonRangeOf(from, to, options.compare)
         const previous = buildPeriodTotals({
           rateRows: filteredBase.rateRows,
           from: previousRange.from,

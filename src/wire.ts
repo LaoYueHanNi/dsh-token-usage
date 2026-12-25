@@ -664,6 +664,9 @@ export interface UsageHeatmapDay {
   cost?: number
 }
 
+/** Optional comparison-period alignment strategy for bounded whole-scope queries. */
+export type PeriodCompareMode = 'contiguous' | 'prev-week' | 'prev-month'
+
 /** Equal-length previous-period aggregate backing KPI delta (%) and daily
  * average captions on the whole-scope dashboard. */
 export interface PeriodComparison {
