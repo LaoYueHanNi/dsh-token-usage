@@ -1388,4 +1388,127 @@ describe('Per-provider spending budget', () => {
     expect(refreshedProviderBVerdict?.message).toContain('Provider B')
     expect(refreshedProviderBVerdict?.message).toContain('今日已用 ¥10.00 / ¥8.00')
   })
+
+  it('bypasses both global and provider hard-blocks for providers in excludedCostProviders', async () => {
+    const nowMs = new Date(2026, 11, 16, 14, 0).getTime()
+    const { day } = localDayAndMonthKeys(nowMs)
+
+    let excluded = new Set<string>(['zai-coding-cn'])
+    const config: BudgetConfig = {
+      daily: { cny: 10 },
+      hardBlock: true,
+      providers: {
+        'zai-coding-cn': { daily: { cny: 5 }, hardBlock: true },
+        'deepseek-official': { daily: { cny: 10 }, hardBlock: true },
+      },
+    }
+
+    const guard = new BudgetGuard({
+      dir: () => '/tmp/unused',
+      config: () => config,
+      currency: () => 'CNY',
+      excludedCostProviders: () => excluded,
+      now: () => nowMs,
+      evaluate: async () => ({
+        currency: 'CNY',
+        warnRatio: 0.8,
+        hardBlock: true,
+        costReady: true,
+        periods: [{ period: 'daily', key: day, limit: 10, spent: 15, ratio: 1.5, level: 'exceeded' }],
+        overall: 'exceeded',
+        blocked: true,
+        providers: [
+          {
+            provider: 'zai-coding-cn',
+            warnRatio: 0.8,
+            hardBlock: true,
+            excludedFromCost: false,
+            periods: [{ period: 'daily', key: day, limit: 5, spent: 8, ratio: 1.6, level: 'exceeded' }],
+            overall: 'exceeded',
+            blocked: true,
+          },
+        ],
+      }),
+    })
+
+    guard.scheduleRefresh()
+    await guard.waitForIdle()
+
+    // Excluded provider passes synchronously even while global and stale provider statuses are blocked.
+    expect(guard.checkBlock(config, 'CNY', nowMs, 'zai-coding-cn')).toBeUndefined()
+
+    // Billed providers and unattributed calls remain blocked by the global cap.
+    expect(guard.checkBlock(config, 'CNY', nowMs, 'deepseek-official')?.message).toContain('今日已用 ¥15.00 / ¥10.00')
+    expect(guard.checkBlock(config, 'CNY', nowMs, '')?.message).toContain('今日已用 ¥15.00 / ¥10.00')
+    expect(guard.checkBlock(config, 'CNY', nowMs)?.message).toContain('今日已用 ¥15.00 / ¥10.00')
+
+    // Removing the provider from excludedCostProviders restores blocking immediately.
+    excluded = new Set<string>()
+    expect(guard.checkBlock(config, 'CNY', nowMs, 'zai-coding-cn')?.provider?.provider).toBe('zai-coding-cn')
+
+    // Full plugin llm/stream integration: billed provider hits global hard-block,
+    // switching to an excluded-cost provider passes through without throwing.
+    const dir = await makeTempDir('token-usage-guard-bypass-excl-')
+    const liveNow = new Date()
+    const liveDay = localDayAndMonthKeys(liveNow.getTime()).day
+
+    await writeFile(join(dir, `usage-${liveDay}.jsonl`), [
+      JSON.stringify({
+        requestId: 'billed-over-limit',
+        time: liveNow.getTime(),
+        sessionId: 'main-session',
+        model: 'deepseek-chat',
+        provider: 'deepseek-official',
+        usage: { inputTokens: 1_000_000, outputTokens: 0 },
+      }),
+    ].join('\n') + '\n')
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      currency: 'RMB',
+      usdExchangeRate: 7,
+      models: [{ modelId: 'deepseek-chat', inputCostPerMillion: 10, outputCostPerMillion: 0 }],
+    }))
+
+    const app = new Context()
+    await app.plugin(MockSessionPersistence)
+    await app.plugin(MockSessions)
+    await app.plugin(MockConnection)
+    const llm = new MockLlm(app)
+
+    await app.plugin(plugin, {
+      path: dir,
+      pricingUrl: 'http://127.0.0.1:0/pricing.json',
+      budget: { daily: { cny: 5 }, hardBlock: true },
+      excludedCostProviders: ['zai-coding-cn'],
+    })
+
+    const requestFor = (provider: string): GenerateOptions => ({
+      provider,
+      model: 'deepseek-chat',
+      messages: [],
+      sessionId: 'main-session',
+    } as unknown as GenerateOptions)
+
+    // Billed provider is blocked by global ¥5 limit (¥10 spent).
+    await vi.waitFor(() => {
+      expect(() => llm.stream(requestFor('deepseek-official'))).toThrowError(/今日已用 ¥10\.00 \/ ¥5\.00/)
+    }, { timeout: 3_000 })
+
+    // Switching to an excluded-cost provider succeeds while global hard-block stays active.
+    const excludedStream = llm.stream(requestFor('zai-coding-cn'))
+    for await (const _chunk of excludedStream) {
+      // consume stream
+    }
+
+    // Re-including the provider in billing restores global blocking once cache refreshes.
+    updateVolatileField(app, 'excludedCostProviders', [])
+    await vi.waitFor(() => {
+      expect(() => llm.stream(requestFor('zai-coding-cn'))).toThrowError(/今日已用 ¥10\.00 \/ ¥5\.00/)
+    }, { timeout: 3_000 })
+
+    // Excluding it again unblocks it immediately at 0ms.
+    updateVolatileField(app, 'excludedCostProviders', ['zai-coding-cn'])
+    expect(() => llm.stream(requestFor('zai-coding-cn'))).not.toThrow()
+
+    app.registry.delete(plugin)
+  })
 })

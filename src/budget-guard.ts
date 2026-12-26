@@ -22,6 +22,7 @@ import { createPricingRateResolver } from './stats-query.ts'
 import { buildSummary } from './stats.ts'
 import {
   BUDGET_EXCEEDED_CODE,
+  isProviderCostExcluded,
   type BudgetConfig,
   type BudgetSnapshot,
   type DisplayCurrency,
@@ -216,9 +217,10 @@ export class BudgetGuard {
 
   /**
    * Synchronously decide whether an outgoing conversation request should be
-   * blocked. Fails open (`undefined`) when hard-block is disabled, no limit is
-   * configured, the cache is missing/stale/cross-day/cross-month, or pricing
-   * is unavailable.
+   * blocked. Always allows providers excluded from cost billing
+   * (`excludedCostProviders`), and fails open (`undefined`) when hard-block is
+   * disabled, no limit is configured, the cache is missing/stale/cross-day/cross-month,
+   * or pricing is unavailable.
    * @param config - latest budget config.
    * @param currency - active display currency.
    * @param nowMs - wall-clock timestamp (defaults to injected `now()`).
@@ -230,6 +232,9 @@ export class BudgetGuard {
     nowMs: number = this.now(),
     provider?: string,
   ): BudgetBlockVerdict | undefined {
+    if (isProviderCostExcluded(provider, this.deps.excludedCostProviders?.())) {
+      return undefined
+    }
     if (!hasAnyHardBlockEnabled(config, currency)) {
       return undefined
     }
