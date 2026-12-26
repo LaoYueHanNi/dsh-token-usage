@@ -27,12 +27,16 @@
   "types": "lib/index.d.ts",
   "exports": {
     ".": {
-      "types": "./lib/index.d.ts",
-      "default": "./lib/index.js"
+      "types": "./lib/quota/dsh-go-entry.d.ts",
+      "default": "./lib/quota/dsh-go-entry.js"
     },
     "./quota": {
       "types": "./lib/quota/plugin.d.ts",
       "default": "./lib/quota/plugin.js"
+    },
+    "./dsh-go": {
+      "types": "./lib/quota/dsh-go-entry.d.ts",
+      "default": "./lib/quota/dsh-go-entry.js"
     },
     "./context-health": {
       "types": "./lib/context-health/plugin.d.ts",
@@ -83,6 +87,37 @@
         "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "Token 用量",
+      "en": "Token usage"
+    },
+    "icon": "chart",
+    "contributes": {
+      "composer.strip": [
+        {
+          "id": "quota-strip",
+          "icon": "chart",
+          "panel": "quota-panel"
+        }
+      ],
+      "panels": [
+        {
+          "id": "quota-panel",
+          "title": {
+            "zh": "供应商额度",
+            "en": "Provider quota"
+          },
+          "icon": "chart",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
+        }
       ]
     }
   },

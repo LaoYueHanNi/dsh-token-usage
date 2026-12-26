@@ -263,6 +263,12 @@ dsh plugin --profile web add @laoyuehanni/dsh-token-usage
 
 </details>
 
+### dsh-go 手机原生界面
+
+安装后，dsh-go App 的输入框上方会出现一条「额度」状态条（显示当前最短窗口的剩余百分比），点开进入「供应商额度」面板，按供应商列出各窗口的剩余百分比、用量与重置倒计时，右上角可手动刷新。
+
+原生界面由独立 entry `@laoyuehanni/dsh-token-usage/dsh-go` 提供，只读调用本插件已有的 `/token-usage/quotas` 聚合接口，60 秒轮询一次；不读取任何密钥，也不改变网页版行为。关闭 `token-usage-quota` 子组件后状态条会显示「暂无数据」。
+
 ---
 
 ## 配置

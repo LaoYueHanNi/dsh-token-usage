@@ -9,3 +9,5 @@
       name: '@laoyuehanni/dsh-token-usage/quota'
     - id: token-usage-context-health
       name: '@laoyuehanni/dsh-token-usage/context-health'
+    - id: token-usage-dsh-go
+      name: '@laoyuehanni/dsh-token-usage/dsh-go'

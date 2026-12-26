@@ -263,6 +263,12 @@ From December 1 through January 10 each year, a **Year in Review** button appear
 
 </details>
 
+### dsh-go native UI
+
+On dsh-go, a compact quota strip appears above the composer showing the remaining percentage of the shortest window; tap it to open the **Provider quota** panel, which lists each provider's windows, remaining percentage, usage and reset countdown, with a manual refresh button.
+
+The native UI is served by a separate entry `@laoyuehanni/dsh-token-usage/dsh-go`. It only reads the plugin's existing `/token-usage/quotas` endpoint every 60 seconds, never reads credentials, and leaves the Web UI unchanged. Disabling `token-usage-quota` makes the strip show "No quota data".
+
 ---
 
 ## Configuration
