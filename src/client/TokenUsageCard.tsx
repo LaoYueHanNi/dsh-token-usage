@@ -20,7 +20,7 @@ import type { ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { CardActions, CardStore, ImageCompressionPreset } from './card-form.ts'
+import type { CardActions, CardStore, ImageCompressionPreset, SidebarEntryMode } from './card-form.ts'
 import {
   BUDGET_WARN_RATIO_DEFAULT,
   FULL_SYNC_PATH,
@@ -335,17 +335,25 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
               </div>
             </div>
             <div className={css.field}>
-              <label className={css.pinRow} htmlFor="token-usage-card-pin">
-                <input
-                  id="token-usage-card-pin"
-                  type="checkbox"
-                  className={css.pinCheck}
-                  checked={state.pinnedDraft ?? state.sidebarPinned}
-                  disabled={lockInput}
-                  onChange={event => { props.editPinned(event.target.checked) }}
-                />
-                <span className={css.fieldLabel}>{t('card.sidebarPinned.label')}</span>
-              </label>
+              <div className={css.labelRow}>
+                <label className={css.fieldLabel} htmlFor="token-usage-card-sidebar-entry">
+                  {t('card.sidebarEntry.label')}
+                </label>
+                <SettingHint label={t('card.sidebarEntry.hint')} ariaLabel={t('card.hintBadgeAria')} />
+              </div>
+              <MenuSelect
+                id="token-usage-card-sidebar-entry"
+                ariaLabel={t('card.sidebarEntry.label')}
+                value={state.sidebarEntryMode}
+                disabled={lockInput}
+                fullWidth
+                options={[
+                  { value: 'more', label: t('card.sidebarEntry.more') },
+                  { value: 'pinned', label: t('card.sidebarEntry.pinned') },
+                  { value: 'summary', label: t('card.sidebarEntry.summary') },
+                ]}
+                onChange={next => { props.editSidebarEntryMode(next as SidebarEntryMode) }}
+              />
             </div>
             <div className={css.field}>
               <label className={css.pinRow} htmlFor="token-usage-card-settings-section">

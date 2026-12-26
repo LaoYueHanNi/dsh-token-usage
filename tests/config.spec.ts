@@ -65,6 +65,12 @@ describe('validateConfig', () => {
     expect(() => validateConfig({ sidebarPinned: 'yes' } as unknown as Config)).toThrow(/sidebarPinned/)
   })
 
+  it('accepts a sidebarSummaryEnabled boolean and rejects a non-boolean', () => {
+    expect(() => validateConfig({ sidebarSummaryEnabled: true })).not.toThrow()
+    expect(() => validateConfig({ sidebarSummaryEnabled: false })).not.toThrow()
+    expect(() => validateConfig({ sidebarSummaryEnabled: 'yes' } as unknown as Config)).toThrow(/sidebarSummaryEnabled/)
+  })
+
   it('accepts a settingsSectionEnabled boolean and rejects a non-boolean', () => {
     expect(() => validateConfig({ settingsSectionEnabled: true })).not.toThrow()
     expect(() => validateConfig({ settingsSectionEnabled: false })).not.toThrow()

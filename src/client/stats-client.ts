@@ -62,6 +62,8 @@ import {
   type SessionToolAttributionSnapshot,
   type SessionUsageRow,
   type SideConversationIdentity,
+  type SidebarSummaryPayload,
+  type SidebarSummaryProviderItem,
   type StatsScope,
   type StatsPayload,
   type SubagentRoster,
@@ -90,6 +92,7 @@ export type StatsQueryRequest =
   }
   | { intent: 'providers' }
   | { intent: 'alerts'; root?: string | undefined; model?: string | undefined; provider?: string | undefined }
+  | { intent: 'sidebar-summary'; model?: string | undefined; provider?: string | undefined }
   | { intent: 'cache-survival' }
   | { intent: 'chip'; root: string; scope: StatsScope }
   | { intent: 'session'; root: string; scope: StatsScope }
@@ -99,6 +102,7 @@ export interface StatsResponseMap {
   whole: WholeStatsView
   providers: ProvidersStatsPayload
   alerts: AlertsStatsPayload
+  'sidebar-summary': SidebarSummaryPayload
   'cache-survival': CacheSurvivalOverviewPayload
   chip: SessionChipStatsPayload
   session: SessionDetailStatsPayload
@@ -339,6 +343,12 @@ export function statsQueryUrl(request: StatsQueryRequest): string {
         ...(request.model !== undefined && request.model !== '' ? { model: request.model } : {}),
         ...(request.provider !== undefined && request.provider !== '' ? { provider: request.provider } : {}),
       })
+    case 'sidebar-summary':
+      return STATS_PATH + encodeStatsQuery({
+        fields: 'sidebar-summary',
+        ...(request.model !== undefined && request.model !== '' ? { model: request.model } : {}),
+        ...(request.provider !== undefined && request.provider !== '' ? { provider: request.provider } : {}),
+      })
     case 'chip':
       return STATS_PATH + encodeStatsQuery({ root: request.root, scope: request.scope, fields: 'chip' })
     case 'session':
@@ -451,6 +461,72 @@ export function decodeAlertsStats(value: unknown): AlertsStatsPayload {
     ...(budget !== undefined ? { budget } : {}),
     peakSchedules,
     ...(contextAnomaly !== undefined ? { contextAnomaly } : {}),
+  }
+}
+
+function isSidebarSummaryProviderItem(value: unknown): value is SidebarSummaryProviderItem {
+  if (!isPlainObject(value)) return false
+  return typeof value['provider'] === 'string'
+    && value['provider'] !== ''
+    && (value['displayName'] === undefined || typeof value['displayName'] === 'string')
+    && isFiniteNumber(value['tokens'])
+    && value['tokens'] >= 0
+    && isFiniteNumber(value['cost'])
+    && value['cost'] >= 0
+    && (value['excluded'] === undefined || value['excluded'] === true)
+}
+
+/**
+ * Decode a `fields=sidebar-summary` payload from `unknown`. Validates today's
+ * totals/cost, currency/exchange metadata, optional budget and active peak
+ * schedule, and top-provider summary rows.
+ */
+export function decodeSidebarSummaryStats(value: unknown): SidebarSummaryPayload {
+  if (!isPlainObject(value)) throw invalidResponse('sidebar-summary', 'body must be an object')
+  if (value['scope'] !== undefined && value['scope'] !== 'sidebar-summary') {
+    throw invalidResponse('sidebar-summary', 'scope mismatch')
+  }
+  const asOf = isFiniteNumber(value['asOf']) ? value['asOf'] : Date.now()
+  if (typeof value['day'] !== 'string' || !HEATMAP_DAY_KEY.test(value['day'])) {
+    throw invalidResponse('sidebar-summary', 'invalid day')
+  }
+  if (!isUsageTotals(value['total'])) throw invalidResponse('sidebar-summary', 'invalid total')
+  if (!isFiniteNumber(value['totalCost'])) throw invalidResponse('sidebar-summary', 'invalid totalCost')
+  const costState = decodeCostState(value['costState'])
+  if (costState === null) throw invalidResponse('sidebar-summary', 'invalid costState')
+  const currency = decodeCurrency(value['currency'])
+  if (currency === null) throw invalidResponse('sidebar-summary', 'invalid currency')
+  const usdExchangeRate = decodeExchangeRate(value['usdExchangeRate'])
+  if (usdExchangeRate === null) throw invalidResponse('sidebar-summary', 'invalid usdExchangeRate')
+  const excludedCost = decodeOptionalFiniteNumber(value['excludedCost'])
+  if (excludedCost === null) throw invalidResponse('sidebar-summary', 'invalid excludedCost')
+  const excludedProviderCount = decodeOptionalFiniteNumber(value['excludedProviderCount'])
+  if (excludedProviderCount === null) throw invalidResponse('sidebar-summary', 'invalid excludedProviderCount')
+  const budget = decodeOptionalObject<BudgetSnapshot>(value['budget'])
+  if (budget === null) throw invalidResponse('sidebar-summary', 'invalid budget')
+  const peakSchedule = decodeOptionalObject<ActivePeakSchedule>(value['peakSchedule'])
+  if (peakSchedule === null) throw invalidResponse('sidebar-summary', 'invalid peakSchedule')
+  const topProviders = decodeCheckedArray(value['topProviders'], isSidebarSummaryProviderItem, false)
+  if (topProviders === null) throw invalidResponse('sidebar-summary', 'invalid topProviders')
+  const totalProviderCount = isFiniteNumber(value['totalProviderCount']) && value['totalProviderCount'] >= 0
+    ? value['totalProviderCount']
+    : topProviders.length
+
+  return {
+    scope: 'sidebar-summary',
+    asOf,
+    day: value['day'],
+    total: value['total'],
+    totalCost: value['totalCost'],
+    ...(excludedCost !== undefined ? { excludedCost } : {}),
+    ...(excludedProviderCount !== undefined ? { excludedProviderCount } : {}),
+    costState,
+    currency,
+    usdExchangeRate,
+    ...(budget !== undefined ? { budget } : {}),
+    ...(peakSchedule !== undefined ? { peakSchedule } : {}),
+    topProviders,
+    totalProviderCount,
   }
 }
 
@@ -949,6 +1025,10 @@ export async function fetchStats<R extends StatsQueryRequest>(
       break
     case 'alerts':
       decoded = decodeAlertsStats(body) as StatsResponseMap[R['intent']]
+      notifyStatsListeners(decoded as StatsPayload)
+      break
+    case 'sidebar-summary':
+      decoded = decodeSidebarSummaryStats(body) as StatsResponseMap[R['intent']]
       notifyStatsListeners(decoded as StatsPayload)
       break
     case 'chip':

@@ -21,12 +21,15 @@ export interface SizeLike {
   readonly height: number
 }
 
+/** Preferred placement side of a floating overlay relative to its anchor. */
+export type FloatingSide = 'top' | 'bottom' | 'right'
+
 /** Inputs to {@link computeFloatingPosition}. */
 export interface FloatingPositionInput {
   readonly anchor: RectLike
   readonly panel: SizeLike
   readonly viewport: SizeLike
-  readonly preferredSide: 'top' | 'bottom'
+  readonly preferredSide: FloatingSide
   readonly align?: 'center' | 'start'
   readonly gap?: number
   readonly margin?: number
@@ -40,7 +43,7 @@ export interface FloatingPositionInput {
 export interface FloatingPositionResult {
   readonly left: number
   readonly top: number
-  readonly side: 'top' | 'bottom'
+  readonly side: FloatingSide
   readonly maxHeight: number | undefined
 }
 
@@ -73,6 +76,28 @@ export function computeFloatingPosition(input: FloatingPositionInput): FloatingP
   const vh = viewport.height > 0 ? viewport.height : 768
   const panelW = Math.max(0, panel.width)
   const panelH = Math.max(0, panel.height)
+
+  if (preferredSide === 'right') {
+    let maxHeight: number | undefined
+    let effectiveH = panelH
+    if (constrainHeight) {
+      const viewportCap = Math.max(0, vh - margin * 2)
+      maxHeight = maxHeightCap !== undefined ? Math.min(viewportCap, maxHeightCap) : viewportCap
+      effectiveH = Math.min(panelH, maxHeight)
+    }
+    const maxLeft = Math.max(margin, vw - panelW - margin)
+    const spaceRight = vw - anchor.right - margin - gap
+    const rawLeft = spaceRight >= panelW || anchor.left - gap - panelW < margin
+      ? anchor.right + gap
+      : anchor.left - gap - panelW
+    const left = Math.max(margin, Math.min(rawLeft, maxLeft))
+    const rawTop = align === 'start'
+      ? anchor.top
+      : anchor.top + (anchor.height - effectiveH) / 2
+    const maxTop = Math.max(margin, vh - effectiveH - margin)
+    const top = Math.max(margin, Math.min(rawTop, maxTop))
+    return { left, top, side: 'right', maxHeight }
+  }
 
   const rawLeft = align === 'start'
     ? anchor.left

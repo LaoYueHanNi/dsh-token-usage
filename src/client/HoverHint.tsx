@@ -12,7 +12,7 @@
  * @module token-usage/client/HoverHint
  */
 
-import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { FocusEvent, MouseEvent, ReactElement, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useFloatingOverlay } from './use-floating-overlay.ts'
@@ -23,22 +23,32 @@ export type HoverHintTone = 'neutral' | 'amber' | 'error'
 
 export interface HoverHintProps {
   /** Hint copy; newlines and leading indentation are rendered verbatim. */
-  label: string
+  label?: string | undefined
+  /** Optional rich structured content; replaces `label` and suppresses the default bullet dot. */
+  content?: ReactNode | undefined
   /** Single trigger element cloned to own the hover/focus handlers. */
   children: ReactNode
   /** Preferred side; flips automatically when the viewport lacks room. */
-  side?: 'top' | 'bottom' | undefined
+  side?: 'top' | 'bottom' | 'right' | undefined
   /** Horizontal alignment relative to the trigger (default `'center'`). */
   align?: 'center' | 'start' | undefined
   /** Accent tone (default `'neutral'`). */
   tone?: HoverHintTone | undefined
   /** Optional cap (px) for wider copy such as paths; viewport-clamped. */
   maxWidth?: number | undefined
+  /** Optional floor (px) when `matchAnchorWidth` is enabled. */
+  minWidth?: number | undefined
+  /** Match the popover's outer width to the trigger element (clamped by `minWidth`/`maxWidth`). */
+  matchAnchorWidth?: boolean | undefined
   /** Keep short single-line copy on one line; only the viewport caps width. */
   nowrap?: boolean | undefined
+  /** Allow hovering/clicking inside the popover with a short bridge delay across the gap. */
+  interactive?: boolean | undefined
   /** Suppress the card (e.g. while an adjacent dialog is open). */
   disabled?: boolean | undefined
 }
+
+const INTERACTIVE_CLOSE_DELAY_MS = 150
 
 function invokeHandler(handler: unknown, event: unknown): void {
   if (typeof handler === 'function') {
@@ -53,36 +63,94 @@ function invokeHandler(handler: unknown, event: unknown): void {
  * the shared floating-overlay lifecycle.
  */
 export function HoverHint({
-  label,
+  label = '',
+  content,
   children,
   side = 'top',
   align = 'center',
   tone = 'neutral',
   maxWidth,
+  minWidth,
+  matchAnchorWidth = false,
   nowrap = false,
+  interactive = false,
   disabled = false,
 }: HoverHintProps): ReactNode {
   const anchorRef = useRef<HTMLElement | null>(null)
   const bubbleRef = useRef<HTMLDivElement | null>(null)
   const hovered = useRef(false)
+  const popoverHovered = useRef(false)
   const focused = useRef(false)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const id = useId()
   const [open, setOpen] = useState(false)
-  const visible = open && !disabled && label !== ''
+  const hasRichContent = content !== undefined && content !== null && content !== false
+  const hasBody = hasRichContent || label !== ''
+  const visible = open && !disabled && hasBody
+
+  const cancelClose = useCallback(() => {
+    if (closeTimer.current !== null) {
+      clearTimeout(closeTimer.current)
+      closeTimer.current = null
+    }
+  }, [])
+
+  const scheduleClose = useCallback(() => {
+    cancelClose()
+    closeTimer.current = setTimeout(() => {
+      closeTimer.current = null
+      if (!hovered.current && !popoverHovered.current && !focused.current) {
+        setOpen(false)
+      }
+    }, INTERACTIVE_CLOSE_DELAY_MS)
+  }, [cancelClose])
+
+  useEffect(() => cancelClose, [cancelClose])
 
   useEffect(() => {
-    if (disabled || label === '') {
+    if (disabled || !hasBody) {
+      cancelClose()
       hovered.current = false
+      popoverHovered.current = false
       focused.current = false
       setOpen(false)
     }
-  }, [disabled, label])
+  }, [disabled, hasBody, cancelClose])
 
   const dismiss = useCallback(() => {
+    cancelClose()
     hovered.current = false
+    popoverHovered.current = false
     focused.current = false
     setOpen(false)
-  }, [])
+  }, [cancelClose])
+
+  const [anchorWidth, setAnchorWidth] = useState(0)
+  useLayoutEffect(() => {
+    if (!visible || !matchAnchorWidth) return
+    const el = anchorRef.current
+    if (el === null) return
+
+    const syncWidth = (): void => {
+      const next = Math.round(el.getBoundingClientRect().width)
+      if (next > 0) {
+        setAnchorWidth(prev => (prev === next ? prev : next))
+      }
+    }
+
+    syncWidth()
+
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(syncWidth)
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+    }
+  }, [visible, matchAnchorWidth])
+
+  const matchedWidth = matchAnchorWidth && anchorWidth > 0
+    ? Math.min(maxWidth ?? 520, Math.max(minWidth ?? 160, anchorWidth))
+    : undefined
 
   const overlay = useFloatingOverlay({
     open: visible,
@@ -91,15 +159,15 @@ export function HoverHint({
     preferredSide: side,
     align,
     gap: 8,
-    margin: 12,
-    estimatedWidth: Math.min(maxWidth ?? 300, 360),
-    estimatedHeight: 44,
+    margin: matchAnchorWidth ? 8 : 12,
+    estimatedWidth: matchedWidth ?? Math.min(maxWidth ?? 300, 360),
+    estimatedHeight: hasRichContent ? 220 : 44,
     constrainHeight: true,
-    maxHeightCap: 320,
+    maxHeightCap: 380,
     onOutsideScroll: 'close',
     onResize: 'close',
     onDismiss: dismiss,
-    layoutDeps: [label],
+    layoutDeps: [label, hasRichContent, matchedWidth],
   })
 
   if (!isValidElement(children)) return children
@@ -119,24 +187,34 @@ export function HoverHint({
     'aria-describedby': describedBy,
     onMouseEnter: (event: MouseEvent<HTMLElement>) => {
       invokeHandler(childProps['onMouseEnter'], event)
-      if (disabled || label === '') return
+      if (disabled || !hasBody) return
+      cancelClose()
       hovered.current = true
       setOpen(true)
     },
     onMouseLeave: (event: MouseEvent<HTMLElement>) => {
       hovered.current = false
-      if (!focused.current) setOpen(false)
+      if (interactive) {
+        scheduleClose()
+      } else if (!focused.current) {
+        setOpen(false)
+      }
       invokeHandler(childProps['onMouseLeave'], event)
     },
     onFocus: (event: FocusEvent<HTMLElement>) => {
       invokeHandler(childProps['onFocus'], event)
-      if (disabled || label === '') return
+      if (disabled || !hasBody) return
+      cancelClose()
       focused.current = true
       setOpen(true)
     },
     onBlur: (event: FocusEvent<HTMLElement>) => {
       focused.current = false
-      if (!hovered.current) setOpen(false)
+      if (interactive) {
+        scheduleClose()
+      } else if (!hovered.current) {
+        setOpen(false)
+      }
       invokeHandler(childProps['onBlur'], event)
     },
   })
@@ -152,19 +230,35 @@ export function HoverHint({
               role="tooltip"
               data-side={overlay.side}
               data-tone={tone}
+              data-rich={hasRichContent ? 'true' : undefined}
+              data-interactive={interactive ? 'true' : undefined}
               className={styles['popover']}
+              onMouseEnter={interactive
+                ? () => {
+                  cancelClose()
+                  popoverHovered.current = true
+                }
+                : undefined}
+              onMouseLeave={interactive
+                ? () => {
+                  popoverHovered.current = false
+                  scheduleClose()
+                }
+                : undefined}
               style={{
                 left: `${overlay.left}px`,
                 top: `${overlay.top}px`,
                 ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
-                ...(nowrap
-                  ? { maxWidth: 'calc(100vw - 24px)', whiteSpace: 'nowrap', overflowWrap: 'normal' }
-                  : maxWidth !== undefined
-                    ? { maxWidth: `min(${maxWidth}px, calc(100vw - 24px))` }
-                    : {}),
+                ...(matchedWidth !== undefined
+                  ? { width: `${matchedWidth}px`, maxWidth: 'calc(100vw - 16px)' }
+                  : nowrap
+                    ? { maxWidth: 'calc(100vw - 24px)', whiteSpace: 'nowrap', overflowWrap: 'normal' }
+                    : maxWidth !== undefined
+                      ? { maxWidth: `min(${maxWidth}px, calc(100vw - 24px))` }
+                      : {}),
               }}
             >
-              {label}
+              {hasRichContent ? content : label}
             </div>,
             overlay.portalTarget,
           )

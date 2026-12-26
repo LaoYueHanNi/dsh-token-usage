@@ -157,12 +157,16 @@ export const CARD_FIELDS = ['path', 'pricingRegion', 'updateChannel'] as const
 /** One editable field of the token-usage settings section. */
 export type CardField = typeof CARD_FIELDS[number]
 
+/** Mutually exclusive sidebar entry mode shown in the settings card. */
+export type SidebarEntryMode = 'more' | 'pinned' | 'summary'
+
 /** The resolved user-facing section this card edits. */
 export interface SectionValue {
   path?: string
   pricingRegion?: string
   updateChannel?: string
   sidebarPinned?: boolean
+  sidebarSummaryEnabled?: boolean
   settingsSectionEnabled?: boolean
   contextHealthEnabled?: boolean
   activeCompaction?: ActiveCompactionSectionValue
@@ -970,6 +974,12 @@ export interface CardState {
   /** Staged pin toggle; undefined while untouched. A staged edit shows in
    * the checkbox and commits only on save. */
   pinnedDraft: boolean | undefined
+  /** Whether the resident left-sidebar mini summary card is enabled (default false). */
+  sidebarSummaryEnabled: boolean
+  /** Staged sidebar mini summary toggle; undefined while untouched. */
+  sidebarSummaryDraft: boolean | undefined
+  /** Resolved + staged mutually exclusive sidebar entry mode. */
+  sidebarEntryMode: SidebarEntryMode
   /** Whether the Token Usage section is shown inside the Settings panel: the
    * effective (resolved) value the checkbox shows when untouched (default true). */
   settingsSectionEnabled: boolean
@@ -1063,6 +1073,8 @@ export interface CardActions {
   editField: (field: CardField, text: string) => void
   /** Stage the sidebar-pin toggle; it commits only on save. */
   editPinned: (value: boolean) => void
+  /** Stage the mutually exclusive sidebar entry mode (`more` / `pinned` / `summary`). */
+  editSidebarEntryMode: (mode: SidebarEntryMode) => void
   /** Stage the settings-section toggle; it commits only on save. */
   editSettingsSection: (value: boolean) => void
   /** Stage the Beta Context Checkup toggle; it commits only on save. */
@@ -1125,6 +1137,8 @@ export class CardForm {
   private drafts: Partial<Record<CardField, string>> = {}
   /** Staged sidebar-pin toggle; undefined while untouched. */
   private draftPinned: boolean | undefined
+  /** Staged sidebar mini summary toggle; undefined while untouched. */
+  private draftSidebarSummary: boolean | undefined
   /** Staged settings-section toggle; undefined while untouched. */
   private draftSettingsSection: boolean | undefined
   /** Staged Beta Context Checkup toggle; undefined while untouched. */
@@ -1188,6 +1202,21 @@ export class CardForm {
       },
       editPinned: (value) => {
         this.draftPinned = value
+        this.failed = false
+        this.refusal = undefined
+        this.publish()
+      },
+      editSidebarEntryMode: (mode) => {
+        if (mode === 'summary') {
+          this.draftPinned = false
+          this.draftSidebarSummary = true
+        } else if (mode === 'pinned') {
+          this.draftPinned = true
+          this.draftSidebarSummary = false
+        } else {
+          this.draftPinned = false
+          this.draftSidebarSummary = false
+        }
         this.failed = false
         this.refusal = undefined
         this.publish()
@@ -1285,6 +1314,7 @@ export class CardForm {
       discard: () => {
         if (Object.keys(this.drafts).length === 0
           && this.draftPinned === undefined
+          && this.draftSidebarSummary === undefined
           && this.draftSettingsSection === undefined
           && this.draftContextHealth === undefined
           && this.draftActiveCompaction === undefined
@@ -1297,6 +1327,7 @@ export class CardForm {
           && !this.failed) return
         this.drafts = {}
         this.draftPinned = undefined
+        this.draftSidebarSummary = undefined
         this.draftSettingsSection = undefined
         this.draftContextHealth = undefined
         this.draftActiveCompaction = undefined
@@ -1335,7 +1366,14 @@ export class CardForm {
     // The staged pin and settings-section toggles ride the same save; each
     // writes an explicit true/false (never unset) so a composition-layer value
     // can still be switched from the card.
-    const pinEdit = this.draftPinned
+    const pinnedEffective = this.snapshot().value?.sidebarPinned === true
+    const pinEdit = this.draftPinned !== undefined && this.draftPinned !== pinnedEffective
+      ? this.draftPinned
+      : undefined
+    const summaryEffective = this.snapshot().value?.sidebarSummaryEnabled === true
+    const summaryEdit = this.draftSidebarSummary !== undefined && this.draftSidebarSummary !== summaryEffective
+      ? this.draftSidebarSummary
+      : undefined
     const sectionEdit = this.draftSettingsSection
     const chAvailable = this.isContextHealthSubcomponentAvailable()
     const chEffective = this.effectiveContextHealthEnabled()
@@ -1395,6 +1433,7 @@ export class CardForm {
     const alertsEval = this.evaluateAlertsDraft()
     if ((edited.length === 0
         && pinEdit === undefined
+        && summaryEdit === undefined
         && sectionEdit === undefined
         && contextHealthEdit === undefined
         && nextActiveCompaction === undefined
@@ -1438,6 +1477,7 @@ export class CardForm {
         else await this.target.set(field, text)
       }
       if (pinEdit !== undefined) await this.target.set('sidebarPinned', pinEdit)
+      if (summaryEdit !== undefined) await this.target.set('sidebarSummaryEnabled', summaryEdit)
       if (sectionEdit !== undefined) await this.target.set('settingsSectionEnabled', sectionEdit)
       const chWriteTarget = this.contextHealthWriteTarget()
       if (contextHealthEdit !== undefined) await chWriteTarget.set('contextHealthEnabled', contextHealthEdit)
@@ -1470,6 +1510,7 @@ export class CardForm {
         }
       }
       if (pinEdit !== undefined && this.storedValue('sidebarPinned') !== pinEdit) landed = false
+      if (summaryEdit !== undefined && this.storedValue('sidebarSummaryEnabled') !== summaryEdit) landed = false
       if (sectionEdit !== undefined && this.storedValue('settingsSectionEnabled') !== sectionEdit) landed = false
       if (contextHealthEdit !== undefined && this.contextHealthStoredValue('contextHealthEnabled') !== contextHealthEdit) {
         landed = false
@@ -1521,6 +1562,7 @@ export class CardForm {
     if (landed) {
       for (const [field, _text] of intended) delete this.drafts[field]
       this.draftPinned = undefined
+      this.draftSidebarSummary = undefined
       this.draftSettingsSection = undefined
       this.draftContextHealth = undefined
       this.draftActiveCompaction = undefined
@@ -1989,6 +2031,14 @@ export class CardForm {
   private project(): CardState {
     const snapshot = this.snapshot()
     const pinnedEffective = snapshot.value?.sidebarPinned === true
+    const summaryEffective = snapshot.value?.sidebarSummaryEnabled === true
+    const effectiveSummaryStaged = this.draftSidebarSummary ?? summaryEffective
+    const effectivePinnedStaged = this.draftPinned ?? pinnedEffective
+    const sidebarEntryMode: SidebarEntryMode = effectiveSummaryStaged
+      ? 'summary'
+      : effectivePinnedStaged
+        ? 'pinned'
+        : 'more'
     const sectionEffective = snapshot.value?.settingsSectionEnabled !== false
     const contextHealthSubcomponentAvailable = this.isContextHealthSubcomponentAvailable()
     const contextHealthWritable = this.isContextHealthWritable()
@@ -2061,6 +2111,9 @@ export class CardForm {
       writable: snapshot.writable,
       sidebarPinned: pinnedEffective,
       pinnedDraft: this.draftPinned,
+      sidebarSummaryEnabled: summaryEffective,
+      sidebarSummaryDraft: this.draftSidebarSummary,
+      sidebarEntryMode,
       settingsSectionEnabled: sectionEffective,
       settingsSectionDraft: this.draftSettingsSection,
       contextHealthSubcomponentAvailable,
@@ -2091,6 +2144,7 @@ export class CardForm {
       overridden,
       dirty: textDirty
         || (this.draftPinned !== undefined && this.draftPinned !== pinnedEffective)
+        || (this.draftSidebarSummary !== undefined && this.draftSidebarSummary !== summaryEffective)
         || (this.draftSettingsSection !== undefined && this.draftSettingsSection !== sectionEffective)
         || (contextHealthSubcomponentAvailable && this.draftContextHealth !== undefined && this.draftContextHealth !== contextHealthEffective)
         || (contextHealthSubcomponentAvailable && this.draftActiveCompaction !== undefined && this.draftActiveCompaction !== activeCompactionEffective)

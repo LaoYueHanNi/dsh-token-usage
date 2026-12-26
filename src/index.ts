@@ -155,6 +155,10 @@ export interface Config {
    * registers/unregisters the `sidebar.panellist` row without a reload; the
    * host only stores the field. */
   sidebarPinned?: Volatile<boolean | undefined> | boolean
+  /** Whether the resident left-sidebar mini summary card is shown in
+   * `sidebar.footer.action` (default `false`). Volatile so a settings save
+   * commits live without reloading the plugin; the host only stores the field. */
+  sidebarSummaryEnabled?: Volatile<boolean | undefined> | boolean
   /** Whether the Token Usage section is shown inside the Settings panel
    * (default `true`). Volatile so a settings toggle commits live and the
    * browser half registers/unregisters the `settings.section` entry without
@@ -232,6 +236,7 @@ export const Config: z<any> = z.object({
   recordCompaction: z.boolean(),
   recordAux: z.boolean(),
   sidebarPinned: z.boolean().volatile(),
+  sidebarSummaryEnabled: z.boolean().volatile(),
   settingsSectionEnabled: z.boolean().volatile(),
   contextHealthEnabled: z.boolean().volatile(),
   requestPoolLimit: z.number().min(REQUEST_POOL_LIMIT_MIN).max(REQUEST_POOL_LIMIT_MAX).volatile(),
@@ -316,7 +321,7 @@ export function validateConfig(config: Config): void {
     key !== 'path' && key !== 'pricingUrl' && key !== 'pricingUrlDomestic'
     && key !== 'pricingUrlOverseas' && key !== 'pricingRegion'
     && key !== 'recordCompaction' && key !== 'recordAux'
-    && key !== 'sidebarPinned' && key !== 'settingsSectionEnabled'
+    && key !== 'sidebarPinned' && key !== 'sidebarSummaryEnabled' && key !== 'settingsSectionEnabled'
     && key !== 'contextHealthEnabled'
     && key !== 'requestPoolLimit'
     && key !== 'quota'
@@ -360,6 +365,10 @@ export function validateConfig(config: Config): void {
   const sidebarPinned = readVolatile(config.sidebarPinned)
   if (sidebarPinned !== undefined && typeof sidebarPinned !== 'boolean') {
     throw new Error('TokenUsageConfig: "sidebarPinned" must be a boolean')
+  }
+  const sidebarSummaryEnabled = readVolatile(config.sidebarSummaryEnabled)
+  if (sidebarSummaryEnabled !== undefined && typeof sidebarSummaryEnabled !== 'boolean') {
+    throw new Error('TokenUsageConfig: "sidebarSummaryEnabled" must be a boolean')
   }
   const settingsSectionEnabled = readVolatile(config.settingsSectionEnabled)
   if (settingsSectionEnabled !== undefined && typeof settingsSectionEnabled !== 'boolean') {

@@ -1,0 +1,637 @@
+/* Resident left-sidebar mini summary card (`sidebar.footer.action`).
+ * Blends cleanly into the native sidebar chrome: transparent resting surface
+ * with hover/active lift matching host panel rows, tabular numbers, fixed
+ * two-row height to prevent vertical jitter, and container-query compression
+ * when another plugin shares `.footerActions`. */
+
+.root {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  container-type: inline-size;
+  margin-bottom: 2px;
+}
+
+.rootRail {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin: 0 0 2px;
+  container-type: normal;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 46px;
+  margin: 0;
+  padding: 6px 10px 7px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background-color 120ms ease;
+}
+
+@media (hover: hover) {
+  .card:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.card[data-active='true'] {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+.card:focus-visible,
+.railButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #2563eb));
+  outline-offset: -2px;
+}
+
+.topRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.costGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.cost {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.costMuted {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.status[data-tone='warn'] {
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.status[data-tone='exceeded'] {
+  color: var(--dsw-alias-state-error-primary, #dc2626);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--summary-signal-color, var(--dsw-alias-label-tertiary));
+}
+
+.bottomRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 22px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.tokens {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.budgetPct {
+  flex: none;
+}
+
+.progressTrack {
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin-top: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+  overflow: hidden;
+}
+
+.progressFill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--summary-bar-color, light-dark(#2563eb, #60a5fa));
+  transition: width 200ms ease, background-color 160ms ease;
+}
+
+.progressFill[data-has-fill='true'] {
+  min-width: 6px;
+}
+
+/* Signal tone palette (auto-adapts light & dark). */
+.toneOffPeak {
+  --summary-signal-color: light-dark(#2563eb, #60a5fa);
+  --summary-bar-color: light-dark(#2563eb, #60a5fa);
+}
+
+.tonePeak {
+  --summary-signal-color: light-dark(#ea580c, #fb923c);
+  --summary-bar-color: light-dark(#2563eb, #60a5fa);
+}
+
+.toneWarn {
+  --summary-signal-color: light-dark(#d97706, #fbbf24);
+  --summary-bar-color: light-dark(#d97706, #fbbf24);
+}
+
+.toneExceeded {
+  --summary-signal-color: var(--dsw-alias-state-error-primary, #dc2626);
+  --summary-bar-color: var(--dsw-alias-state-error-primary, #dc2626);
+}
+
+.toneNone {
+  --summary-signal-color: var(--dsw-alias-border-l2);
+  --summary-bar-color: light-dark(#2563eb, #60a5fa);
+}
+
+/* Container-query defense when `.footerActions` hosts another sibling action. */
+@container (max-width: 190px) {
+  .statusLabel,
+  .tokensUnit {
+    display: none;
+  }
+
+  .card {
+    padding: 6px 8px 8px;
+  }
+
+  .bottomRow {
+    padding-left: 20px;
+  }
+}
+
+@container (max-width: 125px) {
+  .bottomRow,
+  .progressTrack {
+    display: none;
+  }
+
+  .card {
+    min-height: 36px;
+    padding: 5px 8px 6px;
+  }
+}
+
+/* Collapsed 56px rail: 36x36 centered icon with a clean 2px status ring. */
+.railButton {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+@media (hover: hover) {
+  .railButton:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.railButton[data-active='true'] {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+.railRing {
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  border: 2px solid var(--summary-signal-color, var(--dsw-alias-border-l2));
+  pointer-events: none;
+  transition: border-color 160ms ease;
+}
+
+/* Structured hover popover (Plan A + multi-segment composition bar + Top-1 provider). */
+.popoverFallback {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 160px;
+}
+
+.popoverFallbackSub {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.popoverCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+}
+
+.popoverCard[data-popover-mode='rail'] {
+  width: 256px;
+}
+
+.popoverHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.popoverTitleGroup {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.popoverTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.popoverReqs {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.popoverPeakBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+  --peak-badge-color: light-dark(#2563eb, #60a5fa);
+  color: var(--peak-badge-color);
+  background: color-mix(in srgb, var(--peak-badge-color) 14%, transparent);
+}
+
+.popoverPeakBadge[data-peak='peak'] {
+  --peak-badge-color: light-dark(#d97706, #fbbf24);
+}
+
+.popoverPeakDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--peak-badge-color);
+}
+
+.popoverKpiGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.popoverKpiBox {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 70%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+}
+
+.popoverKpiLabel {
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.popoverKpiValue {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 17px;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.popoverKpiValue[data-hit-high='true'] {
+  color: light-dark(#15803d, #4ade80);
+}
+
+.popoverComposition {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.compositionTrack {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  gap: 1.5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+}
+
+.compositionSeg {
+  height: 100%;
+  min-width: 3px;
+  border-radius: 999px;
+}
+
+.compositionCache {
+  background: light-dark(#16a34a, #4ade80);
+}
+
+.compositionInput {
+  background: light-dark(#2563eb, #60a5fa);
+}
+
+.compositionOutput {
+  background: light-dark(#d97706, #fbbf24);
+}
+
+.compositionLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 6px;
+  font-size: 10.5px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.compositionItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.compositionDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.compositionPct {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.popoverPeakShift {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.popoverPeakShiftValue {
+  color: var(--dsw-alias-label-primary);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.popoverSection {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 75%, transparent);
+}
+
+.popoverSectionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.popoverMuted {
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.popoverBudgetPair {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.popoverBudgetBadge {
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 14px;
+  color: var(--summary-bar-color, light-dark(#2563eb, #60a5fa));
+  background: color-mix(in srgb, var(--summary-bar-color, #2563eb) 14%, transparent);
+}
+
+.popoverBarTrack {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  overflow: hidden;
+}
+
+.popoverBarFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--summary-bar-color, light-dark(#2563eb, #60a5fa));
+  transition: width 200ms ease;
+}
+
+.popoverProviderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  min-width: 0;
+}
+
+.popoverProviderName {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popoverProviderMetric {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.popoverProviderTrack {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  overflow: hidden;
+}
+
+.popoverProviderFill {
+  height: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, light-dark(#2563eb, #60a5fa) 72%, transparent);
+}
+
+.popoverFooterButton {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: calc(100% + 12px);
+  margin: 0 -6px -4px;
+  padding: 7px 6px 5px;
+  border: none;
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l2) 75%, transparent);
+  border-radius: 0 0 7px 7px;
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+@media (hover: hover) {
+  .popoverFooterButton:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.popoverFooterButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #2563eb));
+  outline-offset: -2px;
+}
+
+/* Compact defense when the user drags the sidebar to a very narrow width. */
+@container (max-width: 215px) {
+  .popoverKpiGrid {
+    gap: 4px;
+  }
+
+  .popoverKpiBox {
+    padding: 4px 5px;
+  }
+
+  .popoverKpiLabel {
+    font-size: 10px;
+  }
+
+  .popoverKpiValue {
+    font-size: 11.5px;
+    line-height: 15px;
+  }
+
+  .popoverPeakBadge {
+    padding: 1px 5px;
+    font-size: 10.5px;
+  }
+
+  .compositionLegend {
+    font-size: 10px;
+    gap: 2px 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .railButton,
+  .railRing,
+  .progressFill,
+  .popoverBarFill,
+  .popoverFooterButton {
+    transition: none;
+  }
+}

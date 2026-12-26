@@ -23,6 +23,7 @@ import {
   computeFloatingPosition,
   getFixedContainingBlockOffset,
   resolvePortalContainer,
+  type FloatingSide,
 } from './overlay-position.ts'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
 
@@ -86,8 +87,8 @@ export interface UseFloatingOverlayOptions {
   readonly anchor: RefObject<HTMLElement | null> | HTMLElement | null
   /** Portaled overlay root ref (for measurement, scroll exemption, theming). */
   readonly panelRef: RefObject<HTMLElement | null>
-  /** Preferred side when vertical room permits. */
-  readonly preferredSide: 'top' | 'bottom'
+  /** Preferred side when viewport room permits. */
+  readonly preferredSide: FloatingSide
   /** Horizontal alignment relative to anchor (default `'center'`). */
   readonly align?: 'center' | 'start'
   /** Separation between anchor and overlay in px (default 8). */
@@ -119,7 +120,7 @@ export interface UseFloatingOverlayOptions {
 export interface FloatingOverlayState {
   readonly left: number
   readonly top: number
-  readonly side: 'top' | 'bottom'
+  readonly side: FloatingSide
   readonly maxHeight: number | undefined
   readonly portalTarget: HTMLElement | null
   /** Close the overlay and restore focus to the anchor when `restoreFocusOnDismiss` is set. */
@@ -164,7 +165,7 @@ export function useFloatingOverlay(options: UseFloatingOverlayOptions): Floating
   const [coords, setCoords] = useState<{
     left: number
     top: number
-    side: 'top' | 'bottom'
+    side: FloatingSide
     maxHeight: number | undefined
   }>({
     left: margin,

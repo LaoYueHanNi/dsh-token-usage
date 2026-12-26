@@ -471,4 +471,80 @@ describe('sidebar pin row (sidebarPinned setting)', () => {
     expect(fbFeature.getSnapshot()).toBe(true)
     expect(onFallbackChange).toHaveBeenCalledTimes(1)
   })
+
+  it('mounts sidebar.footer.action when sidebarSummaryEnabled is true and suppresses panellist & More rows to prevent duplicate entries', () => {
+    const app = createClientApp([...PIN_DECLARATIONS, 'sidebar.footer.action'])
+    const makeRef = <T,>(initial: T) => {
+      let current = initial
+      const listeners = new Set<() => void>()
+      return {
+        get: () => current,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        set: (next: T) => {
+          current = next
+          for (const listener of [...listeners]) listener()
+        },
+      }
+    }
+    // Even if legacy config has both sidebarPinned and sidebarSummaryEnabled true,
+    // the summary card takes precedence and no duplicate panellist/More row mounts.
+    const sidebarPinned = makeRef<boolean | undefined>(true)
+    const sidebarSummaryEnabled = makeRef<boolean | undefined>(true)
+    client.apply(app.ctx, { sidebarPinned, sidebarSummaryEnabled })
+
+    expect(app.slots.registered.filter(row => row.name === 'sidebar.footer.action' && row.id === 'token-usage-summary')).toHaveLength(1)
+    expect(app.slots.registered.some(row => row.name === 'sidebar.panellist')).toBe(false)
+    expect(app.slots.registered.some(row => row.name === 'sidebar.panellist.actions')).toBe(false)
+
+    // Turning off summary cleanly disposes footer.action and restores the pinned panellist row.
+    sidebarSummaryEnabled.set(false)
+    expect(app.slots.disposals.some(row => row.name === 'sidebar.footer.action' && row.id === 'token-usage-summary')).toBe(true)
+    expect(app.slots.registered.filter(row => row.name === 'sidebar.panellist')).toHaveLength(1)
+  })
+
+  it('falls back to More-menu entry when sidebarSummaryEnabled is true on an older host without sidebar.footer.action', () => {
+    const { ctx, slots } = createAppWithConfig({
+      status: 'ready',
+      value: { sidebarPinned: false, sidebarSummaryEnabled: true } as never,
+    })
+    // PIN_DECLARATIONS intentionally omits `sidebar.footer.action`.
+    expect(() => client.apply(ctx)).not.toThrow()
+    expect(slots.registered.some(row => row.name === 'sidebar.footer.action')).toBe(false)
+    expect(slots.registered.some(row => row.name === 'sidebar.panellist.actions' && row.id === 'token-usage-more')).toBe(true)
+  })
+
+  it('stages mutually exclusive three-state sidebar entry modes via editSidebarEntryMode and commits on save', async () => {
+    const { ctx, slots, target } = createAppWithConfig({ status: 'ready', value: { sidebarPinned: true } })
+    client.apply(ctx)
+    const card = slots.registered.find(row => row.name === 'plugins.bundle.config')!
+    const face = card.inject!() as {
+      editSidebarEntryMode: (mode: 'more' | 'pinned' | 'summary') => void
+      save: () => void
+      hooks: {
+        tokenUsageCard: {
+          getSnapshot(): {
+            sidebarPinned: boolean
+            sidebarSummaryEnabled: boolean
+            sidebarEntryMode: 'more' | 'pinned' | 'summary'
+            dirty: boolean
+          }
+        }
+      }
+    }
+    const store = face.hooks.tokenUsageCard
+    expect(store.getSnapshot().sidebarEntryMode).toBe('pinned')
+
+    face.editSidebarEntryMode('summary')
+    expect(store.getSnapshot().sidebarEntryMode).toBe('summary')
+    expect(store.getSnapshot().dirty).toBe(true)
+    expect(target.set).not.toHaveBeenCalled()
+
+    face.save()
+    await vi.waitFor(() => { expect(store.getSnapshot().dirty).toBe(false) })
+    expect(target.set).toHaveBeenCalledWith('sidebarPinned', false)
+    expect(target.set).toHaveBeenCalledWith('sidebarSummaryEnabled', true)
+  })
 })

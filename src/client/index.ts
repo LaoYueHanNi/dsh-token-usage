@@ -124,6 +124,8 @@ import {
 import type { ManualCompactResult } from './ContextHealthCard.tsx'
 import { PanellistMoreEntry } from './PanellistMoreEntry.tsx'
 import { PanellistPinEntry } from './PanellistPinEntry.tsx'
+import { SidebarSummaryCard } from './SidebarSummaryCard.tsx'
+import { SidebarSummaryController } from './sidebar-summary-controller.ts'
 import { resolveAlertsConfig } from '../alerts.ts'
 import type { AlertsConfig, BudgetConfig } from '../wire.ts'
 import { formatProactiveAlertCopy } from './proactive-alert-copy.ts'
@@ -239,6 +241,7 @@ export interface SyncedConfigRefLike<T = unknown> {
  */
 export interface SyncedConfigLike {
   readonly sidebarPinned?: SyncedConfigRefLike<boolean | undefined>
+  readonly sidebarSummaryEnabled?: SyncedConfigRefLike<boolean | undefined>
   readonly settingsSectionEnabled?: SyncedConfigRefLike<boolean | undefined>
   readonly contextHealthEnabled?: SyncedConfigRefLike<boolean | undefined>
   readonly pricingRegion?: SyncedConfigRefLike<'domestic' | 'overseas' | undefined>
@@ -440,6 +443,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   }
 
   const pinnedRef = hasSyncedRef(config?.sidebarPinned) ? config.sidebarPinned : undefined
+  const summaryRef = hasSyncedRef(config?.sidebarSummaryEnabled) ? config.sidebarSummaryEnabled : undefined
   const sectionRef = hasSyncedRef(config?.settingsSectionEnabled) ? config.settingsSectionEnabled : undefined
   const contextHealthRef = hasSyncedRef(config?.contextHealthEnabled) ? config.contextHealthEnabled : undefined
   const pricingRegionRef = hasSyncedRef(config?.pricingRegion) ? config.pricingRegion : undefined
@@ -770,6 +774,36 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     contextHealthNavTimer = setTimeout(trySelectContextTab, 40)
   }
 
+  const subscribeSessionChanges = (listener: () => void): (() => void) => {
+    const list = getSessions()?.list as { subscribe?: (cb: () => void) => () => void } | undefined
+    const unsubList = typeof list?.subscribe === 'function' ? list.subscribe(listener) : undefined
+    const currentSource = getUiSessionCurrentSource()
+    const unsubCurrent = typeof currentSource?.subscribe === 'function'
+      ? currentSource.subscribe(listener)
+      : undefined
+    return () => {
+      unsubList?.()
+      unsubCurrent?.()
+    }
+  }
+
+  const getModelSelection = (sid: string) => {
+    try {
+      return modelDirectory.service?.directoryFor(sid).store.getSnapshot().current ?? undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  const subscribeModelSelection = (sid: string, listener: () => void): (() => void) => {
+    if (modelDirectory.service === undefined) return () => {}
+    try {
+      return modelDirectory.service.directoryFor(sid).store.subscribe(listener)
+    } catch {
+      return () => {}
+    }
+  }
+
   const alertsController = new ProactiveAlertsController({
     getConfig: () => resolveAlertsConfig(
       alertsRef !== undefined ? alertsRef.get() : activeTarget.getSnapshot().value?.alerts,
@@ -780,33 +814,9 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       return () => { targetListeners.delete(listener) }
     },
     getActiveSessionId,
-    getModelSelection: (sid) => {
-      try {
-        return modelDirectory.service?.directoryFor(sid).store.getSnapshot().current ?? undefined
-      } catch {
-        return undefined
-      }
-    },
-    subscribeSessionChanges: (listener) => {
-      const list = getSessions()?.list as { subscribe?: (cb: () => void) => () => void } | undefined
-      const unsubList = typeof list?.subscribe === 'function' ? list.subscribe(listener) : undefined
-      const currentSource = getUiSessionCurrentSource()
-      const unsubCurrent = typeof currentSource?.subscribe === 'function'
-        ? currentSource.subscribe(listener)
-        : undefined
-      return () => {
-        unsubList?.()
-        unsubCurrent?.()
-      }
-    },
-    subscribeModelSelection: (sid, listener) => {
-      if (modelDirectory.service === undefined) return () => {}
-      try {
-        return modelDirectory.service.directoryFor(sid).store.subscribe(listener)
-      } catch {
-        return () => {}
-      }
-    },
+    getModelSelection,
+    subscribeSessionChanges,
+    subscribeModelSelection,
     onOpenBudgetSettings: openBudgetSettings,
     onOpenContextHealth: openContextHealth,
     formatAlert: alert => formatProactiveAlertCopy(alert, t),
@@ -816,26 +826,54 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     }),
   })
 
+  const summaryController = new SidebarSummaryController({
+    getActiveSessionId,
+    getModelSelection,
+    subscribeSessionChanges,
+    subscribeModelSelection,
+  })
+
+  const isUsagePanelActive = (): boolean => {
+    const layout = ctx.get?.('layout') as {
+      panelInfo?: { getSnapshot?: () => { activePanelId?: unknown } }
+    } | undefined
+    return layout?.panelInfo?.getSnapshot?.()?.activePanelId === USAGE_PANEL_ID
+  }
+
+  const subscribeUsagePanelActive = (listener: () => void): (() => void) => {
+    const layout = ctx.get?.('layout') as {
+      panelInfo?: { subscribe?: (cb: () => void) => () => void }
+    } | undefined
+    return typeof layout?.panelInfo?.subscribe === 'function'
+      ? layout.panelInfo.subscribe(listener)
+      : () => {}
+  }
+
   ctx.effect(() => {
     const unsubPricing = pricingRegionRef?.subscribe(() => {
       pricingTableChanged()
       void alertsController.refreshFromServer()
+      void summaryController.refreshFromServer()
     })
     const unsubBudget = budgetRef?.subscribe(() => {
       budgetChanged()
       void alertsController.refreshFromServer()
+      void summaryController.refreshFromServer()
     })
     const unsubExcluded = excludedProvidersRef?.subscribe(() => {
       excludedCostProvidersChanged()
       void alertsController.refreshFromServer()
+      void summaryController.refreshFromServer()
     })
     const unsubMultipliers = providerMultipliersRef?.subscribe(() => {
       providerCostMultipliersChanged()
       void alertsController.refreshFromServer()
+      void summaryController.refreshFromServer()
     })
     const unsubPeakRules = peakRulesRef?.subscribe(() => {
       peakRulesChanged()
       void alertsController.refreshFromServer()
+      void summaryController.refreshFromServer()
     })
     return () => {
       unsubPricing?.()
@@ -852,6 +890,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         contextHealthNavTimer = undefined
       }
       alertsController.dispose()
+      summaryController.dispose()
     }
   }, 'token-usage: proactive alerts controller')
 
@@ -933,6 +972,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     modelCtx.effect(() => {
       modelDirectory.service = (modelCtx as unknown as { modelDirectories?: ModelSelectionSource }).modelDirectories
       alertsController.onModelDirectoryReady()
+      summaryController.onModelDirectoryReady()
       return () => { modelDirectory.service = undefined }
     }, 'token-usage: model directory seam')
   })
@@ -1111,22 +1151,18 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     }
   })
 
-  // The two sidebar entries are mutually exclusive — exactly one exists at
-  // any time. The `sidebarPinned` volatile setting picks which: while it
-  // reads true the usage entry is a resident `sidebar.panellist` row, and the
-  // More-menu row is gone; while it reads false the More-menu row is back and
-  // the resident row is gone (the shell's pin store is in-memory, so
-  // registration alone IS the durable pin — no shell API is driven). The
-  // `settingsSectionEnabled` volatile setting (default true) likewise controls
-  // whether the `settings.section` entry inside the Settings panel is
-  // registered. All registrations wait on their shell declarations via
-  // slots.inject (old shells never run undeclared callbacks); a rejected cell
-  // (a same-priority occupant) likewise just means that entry stays absent.
+  // Sidebar entries are mutually exclusive — at most one active entry exists at
+  // any time. `sidebarSummaryEnabled` takes precedence (mounting the resident
+  // mini summary card in `sidebar.footer.action` and driving the zero-polling
+  // controller); if the host does not declare `sidebar.footer.action`, it falls
+  // back gracefully to the pinned panellist row or the More-menu row so the
+  // user never loses sidebar access.
   let settingsSectionDisposer: (() => void) | undefined
+  let summaryDisposer: (() => void) | undefined
   let residentDisposer: (() => void) | undefined
   let moreDisposer: (() => void) | undefined
   const syncEntries = (): void => {
-    const snapshotValue = (pinnedRef === undefined || sectionRef === undefined)
+    const snapshotValue = (pinnedRef === undefined || summaryRef === undefined || sectionRef === undefined)
       ? activeTarget.getSnapshot().value
       : undefined
     const sectionEnabled = (sectionRef !== undefined ? sectionRef.get() : snapshotValue?.settingsSectionEnabled) !== false
@@ -1148,7 +1184,34 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       settingsSectionDisposer = undefined
       dispose()
     }
-    const pinned = (pinnedRef !== undefined ? pinnedRef.get() : snapshotValue?.sidebarPinned) === true
+    const wantSummary = (summaryRef !== undefined ? summaryRef.get() : snapshotValue?.sidebarSummaryEnabled) === true
+    if (wantSummary && summaryDisposer === undefined) {
+      try {
+        summaryDisposer = ctx.slots.register({
+          name: 'sidebar.footer.action',
+          id: 'token-usage-summary',
+          order: 50,
+          locale: NS,
+          inject: () => ({
+            controller: summaryController,
+            openPanel: () => selectMainPanel(USAGE_PANEL_ID),
+            isPanelActive: isUsagePanelActive,
+            subscribePanelActive: subscribeUsagePanelActive,
+          }),
+        }, SidebarSummaryCard)
+        summaryController.start()
+      } catch {
+        summaryDisposer = undefined
+        summaryController.stop()
+      }
+    } else if (!wantSummary && summaryDisposer !== undefined) {
+      const dispose = summaryDisposer
+      summaryDisposer = undefined
+      summaryController.stop()
+      dispose()
+    }
+    const summaryMounted = summaryDisposer !== undefined
+    const pinned = !summaryMounted && (pinnedRef !== undefined ? pinnedRef.get() : snapshotValue?.sidebarPinned) === true
     if (pinned && residentDisposer === undefined) {
       try {
         residentDisposer = ctx.slots.register({
@@ -1166,7 +1229,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       residentDisposer = undefined
       dispose()
     }
-    if (!pinned && moreDisposer === undefined) {
+    const wantMore = !summaryMounted && !pinned
+    if (wantMore && moreDisposer === undefined) {
       try {
         moreDisposer = ctx.slots.register({
           name: 'sidebar.panellist.actions',
@@ -1178,23 +1242,25 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       } catch {
         moreDisposer = undefined
       }
-    } else if (pinned && moreDisposer !== undefined) {
+    } else if (!wantMore && moreDisposer !== undefined) {
       const dispose = moreDisposer
       moreDisposer = undefined
       dispose()
     }
   }
   ctx.slots.inject('settings.section', () => { syncEntries(); return () => {} })
+  ctx.slots.inject('sidebar.footer.action', () => { syncEntries(); return () => {} })
   ctx.slots.inject('sidebar.panellist', () => { syncEntries(); return () => {} })
   ctx.slots.inject('sidebar.panellist.actions', () => { syncEntries(); return () => {} })
   ctx.effect(() => {
     const unsubPinned = pinnedRef?.subscribe(syncEntries)
+    const unsubSummary = summaryRef?.subscribe(syncEntries)
     const unsubSection = sectionRef?.subscribe(syncEntries)
     const unsubContextHealth = contextHealthRef?.subscribe(() => {
       clearUsageViewCache()
       notifyContextHealth()
     })
-    const fallbackToTarget = pinnedRef === undefined || sectionRef === undefined
+    const fallbackToTarget = pinnedRef === undefined || summaryRef === undefined || sectionRef === undefined
     if (fallbackToTarget) targetListeners.add(syncEntries)
     targetListeners.add(notifyContextHealth)
     contextHealthTargetListeners.add(notifyContextHealth)
@@ -1202,6 +1268,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     notifyContextHealth()
     return () => {
       unsubPinned?.()
+      unsubSummary?.()
       unsubSection?.()
       unsubContextHealth?.()
       if (fallbackToTarget) targetListeners.delete(syncEntries)
@@ -1210,6 +1277,12 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       if (settingsSectionDisposer !== undefined) {
         const dispose = settingsSectionDisposer
         settingsSectionDisposer = undefined
+        dispose()
+      }
+      if (summaryDisposer !== undefined) {
+        const dispose = summaryDisposer
+        summaryDisposer = undefined
+        summaryController.stop()
         dispose()
       }
       if (residentDisposer !== undefined) {

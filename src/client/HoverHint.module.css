@@ -65,6 +65,22 @@
   background: var(--hover-accent);
 }
 
+.popover[data-rich='true'] {
+  padding: 12px;
+  border-radius: 12px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.popover[data-rich='true']::before {
+  display: none;
+}
+
+.popover[data-interactive='true'] {
+  pointer-events: auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .popover {
     animation: none;

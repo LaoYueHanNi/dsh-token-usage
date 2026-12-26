@@ -8,6 +8,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中的侧边栏设置控件与入口互斥规则已于 2026-12-26 由 [DR: 左侧栏底部常驻迷你摘要卡片与三态入口收拢](./2026-12-26-sidebar-mini-summary.md) 扩展为三态下拉（「更多」菜单 / 顶部导航行 / 底部常驻迷你摘要），`sidebarPinned` 字段继续保留向后兼容。
+
 - Config 新增 `sidebarPinned` volatile 布尔字段（默认关）。设置卡片的开关与目录/区域一致走暂存式编辑：`editPinned` 只暂存勾选（计入「未保存」徽章），随「保存」一起写入并读回校验；写入显式 `true`/`false` 而非 unset，避免 composition 层设 `true` 时从界面"关不掉"。volatile 提交让保存免插件重载即时生效。
 - 浏览器半区跟随活动配置目标的快照（首次读取加每次提交变化，`configForms` 与 `settingsScope` 两个来源同样覆盖）：读到 `true` 时向 `sidebar.panellist` 注册一行（id 与 `main` 面板同键、`order: 50`、label 走语言跟随的 thunk）并注销「更多」菜单行；读到 `false` 时相反。两个入口互斥，任何时刻只存在一个——常驻后「更多」菜单里不再重复出现「Token 用量」。目标未就绪（describe 加载中）时按默认关闭处理，只有「更多」菜单入口。
 - 壳的语义是「注册即常驻」：`sidebar.panellist` 的每个注册项默认显示，壳的 unpin 列表仅是会话内内存态，因此不驱动壳的 pin API——注册本身就是持久固定，注销即回到「更多」菜单。

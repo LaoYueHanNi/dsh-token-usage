@@ -306,8 +306,9 @@ export interface PricingSyncResult {
  * settings page's whole CostedSummary; `session` is the usage tab; `chip`
  * is the header strip (totals only); `providers` is the lightweight whole-ledger
  * provider list for settings; `alerts` is the lightweight budget + peak-schedule
- * snapshot for proactive reminders. */
-export type StatsFields = 'chip' | 'session' | 'full' | 'providers' | 'alerts' | 'cache-survival'
+ * snapshot for proactive reminders; `sidebar-summary` is the today-only lean
+ * summary backing the resident left-sidebar mini card. */
+export type StatsFields = 'chip' | 'session' | 'full' | 'providers' | 'alerts' | 'cache-survival' | 'sidebar-summary'
 
 /**
  * How a session-scoped read describes its range. `self` is the root session
@@ -2366,12 +2367,43 @@ export interface CacheSurvivalOverviewPayload {
   providerNames?: Readonly<Record<string, string>>
 }
 
+/** One top-provider summary item carried by `fields=sidebar-summary`. */
+export interface SidebarSummaryProviderItem {
+  provider: string
+  displayName?: string
+  tokens: number
+  cost: number
+  excluded?: true
+}
+
+/** Lightweight today-only summary (`fields=sidebar-summary`) backing the
+ * resident left-sidebar mini summary card: today's totals and cost, global
+ * budget snapshot, active peak schedule, and top providers for HoverHint. */
+export interface SidebarSummaryPayload {
+  scope: 'sidebar-summary'
+  asOf: number
+  /** Local calendar day key (`YYYY-MM-DD`) evaluated on the host. */
+  day: string
+  total: UsageTotals
+  totalCost: number
+  excludedCost?: number
+  excludedProviderCount?: number
+  costState: CostState
+  currency: DisplayCurrency
+  usdExchangeRate: number
+  budget?: BudgetSnapshot
+  peakSchedule?: ActivePeakSchedule
+  topProviders: readonly SidebarSummaryProviderItem[]
+  totalProviderCount: number
+}
+
 /** Exact union of every response shape served at {@link STATS_PATH}. */
 export type StatsPayload =
   | WholeStatsPayload
   | ProvidersStatsPayload
   | AlertsStatsPayload
   | CacheSurvivalOverviewPayload
+  | SidebarSummaryPayload
   | SessionChipStatsPayload
   | SessionDetailStatsPayload
   | SessionFullStatsPayload

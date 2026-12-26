@@ -363,6 +363,7 @@ describe('TokenUsageCard', () => {
       useTokenUsageCard: useSnapshot,
       editField: actions.editField,
       editPinned: actions.editPinned,
+      editSidebarEntryMode: actions.editSidebarEntryMode,
       editSettingsSection: actions.editSettingsSection,
       editContextHealth: actions.editContextHealth,
       editAgentTool: actions.editAgentTool,
@@ -491,13 +492,14 @@ describe('TokenUsageCard', () => {
     expect(button.disabled).toBe(false)
   })
 
-  it('does not let the staged sidebar-pin toggle block a pricing sync', () => {
+  it('does not let the staged sidebar-entry selection block a pricing sync', () => {
     const fetch = vi.fn(async () => Response.json({ version: 12, updatedAt: 1, models: 3, aliasPatterns: 1, usdExchangeRate: 7 }))
     vi.stubGlobal('fetch', fetch)
     render(<TokenUsageCard {...propsOf(new FakeScope(ready({})))} view="page" />)
-    // The pin toggle stages an unsaved edit (the badge shows), but it has no
-    // say over the pricing source: the sync button stays usable.
-    fireEvent.click(screen.getByLabelText('常驻侧边栏'))
+    // Switching the sidebar entry mode stages an unsaved edit (the badge shows),
+    // but it has no say over the pricing source: the sync button stays usable.
+    fireEvent.click(screen.getByRole('button', { name: '侧边栏入口' }))
+    fireEvent.click(screen.getByRole('option', { name: '底部常驻迷你摘要' }))
     expect(screen.getByText(t('card.unsaved'))).not.toBeNull()
     const button = screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement
     expect(button.disabled).toBe(false)

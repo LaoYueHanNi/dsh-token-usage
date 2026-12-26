@@ -23,6 +23,7 @@ import type { LiveSnapshot } from './request-observe.ts'
 import { readSyncState } from './sync-state.ts'
 import { projectRowsOf } from './project-rows.ts'
 import { bucketSeries, pointsOfBuckets, sequenceSeries } from './trend-bucket.ts'
+import { localDayAndMonthKeys } from './budget.ts'
 import { evaluateGlobalBudget } from './budget-summary.ts'
 import { computeActivityInsights } from './activity-insights.ts'
 import { toPersistedToolAttribution } from './tool-attribution.ts'
@@ -54,7 +55,7 @@ import {
 } from './cache-survival.ts'
 import { readRecentCacheSamples } from './cache-survival-store.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, serializeProviderCostMultipliers, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, CacheSurvivalOverviewPayload, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PeriodCompareMode, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, CacheSurvivalOverviewPayload, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PeriodCompareMode, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, SidebarSummaryPayload, SidebarSummaryProviderItem, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -140,6 +141,7 @@ function readFilters(req: IncomingMessage): RawFilter {
       || fields === 'providers'
       || fields === 'alerts'
       || fields === 'cache-survival'
+      || fields === 'sidebar-summary'
       ? fields
       : 'full',
   }
@@ -746,7 +748,127 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const serializedMultipliers = serializeProviderCostMultipliers(providerCostMultipliers)
         const isProvidersOnly = filter.fields === 'providers'
         const isAlertsOnly = filter.fields === 'alerts'
+        const isSidebarSummaryOnly = filter.fields === 'sidebar-summary'
         const asOf = Date.now()
+        if (isSidebarSummaryOnly) {
+          const { context, whole } = await loadAlertsStatsBase({
+            dataDir,
+            isCurrentDir: () => dir() === dataDir,
+            metaStoreOf,
+            scope: 'self',
+            includeChildren: false,
+            sessionIds: [],
+            childGroups: [],
+            needAllRecords: false,
+            ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
+            ...(peakRules !== undefined ? { peakRules } : {}),
+            nowMs: asOf,
+            logger,
+          })
+          const currency = options.currency?.() ?? 'CNY'
+          const { day } = localDayAndMonthKeys(asOf)
+          const todaySummary = attachCosts(
+            {
+              ...filterSummary(whole, day, day, undefined, context.canonical),
+              ...(whole.costState !== undefined ? { costState: whole.costState } : {}),
+            },
+            context.table,
+            context.canonical,
+            context,
+            excludedCostProviders,
+            providerCostMultipliers,
+          )
+          const providerNames = options.providerNames !== undefined
+            ? await options.providerNames().catch(() => undefined)
+            : undefined
+          const budget = evaluateGlobalBudget(
+            whole,
+            context,
+            options.budgetConfig?.(),
+            currency,
+            asOf,
+            excludedCostProviders,
+            providerNames,
+            providerCostMultipliers,
+          )
+          let peakSchedule: ActivePeakSchedule | undefined
+          if (context.available) {
+            const tryResolveSchedule = (rawModel: string, provider?: string): ActivePeakSchedule | undefined => {
+              if (rawModel === '' || isProviderCostExcluded(provider, excludedCostProviders)) return undefined
+              const rules = context.ratesForModel(rawModel, provider)
+              if (rules === undefined) return undefined
+              const modelId = context.resolveModel(rawModel).modelId ?? rawModel
+              const matchedRule = resolvePeakRuleFor(context.peakRules, provider, modelId, rawModel)
+              const scopedProvider = matchedRule?.provider !== undefined ? provider : undefined
+              return activePeakScheduleOf(modelId, rules, asOf, scopedProvider)
+            }
+            if (filter.model !== undefined) {
+              peakSchedule = tryResolveSchedule(filter.model, filter.provider)
+            }
+            if (peakSchedule === undefined) {
+              const rateCandidates = todaySummary.rateRows.length > 0 ? todaySummary.rateRows : whole.rateRows
+              const seen = new Set<string>()
+              const ranked = [...rateCandidates].sort((a, b) => {
+                const ta = a.totals.inputTokens + a.totals.outputTokens + a.totals.cacheReadTokens + a.totals.cacheWriteTokens
+                const tb = b.totals.inputTokens + b.totals.outputTokens + b.totals.cacheReadTokens + b.totals.cacheWriteTokens
+                return tb - ta
+              })
+              for (const row of ranked) {
+                const key = `${row.provider ?? ''}\0${row.model}`
+                if (seen.has(key)) continue
+                seen.add(key)
+                const found = tryResolveSchedule(row.model, row.provider)
+                if (found !== undefined) {
+                  peakSchedule = found
+                  break
+                }
+              }
+            }
+          }
+          const nonEmptyProviders = todaySummary.byProvider.filter(row => row.provider !== '')
+          const sortedProviders = [...nonEmptyProviders].sort((a, b) => {
+            if (todaySummary.costState === 'ready' && b.cost !== a.cost) return b.cost - a.cost
+            const ta = a.totals.inputTokens + a.totals.outputTokens + a.totals.cacheReadTokens + a.totals.cacheWriteTokens
+            const tb = b.totals.inputTokens + b.totals.outputTokens + b.totals.cacheReadTokens + b.totals.cacheWriteTokens
+            return tb - ta || b.totals.requests - a.totals.requests
+          })
+          const topProviders: SidebarSummaryProviderItem[] = sortedProviders.slice(0, 3).map((row) => {
+            const displayName = providerNames?.[row.provider]
+            const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
+            return {
+              provider: row.provider,
+              ...(displayName !== undefined && displayName !== '' ? { displayName } : {}),
+              tokens: row.totals.inputTokens + row.totals.outputTokens + row.totals.cacheReadTokens + row.totals.cacheWriteTokens,
+              cost: row.cost,
+              ...(excluded ? { excluded: true as const } : {}),
+            }
+          })
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          })
+          res.end(JSON.stringify({
+            scope: 'sidebar-summary' as const,
+            asOf,
+            day,
+            total: todaySummary.total,
+            totalCost: todaySummary.totalCost,
+            ...(todaySummary.excludedProviderCount !== undefined && todaySummary.excludedProviderCount > 0
+              ? {
+                excludedProviderCount: todaySummary.excludedProviderCount,
+                ...(todaySummary.excludedCost !== undefined ? { excludedCost: todaySummary.excludedCost } : {}),
+              }
+              : {}),
+            costState: todaySummary.costState,
+            currency,
+            usdExchangeRate: context.usdExchangeRate,
+            ...(budget !== undefined ? { budget } : {}),
+            ...(peakSchedule !== undefined ? { peakSchedule } : {}),
+            topProviders,
+            totalProviderCount: nonEmptyProviders.length,
+          } satisfies SidebarSummaryPayload))
+          return
+        }
         if (filter.fields === 'cache-survival') {
           const [samples, providerNames] = await Promise.all([
             readRecentCacheSamples(dataDir, { nowMs: asOf, logger }).catch((error: unknown) => {

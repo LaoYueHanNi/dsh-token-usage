@@ -383,6 +383,16 @@ export class ProactiveAlertsController {
       ) {
         this.latestContextAnomaly = undefined
       }
+    } else if (payload.scope === 'sidebar-summary') {
+      this.latestBudget = payload.budget
+      if (payload.peakSchedule !== undefined) {
+        this.upsertSchedule(payload.peakSchedule)
+      }
+      for (const item of payload.topProviders) {
+        if (item.displayName !== undefined && item.displayName !== '') {
+          this.knownProviderNames.set(item.provider, item.displayName)
+        }
+      }
     } else if ((payload.scope === 'whole' && 'byDay' in payload) || payload.scope === 'session') {
       this.latestBudget = payload.budget
       if (payload.scope === 'session') {
