@@ -25,6 +25,8 @@ import {
   CUSTOM_QUOTA_CREDENTIAL_SCOPE,
   customQuotaCredentialId,
   customQuotaTemplateDescriptors,
+  invalidateCustomQuotaTokenCache,
+  isSupportedBuiltinCustomQuotaProvider,
   normalizeCustomQuotaConfigMap,
   resolveCustomQuotaTemplate,
   suggestCustomQuotaTemplate,
@@ -150,6 +152,13 @@ export interface ActiveModelProviderInfo {
   provider: string
   displayName?: string
   baseUrl?: string
+  /**
+   * True when the route is user-declared / custom-configured (`declared: true`
+   * in `llm.listConfigurableProviders()`); `false` for built-in DSH catalog
+   * providers, which are shown only when adapted by a registered custom quota
+   * template (or already carrying a saved rule).
+   */
+  declared?: boolean
 }
 
 /** Dependencies injected into {@link CustomQuotaManager}. */
@@ -235,8 +244,13 @@ export class CustomQuotaManager {
     const rules = normalizeCustomQuotaConfigMap(this.#deps.readRules())
     const activeProviders = await this.#deps.listActiveProviders()
     const providers: CustomQuotaProviderOption[] = activeProviders
+      .filter((item) => {
+        if (item.provider in rules) return true
+        if (item.declared !== false) return true
+        return isSupportedBuiltinCustomQuotaProvider(item.provider, item.baseUrl)
+      })
       .map((item) => {
-        const suggestion = suggestCustomQuotaTemplate(item.baseUrl)
+        const suggestion = suggestCustomQuotaTemplate(item.baseUrl, item.provider)
         return {
           provider: item.provider,
           ...(item.displayName !== undefined && item.displayName !== '' ? { displayName: item.displayName } : {}),
@@ -346,6 +360,7 @@ export class CustomQuotaManager {
       },
     }
     await this.#deps.writeRules(nextRules)
+    invalidateCustomQuotaTokenCache(provider)
     this.#deps.onRulesChanged?.()
     return this.getConfig()
   }
@@ -364,6 +379,7 @@ export class CustomQuotaManager {
     }
     // Always delete the credential record first so no orphan secret remains.
     await this.#deps.credentialStore.remove(provider)
+    invalidateCustomQuotaTokenCache(provider)
 
     const current = normalizeCustomQuotaConfigMap(this.#deps.readRules())
     if (provider in current) {
@@ -415,6 +431,7 @@ export class CustomQuotaManager {
         secrets: resolvedSecrets,
         signal: AbortSignal.timeout(template.queryTimeoutMs ?? TEST_QUERY_TIMEOUT_MS),
         fetchFn: this.#deps.fetchFn ?? globalThis.fetch,
+        ephemeral: true,
         ...(this.#deps.now !== undefined ? { now: this.#deps.now } : {}),
       })
       return {

@@ -8,11 +8,11 @@
  * @module token-usage/client/UsageRailView
  */
 
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useMemo, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ISessions, SessionListState, SessionSnapshot, UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
-import { IconGaugeOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SnapshotSelectorHook, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { UsageView } from './UsageView.tsx'
 import type {
@@ -113,6 +113,56 @@ export function UsageRailView({
   )
 }
 
+export interface UsagePluginIconProps {
+  readonly size?: number
+  readonly className?: string
+  readonly 'aria-hidden'?: boolean | 'true' | 'false'
+}
+
+/**
+ * Colored plugin badge mirroring `icon.svg`, tightly cropped to the dial
+ * (`24×24` around the `r=11` circle at `(18, 18)`) so it matches neighboring
+ * sidebar icons at 14–18px. Unique gradient IDs prevent collisions when
+ * multiple instances render on the same page.
+ */
+export function UsagePluginIcon({
+  size = 16,
+  className,
+  'aria-hidden': ariaHidden = true,
+}: UsagePluginIconProps): ReactNode {
+  const rawId = useId()
+  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '')
+  const bgId = `dsh-token-usage-bg-${safeId}`
+  const arcId = `dsh-token-usage-arc-${safeId}`
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="6 6 24 24"
+      fill="none"
+      className={className}
+      style={{ display: 'block', flexShrink: 0 }}
+      aria-hidden={ariaHidden}
+    >
+      <circle cx="18" cy="18" r="11" fill={`url(#${bgId})`} fillOpacity="0.92" />
+      <path d="M11.85 22.15A7.1 7.1 0 1 1 24.15 22.15" stroke="#FFFFFF" strokeOpacity="0.34" strokeWidth="2.1" strokeLinecap="round" />
+      <path d="M11.85 22.15A7.1 7.1 0 0 1 23.38 13.94" stroke={`url(#${arcId})`} strokeWidth="2.1" strokeLinecap="round" />
+      <path d="M18 19.1L21.55 15.55" stroke="#FFFFFF" strokeWidth="2.1" strokeLinecap="round" />
+      <circle cx="18" cy="19.1" r="1.65" fill="#FFFFFF" />
+      <defs>
+        <linearGradient id={bgId} x1="18" y1="7" x2="18" y2="29" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#7AC2FF" />
+          <stop offset="1" stopColor="#4A65E8" />
+        </linearGradient>
+        <linearGradient id={arcId} x1="11.85" y1="22.15" x2="23.38" y2="13.94" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#62F2B6" />
+          <stop offset="1" stopColor="#FFFFFF" />
+        </linearGradient>
+      </defs>
+    </svg>
+  )
+}
+
 export interface UsageRailTitleProps {
   readonly useTabInfo?: UseSidebarRightTabInfoLike | undefined
   readonly t: TranslateNS<'token-usage'>
@@ -124,7 +174,7 @@ export function UsageRailTitle({ useTabInfo, t }: UsageRailTitleProps): ReactNod
   ;(useTabInfo ?? USE_TAB_INFO_FALLBACK)()
   return (
     <>
-      <IconGaugeOutlineRegular size={14} aria-hidden="true" />
+      <UsagePluginIcon size={14} aria-hidden="true" />
       {t('view.usage')}
     </>
   )

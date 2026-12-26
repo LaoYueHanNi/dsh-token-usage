@@ -25,7 +25,7 @@ Status: implemented
    - 关闭单条规则的 `enabled` 开关时保留已存密钥便于重开，但 `QuotaService` 在 `snapshot` 与 `snapshotAll` 中立刻短路，既不读取 `credentials` 也不发起任何网络请求；删除规则时先调用 `ctx.credentials.deleteRecord` 彻底清除对应密钥。
 3. **受宿主准入保护的配置与实时测试路由**：
    - 新增 `/token-usage/quota/custom`（`GET` / `PUT` / `DELETE`）与 `/token-usage/quota/custom/test`（`POST`），与既有配额路由一致挂载在 `ctx.inject(['webServer', 'connection'])` 之上，强制经过 `connection.admit` + 同源栅栏 + `cache-control: no-store` 与请求体上限校验；子组件关闭时返回 `disabled` 且跳过一切宿主凭据与服务注入。
-   - `GET /token-usage/quota/custom` 仅返回当前在 DSH 模型配置中生效的 provider（基于 `llm` 活跃目录且以 `skipSecret: true` 仅读 `displayName`/`baseUrl`，不读取账单历史也不触碰推理密钥）。
+   - `GET /token-usage/quota/custom` 仅返回当前在 DSH 模型配置中生效且对自定义配额有意义的 provider（基于 `llm.listProviders()` 的 `id` 与目录元数据且以 `skipSecret: true` 仅读 `displayName`/`baseUrl`/`defaultBaseURL`，不读取账单历史也不触碰推理密钥）：始终放行用户独立声明的自定义路由（`declared: true`），对 DSH 内置目录供应商（`declared !== true`）仅放行已注册模板显式适配的路由（及已有保存规则的路由），避免将未适配的内置供应商（如其他厂商内置 Token Plan 或官方目录路由）暴露在下拉列表中造成噪音。
    - `POST /token-usage/quota/custom/test` 支持在保存前直接测试表单草稿（留空字段自动回退读取已存密钥），仅在 Host 内存签名试调，不落盘、不污染查询缓存。
 4. **插件设置内聚 UI**：
    - 在 [src/client/TokenUsageCard.tsx](../../../src/client/TokenUsageCard.tsx) 新增「自定义配额查询」摘要区块，打开 [src/client/CustomQuotaDialog.tsx](../../../src/client/CustomQuotaDialog.tsx)（统一双栏布局：左栏已配规则 + 生效供应商选择器，右栏启用开关 + 模板下拉 + 动态参数/只写密码框 + 即时测试连接与结果预览 + 保存/删除规则）。
@@ -49,6 +49,7 @@ Status: implemented
 
 ## Related
 
+- [DR: 阿里云百炼 / 千问 Token Plan（个人版）自定义配额模板与零依赖 ACS3 签名](./2026-12-26-aliyun-bailian-token-plan-quota.md)
 - [DR: 额度查询拆分为包内可关闭子组件](./2026-12-02-quota-subcomponent.md)
 - [DR: 路由接入宿主准入校验](./2026-12-04-route-host-admission.md)
 - [DR: 自定义中转站余额端点暂存于功能分支，是否启用待定](../proposed/2026-12-05-custom-quota-endpoints.md)

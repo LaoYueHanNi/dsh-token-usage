@@ -3548,6 +3548,10 @@ export interface QuotaWindow {
   usedPercent?: number
   /** Remaining share of the window, 0–100. */
   remainingPercent?: number
+  /** Consumed absolute units/credits in this window, when reported. */
+  used?: number
+  /** Total absolute units/credits allocated to this window, when reported. */
+  total?: number
   /** When the window resets, epoch ms; absent for balances. */
   resetAt?: number
   /** Remaining absolute amount (a balance, or a USD-metered quota). */
@@ -3586,6 +3590,8 @@ export type QuotaErrorReason =
   | 'signed-out'
   | 'unauthorized'
   | 'forbidden'
+  | 'aliyun-ram-policy-missing'
+  | 'aliyun-bailian-permission-denied'
   | 'rate-limited'
   | 'endpoint-not-found'
   | 'server-error'
@@ -3832,6 +3838,7 @@ export type QuotaOverviewPayload =
 export type CustomQuotaTemplateId =
   | 'volcengine-coding-plan'
   | 'volcengine-agent-plan'
+  | 'aliyun-bailian-token-plan'
 
 /** Declarative input field metadata exposed by a custom quota template. */
 export interface CustomQuotaFieldDescriptor {

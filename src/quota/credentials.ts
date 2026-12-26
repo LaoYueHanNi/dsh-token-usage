@@ -31,6 +31,7 @@ export interface ProviderDirectoryEntry {
   settingsNs: string
   settingsPath: readonly string[]
   displayName?: string
+  defaultBaseUrl?: string
 }
 
 /** The resolvable material of one provider route. */
@@ -184,7 +185,7 @@ export async function resolveQuotaCredentials(input: {
     }
   }
 
-  const effectiveBaseUrl = baseURL ?? authBaseUrl
+  const effectiveBaseUrl = baseURL ?? authBaseUrl ?? entry.defaultBaseUrl
   return {
     ...(apiKey !== undefined ? { apiKey } : {}),
     apiKeyEnv: authApiKeyEnv ?? ref,

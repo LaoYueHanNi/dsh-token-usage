@@ -323,6 +323,18 @@ describe('QuotaButton', () => {
         expectedIcon: 'icon-error',
       },
       {
+        error: { kind: 'auth', reason: 'aliyun-ram-policy-missing', message: 'Forbidden.RAM', httpStatus: 403 },
+        expectedText: 'RAM 子账号缺少 modelstudio:GenerateCLIAccessToken 权限，请在阿里云 RAM 控制台补充对应策略后重试。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
+        error: { kind: 'auth', reason: 'aliyun-bailian-permission-denied', message: 'BailianGateway.Team.NotAuthorised', httpStatus: 200 },
+        expectedText: '百炼控制台未授予子账号操作权限，请使用主账号在百炼「账号管理 → 编辑权限 → 应用」勾选「智能体-操作」后重试。',
+        expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',
+        expectedIcon: 'icon-error',
+      },
+      {
         error: { kind: 'http', reason: 'rate-limited', message: 'HTTP 429', httpStatus: 429 },
         expectedText: '配额查询过于频繁，已触发限流，请稍后重试。',
         expectedTip: '智谱 GLM Coding Plan · 配额查询失败（点击查看）',

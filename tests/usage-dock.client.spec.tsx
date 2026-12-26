@@ -634,14 +634,17 @@ describe('UsageView & UsageRailView cross-dock state preservation', () => {
     expect(screen.queryByRole('button', { name: t('view.dockToRail') })).toBeNull()
     cleanup()
 
-    render(
+    const titleRender = render(
       <UsageRailTitle
         useTabInfo={() => ({ tab: { id: 't1', title: '' } })}
         t={t}
       />,
     )
     expect(screen.getByText(t('view.usage'))).toBeTruthy()
-    expect(screen.getByTestId('icon-gauge')).toBeTruthy()
+    const titleIcon = titleRender.container.querySelector('svg')
+    expect(titleIcon).toBeTruthy()
+    expect(titleIcon?.getAttribute('width')).toBe('14')
+    expect(titleIcon?.getAttribute('height')).toBe('14')
     cleanup()
 
     const controller = new UsageDockController()

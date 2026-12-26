@@ -1197,7 +1197,7 @@ describe('token_usage_stats agent tool', () => {
       }
 
       listProviders() {
-        return [{ provider: 'deepseek-official' }]
+        return [{ id: 'deepseek-official', name: 'DeepSeek' }]
       }
 
       listConfigurableProviders() {

@@ -20,7 +20,11 @@ import type {
   CustomQuotaRuleConfig, QuotaError, QuotaFailure, QuotaOverviewItem, QuotaOverviewPayload, QuotaPayload, QuotaResetCardsSummary, QuotaSnapshot,
 } from '../wire.ts'
 import { normalizeProviderName } from '../provider-label.ts'
-import { resolveCustomQuotaTemplate, type CustomQuotaTemplateDefinition } from './custom-templates.ts'
+import {
+  invalidateCustomQuotaTokenCache,
+  resolveCustomQuotaTemplate,
+  type CustomQuotaTemplateDefinition,
+} from './custom-templates.ts'
 import type { CustomQuotaSecretPayload } from './custom-store.ts'
 import { resolveQuotaAdapter } from './registry.ts'
 import { magpieAdapter, MagpieDetector, magpieQuotaUrl } from './adapters/magpie.ts'
@@ -46,6 +50,9 @@ export interface QuotaProviderCandidate {
    * explicitly user-declared; gates gateway probing so unconfigured catalog
    * entries never trigger outbound `/v1` probes. */
   active?: boolean
+  /** True when the route is user-declared/custom-configured (`declared: true`
+   * in `llm.listConfigurableProviders()`) rather than a built-in DSH catalog route. */
+  declared?: boolean
 }
 
 /** Options for {@link QuotaService.snapshotAll}. */
@@ -280,6 +287,7 @@ export class QuotaService {
   /** Clear cached quota snapshots (called when custom rules or credentials change). */
   clearCache(): void {
     this.#cache.clear()
+    invalidateCustomQuotaTokenCache()
   }
 
   /** Peek the newest cached reset-card summary for one adapter id (zero network). */

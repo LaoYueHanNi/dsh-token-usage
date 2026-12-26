@@ -91,7 +91,14 @@ export function formatCustomQuotaSummary(
 function templateDisplayName(templateId: string, t: TranslateNS<'token-usage'>): string {
   if (templateId === 'volcengine-coding-plan') return t('customQuota.template.volcengineCodingPlan')
   if (templateId === 'volcengine-agent-plan') return t('customQuota.template.volcengineAgentPlan')
+  if (templateId === 'aliyun-bailian-token-plan') return t('customQuota.template.aliyunBailianTokenPlan')
   return templateId
+}
+
+function templateSecurityTip(templateId: string, t: TranslateNS<'token-usage'>): string | undefined {
+  if (templateId.startsWith('volcengine-')) return t('customQuota.volcengineSecurityTip')
+  if (templateId === 'aliyun-bailian-token-plan') return t('customQuota.aliyunBailianSecurityTip')
+  return undefined
 }
 
 function fieldLabel(key: string, t: TranslateNS<'token-usage'>): string {
@@ -501,7 +508,7 @@ export function CustomQuotaDialog({
   const settingsReadOnly = okPayload !== null && !okPayload.settingsWritable
   const credentialsReadOnly = okPayload !== null && !okPayload.credentialsWritable
   const selectedNewProvider = draft?.isNew === true ? draft.provider : ''
-  const showVolcengineTip = draft !== null && draft.template.startsWith('volcengine-')
+  const activeSecurityTip = draft !== null ? templateSecurityTip(draft.template, t) : undefined
   const hasTemplateSelected = draft !== null && draft.template !== ''
   const providerSelectOptions = [
     { value: '', label: t('customQuota.selectProviderPlaceholder') },
@@ -676,8 +683,8 @@ export function CustomQuotaDialog({
                           <label className={css.fieldLabel} htmlFor="custom-quota-template-select">
                             {t('customQuota.templateLabel')}
                           </label>
-                          {showVolcengineTip
-                            ? <HelpBadge label={t('customQuota.volcengineSecurityTip')} ariaLabel={t('card.hintBadgeAria')} />
+                          {activeSecurityTip !== undefined
+                            ? <HelpBadge label={activeSecurityTip} ariaLabel={t('card.hintBadgeAria')} />
                             : null}
                         </span>
                         <MenuSelect
@@ -771,6 +778,9 @@ export function CustomQuotaDialog({
                                       <span key={`${win.tier}-${String(idx)}`} className={css.testWindowPill}>
                                         {windowTierLabel(win.tier, win.name, t)}
                                         {win.usedPercent !== undefined ? ` ${formatQuotaPercent(win.usedPercent)}` : ''}
+                                        {win.used !== undefined && win.total !== undefined
+                                          ? ` (${String(win.used)}/${String(win.total)})`
+                                          : ''}
                                         {win.resetAt !== undefined ? ` · ${formatQuotaClock(win.resetAt)}` : ''}
                                       </span>
                                     ))}

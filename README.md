@@ -250,8 +250,10 @@ From December 1 through January 10 each year, a **Year in Review** button appear
 | **Sub2API** (relay, explicit `sub2api` route-key match) | Plan windows / remaining quota |
 | **New API / One API / VoAPI** (relay, explicit route-key match) | Token quota (incl. unlimited used tracking) |
 | **Magpie Gateway** | Auto-detected read-only upstream account quota cards |
+| **Volcengine Ark Coding Plan / Agent Plan** (custom quota template) | 5-hour, weekly, monthly windows (dedicated IAM AK/SK on host) |
+| **Alibaba Cloud Bailian / Qwen Token Plan** (Personal Edition, custom quota template, CN / International) | Monthly Credits usage, totals & reset time (dedicated RAM AK/SK on host) |
 
-> Quota lookups run in the standalone `token-usage-quota` sub-component (enabled by default). Disable it on the DSH plugin detail page to stop all API key reads and balance requests. Safety boundary: relay adapters (Sub2API, New API / One API / VoAPI) match strictly by explicit route key, and Magpie probing is restricted to loopback hosts or explicitly named routes — **keys are never sent to unknown public domains**. Not yet supported: Volcengine, ZenMux, Zhipu Team plan, Claude / Codex / Gemini / Grok official subscriptions, GitHub Copilot.
+> Quota lookups run in the standalone `token-usage-quota` sub-component (enabled by default). Disable it on the DSH plugin detail page to stop all API key reads and balance requests. Safety boundary: relay adapters (Sub2API, New API / One API / VoAPI) match strictly by explicit route key, and Magpie probing is restricted to loopback hosts or explicitly named routes — **keys are never sent to unknown public domains**. Custom quota templates (Volcengine Ark, Alibaba Cloud Bailian / Qwen Token Plan) store credentials exclusively in DSH `credentials` on the host and never echo secrets to the browser. Not yet supported: Alibaba Cloud pay-as-you-go fund balance, ZenMux, Zhipu Team plan, Claude / Codex / Gemini / Grok official subscriptions, GitHub Copilot.
 
 <details>
 <summary>Magpie Gateway integration details</summary>

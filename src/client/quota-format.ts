@@ -288,6 +288,10 @@ export function errorText(error: QuotaError, t: TranslateNS<'token-usage'>): str
       return t('quota.error.reason.unauthorized')
     case 'forbidden':
       return t('quota.error.reason.forbidden')
+    case 'aliyun-ram-policy-missing':
+      return t('quota.error.reason.aliyunRamPolicyMissing')
+    case 'aliyun-bailian-permission-denied':
+      return t('quota.error.reason.aliyunBailianPermissionDenied')
     case 'rate-limited':
       return t('quota.error.reason.rateLimited')
     case 'endpoint-not-found':

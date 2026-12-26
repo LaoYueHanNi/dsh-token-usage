@@ -204,6 +204,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
 
   let quotaDirectory: ProviderDirectory | undefined
   let quotaProviderCandidates: (() => readonly QuotaProviderCandidate[]) | undefined
+  let quotaActiveProviderName: ((provider: string) => string | undefined) | undefined
   let quotaReadSettings: SettingsReader = () => undefined
   let quotaResolveCredential: CredentialResolver | undefined
   let quotaReadRecord: CredentialRecordReader | undefined
@@ -313,39 +314,53 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     llmCtx.effect(() => {
       quotaDirectory = (provider) => {
         const entry = llmCtx.llm.listConfigurableProviders().find(item => item.provider === provider)
-        return entry === undefined ? undefined : {
+        if (entry === undefined) return undefined
+        const defaultBaseURL = (entry as { defaultBaseURL?: unknown }).defaultBaseURL
+        return {
           settingsNs: entry.settingsNs,
           settingsPath: entry.settingsPath,
           displayName: entry.displayName,
+          ...(typeof defaultBaseURL === 'string' && defaultBaseURL !== '' ? { defaultBaseUrl: defaultBaseURL } : {}),
         }
       }
-      quotaProviderCandidates = () => {
-        const activeSet = new Set<string>()
-        const listProviders = (llmCtx.llm as unknown as {
-          listProviders?: () => ReadonlyArray<{ provider?: string }>
-        }).listProviders
-        if (typeof listProviders === 'function') {
-          for (const item of listProviders.call(llmCtx.llm)) {
-            if (typeof item?.provider === 'string' && item.provider !== '') {
-              activeSet.add(item.provider)
+      const readActiveProviderMap = (): Map<string, string | undefined> => {
+        const active = new Map<string, string | undefined>()
+        const list = typeof llmCtx.llm.listProviders === 'function'
+          ? llmCtx.llm.listProviders()
+          : undefined
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (typeof item?.id === 'string' && item.id !== '') {
+              active.set(
+                item.id,
+                typeof item.name === 'string' && item.name !== '' ? item.name : undefined,
+              )
             }
           }
         }
+        return active
+      }
+      quotaActiveProviderName = (provider) => readActiveProviderMap().get(provider)
+      quotaProviderCandidates = () => {
+        const activeMap = readActiveProviderMap()
         const candidates = new Map<string, QuotaProviderCandidate>()
-        for (const provider of activeSet) {
+        for (const provider of activeMap.keys()) {
           candidates.set(provider, { provider, active: true })
         }
         for (const entry of llmCtx.llm.listConfigurableProviders()) {
           if (entry.provider === '') continue
-          const isActive = activeSet.has(entry.provider) || (entry as { declared?: boolean }).declared === true
+          const isDeclared = (entry as { declared?: boolean }).declared === true
+          const isActive = activeMap.has(entry.provider) || isDeclared
           const existing = candidates.get(entry.provider)
           if (existing === undefined) {
             candidates.set(entry.provider, {
               provider: entry.provider,
               ...(isActive ? { active: true } : {}),
+              ...(isDeclared ? { declared: true } : {}),
             })
-          } else if (isActive) {
-            existing.active = true
+          } else {
+            if (isActive) existing.active = true
+            if (isDeclared) existing.declared = true
           }
         }
         return [...candidates.values()]
@@ -353,6 +368,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       return () => {
         quotaDirectory = undefined
         quotaProviderCandidates = undefined
+        quotaActiveProviderName = undefined
       }
     }, 'token-usage-quota: provider directory')
   })
@@ -492,10 +508,12 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
           readSettings: quotaReadSettings,
           skipSecret: true,
         }))
+        const displayName = resolved.displayName ?? quotaActiveProviderName?.(candidate.provider)
         return {
           provider: candidate.provider,
-          ...(resolved.displayName !== undefined ? { displayName: resolved.displayName } : {}),
+          ...(displayName !== undefined && displayName !== '' ? { displayName } : {}),
           ...(resolved.baseUrl !== undefined ? { baseUrl: resolved.baseUrl } : {}),
+          declared: candidate.declared === true,
         }
       }),
     )

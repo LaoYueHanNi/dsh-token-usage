@@ -250,8 +250,10 @@ dsh plugin --profile web add @laoyuehanni/dsh-token-usage
 | **Sub2API**（中转站，按路由键 `sub2api` 显式匹配） | 套餐窗口 / 剩余额度 |
 | **New API / One API / VoAPI**（中转站，按路由键显式匹配） | 令牌可用额度（含无限额度已用统计） |
 | **Magpie 网关** | 自动识别并只读聚合上游账号配额卡 |
+| **火山方舟 Coding Plan / Agent Plan**（自定义配额模板） | 5 小时、每周、每月窗口（Host 侧独立 IAM AK/SK） |
+| **阿里云百炼 / 千问 Token Plan（个人版）**（自定义配额模板，国内 / 国际） | 月度 Credits 用量、总额与重置时间（Host 侧独立 RAM AK/SK） |
 
-> 配额查询由独立子组件 `token-usage-quota` 提供（默认开启），不需要时可在插件详情页直接关闭，关闭后不再读取任何密钥或发起余额请求。安全边界：中转站适配器（Sub2API、New API / One API / VoAPI）严格按路由键显式匹配，Magpie 网关探测仅限本机回环地址或显式命名路由，**绝不向未知公网域名盲测或外发密钥**。暂不支持：火山方舟、ZenMux、智谱团队版、Claude / Codex / Gemini / Grok 官方订阅、GitHub Copilot。
+> 配额查询由独立子组件 `token-usage-quota` 提供（默认开启），不需要时可在插件详情页直接关闭，关闭后不再读取任何密钥或发起余额请求。安全边界：中转站适配器（Sub2API、New API / One API / VoAPI）严格按路由键显式匹配，Magpie 网关探测仅限本机回环地址或显式命名路由，**绝不向未知公网域名盲测或外发密钥**；自定义配额模板（火山方舟、阿里云百炼 / 千问 Token Plan）的密钥仅保存在 Host 侧 DSH `credentials` 服务中，前端永不回显明文。暂不支持：阿里云按量资金账户余额、ZenMux、智谱团队版、Claude / Codex / Gemini / Grok 官方订阅、GitHub Copilot。
 
 <details>
 <summary>Magpie 网关接入与缓存说明</summary>

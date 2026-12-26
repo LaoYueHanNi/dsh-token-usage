@@ -16,6 +16,21 @@ import { describe, expect, it, vi } from 'vitest'
 import { isCredentialKeySegment, type CredentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import type { CustomQuotaConfigMap } from '../src/wire.ts'
 import {
+  ALIYUN_ACS3_ALGORITHM,
+  ALIYUN_BAILIAN_CONSOLE_HOST_CN,
+  ALIYUN_BAILIAN_CONSOLE_HOST_INTL,
+  ALIYUN_CONTENT_TYPE,
+  ALIYUN_MODELSTUDIO_CLI_ACTION,
+  ALIYUN_MODELSTUDIO_CLI_PATH,
+  ALIYUN_MODELSTUDIO_CLI_VERSION,
+  aliyunBailianConsoleGatewayForRegion,
+  aliyunModelStudioHostForRegion,
+  buildAliyunCanonicalQuery,
+  formatAliyunAcsDate,
+  normalizeAliyunRegion,
+  signAliyunAcs3Request,
+} from '../src/quota/aliyun-acs3.ts'
+import {
   buildVolcengineCanonicalQuery,
   formatVolcengineDate,
   normalizeVolcengineRegion,
@@ -26,8 +41,14 @@ import {
   VOLCENGINE_OPENAPI_HOST,
 } from '../src/quota/volcengine-sigv4.ts'
 import {
+  ALIYUN_TOKEN_PLAN_QUOTA_CONFIG_API,
+  ALIYUN_TOKEN_PLAN_SUBSCRIPTION_API,
+  ALIYUN_TOKEN_PLAN_USAGE_API,
   customQuotaCredentialId,
+  extractAliyunRegionFromBaseUrl,
   extractVolcengineRegionFromBaseUrl,
+  invalidateCustomQuotaTokenCache,
+  parseAliyunBailianTokenPlanResponse,
   parseVolcengineAgentPlanResponse,
   parseVolcengineCodingPlanResponse,
   resolveCustomQuotaTemplate,
@@ -137,6 +158,77 @@ describe('volcengine-sigv4', () => {
   })
 })
 
+describe('aliyun-acs3', () => {
+  it('computes the exact Alibaba Cloud V3 ACS3-HMAC-SHA256 signature deterministically', () => {
+    const now = new Date('2026-04-10T08:15:30.456Z')
+    const nonce = '11111111-2222-3333-4444-555555555555'
+    const host = aliyunModelStudioHostForRegion('cn-beijing')
+    expect(host).toBe('modelstudio.cn-beijing.aliyuncs.com')
+
+    const signed = signAliyunAcs3Request({
+      accessKeyId: 'LTAI_TEST_AK',
+      secretAccessKey: 'SECRET_TEST_SK',
+      action: ALIYUN_MODELSTUDIO_CLI_ACTION,
+      version: ALIYUN_MODELSTUDIO_CLI_VERSION,
+      host,
+      path: ALIYUN_MODELSTUDIO_CLI_PATH,
+      method: 'POST',
+      body: '',
+      now,
+      nonce,
+    })
+
+    const xAcsDate = formatAliyunAcsDate(now)
+    expect(xAcsDate).toBe('2026-04-10T08:15:30Z')
+    const bodyHash = createHash('sha256').update('', 'utf8').digest('hex')
+    const signedHeaders = 'content-type;host;x-acs-action;x-acs-content-sha256;x-acs-date;x-acs-signature-nonce;x-acs-version'
+    const canonicalHeaders =
+      `content-type:${ALIYUN_CONTENT_TYPE}\n`
+      + `host:${host}\n`
+      + `x-acs-action:${ALIYUN_MODELSTUDIO_CLI_ACTION}\n`
+      + `x-acs-content-sha256:${bodyHash}\n`
+      + `x-acs-date:${xAcsDate}\n`
+      + `x-acs-signature-nonce:${nonce}\n`
+      + `x-acs-version:${ALIYUN_MODELSTUDIO_CLI_VERSION}\n`
+    const canonicalRequest = [
+      'POST',
+      ALIYUN_MODELSTUDIO_CLI_PATH,
+      '',
+      canonicalHeaders,
+      signedHeaders,
+      bodyHash,
+    ].join('\n')
+    const stringToSign = `${ALIYUN_ACS3_ALGORITHM}\n${createHash('sha256').update(canonicalRequest, 'utf8').digest('hex')}`
+    const expectedSig = createHmac('sha256', 'SECRET_TEST_SK').update(stringToSign, 'utf8').digest('hex')
+
+    expect(signed.xAcsAction).toBe('GenerateCLIAccessToken')
+    expect(signed.xAcsVersion).toBe('2026-02-10')
+    expect(signed.xAcsDate).toBe(xAcsDate)
+    expect(signed.xAcsSignatureNonce).toBe(nonce)
+    expect(signed.xAcsContentSha256).toBe(bodyHash)
+    expect(signed.authorization).toBe(
+      `${ALIYUN_ACS3_ALGORITHM} Credential=LTAI_TEST_AK,SignedHeaders=${signedHeaders},Signature=${expectedSig}`,
+    )
+    expect(JSON.stringify(signed)).not.toContain('SECRET_TEST_SK')
+  })
+
+  it('normalizes regions, routes CN/intl console gateways, and encodes canonical query strings', () => {
+    expect(normalizeAliyunRegion(undefined)).toBe('cn-beijing')
+    expect(normalizeAliyunRegion(' AP-SOUTHEAST-1 ')).toBe('ap-southeast-1')
+    expect(() => normalizeAliyunRegion('cn-beijing?bad=1')).toThrow(/Invalid Alibaba Cloud region/)
+
+    expect(aliyunBailianConsoleGatewayForRegion('cn-beijing')).toEqual({
+      host: ALIYUN_BAILIAN_CONSOLE_HOST_CN,
+      action: 'BroadScopeAspnGateway',
+    })
+    expect(aliyunBailianConsoleGatewayForRegion('ap-southeast-1')).toEqual({
+      host: ALIYUN_BAILIAN_CONSOLE_HOST_INTL,
+      action: 'IntlBroadScopeAspnGateway',
+    })
+    expect(buildAliyunCanonicalQuery({ b: "a!b'c", a: '1', empty: '' })).toBe('a=1&b=a%21b%27c')
+  })
+})
+
 describe('custom-templates: Volcengine Ark Coding Plan & Agent Plan', () => {
   it('suggests templates and extracts regions from Ark plan endpoints only', () => {
     expect(suggestCustomQuotaTemplate('https://ark.cn-beijing.volces.com/api/coding/v3')).toEqual({
@@ -153,6 +245,43 @@ describe('custom-templates: Volcengine Ark Coding Plan & Agent Plan', () => {
     })
     expect(suggestCustomQuotaTemplate('https://ark.cn-beijing.volces.com/api/v3')).toBeUndefined()
     expect(extractVolcengineRegionFromBaseUrl('https://ark.cn-shanghai.volces.com/api/coding/v3')).toBe('cn-shanghai')
+
+    // Alibaba Cloud Bailian / Qwen Token Plan endpoints
+    expect(suggestCustomQuotaTemplate('https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1')).toEqual({
+      template: 'aliyun-bailian-token-plan',
+      params: { region: 'cn-beijing' },
+    })
+    expect(suggestCustomQuotaTemplate('https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic')).toEqual({
+      template: 'aliyun-bailian-token-plan',
+      params: { region: 'ap-southeast-1' },
+    })
+    expect(suggestCustomQuotaTemplate('https://coding.dashscope.aliyuncs.com/v1')).toEqual({
+      template: 'aliyun-bailian-token-plan',
+      params: { region: 'cn-beijing' },
+    })
+    expect(suggestCustomQuotaTemplate('https://coding-intl.dashscope.aliyuncs.com/apps/anthropic')).toEqual({
+      template: 'aliyun-bailian-token-plan',
+      params: { region: 'ap-southeast-1' },
+    })
+    expect(suggestCustomQuotaTemplate('https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1')).toEqual({
+      template: 'aliyun-bailian-token-plan',
+      params: { region: 'cn-beijing' },
+    })
+    expect(suggestCustomQuotaTemplate('https://token-plan.maas.qwencloudapi.com/compatible-mode/v1')).toEqual({
+      template: 'aliyun-bailian-token-plan',
+      params: { region: 'ap-southeast-1' },
+    })
+    expect(suggestCustomQuotaTemplate(undefined, 'qwen-token-plan-individual-cn')).toEqual({
+      template: 'aliyun-bailian-token-plan',
+      params: { region: 'cn-beijing' },
+    })
+    expect(suggestCustomQuotaTemplate(undefined, 'qwen-token-plan-individual')).toEqual({
+      template: 'aliyun-bailian-token-plan',
+      params: { region: 'ap-southeast-1' },
+    })
+    expect(suggestCustomQuotaTemplate(undefined, 'xiaomi-token-plan-cn')).toBeUndefined()
+    expect(suggestCustomQuotaTemplate('https://dashscope.aliyuncs.com/compatible-mode/v1')).toBeUndefined()
+    expect(extractAliyunRegionFromBaseUrl('https://token-plan.cn-shanghai.maas.aliyuncs.com/v1')).toBe('cn-shanghai')
   })
 
   it('maps arbitrary provider names to valid DSH credentialKey segments', () => {
@@ -222,6 +351,362 @@ describe('custom-templates: Volcengine Ark Coding Plan & Agent Plan', () => {
       reason: 'forbidden',
       providerCode: 'AccessDenied',
     })
+  })
+})
+
+describe('custom-templates: Alibaba Cloud Bailian / Qwen Token Plan', () => {
+  function wrapBailianEnvelope(data: unknown): Record<string, unknown> {
+    return {
+      data: {
+        success: true,
+        DataV2: {
+          success: true,
+          data: {
+            success: true,
+            data,
+          },
+        },
+      },
+    }
+  }
+
+  it('executes two-step flow, merges supplemental subscription/quota-config, enforces redirect:error, and hits in-memory token cache', async () => {
+    invalidateCustomQuotaTokenCache()
+    const template = resolveCustomQuotaTemplate('aliyun-bailian-token-plan')!
+    let step1Calls = 0
+    let usageCalls = 0
+    const seenRedirects: Array<RequestRedirect | undefined> = []
+    const seenSignals: Array<AbortSignal | null | undefined> = []
+    const controller = new AbortController()
+
+    const fetchFn = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      seenRedirects.push(init?.redirect)
+      seenSignals.push(init?.signal)
+
+      if (url === 'https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/cli/generateAccessToken') {
+        step1Calls += 1
+        const headers = init?.headers as Record<string, string>
+        expect(headers['x-acs-action']).toBe('GenerateCLIAccessToken')
+        expect(headers['x-acs-version']).toBe('2026-02-10')
+        expect(headers.authorization).toContain('ACS3-HMAC-SHA256 Credential=LTAI_1,')
+        return jsonResponse({ cliAccessToken: 'cli-tok-001', Success: true })
+      }
+      if (url.includes(encodeURIComponent(ALIYUN_TOKEN_PLAN_USAGE_API))) {
+        usageCalls += 1
+        expect(url).toContain('https://bailian-cs.console.aliyun.com/cli/api.json?action=BroadScopeAspnGateway&product=sfm_bailian')
+        const headers = init?.headers as Record<string, string>
+        expect(headers.authorization).toBe('Bearer cli-tok-001')
+        return jsonResponse(wrapBailianEnvelope({
+          per1MonthPercentage: 0.35,
+          per1MonthResetTime: 1786000000000,
+        }))
+      }
+      if (url.includes(encodeURIComponent(ALIYUN_TOKEN_PLAN_SUBSCRIPTION_API))) {
+        return jsonResponse(wrapBailianEnvelope({
+          planName: 'Personal Pro',
+          status: 'ACTIVE',
+          totalCredits: 10000,
+          nextResetTime: 1786000000000,
+        }))
+      }
+      if (url.includes(encodeURIComponent(ALIYUN_TOKEN_PLAN_QUOTA_CONFIG_API))) {
+        return jsonResponse(wrapBailianEnvelope({
+          monthlyQuota: 10000,
+          usedCredits: 3500,
+        }))
+      }
+      return jsonResponse({}, 404)
+    })
+
+    const fixedNow = new Date('2026-04-10T10:00:00.000Z')
+    const first = await template.query({
+      provider: 'qwen-token-plan',
+      params: { region: 'cn-beijing' },
+      secrets: { accessKeyId: 'LTAI_1', secretAccessKey: 'SK_1' },
+      signal: controller.signal,
+      now: () => fixedNow,
+      fetchFn: fetchFn as unknown as typeof fetch,
+    })
+
+    expect(first.planTier).toBe('Personal Pro')
+    expect(first.windows).toEqual([
+      {
+        tier: 'monthly',
+        name: 'Monthly',
+        usedPercent: 35,
+        used: 3500,
+        total: 10000,
+        resetAt: 1786000000000,
+      },
+    ])
+    expect(step1Calls).toBe(1)
+    expect(usageCalls).toBe(1)
+    expect(seenRedirects.every(r => r === 'error')).toBe(true)
+    expect(seenSignals.every(s => s === controller.signal)).toBe(true)
+
+    // Second call within TTL hits in-memory CLI token cache and skips Step 1.
+    const second = await template.query({
+      provider: 'qwen-token-plan',
+      params: { region: 'cn-beijing' },
+      secrets: { accessKeyId: 'LTAI_1', secretAccessKey: 'SK_1' },
+      now: () => new Date(fixedNow.getTime() + 60_000),
+      fetchFn: fetchFn as unknown as typeof fetch,
+    })
+    expect(second.windows[0]?.usedPercent).toBe(35)
+    expect(step1Calls).toBe(1)
+    expect(usageCalls).toBe(2)
+
+    // International region routes to ap-southeast-1 Model Studio & Singapore console gateway.
+    const intlUrls: string[] = []
+    const intlFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      intlUrls.push(url)
+      if (url.includes('generateAccessToken')) {
+        return jsonResponse({ cliAccessToken: 'cli-tok-intl' })
+      }
+      if (url.includes(encodeURIComponent(ALIYUN_TOKEN_PLAN_USAGE_API))) {
+        return jsonResponse(wrapBailianEnvelope({
+          per1MonthPercentage: 0.2,
+          per1MonthResetTime: 1786000000000,
+          usedCredits: 200,
+          totalCredits: 1000,
+          planTier: 'Personal Intl',
+        }))
+      }
+      return jsonResponse({}, 404)
+    })
+    const intlResult = await template.query({
+      provider: 'qwen-token-plan-intl',
+      params: { region: 'ap-southeast-1' },
+      secrets: { accessKeyId: 'LTAI_INTL', secretAccessKey: 'SK_INTL' },
+      fetchFn: intlFetch as unknown as typeof fetch,
+    })
+    expect(intlResult.planTier).toBe('Personal Intl')
+    expect(intlUrls[0]).toBe('https://modelstudio.ap-southeast-1.aliyuncs.com/modelstudio/cli/generateAccessToken')
+    expect(intlUrls[1]).toContain('https://bailian-singapore-cs.alibabacloud.com/cli/api.json?action=IntlBroadScopeAspnGateway')
+    // Primary usage already had all metrics + planTier, so no extra calls were issued.
+    expect(intlUrls).toHaveLength(2)
+  })
+
+  it('auto-refreshes CLI token once on 401/NotLogined and fails cleanly when retry also returns 401', async () => {
+    invalidateCustomQuotaTokenCache()
+    const template = resolveCustomQuotaTemplate('aliyun-bailian-token-plan')!
+    let tokenSeq = 0
+    const seenTokens: string[] = []
+
+    const fetchFn = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('generateAccessToken')) {
+        tokenSeq += 1
+        return jsonResponse({ cliAccessToken: `tok-${String(tokenSeq)}` })
+      }
+      const auth = (init?.headers as Record<string, string>).authorization ?? ''
+      seenTokens.push(auth)
+      if (auth === 'Bearer tok-1') {
+        return jsonResponse({ data: { success: false, errorCode: 'NotLogined', errorMsg: 'expired' } }, 401)
+      }
+      if (url.includes(encodeURIComponent(ALIYUN_TOKEN_PLAN_USAGE_API))) {
+        return jsonResponse(wrapBailianEnvelope({
+          per1MonthPercentage: 0.5,
+          per1MonthResetTime: 1786000000000,
+          usedCredits: 500,
+          totalCredits: 1000,
+          planTier: 'Lite',
+        }))
+      }
+      return jsonResponse({}, 404)
+    })
+
+    const ok = await template.query({
+      provider: 'qwen-refresh',
+      params: { region: 'cn-beijing' },
+      secrets: { accessKeyId: 'LTAI_R', secretAccessKey: 'SK_R' },
+      fetchFn: fetchFn as unknown as typeof fetch,
+    })
+    expect(ok.windows[0]?.usedPercent).toBe(50)
+    expect(tokenSeq).toBe(2)
+    expect(seenTokens).toEqual(['Bearer tok-1', 'Bearer tok-2'])
+
+    // Always-401 upstream must retry at most once (2 token exchanges total) then throw unauthorized.
+    invalidateCustomQuotaTokenCache('qwen-always-401')
+    let alwaysTokenSeq = 0
+    const always401Fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('generateAccessToken')) {
+        alwaysTokenSeq += 1
+        return jsonResponse({ cliAccessToken: `bad-tok-${String(alwaysTokenSeq)}` })
+      }
+      return jsonResponse({}, 401)
+    })
+    await expect(template.query({
+      provider: 'qwen-always-401',
+      params: { region: 'cn-beijing' },
+      secrets: { accessKeyId: 'LTAI_R2', secretAccessKey: 'SK_R2' },
+      fetchFn: always401Fetch as unknown as typeof fetch,
+    })).rejects.toMatchObject({
+      kind: 'auth',
+      reason: 'unauthorized',
+      httpStatus: 401,
+    })
+    expect(alwaysTokenSeq).toBe(2)
+  })
+
+  it('invalidates cached CLI token when credentials change, secrets clear, template switches, or rule deletes', async () => {
+    invalidateCustomQuotaTokenCache()
+    let storedRules: CustomQuotaConfigMap = {}
+    const hostCreds = makeFakeMemoryHostCredentials()
+    const credentialStore = createCustomQuotaCredentialStore(() => hostCreds.service)
+    const template = resolveCustomQuotaTemplate('aliyun-bailian-token-plan')!
+    let step1Count = 0
+
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('generateAccessToken')) {
+        step1Count += 1
+        return jsonResponse({ cliAccessToken: `tok-cache-${String(step1Count)}` })
+      }
+      return jsonResponse(wrapBailianEnvelope({
+        per1MonthPercentage: 0.1,
+        per1MonthResetTime: 1786000000000,
+        usedCredits: 100,
+        totalCredits: 1000,
+        planTier: 'Pro',
+      }))
+    })
+
+    const manager = new CustomQuotaManager({
+      readRules: () => storedRules,
+      writeRules: async next => { storedRules = next },
+      isSettingsWritable: () => true,
+      credentialStore,
+      listActiveProviders: async () => [],
+      fetchFn: fetchFn as unknown as typeof fetch,
+    })
+
+    const queryOnce = (ak: string, sk: string) => template.query({
+      provider: 'qwen-cred-swap',
+      params: { region: 'cn-beijing' },
+      secrets: { accessKeyId: ak, secretAccessKey: sk },
+      fetchFn: fetchFn as unknown as typeof fetch,
+    })
+
+    // Prime cache and verify hit.
+    await queryOnce('LTAI_A', 'SK_A')
+    await queryOnce('LTAI_A', 'SK_A')
+    expect(step1Count).toBe(1)
+
+    // Saving updated secrets via CustomQuotaManager invalidates old cache.
+    await manager.saveRule({
+      provider: 'qwen-cred-swap',
+      template: 'aliyun-bailian-token-plan',
+      enabled: true,
+      params: { region: 'cn-beijing' },
+      secrets: { accessKeyId: 'LTAI_A', secretAccessKey: 'SK_A' },
+    })
+    await queryOnce('LTAI_A', 'SK_A')
+    expect(step1Count).toBe(2)
+
+    // Switching template invalidates old cache.
+    await manager.saveRule({
+      provider: 'qwen-cred-swap',
+      template: 'volcengine-coding-plan',
+      enabled: true,
+      params: { region: 'cn-beijing' },
+    })
+    await queryOnce('LTAI_A', 'SK_A')
+    expect(step1Count).toBe(3)
+
+    // Deleting rule invalidates old cache.
+    await manager.deleteRule('qwen-cred-swap')
+    await queryOnce('LTAI_A', 'SK_A')
+    expect(step1Count).toBe(4)
+
+    // Changing AK/SK directly also misses by credential fingerprint.
+    await queryOnce('LTAI_B', 'SK_B')
+    expect(step1Count).toBe(5)
+  })
+
+  it('classifies two-layer Alibaba Cloud permission errors accurately and redacts secrets', async () => {
+    invalidateCustomQuotaTokenCache()
+    const template = resolveCustomQuotaTemplate('aliyun-bailian-token-plan')!
+
+    // Layer 1: Step 1 RAM policy missing modelstudio:GenerateCLIAccessToken.
+    const step1RamDenied = vi.fn(async () => jsonResponse({
+      Code: 'Forbidden.RAM',
+      Message: 'User LTAI_SECRET_AK is not authorized to perform modelstudio:GenerateCLIAccessToken\nstack line 2',
+    }, 403))
+    await expect(template.query({
+      provider: 'qwen-ram-err',
+      params: { region: 'cn-beijing' },
+      secrets: { accessKeyId: 'LTAI_SECRET_AK', secretAccessKey: 'SK_SECRET_VAL' },
+      fetchFn: step1RamDenied as unknown as typeof fetch,
+    })).rejects.toSatisfy((err: unknown) => {
+      const e = err as { kind?: string; reason?: string; providerCode?: string; message?: string }
+      return e.kind === 'auth'
+        && e.reason === 'aliyun-ram-policy-missing'
+        && e.providerCode === 'Forbidden.RAM'
+        && !String(e.message).includes('LTAI_SECRET_AK')
+        && !String(e.message).includes('\n')
+    })
+
+    // Layer 2a: Step 2 BailianGateway.Team.NotAuthorised.
+    for (const bailianCode of ['BailianGateway.Team.NotAuthorised', 'BailianGateway.AuthorityPolicies.NoPermission']) {
+      invalidateCustomQuotaTokenCache('qwen-bailian-err')
+      const step2Denied = vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url.includes('generateAccessToken')) {
+          return jsonResponse({ cliAccessToken: 'tok-perm' })
+        }
+        return jsonResponse({
+          data: {
+            success: false,
+            errorCode: bailianCode,
+            errorMsg: 'No permission in Bailian console',
+          },
+        }, 200)
+      })
+      await expect(template.query({
+        provider: 'qwen-bailian-err',
+        params: { region: 'cn-beijing' },
+        secrets: { accessKeyId: 'LTAI_OK', secretAccessKey: 'SK_OK' },
+        fetchFn: step2Denied as unknown as typeof fetch,
+      })).rejects.toMatchObject({
+        kind: 'auth',
+        reason: 'aliyun-bailian-permission-denied',
+        providerCode: bailianCode,
+      })
+    }
+  })
+
+  it('handles malformed JSON and unexpected response shapes cleanly', async () => {
+    invalidateCustomQuotaTokenCache()
+    const template = resolveCustomQuotaTemplate('aliyun-bailian-token-plan')!
+
+    // Step 1 missing cliAccessToken -> unexpected-shape.
+    await expect(template.query({
+      provider: 'qwen-bad-1',
+      params: { region: 'cn-beijing' },
+      secrets: { accessKeyId: 'LTAI_1', secretAccessKey: 'SK_1' },
+      fetchFn: vi.fn(async () => jsonResponse({ Success: true })) as unknown as typeof fetch,
+    })).rejects.toMatchObject({ kind: 'parse', reason: 'unexpected-shape' })
+
+    // Step 2 non-JSON body -> invalid-json.
+    await expect(template.query({
+      provider: 'qwen-bad-2',
+      params: { region: 'cn-beijing' },
+      secrets: { accessKeyId: 'LTAI_1', secretAccessKey: 'SK_1' },
+      fetchFn: vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url.includes('generateAccessToken')) return jsonResponse({ cliAccessToken: 'tok-bad' })
+        return new Response('<html>blocked</html>', { status: 200, headers: { 'content-type': 'text/html' } })
+      }) as unknown as typeof fetch,
+    })).rejects.toMatchObject({ kind: 'parse', reason: 'invalid-json' })
+
+    // Empty usage object with inactive subscription -> unexpected-shape.
+    expect(() => parseAliyunBailianTokenPlanResponse({}, {
+      subscription: { status: 'EXPIRED' },
+    })).toThrow(/EXPIRED/)
   })
 })
 

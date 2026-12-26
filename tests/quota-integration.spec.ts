@@ -16,7 +16,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import * as plugin from '../src/index.ts'
 import * as quotaPlugin from '../src/quota/plugin.ts'
-import type { QuotaPayload } from '../src/wire.ts'
+import { QUOTA_CUSTOM_CONFIG_PATH, type CustomQuotaConfigPayload, type QuotaPayload } from '../src/wire.ts'
 import { MockConnection } from './helpers.ts'
 
 /** Returns persisted sessions from a shared mutable list. */
@@ -117,27 +117,41 @@ class FakeCredentials extends Service {
 
 /** The llm provider directory: one configurable coding-plan route plus the account route. */
 class FakeLlm extends Service {
+  activeProviders: Array<{ id: string; name: string }> = []
+  configurableProviders: Array<{
+    provider: string
+    displayName: string
+    settingsNs: string
+    settingsPath: string[]
+    declared?: boolean
+    defaultBaseURL?: string
+  }> = [
+    {
+      provider: 'zai-coding-cn',
+      displayName: 'Zhipu GLM Coding Plan',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'zai-coding-cn'],
+      declared: true,
+    },
+    {
+      provider: 'deepseek-account',
+      displayName: 'DeepSeek Account',
+      settingsNs: 'llm-deepseek-account',
+      settingsPath: [],
+      declared: true,
+    },
+  ]
+
   constructor(ctx: Context) {
     super(ctx, 'llm')
   }
 
+  listProviders() {
+    return this.activeProviders
+  }
+
   listConfigurableProviders() {
-    return [
-      {
-        provider: 'zai-coding-cn',
-        displayName: 'Zhipu GLM Coding Plan',
-        settingsNs: 'llm-pi-ai',
-        settingsPath: ['providers', 'zai-coding-cn'],
-        declared: true,
-      },
-      {
-        provider: 'deepseek-account',
-        displayName: 'DeepSeek Account',
-        settingsNs: 'llm-deepseek-account',
-        settingsPath: [],
-        declared: true,
-      },
-    ]
+    return this.configurableProviders
   }
 }
 
@@ -445,5 +459,104 @@ describe('quota integration', () => {
       intervalSec: 60,
     })
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('lists custom declared routes and active adapted built-in providers while excluding unadapted built-ins', async () => {
+    await mount()
+    const llm = host!.get('llm') as FakeLlm
+    llm.activeProviders = [
+      { id: 'qwen-token-plan-individual-cn', name: 'Qwen Token Plan Individual CN' },
+      { id: 'qwen-token-plan-cn', name: 'Qwen Token Plan CN' },
+      { id: 'xiaomi-token-plan-cn', name: 'Xiaomi Token Plan CN' },
+      { id: 'deepseek-official', name: 'DeepSeek API' },
+      { id: 'magpie', name: 'Magpie' },
+    ]
+    llm.configurableProviders = [
+      {
+        provider: 'qwen-token-plan-individual-cn',
+        displayName: 'Qwen Token Plan Individual CN',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'qwen-token-plan-individual-cn'],
+        declared: false,
+        defaultBaseURL: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
+      },
+      {
+        provider: 'qwen-token-plan-cn',
+        displayName: 'Qwen Token Plan CN',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'qwen-token-plan-cn'],
+        declared: false,
+        defaultBaseURL: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      },
+      {
+        // Adapted built-in route that is NOT active in llm.listProviders() must stay hidden.
+        provider: 'qwen-token-plan-individual',
+        displayName: 'Qwen Token Plan Individual',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'qwen-token-plan-individual'],
+        declared: false,
+        defaultBaseURL: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
+      },
+      {
+        // Active built-in token plan that no custom quota template adapts must stay hidden.
+        provider: 'xiaomi-token-plan-cn',
+        displayName: 'Xiaomi Token Plan CN',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'xiaomi-token-plan-cn'],
+        declared: false,
+        defaultBaseURL: 'https://token-plan-cn.xiaomimimo.com/v1',
+      },
+      {
+        // Active built-in official route (declared omitted) must stay hidden.
+        provider: 'deepseek-official',
+        displayName: 'DeepSeek API',
+        settingsNs: 'llm-deepseek',
+        settingsPath: [],
+      },
+      {
+        // User-declared custom route is always selectable.
+        provider: 'magpie',
+        displayName: 'Magpie',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'magpie'],
+        declared: true,
+      },
+    ]
+
+    const route = webServer!.routes.find(item => item.path === QUOTA_CUSTOM_CONFIG_PATH)
+    expect(route).toBeDefined()
+    const { res, captured } = fakeResponse()
+    const req = {
+      method: 'GET',
+      url: QUOTA_CUSTOM_CONFIG_PATH,
+      headers: {},
+    } as IncomingMessage
+    await route!.handler(req, res)
+
+    expect(captured.status).toBe(200)
+    const payload = JSON.parse(captured.body) as CustomQuotaConfigPayload
+    expect(payload.status).toBe('ok')
+    if (payload.status === 'ok') {
+      expect(payload.providers).toEqual([
+        {
+          provider: 'magpie',
+          displayName: 'Magpie',
+        },
+        {
+          provider: 'qwen-token-plan-cn',
+          displayName: 'Qwen Token Plan CN',
+          baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+          suggestedTemplate: 'aliyun-bailian-token-plan',
+          suggestedParams: { region: 'cn-beijing' },
+        },
+        {
+          provider: 'qwen-token-plan-individual-cn',
+          displayName: 'Qwen Token Plan Individual CN',
+          baseUrl: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
+          suggestedTemplate: 'aliyun-bailian-token-plan',
+          suggestedParams: { region: 'cn-beijing' },
+        },
+      ])
+    }
   })
 })

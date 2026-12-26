@@ -135,9 +135,9 @@ import { TokenUsageSection } from './TokenUsageSection.tsx'
 import { UsagePanelPage } from './UsagePanelPage.tsx'
 import { createHostPluginUpdater, type PluginManagerRemoteLike } from './update-client.ts'
 import { createElement } from 'react'
-import { IconGaugeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   DockFallbackNoticeToast,
+  UsagePluginIcon,
   UsageRailTitle,
   UsageRailView,
   createBetterSidebarUsageRailComponent,
@@ -574,8 +574,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     getLayout: () => ctx.get?.('layout') as { selectPanel?: (id: null) => void } | undefined,
     getTabTitle: () => t('view.usage'),
     getTabDescription: () => t('view.railDescription'),
-    getTabIcon: (size: number) => createElement(IconGaugeOutlineRegular, { size }),
-    nativeGuideIcon: IconGaugeOutlineRegular,
+    getTabIcon: (size: number) => createElement(UsagePluginIcon, { size, 'aria-hidden': true }),
+    nativeGuideIcon: UsagePluginIcon,
     getExpandFallbackMessage: () => t('view.expandFallback'),
   })
   // 0.3.0-rc.1 typings drop `inject` from `conversation.view` and make `openView`'s

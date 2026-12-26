@@ -86,6 +86,15 @@ const TEMPLATES: Extract<CustomQuotaConfigPayload, { status: 'ok' }>['templates'
       { key: 'secretAccessKey', kind: 'secret', required: true },
     ],
   },
+  {
+    id: 'aliyun-bailian-token-plan',
+    adapterId: 'aliyun-bailian-token-plan',
+    paramFields: [{ key: 'region', kind: 'text', required: false, defaultValue: 'cn-beijing' }],
+    secretFields: [
+      { key: 'accessKeyId', kind: 'secret', required: true },
+      { key: 'secretAccessKey', kind: 'secret', required: true },
+    ],
+  },
 ]
 
 describe('CustomQuotaDialog', () => {
@@ -311,5 +320,119 @@ describe('CustomQuotaDialog', () => {
     expect((screen.getByLabelText(zh['customQuota.field.region']) as HTMLInputElement).value).toBe('cn-beijing')
     expect((screen.getByRole('button', { name: zh['customQuota.saveRule'] }) as HTMLButtonElement).disabled).toBe(false)
     expect((screen.getByRole('button', { name: zh['customQuota.testConnection'] }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('auto-suggests Alibaba Cloud Bailian Token Plan, keeps RAM guidance inside HoverHint, and surfaces two-layer permission errors', async () => {
+    let testCallCount = 0
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url === QUOTA_CUSTOM_CONFIG_PATH && method === 'GET') {
+        const payload: CustomQuotaConfigPayload = {
+          status: 'ok',
+          settingsWritable: true,
+          credentialsWritable: true,
+          templates: TEMPLATES,
+          providers: [
+            {
+              provider: 'qwen-token-plan',
+              displayName: 'Qwen Token Plan',
+              baseUrl: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+              suggestedTemplate: 'aliyun-bailian-token-plan',
+              suggestedParams: { region: 'ap-southeast-1' },
+            },
+          ],
+          entries: [],
+        }
+        return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url === QUOTA_CUSTOM_TEST_PATH && method === 'POST') {
+        testCallCount += 1
+        if (testCallCount === 1) {
+          return new Response(JSON.stringify({
+            status: 'error',
+            provider: 'qwen-token-plan',
+            adapterId: 'aliyun-bailian-token-plan',
+            error: {
+              kind: 'auth',
+              reason: 'aliyun-ram-policy-missing',
+              message: 'Forbidden.RAM',
+              providerCode: 'Forbidden.RAM',
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (testCallCount === 2) {
+          return new Response(JSON.stringify({
+            status: 'error',
+            provider: 'qwen-token-plan',
+            adapterId: 'aliyun-bailian-token-plan',
+            error: {
+              kind: 'auth',
+              reason: 'aliyun-bailian-permission-denied',
+              message: 'No permission',
+              providerCode: 'BailianGateway.Team.NotAuthorised',
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          status: 'ok',
+          provider: 'qwen-token-plan',
+          adapterId: 'aliyun-bailian-token-plan',
+          planTier: 'Personal Pro',
+          windows: [
+            { tier: 'monthly', name: 'Monthly', usedPercent: 35, used: 3500, total: 10000 },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('not found', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<CustomQuotaDialog onClose={() => {}} t={t} />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: zh['customQuota.selectProviderAria'] })).toBeTruthy()
+    })
+
+    // Select Alibaba Cloud Token Plan provider -> auto-selects template & ap-southeast-1 region.
+    fireEvent.click(screen.getByRole('button', { name: zh['customQuota.selectProviderAria'] }))
+    fireEvent.click(screen.getByRole('option', { name: /Qwen Token Plan/ }))
+
+    expect(screen.getByRole('button', { name: zh['customQuota.templateLabel'] }).textContent)
+      .toBe(zh['customQuota.template.aliyunBailianTokenPlan'])
+    expect((screen.getByLabelText(zh['customQuota.field.region']) as HTMLInputElement).value).toBe('ap-southeast-1')
+
+    // Compact UI rule: RAM permission guidance is tucked inside HoverHint `?`, NOT rendered inline.
+    expect(screen.queryByText(/AliyunTokenPlanReadOnlyAccess/)).toBeNull()
+    const helpBadges = screen.getAllByRole('note', { name: zh['card.hintBadgeAria'] })
+    const templateBadge = helpBadges.at(-1)!
+    fireEvent.mouseEnter(templateBadge)
+    await waitFor(() => {
+      const tip = screen.getByRole('tooltip')
+      expect(tip.textContent).toContain('AliyunTokenPlanReadOnlyAccess')
+      expect(tip.textContent).toContain('AliyunBSSReadOnlyAccess')
+      expect(tip.textContent).toContain('modelstudio:GenerateCLIAccessToken')
+      expect(tip.textContent).toContain('智能体-操作')
+    })
+
+    // Enter draft AK/SK and test both permission error layers + success preview.
+    fireEvent.change(screen.getByLabelText(zh['customQuota.field.accessKeyId']), { target: { value: 'LTAI_1' } })
+    fireEvent.change(screen.getByLabelText(zh['customQuota.field.secretAccessKey']), { target: { value: 'SK_1' } })
+    const testBtn = screen.getByRole('button', { name: zh['customQuota.testConnection'] })
+
+    fireEvent.click(testBtn)
+    await waitFor(() => {
+      expect(screen.getByText(zh['quota.error.reason.aliyunRamPolicyMissing'])).toBeTruthy()
+    })
+
+    fireEvent.click(testBtn)
+    await waitFor(() => {
+      expect(screen.getByText(zh['quota.error.reason.aliyunBailianPermissionDenied'])).toBeTruthy()
+    })
+
+    fireEvent.click(testBtn)
+    await waitFor(() => {
+      expect(screen.getByText(zh['customQuota.testOkWithTier'].replace('{tier}', 'Personal Pro'))).toBeTruthy()
+      expect(screen.getByText(/每月 35% \(3500\/10000\)/)).toBeTruthy()
+    })
   })
 })
