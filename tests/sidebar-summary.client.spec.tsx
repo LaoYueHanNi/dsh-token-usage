@@ -315,6 +315,28 @@ describe('SidebarSummaryCard (dual-state UI & HoverHint)', () => {
     }
   })
 
+  it('uses plain-text cost in the trigger and aria-label for sub-cent spend (no nested HoverHint, no [object Object])', async () => {
+    const nowMs = Date.UTC(2026, 11, 25, 2, 0, 0)
+    const payload = makePayload({ asOf: nowMs, totalCost: 0.004 })
+    const controller = new SidebarSummaryController({
+      now: () => nowMs,
+      fetchSummary: async () => payload,
+    })
+    controller.start()
+    await vi.waitFor(() => { expect(controller.getSnapshot().data).not.toBeNull() })
+
+    try {
+      render(<SidebarSummaryCard wide controller={controller} openPanel={vi.fn()} t={t} />)
+      const trigger = screen.getByRole('button')
+      expect(trigger.getAttribute('aria-label')).not.toContain('[object Object]')
+      expect(trigger.getAttribute('aria-label')).toContain('<0.01')
+      expect(trigger.querySelector('[data-sidebar-summary-cost]')?.textContent).toBe('<0.01￥')
+      expect(trigger.querySelector('[tabindex]')).toBeNull()
+    } finally {
+      controller.dispose()
+    }
+  })
+
   it('omits the 2px progress bar when no daily budget is configured and renders 36x36 status ring when collapsed', async () => {
     // Friday 10:00 Beijing (peak), no budget
     const nowMs = Date.UTC(2026, 11, 25, 2, 0, 0)

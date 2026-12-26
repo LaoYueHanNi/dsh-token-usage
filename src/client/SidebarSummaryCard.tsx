@@ -214,6 +214,11 @@ export function SidebarSummaryCard({
       view,
     })
     : { value: '—', valueMuted: true }
+  // 按钮内与 aria-label 仅用纯文本：costDisplay.value 可能是 HoverHint/Fragment，
+  // 插值会变成 [object Object]，且 <button> 内不应嵌套可聚焦的 HoverHint。
+  const costPlainText = data !== null && costsAvailable(data.costState)
+    ? formatCost(data.totalCost, view)
+    : '—'
 
   const tokensCount = data !== null ? totalTokens(data.total) : 0
   const tokensText = data !== null ? formatTokens(tokensCount) : '—'
@@ -450,7 +455,7 @@ export function SidebarSummaryCard({
 
   const ariaLabel = data !== null
     ? t('sidebarSummary.ariaWithData', {
-      cost: costDisplay.value,
+      cost: costPlainText,
       tokens: tokensText,
       ...(signal.shortLabel !== '' ? { status: ` · ${signal.shortLabel}` } : { status: '' }),
     })
@@ -514,7 +519,7 @@ export function SidebarSummaryCard({
                 <IconGaugeOutlineRegular size={15} />
               </span>
               <span className={costDisplay.valueMuted ? `${css.cost} ${css.costMuted}` : css.cost} data-sidebar-summary-cost>
-                {costDisplay.value}
+                {costPlainText}
               </span>
             </span>
             {signal.tone !== 'none' && (
