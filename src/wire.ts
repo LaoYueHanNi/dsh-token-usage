@@ -2638,6 +2638,8 @@ export interface ContextCompositionSnapshot {
   compactionHeadroomTokens: number
   /** Reserved completion output window (maxOutputTokens). */
   outputReserveTokens: number
+  /** Whether `compactionTriggerTokens` deducts `outputReserveTokens` (true on DSH 0.2/0.3, false on DSH 0.4+; absent defaults to true). */
+  compactionDeductsOutputReserve?: boolean
   buckets: {
     /** Kept for compatibility: strictly equal to `(systemPromptTokens ?? 0) + (toolsDefTokens ?? 0)`. */
     systemAndToolsDefTokens: number

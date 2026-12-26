@@ -51,7 +51,7 @@ import { createPricingAssociationsRoute } from './pricing-associations-route.ts'
 import { CustomPricingService } from './custom-pricing-service.ts'
 import { createCustomPricingRoute } from './custom-pricing-route.ts'
 import { AssociationError, withPricingDirectoryMigration } from './pricing-associations.ts'
-import { extractFirstTokenTimeFromStream, extractUsageFromStream, modelOfEvent, projectUsage, providerOfEvent, recordOfEvent, responseModelOfReplay, type RequestTiming, type UsageFields } from './usage-record.ts'
+import { extractFirstTokenTimeFromStream, extractUsageFromStream, isBilledFinishedAttempt, modelOfEvent, projectUsage, providerOfEvent, recordOfEvent, responseModelOfReplay, type RequestTiming, type UsageFields } from './usage-record.ts'
 import { RequestObserver } from './request-observe.ts'
 import { CompactionAttributionWindow } from './compaction-attribution.ts'
 import { WebCallTracker } from './web-call.ts'
@@ -1719,16 +1719,37 @@ export function apply(ctx: Context, config: Config = {}) {
         })
         pendingAttemptUsage.delete(session.id)
       } else if (event.type === 'assistant/attempt') {
-        const usage = extractUsageFromStream(event.data.stream)
-        if (usage !== undefined) {
-          pendingAttemptUsage.set(session.id, { turn: event.data.turn, step: event.data.step, usage })
-        } else {
+        if (isBilledFinishedAttempt(event)) {
           pendingAttemptUsage.delete(session.id)
+        } else {
+          const usage = extractUsageFromStream(event.data.stream)
+          if (usage !== undefined) {
+            pendingAttemptUsage.set(session.id, { turn: event.data.turn, step: event.data.step, usage })
+          } else {
+            pendingAttemptUsage.delete(session.id)
+          }
         }
       }
       let timing: RequestTiming | undefined
       let failureUsage: UsageFields | undefined
-      if (event.type === 'assistant/message') {
+      if (event.type === 'assistant/attempt' && isBilledFinishedAttempt(event)) {
+        const currentStep = activeSteps.get(session.id)
+        if (currentStep !== undefined
+            && currentStep.turn === event.data.turn
+            && currentStep.step === event.data.step) {
+          const latencyMs = Math.max(0, event.time - currentStep.startTime)
+          const firstTokenTime = extractFirstTokenTimeFromStream(event.data.stream)
+          const firstTokenLatencyMs = firstTokenTime !== undefined
+            ? Math.max(0, firstTokenTime - currentStep.startTime)
+            : undefined
+          timing = {
+            startedAt: currentStep.startTime,
+            latencyMs,
+            ...(firstTokenLatencyMs !== undefined ? { firstTokenLatencyMs } : {}),
+          }
+          activeSteps.set(session.id, { ...currentStep, startTime: event.time })
+        }
+      } else if (event.type === 'assistant/message') {
         pendingAttemptUsage.delete(session.id)
         const currentStep = activeSteps.get(session.id)
         if (currentStep !== undefined

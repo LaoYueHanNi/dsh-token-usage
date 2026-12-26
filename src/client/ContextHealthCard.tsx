@@ -159,11 +159,13 @@ function CompactionTriggerLabel(props: {
     layoutDeps: [composition],
   })
 
+  const deductOutputReserve = composition.compactionDeductsOutputReserve !== false
   const breakdown = explainCompactionTriggerTokens({
     contextWindow: composition.contextWindow,
     thresholdRatio: composition.compactionThresholdRatio,
     headroomTokens: composition.compactionHeadroomTokens,
     outputReserveTokens: composition.outputReserveTokens,
+    deductOutputReserve,
   })
   const triggerTokens = composition.compactionTriggerTokens
   const triggerShort = formatTokens(triggerTokens)
@@ -217,8 +219,12 @@ function CompactionTriggerLabel(props: {
               <span className={styles['triggerMathVar']}>R</span>
               <span>, </span>
               <span className={styles['triggerMathVar']}>W</span>
-              <span> − </span>
-              <span className={styles['triggerMathVar']}>O</span>
+              {deductOutputReserve && (
+                <>
+                  <span> − </span>
+                  <span className={styles['triggerMathVar']}>O</span>
+                </>
+              )}
               <span> − </span>
               <span className={styles['triggerMathVar']}>H</span>
               <span>) </span>
@@ -242,11 +248,13 @@ function CompactionTriggerLabel(props: {
               <span className={styles['triggerParamDesc']}>{t('contextHealth.bar.triggerFormula.paramR')}</span>
               <span className={styles['triggerParamVal']}>{ratioPctText}</span>
             </li>
-            <li className={styles['triggerParamRow']}>
-              <span className={styles['triggerParamSym']}>O</span>
-              <span className={styles['triggerParamDesc']}>{t('contextHealth.bar.triggerFormula.paramO')}</span>
-              <span className={styles['triggerParamVal']}>{oText}</span>
-            </li>
+            {deductOutputReserve && (
+              <li className={styles['triggerParamRow']}>
+                <span className={styles['triggerParamSym']}>O</span>
+                <span className={styles['triggerParamDesc']}>{t('contextHealth.bar.triggerFormula.paramO')}</span>
+                <span className={styles['triggerParamVal']}>{oText}</span>
+              </li>
+            )}
             <li className={styles['triggerParamRow']}>
               <span className={styles['triggerParamSym']}>H</span>
               <span className={styles['triggerParamDesc']}>{t('contextHealth.bar.triggerFormula.paramH')}</span>
@@ -273,7 +281,11 @@ function CompactionTriggerLabel(props: {
                 <>
                   <div className={styles['triggerCalcLine']}>
                     <span className={styles['triggerCalcVar']}>T</span>
-                    <span>{` = ⌊ min( ${wText} × ${ratioPctText}, ${wText} − ${oText} − ${hText} ) ⌋`}</span>
+                    <span>
+                      {deductOutputReserve
+                        ? ` = ⌊ min( ${wText} × ${ratioPctText}, ${wText} − ${oText} − ${hText} ) ⌋`
+                        : ` = ⌊ min( ${wText} × ${ratioPctText}, ${wText} − ${hText} ) ⌋`}
+                    </span>
                   </div>
                   <div className={styles['triggerCalcLine']}>
                     <span className={styles['triggerCalcGhost']} aria-hidden="true">T</span>
@@ -920,7 +932,9 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
   const toolsPct = Math.min(100, (composition.buckets.toolCallsAndResultsTokens / windowTokens) * 100)
   const usedSumPct = sysPromptPct + toolsDefPct + sysPct + chatPct + reasoningPct + toolsPct
   const compactReservePct = Math.min(Math.max(0, 100 - usedSumPct), (composition.compactionHeadroomTokens / windowTokens) * 100)
-  const outputReservePct = Math.min(Math.max(0, 100 - usedSumPct - compactReservePct), (composition.outputReserveTokens / windowTokens) * 100)
+  const outputReservePct = composition.compactionDeductsOutputReserve === false
+    ? 0
+    : Math.min(Math.max(0, 100 - usedSumPct - compactReservePct), (composition.outputReserveTokens / windowTokens) * 100)
   const freePct = Math.max(0, 100 - usedSumPct - compactReservePct - outputReservePct)
   const triggerPct = Math.min(96, Math.max(4, (composition.compactionTriggerTokens / windowTokens) * 100))
 

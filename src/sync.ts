@@ -28,7 +28,7 @@ import { markContextHealthSynced, markInitialized, markMetaSynced, readSyncState
 import { CompactionAttributionWindow } from './compaction-attribution.ts'
 import type { SessionMeta, SessionMetaPatch } from './session-meta.ts'
 import { WebCallTracker } from './web-call.ts'
-import { extractFirstTokenTimeFromStream, extractUsageFromStream, isImportedHistoryEvent, modelOfEvent, providerOfEvent, recordOfEvent, type RequestTiming, type UsageFields, type UsageRecord } from './usage-record.ts'
+import { extractFirstTokenTimeFromStream, extractUsageFromStream, isBilledFinishedAttempt, isImportedHistoryEvent, modelOfEvent, providerOfEvent, recordOfEvent, type RequestTiming, type UsageFields, type UsageRecord } from './usage-record.ts'
 import type { UsageLog } from './usage-log.ts'
 import { isSubagentMode, type ContextHealthRollupSummary } from './wire.ts'
 
@@ -641,10 +641,17 @@ export async function syncHistory(
         }
         pendingAttemptUsage = undefined
       } else if (event.type === 'assistant/attempt') {
-        const usage = extractUsageFromStream(event.data.stream)
-        pendingAttemptUsage = usage !== undefined
-          ? { turn: event.data.turn, step: event.data.step, usage }
-          : undefined
+        if (isBilledFinishedAttempt(event)) {
+          // A finished non-error attempt (e.g. DSH 0.4.0+ max-tokens compaction
+          // resend) is recorded independently below; clear pendingAttemptUsage
+          // so it is never also attributed to a later failure row.
+          pendingAttemptUsage = undefined
+        } else {
+          const usage = extractUsageFromStream(event.data.stream)
+          pendingAttemptUsage = usage !== undefined
+            ? { turn: event.data.turn, step: event.data.step, usage }
+            : undefined
+        }
       }
       const revealed = modelOfEvent(event)
       if (revealed !== undefined) model = revealed
@@ -673,7 +680,25 @@ export async function syncHistory(
       }
       let timing: RequestTiming | undefined
       let failureUsage: UsageFields | undefined
-      if (event.type === 'assistant/message') {
+      if (event.type === 'assistant/attempt' && isBilledFinishedAttempt(event)) {
+        if (openStep !== null
+          && openStep.turn === event.data.turn
+          && openStep.step === event.data.step) {
+          const latencyMs = Math.max(0, event.time - openStep.startTime)
+          const firstTokenTime = extractFirstTokenTimeFromStream(event.data.stream)
+          const firstTokenLatencyMs = firstTokenTime !== undefined
+            ? Math.max(0, firstTokenTime - openStep.startTime)
+            : undefined
+          timing = {
+            startedAt: openStep.startTime,
+            latencyMs,
+            ...(firstTokenLatencyMs !== undefined ? { firstTokenLatencyMs } : {}),
+          }
+          // Advance step start anchor so a same-step resend does not reuse the
+          // truncated attempt's start timestamp.
+          openStep = { ...openStep, startTime: event.time }
+        }
+      } else if (event.type === 'assistant/message') {
         pendingAttemptUsage = undefined
         if (openStep !== null
           && openStep.turn === event.data.turn

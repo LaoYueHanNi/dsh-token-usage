@@ -146,6 +146,16 @@ function readPluginManager(ctx: unknown): PluginManagerRemoteLike | undefined {
     get?: (name: string) => unknown
     remote?: { pluginManager?: PluginManagerRemoteLike } | undefined
   }
+  if (typeof record.get === 'function') {
+    const colonDirect = record.get('remote:pluginManager')
+    if (typeof colonDirect === 'object' && colonDirect !== null) {
+      return colonDirect as PluginManagerRemoteLike
+    }
+    const dotDirect = record.get('remote.pluginManager')
+    if (typeof dotDirect === 'object' && dotDirect !== null) {
+      return dotDirect as PluginManagerRemoteLike
+    }
+  }
   const remote = (typeof record.get === 'function'
     ? (record.get('remote') as { pluginManager?: PluginManagerRemoteLike } | undefined)
     : undefined) ?? record.remote

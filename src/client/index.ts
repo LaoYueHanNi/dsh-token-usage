@@ -487,23 +487,42 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     },
   }
 
+  const pluginManagerSources = new Map<'remote:pluginManager' | 'remote.pluginManager', PluginManagerRemoteLike>()
   let injectedPluginManager: PluginManagerRemoteLike | undefined
   const pluginManagerListeners = new Set<() => void>()
-  const notifyPluginManagerChange = (): void => {
+  const syncPluginManager = (): void => {
+    const next = pluginManagerSources.get('remote:pluginManager')
+      ?? pluginManagerSources.get('remote.pluginManager')
+    if (next === injectedPluginManager) return
+    injectedPluginManager = next
     for (const listener of [...pluginManagerListeners]) listener()
   }
-  ctx.inject(['remote.pluginManager' as never], (pmCtx) => {
+  const attachPluginManagerSeam = (
+    pmCtx: ClientContext,
+    key: 'remote:pluginManager' | 'remote.pluginManager',
+  ): void => {
     pmCtx.effect(() => {
+      const direct = pmCtx.get?.(key as never) as PluginManagerRemoteLike | undefined
       const remote = (pmCtx.get?.('remote') as { pluginManager?: PluginManagerRemoteLike } | undefined)
         ?? (pmCtx as unknown as { remote?: { pluginManager?: PluginManagerRemoteLike } }).remote
-      injectedPluginManager = remote?.pluginManager
-      notifyPluginManagerChange()
-      return () => {
-        injectedPluginManager = undefined
-        notifyPluginManagerChange()
+      const pm = (typeof direct === 'object' && direct !== null ? direct : undefined) ?? remote?.pluginManager
+      if (pm !== undefined) {
+        pluginManagerSources.set(key, pm)
+      } else {
+        pluginManagerSources.delete(key)
       }
-    }, 'token-usage: remote.pluginManager seam')
-  })
+      syncPluginManager()
+      return () => {
+        pluginManagerSources.delete(key)
+        syncPluginManager()
+      }
+    }, `token-usage: ${key} seam`)
+  }
+  // DSH 0.4.0+ standardizes affiliated service keys to colon syntax (`remote:pluginManager`),
+  // while DSH 0.2/0.3 hosts only recognize dot syntax (`remote.pluginManager`). Register both
+  // and deduplicate so the update bridge works across all generations even after P19 removal.
+  ctx.inject(['remote:pluginManager' as never], (pmCtx) => attachPluginManagerSeam(pmCtx, 'remote:pluginManager'))
+  ctx.inject(['remote.pluginManager' as never], (pmCtx) => attachPluginManagerSeam(pmCtx, 'remote.pluginManager'))
   const pluginUpdater = createHostPluginUpdater(ctx, {
     getPluginManager: () => injectedPluginManager,
     subscribe: (listener) => {

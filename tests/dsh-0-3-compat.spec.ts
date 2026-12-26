@@ -111,8 +111,13 @@ describe('DSH 0.3.0-rc.4 compatibility: peerDependencies semver matrix, deepseek
       '0.3.0-rc.4',
       '0.3.0',
       '0.3.1',
+      '0.4.0-alpha.1',
+      '0.4.0-alpha.2',
+      '0.4.0-rc.1',
+      '0.4.0',
+      '0.4.1',
     ]
-    const rejected = ['0.2.1-rc.2', '0.2.0', '0.4.0-alpha.1', '0.4.0']
+    const rejected = ['0.2.1-rc.2', '0.2.0', '0.5.0-alpha.1', '0.5.0']
 
     for (const name of peerNames) {
       const range = pkg.peerDependencies[name]
@@ -140,7 +145,7 @@ describe('DSH 0.3.0-rc.4 compatibility: peerDependencies semver matrix, deepseek
     expect(devDshVersions.size, 'all @deepseek-ai/dsh-* devDependencies should pin the same host version').toBe(1)
     const pinnedHost = [...devDshVersions][0]
     if (process.env['CI'] === 'true') {
-      expect(['0.2.1-rc.3', '0.3.0-rc.4']).toContain(pinnedHost)
+      expect(['0.2.1-rc.3', '0.3.0-rc.4', '0.4.0-alpha.2']).toContain(pinnedHost)
     } else {
       expect(pinnedHost).toBe('0.3.0-rc.4')
     }

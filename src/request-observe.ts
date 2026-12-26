@@ -56,7 +56,7 @@ import type { GenerateOptions, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import type {} from '@deepseek-ai/dsh-compaction/types'
 import type { AuxKind } from './usage-record.ts'
-import { isTokenDelta, type UsageFields, type UsageRecord } from './usage-record.ts'
+import { isBilledFinishedAttempt, isTokenDelta, type UsageFields, type UsageRecord } from './usage-record.ts'
 import { LiveStreamMeter, ModelTokenCalibrator } from './live-stream-meter.ts'
 import { classifyAuxRequest } from './aux-request.ts'
 import { isOwnSessionEvent } from './sync.ts'
@@ -350,11 +350,24 @@ export class RequestObserver {
       if (pending.size === 0) this.pendingToolCalls.delete(sessionId)
       return
     }
+    if (event.type === 'assistant/attempt') {
+      // DSH 0.4.0+ same-step compaction resend settles the truncated attempt
+      // with a finish chunk + usage and no `llm/retry`. Link its durable row
+      // (`attempt:<session>:<seq>`) so the subsequent resend gets its own slot
+      // instead of overwriting this finished attempt in the request pool.
+      if (isBilledFinishedAttempt(event)) {
+        const linked = this.lastAttemptOf(sessionId, event.data.turn, event.data.step)
+        if (linked !== undefined && linked.durableRequestId === undefined) {
+          linked.durableRequestId = `attempt:${sessionId}:${String(event.seq)}`
+        }
+      }
+      return
+    }
     if (event.type === 'assistant/message') {
       // The durable settlement of this turn/step's LAST attempt: link it so
       // the merge can fold the persisted row into the live one in place.
       const linked = this.lastAttemptOf(sessionId, event.data.turn, event.data.step)
-      if (linked !== undefined && linked.kind !== 'aux' && linked.durableRequestId === undefined) {
+      if (linked !== undefined && linked.durableRequestId === undefined) {
         linked.durableRequestId = event.data.message.id
       }
       return
@@ -479,12 +492,14 @@ export class RequestObserver {
     return `${sessionId}\nt${String(turn)}\ns${String(step)}`
   }
 
-  /** The most recent attempt of one (session, turn, step) cell — its last
-   * dispatch, whether settled or not. */
+  /** The most recent request attempt of one (session, turn, step) cell — its
+   * last request dispatch, excluding aux and compaction calls (which link
+   * through their own paths and can run inside the same step during 0.4.0+
+   * max-tokens compaction resend). */
   private lastAttemptOf(sessionId: string, turn: number, step: number): LiveAttempt | undefined {
     let found: LiveAttempt | undefined
     for (const attempt of this.attempts.values()) {
-      if (attempt.sessionId !== sessionId || attempt.turn !== turn || attempt.step !== step || attempt.kind === 'aux') continue
+      if (attempt.sessionId !== sessionId || attempt.turn !== turn || attempt.step !== step || attempt.kind !== 'request') continue
       if (found === undefined || attempt.startedAt >= found.startedAt) found = attempt
     }
     return found

@@ -14,13 +14,13 @@ DSH 0.3.0-rc.1 发布后，宿主在签名不变的情况下改变了运行时�
 
 ## Decision
 
-1. **运行时下限不变，多段预发布区间消除 plain semver 漏判**：`package.json` 的 `engines.dsh` 保持 `>=0.2.1-rc.3`，4 个 `@deepseek-ai/dsh-*` 的 `peerDependencies` 声明为 `>=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0`。旧写法 `>=0.2.1-rc.3 || >=0.3.0-rc.1` 在 npm/pnpm 默认 plain semver（不带 `includePrerelease`）下仅匹配同 `[major, minor, patch]` 元组的预发布版，导致 `0.2.2-rc.*`、`0.2.3-alpha.*`、`0.3.0-alpha.1` 被误判不满足；多段预发布区间显式覆盖 `0.2.1-rc.3+`、`0.2.2`、`0.2.3`、`0.3.0-alpha.1` / `0.3.0-rc.*` 及 `0.3.x` 正式版（README 徽章与 "Requires dsh `0.2.1-rc.3` or newer" 同步不变）。
+1. **运行时下限不变，多段预发布区间消除 plain semver 漏判**：`package.json` 的 `engines.dsh` 保持 `>=0.2.1-rc.3`，4 个 `@deepseek-ai/dsh-*` 的 `peerDependencies` 声明为 `>=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || >=0.4.0-0 <0.5.0-0`（2026-12-26 随 [DSH 0.4.0-alpha.2 兼容与失准修复](./2026-12-26-dsh-0-4-compat-adaptation.md) 扩展至 `0.4.x`）。旧写法 `>=0.2.1-rc.3 || >=0.3.0-rc.1` 在 npm/pnpm 默认 plain semver（不带 `includePrerelease`）下仅匹配同 `[major, minor, patch]` 元组的预发布版，导致 `0.2.2-rc.*`、`0.2.3-alpha.*`、`0.3.0-alpha.1` 被误判不满足；多段预发布区间显式覆盖 `0.2.1-rc.3+`、`0.2.2`、`0.2.3`、`0.3.x` 与 `0.4.x` 预发布及正式版（README 徽章与 "Requires dsh `0.2.1-rc.3` or newer" 同步不变）。
 2. **开发依赖基线升到 `0.3.0-rc.4`**：`devDependencies` 中所有精确钉死的 `@deepseek-ai/dsh-*` 随宿主升级至 `0.3.0-rc.4`，类型检查与测试以当前新宿主为准，使新宿主的类型漂移第一时间暴露。
 3. **类型层面放宽而不改运行时**，让同一份源码在两代宿主下都通过类型检查：
    - `origin` 在 [src/sync.ts](../../../src/sync.ts) 与 [src/client/session-stats.ts](../../../src/client/session-stats.ts) 中由 `'subagent'` 放宽为 `string`，仅在等于 `'subagent'` 时才处理，新增的 `'side'` 等取值一律不计入子代理。
    - [src/budget-guard.ts](../../../src/budget-guard.ts) 对旧版 `new LlmError(message, code)` 路径的错误码做 `as never` 断言，绕过新版 `BuiltinLlmFailureCode` 收窄。
    - [src/client/index.ts](../../../src/client/index.ts) 的 `conversation.view` 经由宽松签名注册，因为 0.3 类型里已无 `inject` 且 `openView` 的 focus 是对象，而 0.2.x 仍依赖 `inject` 与字符串 focus；运行时逻辑保持不变。
-4. **CI 双版本矩阵**（[.github/workflows/ci.yml](../../../.github/workflows/ci.yml)）：同一份源码分别在 `devDependencies` 为 `0.2.1-rc.3`（下限，删除锁文件后重新解析）与 `0.3.0-rc.4`（基线，严格 `--frozen-lockfile`）两组下跑 typecheck 与 test。
+4. **CI 跨代兼容矩阵**（[.github/workflows/ci.yml](../../../.github/workflows/ci.yml)）：同一份源码分别在 `devDependencies` 为 `0.2.1-rc.3`（下限，删除锁文件后重新解析）、`0.3.0-rc.4`（锁文件开发基线，严格 `--frozen-lockfile`）与 `0.4.0-alpha.2`（0.4 预发布线，重新解析）三组下跑 typecheck 与 test。
 5. **`@deepseek-ai/*` 免于 `minimumReleaseAge` 冷却**（[pnpm-workspace.yaml](../../../pnpm-workspace.yaml)）：`minimumReleaseAgeExclude` 由 pnpm 升级时自动追加的 145 条 `name@version` 精确条目，收敛为一条 `'@deepseek-ai/*'` 通配符。实测精确条目在 pnpm 11.8.0 的锁文件校验中对新发布的 0.3.0-rc.1 不生效（72 项仍报 `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`），而通配符通过；`@deepseek-ai/*` 是宿主官方包，发布即信任，也避免每次升级都堆积条目。
 6. **何时抬高下限**：兼容 0.2.x 是有成本的（类型放宽、运行时分支、双路径测试）。当后续出现重大变更使这套兼容层难以维持——例如宿主彻底移除旧注册方式（`conversation.view` 的 `inject`）、旧路由准入或旧 focus 协议已无法用小范围分支兼容，或新特性必须依赖仅 0.3+ 才有的宿主能力——就应抬高 `engines.dsh` 与 `peerDependencies` 下限到相应版本，同步更新 README 徽章与说明、删除旧宿主分支与矩阵中的旧版本项，并另写决策记录取代本条中的下限部分。
 

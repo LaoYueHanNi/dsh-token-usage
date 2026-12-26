@@ -19,6 +19,36 @@
   overflow-y: auto;
 }
 
+/* DSH 0.4.0+ sticky-composer host (ConversationRoot removed
+ * `:has([data-conversation-composer-overlay])`): fill the View area with flex,
+ * extend under the sticky composer via negative bottom margin, rise above
+ * side width-drag handles (z-index: 1), keep a 1px top margin for the active
+ * tab underline, and delegate scrolling to `.scrollBody`. Never applies to
+ * `data-dock-mode="rail"`. */
+.root[data-dock-mode="inline"][data-composer-layout="sticky"] {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  margin-block: 1px calc(-1 * var(--dsh-composer-height, 152px));
+  overflow: hidden;
+}
+
+.scrollBody {
+  display: contents;
+}
+
+.root[data-dock-mode="inline"][data-composer-layout="sticky"] > .scrollBody {
+  display: block;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+}
+
 .root[data-dock-mode="rail"] {
   overflow-x: auto;
 }

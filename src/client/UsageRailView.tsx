@@ -75,6 +75,11 @@ export function UsageRailView({
   const validSessionId = typeof sessionId === 'string' && sessionId.trim() !== ''
   const tabInfo = (useTabInfo ?? USE_TAB_INFO_FALLBACK)()
   const tabId = tabInfo.tab.id
+  // DSH 0.4.0+ `ui-sidebar-right` supports `openMode: 'background-eager'`, which
+  // mounts a tab body while `tab.visible === false` (or while the sidebar is
+  // collapsed). Defer `onRailMounted` until the tab is actually visible so a
+  // background pre-mount never steals focus away from the main Usage view.
+  const tabVisible = tabInfo.tab.visible !== false && tabInfo.sidebar?.expanded !== false
   useEffect(() => {
     if (validSessionId && tabId !== '') {
       dockController.registerNativeTabId(sessionId, tabId)
@@ -82,13 +87,13 @@ export function UsageRailView({
   }, [dockController, sessionId, tabId, validSessionId])
 
   useEffect(() => {
-    if (!validSessionId) return
+    if (!validSessionId || !tabVisible) return
     dockController.onRailMounted(sessionId)
     if (passiveSessionFollow !== true) return
     return () => {
       dockController.onRailReleased(sessionId)
     }
-  }, [dockController, sessionId, validSessionId, passiveSessionFollow])
+  }, [dockController, sessionId, validSessionId, tabVisible, passiveSessionFollow])
 
   const handleExpand = useCallback((): void => {
     if (!validSessionId) return

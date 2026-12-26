@@ -1,6 +1,7 @@
-# 宿主兼容矩阵：同一份源码分别对着 engines.dsh 下限（0.2.1-rc.3）与当前开发基线（0.3.0-rc.4）
-# 的 @deepseek-ai/dsh-* 类型与运行时做 typecheck + test，防止兼容层在任一代宿主上回归。
-# 基线 leg 严格按锁文件安装；下限 leg 把 devDependencies 中 dsh-* 的精确版本回写为下限后重新解析。
+# 宿主兼容矩阵：同一份源码分别对着 engines.dsh 下限（0.2.1-rc.3）、当前稳定开发基线
+# （0.3.0-rc.4）与 0.4.0 预发布线（0.4.0-alpha.2）的 @deepseek-ai/dsh-* 类型与运行时做
+# typecheck + test，防止兼容层在任一代宿主上回归。
+# 基线 leg 严格按锁文件安装；下限与 0.4.0 leg 把 devDependencies 中 dsh-* 的精确版本回写为目标版本后重新解析。
 name: ci
 
 on:
@@ -27,6 +28,8 @@ jobs:
             frozen: false
           - dsh: "0.3.0-rc.4" # 当前开发基线：严格按锁文件安装
             frozen: true
+          - dsh: "0.4.0-alpha.2" # DSH 0.4.0 预发布线：验证 0.4.x 类型与运行时兼容
+            frozen: false
     steps:
       - uses: actions/checkout@v4
 

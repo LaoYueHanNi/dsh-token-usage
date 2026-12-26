@@ -19,6 +19,11 @@ import {
   DEFAULT_COMPACTION_RETAIN_RATIO,
   DEFAULT_COMPACTION_THRESHOLD_RATIO,
   DEFAULT_CONTEXT_HEALTH_CONFIG,
+  DSH_0_4_COMPACTION_HEADROOM_TOKENS,
+  DSH_0_4_COMPACTION_QUOTE_RATIO,
+  DSH_0_4_COMPACTION_QUOTE_TOKENS,
+  DSH_0_4_COMPACTION_THRESHOLD_RATIO,
+  isV04CompactionConfig,
   normalizeAuditFilePath,
   resolveContextHealthConfig,
   sanitizeContextHealthRollup,
@@ -153,6 +158,14 @@ export interface HostProjectionData {
   compactionHeadroomTokens?: number
   compactionRetainRatio?: number
   compactionRetainTokens?: number
+  /** False on DSH 0.4.0+ compaction-basic (trigger formula omits outputReserveTokens). */
+  compactionDeductsOutputReserve?: boolean
+  /** Resolved `retainTail` on DSH 0.4.0+ compaction-basic (false uses recent-dialogue quotes instead of verbatim tail). */
+  compactionRetainTail?: boolean
+  /** Quote-window fraction on DSH 0.4.0+ when `compactionRetainTail === false`. */
+  compactionQuoteRatio?: number
+  /** Quote-token absolute cap on DSH 0.4.0+ when `compactionRetainTail === false`. */
+  compactionQuoteTokens?: number
   /** Per-seq node tokens from `tokenMeter.measure(session).nodes` when available. */
   nodeTokensBySeq?: ReadonlyMap<number, number>
 }
@@ -951,6 +964,9 @@ interface CompactionPolicyFieldsLike {
   headroomTokens?: unknown
   retainRatio?: unknown
   retainTokens?: unknown
+  retainTail?: unknown
+  quoteRatio?: unknown
+  quoteTokens?: unknown
 }
 
 interface CompactionModelPolicyLike extends CompactionPolicyFieldsLike {
@@ -959,6 +975,7 @@ interface CompactionModelPolicyLike extends CompactionPolicyFieldsLike {
 }
 
 interface CompactionConfigLike extends CompactionPolicyFieldsLike {
+  minSummaryTokens?: unknown
   modelPolicies?: readonly CompactionModelPolicyLike[]
 }
 
@@ -1024,35 +1041,64 @@ function resolveCompactionPolicyFields(
   compactionHeadroomTokens?: number
   compactionRetainRatio?: number
   compactionRetainTokens?: number
+  compactionDeductsOutputReserve?: boolean
+  compactionRetainTail?: boolean
+  compactionQuoteRatio?: number
+  compactionQuoteTokens?: number
 } {
   if (cfg === undefined) return {}
+  const isV04 = isV04CompactionConfig(cfg)
   const policies = Array.isArray(cfg.modelPolicies) ? cfg.modelPolicies : undefined
   const override = route.provider !== undefined && route.provider !== ''
     && route.model !== undefined && route.model !== ''
     ? policies?.find(p => p.provider === route.provider && p.model === route.model)
     : undefined
 
-  const compactionThresholdRatio = asFiniteRatio(override?.thresholdRatio) ?? asFiniteRatio(cfg.thresholdRatio)
+  const compactionThresholdRatio = asFiniteRatio(override?.thresholdRatio)
+    ?? asFiniteRatio(cfg.thresholdRatio)
+    ?? (isV04 ? DSH_0_4_COMPACTION_THRESHOLD_RATIO : undefined)
   const compactionHeadroomTokens = asFiniteNonNegativeInt(override?.headroomTokens)
     ?? asFiniteNonNegativeInt(cfg.headroomTokens)
+    ?? (isV04 ? DSH_0_4_COMPACTION_HEADROOM_TOKENS : undefined)
+
+  const compactionRetainTail = isV04
+    ? (typeof override?.retainTail === 'boolean'
+        ? override.retainTail
+        : typeof cfg.retainTail === 'boolean'
+          ? cfg.retainTail
+          : false)
+    : undefined
 
   let compactionRetainRatio: number | undefined
   let compactionRetainTokens: number | undefined
-  const overrideRetainTokens = asFiniteNonNegativeInt(override?.retainTokens)
-  const overrideRetainRatio = asFiniteRatio(override?.retainRatio)
-  const baseRetainTokens = asFiniteNonNegativeInt(cfg.retainTokens)
-  const baseRetainRatio = asFiniteRatio(cfg.retainRatio)
+  if (compactionRetainTail !== false) {
+    const overrideRetainTokens = asFiniteNonNegativeInt(override?.retainTokens)
+    const overrideRetainRatio = asFiniteRatio(override?.retainRatio)
+    const baseRetainTokens = asFiniteNonNegativeInt(cfg.retainTokens)
+    const baseRetainRatio = asFiniteRatio(cfg.retainRatio)
 
-  if (overrideRetainTokens !== undefined) compactionRetainTokens = overrideRetainTokens
-  else if (overrideRetainRatio !== undefined) compactionRetainRatio = overrideRetainRatio
-  else if (baseRetainTokens !== undefined) compactionRetainTokens = baseRetainTokens
-  else if (baseRetainRatio !== undefined) compactionRetainRatio = baseRetainRatio
+    if (overrideRetainTokens !== undefined) compactionRetainTokens = overrideRetainTokens
+    else if (overrideRetainRatio !== undefined) compactionRetainRatio = overrideRetainRatio
+    else if (baseRetainTokens !== undefined) compactionRetainTokens = baseRetainTokens
+    else if (baseRetainRatio !== undefined) compactionRetainRatio = baseRetainRatio
+  }
+
+  const compactionQuoteRatio = isV04 && compactionRetainTail === false
+    ? (asFiniteRatio(override?.quoteRatio) ?? asFiniteRatio(cfg.quoteRatio) ?? DSH_0_4_COMPACTION_QUOTE_RATIO)
+    : undefined
+  const compactionQuoteTokens = isV04 && compactionRetainTail === false
+    ? (asFiniteNonNegativeInt(override?.quoteTokens) ?? asFiniteNonNegativeInt(cfg.quoteTokens) ?? DSH_0_4_COMPACTION_QUOTE_TOKENS)
+    : undefined
 
   return {
     ...(compactionThresholdRatio !== undefined ? { compactionThresholdRatio } : {}),
     ...(compactionHeadroomTokens !== undefined ? { compactionHeadroomTokens } : {}),
     ...(compactionRetainRatio !== undefined ? { compactionRetainRatio } : {}),
     ...(compactionRetainTokens !== undefined ? { compactionRetainTokens } : {}),
+    ...(isV04 ? { compactionDeductsOutputReserve: false } : {}),
+    ...(compactionRetainTail !== undefined ? { compactionRetainTail } : {}),
+    ...(compactionQuoteRatio !== undefined ? { compactionQuoteRatio } : {}),
+    ...(compactionQuoteTokens !== undefined ? { compactionQuoteTokens } : {}),
   }
 }
 
@@ -1314,6 +1360,10 @@ function fingerprintHostPolicy(hostProj: HostProjectionData): string {
     hostProj.compactionHeadroomTokens ?? '',
     hostProj.compactionRetainRatio ?? '',
     hostProj.compactionRetainTokens ?? '',
+    hostProj.compactionDeductsOutputReserve ?? '',
+    hostProj.compactionRetainTail ?? '',
+    hostProj.compactionQuoteRatio ?? '',
+    hostProj.compactionQuoteTokens ?? '',
   ].join('|')
 }
 
@@ -1344,7 +1394,14 @@ function fingerprintQuickPolicy(
   outputReserveTokens: number | undefined,
   policy: Pick<
     HostProjectionData,
-    'compactionThresholdRatio' | 'compactionHeadroomTokens' | 'compactionRetainRatio' | 'compactionRetainTokens'
+    | 'compactionThresholdRatio'
+    | 'compactionHeadroomTokens'
+    | 'compactionRetainRatio'
+    | 'compactionRetainTokens'
+    | 'compactionDeductsOutputReserve'
+    | 'compactionRetainTail'
+    | 'compactionQuoteRatio'
+    | 'compactionQuoteTokens'
   >,
 ): string {
   return [
@@ -1355,6 +1412,10 @@ function fingerprintQuickPolicy(
     policy.compactionHeadroomTokens ?? '',
     policy.compactionRetainRatio ?? '',
     policy.compactionRetainTokens ?? '',
+    policy.compactionDeductsOutputReserve ?? '',
+    policy.compactionRetainTail ?? '',
+    policy.compactionQuoteRatio ?? '',
+    policy.compactionQuoteTokens ?? '',
   ].join('|')
 }
 
@@ -1963,7 +2024,11 @@ export class ContextHealthService {
       lastAdvisoryLevel: computed.lastAdvisoryLevel,
       advisoriesSinceLastCompaction: computed.advisoriesSinceLastCompaction,
       compactionRetainRatio: hostProj.compactionRetainRatio ?? DEFAULT_COMPACTION_RETAIN_RATIO,
-      ...(hostProj.compactionRetainTokens !== undefined ? { compactionRetainTokens: hostProj.compactionRetainTokens } : {}),
+      ...(hostProj.compactionRetainTail === false
+        ? { compactionRetainTokens: 0 }
+        : hostProj.compactionRetainTokens !== undefined
+          ? { compactionRetainTokens: hostProj.compactionRetainTokens }
+          : {}),
       modelSwitchCount: computed.modelSwitchCount,
       modelTrail: computed.modelTrail,
     }
@@ -2181,21 +2246,34 @@ export class ContextHealthService {
     const knownContextWindow = hostProj.contextWindow ?? facts.latestContextWindow
     const contextWindow = knownContextWindow ?? fallbackWindow
     const outputReserveTokens = hostProj.outputReserveTokens ?? facts.latestMaxTokens ?? DEFAULT_FALLBACK_OUTPUT_RESERVE
-    const thresholdRatio = hostProj.compactionThresholdRatio ?? DEFAULT_COMPACTION_THRESHOLD_RATIO
+    const deductOutputReserve = hostProj.compactionDeductsOutputReserve !== false
+    const thresholdRatio = hostProj.compactionThresholdRatio
+      ?? (deductOutputReserve ? DEFAULT_COMPACTION_THRESHOLD_RATIO : DSH_0_4_COMPACTION_THRESHOLD_RATIO)
     // When the real context window is unknown and fell back to 128K, avoid
-    // deducting a 65K default headroom (which would collapse T_trigger to ~54K
-    // and trigger widespread false-positive pressure alerts on normal sessions).
-    const defaultHeadroom = knownContextWindow !== undefined
-      && contextWindow > DEFAULT_COMPACTION_HEADROOM_TOKENS + outputReserveTokens
+    // deducting a full default headroom (which would collapse T_trigger on small
+    // fallback windows and trigger false-positive pressure alerts).
+    const baseDefaultHeadroom = deductOutputReserve
       ? DEFAULT_COMPACTION_HEADROOM_TOKENS
-      : Math.min(DEFAULT_COMPACTION_HEADROOM_TOKENS, Math.floor(contextWindow * 0.2))
+      : DSH_0_4_COMPACTION_HEADROOM_TOKENS
+    const effectiveReserveForDefault = deductOutputReserve ? outputReserveTokens : 0
+    const defaultHeadroom = knownContextWindow !== undefined
+      && contextWindow > baseDefaultHeadroom + effectiveReserveForDefault
+      ? baseDefaultHeadroom
+      : Math.min(baseDefaultHeadroom, Math.floor(contextWindow * 0.2))
     const compactionHeadroomTokens = hostProj.compactionHeadroomTokens ?? defaultHeadroom
     const compactionTriggerTokens = computeCompactionTriggerTokens({
       contextWindow,
       thresholdRatio,
       headroomTokens: compactionHeadroomTokens,
       outputReserveTokens,
+      deductOutputReserve,
     })
+    const effectiveRetainTokens = hostProj.compactionRetainTail === false
+      ? Math.min(
+          hostProj.compactionQuoteTokens ?? DSH_0_4_COMPACTION_QUOTE_TOKENS,
+          Math.floor(contextWindow * (hostProj.compactionQuoteRatio ?? DSH_0_4_COMPACTION_QUOTE_RATIO)),
+        )
+      : hostProj.compactionRetainTokens
 
     const compactions: CompactionEventSample[] = facts.compactions.map((fact) => {
       const billed = compactionRecordCosts.get(fact.attemptId)
@@ -2271,11 +2349,12 @@ export class ContextHealthService {
         compactionThresholdRatio: thresholdRatio,
         compactionHeadroomTokens,
         outputReserveTokens,
+        ...(deductOutputReserve ? {} : { compactionDeductsOutputReserve: false }),
         buckets,
         breakdown: alignedBreakdown,
       },
       compactionRetainRatio: hostProj.compactionRetainRatio ?? DEFAULT_COMPACTION_RETAIN_RATIO,
-      ...(hostProj.compactionRetainTokens !== undefined ? { compactionRetainTokens: hostProj.compactionRetainTokens } : {}),
+      ...(effectiveRetainTokens !== undefined ? { compactionRetainTokens: effectiveRetainTokens } : {}),
       mainTurns,
       activeToolItems: facts.activeToolItems,
       compactions,

@@ -275,7 +275,9 @@ export function extractFirstTokenTimeFromStream(stream: unknown): number | undef
 /**
  * Extract the last valid provider usage chunk embedded in a compact assistant
  * stream (`assistant/attempt` / `assistant/message` `stream`). Used to retain
- * billed tokens emitted before a failure settlement (such as `CONTENT_REFUSED`).
+ * billed tokens emitted before a failure settlement (such as `CONTENT_REFUSED`)
+ * or a finished `assistant/attempt` resending within the same step (DSH 0.4.0+
+ * `max-tokens` compaction retry).
  */
 export function extractUsageFromStream(stream: unknown): UsageFields | undefined {
   if (!Array.isArray(stream)) return undefined
@@ -290,6 +292,86 @@ export function extractUsageFromStream(stream: unknown): UsageFields | undefined
     if (projected !== undefined) return projected
   }
   return undefined
+}
+
+/**
+ * Extract the terminal `finish` chunk embedded in a compact assistant stream
+ * (`assistant/attempt` / `assistant/message` `stream`), when the stream reached
+ * a provider finish event.
+ */
+export function extractFinishFromStream(
+  stream: unknown,
+): { reasonKind?: string; replayState?: unknown } | undefined {
+  if (!Array.isArray(stream)) return undefined
+  for (let i = stream.length - 1; i >= 0; i -= 1) {
+    const record = stream[i]
+    if (typeof record !== 'object' || record === null) continue
+    const r = record as { type?: unknown; chunk?: unknown }
+    if (r.type !== 'chunk' || typeof r.chunk !== 'object' || r.chunk === null) continue
+    const chunk = r.chunk as { type?: unknown; reason?: unknown; replayState?: unknown }
+    if (chunk.type !== 'finish') continue
+    const reason = typeof chunk.reason === 'object' && chunk.reason !== null
+      ? chunk.reason as { kind?: unknown }
+      : undefined
+    const reasonKind = typeof reason?.kind === 'string' && reason.kind !== '' ? reason.kind : undefined
+    return {
+      ...(reasonKind !== undefined ? { reasonKind } : {}),
+      ...(chunk.replayState !== undefined ? { replayState: chunk.replayState } : {}),
+    }
+  }
+  return undefined
+}
+
+/**
+ * Whether an `assistant/attempt` represents a provider-finished non-error,
+ * non-aborted response that carries billed usage (for example DSH 0.4.0+
+ * `max-tokens` truncation followed by same-step compaction resend, which does
+ * not emit `llm/retry` or an error `turn/end` and must be recorded independently
+ * to match host `token-meter` v3).
+ */
+export function isBilledFinishedAttempt(event: SessionEvent<'assistant/attempt'>): boolean {
+  const finish = extractFinishFromStream(event.data.stream)
+  if (finish === undefined) return false
+  if (finish.reasonKind === 'error' || finish.reasonKind === 'aborted') return false
+  return extractUsageFromStream(event.data.stream) !== undefined
+}
+
+/**
+ * Build the log row for one finished non-error, non-aborted `assistant/attempt`
+ * that carries billed usage (such as DSH 0.4.0+ `max-tokens` truncation before
+ * a same-step compaction resend). Uses `attempt:<sessionId>:<seq>` so live
+ * listening and history sync dedupe identically without colliding with the
+ * subsequent `assistant/message` id.
+ */
+export function recordFromFinishedAttempt(
+  event: SessionEvent<'assistant/attempt'>,
+  sessionId: string,
+  lastModel: string,
+  timing?: RequestTiming,
+  lastProvider = '',
+): UsageRecord | null {
+  const finish = extractFinishFromStream(event.data.stream)
+  if (finish === undefined || finish.reasonKind === 'error' || finish.reasonKind === 'aborted') {
+    return null
+  }
+  const usage = extractUsageFromStream(event.data.stream)
+  if (usage === undefined) return null
+  const latency = isCount(timing?.latencyMs) ? { latencyMs: timing.latencyMs } : {}
+  const firstToken = isCount(timing?.firstTokenLatencyMs) ? { firstTokenLatencyMs: timing.firstTokenLatencyMs } : {}
+  const started = isCount(timing?.startedAt) ? { startedAt: timing.startedAt } : {}
+  const responseModel = responseModelOfReplay(finish.replayState)
+  return {
+    requestId: `attempt:${sessionId}:${String(event.seq)}`,
+    time: event.time,
+    sessionId,
+    model: lastModel,
+    usage,
+    ...(responseModel !== undefined ? { responseModel } : {}),
+    ...latency,
+    ...firstToken,
+    ...started,
+    ...routeKey(lastProvider),
+  }
 }
 
 function isCount(value: unknown): value is number {
@@ -649,6 +731,8 @@ export function recordOfEvent(
   switch (event.type) {
     case 'assistant/message':
       return recordFromEvent(event, sessionId, timing)
+    case 'assistant/attempt':
+      return recordFromFinishedAttempt(event, sessionId, lastModel, timing, lastProvider)
     case 'compaction/summary':
       return recordCompaction ? recordFromCompaction(event, sessionId) : null
     case 'turn/end':

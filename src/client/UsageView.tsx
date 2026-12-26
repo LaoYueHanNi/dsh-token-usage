@@ -23,10 +23,13 @@
  * label — and is the only place an external child appears, as a dimmed,
  * non-drillable row that states it holds no local usage.
  *
- * The root declares `data-conversation-composer-overlay` — the same host
- * opt-in Trajectory uses. ConversationRoot hides the chat-column width
- * handles when that attribute is present, and the view owns its own
- * scroller instead of sharing the transcript's constrained column.
+ * On DSH 0.2/0.3 hosts, the root declares `data-conversation-composer-overlay`
+ * so ConversationRoot hides the chat-column width handles and overlays the
+ * composer seat. On DSH 0.4.0+ hosts (where that attribute and its `:has()`
+ * rule were removed in favor of a sticky composer inside `[data-conversation-scroll]`),
+ * the view detects the sticky composer seat in a layout effect and switches to
+ * the official negative-bottom-margin + inner scroller layout while keeping
+ * `dockMode="rail"` strictly unaffected.
  *
  * @module token-usage/client/UsageView
  */
@@ -94,10 +97,28 @@ const RESIZE_THROTTLE_MS = 80
  */
 const NARROW_TREND_BREAKPOINT = 540
 
-/** Host contract (ui-conversation ConversationRoot): views that own a
- * full-bleed scroller set this so the chat-column width handles hide and
- * the composer seat overlays instead of stealing clicks over the dashboard. */
+/** Legacy host contract (DSH 0.2/0.3 ui-conversation ConversationRoot): views
+ * that own a full-bleed scroller set this so the chat-column width handles
+ * hide and the composer seat overlays instead of stealing clicks. Removed in
+ * DSH 0.4.0 in favor of sticky composer + view-owned negative bottom margin. */
 const COMPOSER_OVERLAY = { 'data-conversation-composer-overlay': '' } as const
+
+/**
+ * Detect whether `rootEl` is mounted inside a DSH 0.4.0+ `[data-conversation-scroll]`
+ * container whose composer seat uses `position: sticky`. Returns false on DSH
+ * 0.2/0.3 hosts (no `data-conversation-scroll`, or `position: absolute` composer
+ * seat) and when docked in the right sidebar.
+ */
+function detectStickyComposerHost(rootEl: HTMLElement | null): boolean {
+  if (rootEl === null || typeof window === 'undefined') return false
+  const scrollBody = rootEl.closest('[data-conversation-scroll]')
+  if (scrollBody === null) return false
+  for (const child of Array.from(scrollBody.children)) {
+    if (child === rootEl || child.contains(rootEl)) continue
+    if (window.getComputedStyle(child).position === 'sticky') return true
+  }
+  return false
+}
 
 /** Stable fallback selector hook used when a caller mounts UsageView without
  * the host's `useSession` seat (keeps hook call order unconditional). */
@@ -1806,6 +1827,15 @@ export function UsageView({
     }
   }, [inspectCall, ensureHistoryThrough])
 
+  const [isStickyComposerHost, setIsStickyComposerHost] = useState(false)
+  useLayoutEffect(() => {
+    if (effectiveDockMode !== 'inline') {
+      setIsStickyComposerHost(false)
+      return
+    }
+    setIsStickyComposerHost(detectStickyComposerHost(rootRef.current))
+  }, [effectiveDockMode, sessionId])
+
   const dockEnterClass = dockEnter === 'to-inline'
     ? styles['dockEnterInline']
     : dockEnter === 'to-rail'
@@ -1814,11 +1844,22 @@ export function UsageView({
   const rootInnerClass = dockEnterClass !== undefined
     ? `${styles['rootInner']} ${dockEnterClass}`
     : styles['rootInner']
+  const composerHostAttrs = isStickyComposerHost
+    ? { 'data-composer-layout': 'sticky' as const }
+    : COMPOSER_OVERLAY
 
   if (displaySummary === undefined) {
     if (summaryState.status === 'error') {
       return (
-        <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} data-dock-enter={dockEnter ?? undefined} {...COMPOSER_OVERLAY}>
+        <div
+          ref={rootRef}
+          className={styles['root']}
+          data-dock-mode={effectiveDockMode}
+          data-usage-view-host={effectiveDockMode}
+          data-dock-enter={dockEnter ?? undefined}
+          {...composerHostAttrs}
+        >
+          <div className={styles['scrollBody']}>
           <div className={rootInnerClass}>
           <PricingAssociationProvider view={{ symbol: '￥', rate: 1 }} t={t}>
           {header}
@@ -1826,11 +1867,20 @@ export function UsageView({
           <button type="button" className={styles['button']} onClick={retry}>{t('retry')}</button>
           </PricingAssociationProvider>
           </div>
+          </div>
         </div>
       )
     }
     return (
-      <div ref={rootRef} className={styles['root']} data-dock-mode={effectiveDockMode} data-dock-enter={dockEnter ?? undefined} {...COMPOSER_OVERLAY}>
+      <div
+        ref={rootRef}
+        className={styles['root']}
+        data-dock-mode={effectiveDockMode}
+        data-usage-view-host={effectiveDockMode}
+        data-dock-enter={dockEnter ?? undefined}
+        {...composerHostAttrs}
+      >
+        <div className={styles['scrollBody']}>
         <div className={rootInnerClass}>
         <PricingAssociationProvider view={{ symbol: '￥', rate: 1 }} t={t}>
         {header}
@@ -1914,6 +1964,7 @@ export function UsageView({
         </section>
         </PricingAssociationProvider>
         </div>
+        </div>
       </div>
     )
   }
@@ -1953,10 +2004,12 @@ export function UsageView({
       ref={rootRef}
       className={styles['root']}
       data-dock-mode={effectiveDockMode}
+      data-usage-view-host={effectiveDockMode}
       data-dock-enter={dockEnter ?? undefined}
       data-narrow-trend={isNarrowTrend ? 'true' : undefined}
-      {...COMPOSER_OVERLAY}
+      {...composerHostAttrs}
     >
+    <div className={styles['scrollBody']}>
     <div className={rootInnerClass}>
     <PricingAssociationProvider resolutions={summary.modelResolutions} feedVersion={summary.feedVersion} view={view} t={t}>
       {header}
@@ -2275,6 +2328,7 @@ export function UsageView({
       )}
       {(total.requests > 0 || (total.failures ?? 0) > 0) && <p className={styles['note']}>{t('view.note')}</p>}
     </PricingAssociationProvider>
+    </div>
     </div>
     </div>
   )

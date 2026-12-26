@@ -11,11 +11,11 @@
  * Classification never relies on host exports that older DSH builds may not
  * ship: declared purposes (`LlmRequestPurposeMap`) take precedence
  * (`compaction` is excluded because `compaction/summary` logs it;
- * `session-title`, `auto-review`, and `timeline-report` map directly, and
- * any unrecognized `purpose` falls into `other` even when carrying a
- * `sessionId`), while older unmarked Auto review and translator calls fall
- * back to their fixed system prompt prefixes. Ordinary conversation-loop
- * requests carry a `sessionId` with `purpose === undefined`.
+ * `session-title`, `auto-review`, `timeline-report`, and `translation` map
+ * directly, and any unrecognized `purpose` falls into `other` even when
+ * carrying a `sessionId`), while older unmarked Auto review and translator
+ * calls fall back to their fixed system prompt prefixes. Ordinary
+ * conversation-loop requests carry a `sessionId` with `purpose === undefined`.
  *
  * @module token-usage/aux-request
  */
@@ -53,6 +53,7 @@ export function classifyAuxRequest(options: GenerateOptions): AuxKind | undefine
   if (purpose === 'session-title') return 'session-title'
   if (purpose === 'auto-review') return 'auto-review'
   if (purpose === 'timeline-report') return 'timeline-report'
+  if (purpose === 'translation') return 'translation'
   // Ordinary conversation requests never set `purpose`; any unrecognized
   // purpose value belongs to a host auxiliary producer and should land in
   // `other` rather than be dropped as a conversation request.

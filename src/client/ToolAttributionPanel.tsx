@@ -308,8 +308,14 @@ const UNIFORM_POPOVER_FLIP_HEIGHT = 320
 
 function resolveComposerClearance(anchorEl: HTMLElement, variant: 'global' | 'session'): number {
   if (variant !== 'session' || typeof window === 'undefined') return 0
-  const overlayHost = anchorEl.closest('[data-conversation-composer-overlay]')
-  if (overlayHost === null || overlayHost.getAttribute('data-dock-mode') === 'rail') return 0
+  const overlayHost = anchorEl.closest('[data-usage-view-host], [data-conversation-composer-overlay]')
+  if (
+    overlayHost === null
+    || overlayHost.getAttribute('data-dock-mode') === 'rail'
+    || overlayHost.getAttribute('data-usage-view-host') === 'rail'
+  ) {
+    return 0
+  }
   const raw = window.getComputedStyle(overlayHost).getPropertyValue('--dsh-composer-height').trim()
   const parsed = Number.parseFloat(raw)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 152

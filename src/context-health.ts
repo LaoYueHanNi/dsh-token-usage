@@ -62,10 +62,51 @@ export const DEFAULT_CONTEXT_HEALTH_CONFIG: ResolvedContextHealthConfig = {
   intraTurnCriticalRatio: DEFAULT_INTRA_TURN_CRITICAL_RATIO,
 }
 
-/** Default compaction policy values aligned with `@deepseek-ai/dsh-compaction-basic`. */
+/** Default compaction policy values aligned with `@deepseek-ai/dsh-compaction-basic` (DSH 0.2 / 0.3). */
 export const DEFAULT_COMPACTION_THRESHOLD_RATIO = 0.8
 export const DEFAULT_COMPACTION_HEADROOM_TOKENS = 65_536
 export const DEFAULT_COMPACTION_RETAIN_RATIO = 0.16
+
+/** Default compaction policy values aligned with `@deepseek-ai/dsh-compaction-basic` (DSH 0.4.0+). */
+export const DSH_0_4_COMPACTION_THRESHOLD_RATIO = 0.9
+export const DSH_0_4_COMPACTION_HEADROOM_TOKENS = 32_768
+export const DSH_0_4_COMPACTION_QUOTE_RATIO = 0.16
+export const DSH_0_4_COMPACTION_QUOTE_TOKENS = 32_768
+
+/**
+ * Feature probe for `@deepseek-ai/dsh-compaction-basic` v0.4.0+ configs.
+ * DSH 0.4.0 always materializes `minSummaryTokens`, `retainTail`, `quoteRatio`,
+ * and `quoteTokens` on its resolved config (and accepts `retainTail` /
+ * `quoteRatio` / `quoteTokens` on `modelPolicies`), whereas DSH 0.2/0.3 never
+ * expose any of those keys.
+ */
+export function isV04CompactionConfig(raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null) return false
+  const cfg = raw as Record<string, unknown>
+  if (
+    typeof cfg['minSummaryTokens'] === 'number'
+    || typeof cfg['retainTail'] === 'boolean'
+    || typeof cfg['quoteTokens'] === 'number'
+    || typeof cfg['quoteRatio'] === 'number'
+  ) {
+    return true
+  }
+  const policies = cfg['modelPolicies']
+  if (Array.isArray(policies)) {
+    for (const item of policies) {
+      if (typeof item !== 'object' || item === null) continue
+      const p = item as Record<string, unknown>
+      if (
+        typeof p['retainTail'] === 'boolean'
+        || typeof p['quoteTokens'] === 'number'
+        || typeof p['quoteRatio'] === 'number'
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
 
 /** Default effective-read cache retention prior when a session has no steady turns yet. */
 const DEFAULT_STEADY_RETENTION_PRIOR = 0.85
@@ -244,11 +285,13 @@ export interface CompactionTriggerBreakdown {
   thresholdRatio: number
   /** Sanitized output completion reserve (maxTokens >= 0). */
   outputReserveTokens: number
+  /** Whether `outputReserveTokens` is subtracted in `remainingBudget` (false on DSH 0.4+). */
+  deductOutputReserve: boolean
   /** Sanitized automatic compaction headroom (headroomTokens >= 0). */
   headroomTokens: number
   /** Candidate 1: floor(W * thresholdRatio). */
   ratioLimit: number
-  /** Candidate 2: W - outputReserveTokens - headroomTokens (may be <= 0 on tiny windows). */
+  /** Candidate 2: W - (deductOutputReserve ? outputReserveTokens : 0) - headroomTokens (may be <= 0 on tiny windows). */
   remainingBudget: number
   /** Minimum budget floor (floor(W * 0.15)) below which fixed reserve deduction is ignored. */
   minSaneBudget: number
@@ -263,8 +306,9 @@ export interface CompactionTriggerBreakdown {
 /**
  * Compute and explain the effective compaction trigger limit `T_trigger` aligned
  * with `@deepseek-ai/dsh-compaction-basic`:
- * `max(1, floor(min(W * thresholdRatio, W - outputReserveTokens - headroomTokens)))`
- * with the small-window safeguard when `W - outputReserveTokens - headroomTokens < floor(W * 0.15)`.
+ * - DSH 0.2/0.3 (`deductOutputReserve !== false`): `max(1, floor(min(W * thresholdRatio, W - outputReserveTokens - headroomTokens)))`
+ * - DSH 0.4.0+ (`deductOutputReserve === false`): `max(1, floor(min(W * thresholdRatio, W - headroomTokens)))`
+ * with the small-window safeguard when `remainingBudget < floor(W * 0.15)`.
  * @param params - window, reserve, and compaction policy parameters.
  * @returns full arithmetic breakdown and winning branch.
  */
@@ -273,24 +317,27 @@ export function explainCompactionTriggerTokens(params: {
   thresholdRatio?: number | undefined
   headroomTokens?: number | undefined
   outputReserveTokens?: number | undefined
+  deductOutputReserve?: boolean | undefined
 }): CompactionTriggerBreakdown {
   const safeWindow = Number.isFinite(params.contextWindow) && params.contextWindow > 0 ? params.contextWindow : 1
   const windowTokens = Math.max(1, Math.floor(safeWindow))
+  const deductOutputReserve = params.deductOutputReserve !== false
   const rawRatio = params.thresholdRatio
   const thresholdRatio = typeof rawRatio === 'number' && Number.isFinite(rawRatio) && rawRatio > 0
     ? Math.min(1, rawRatio)
-    : DEFAULT_COMPACTION_THRESHOLD_RATIO
+    : (deductOutputReserve ? DEFAULT_COMPACTION_THRESHOLD_RATIO : DSH_0_4_COMPACTION_THRESHOLD_RATIO)
   const rawHeadroom = params.headroomTokens
   const headroomTokens = typeof rawHeadroom === 'number' && Number.isFinite(rawHeadroom) && rawHeadroom >= 0
     ? Math.floor(rawHeadroom)
-    : DEFAULT_COMPACTION_HEADROOM_TOKENS
+    : (deductOutputReserve ? DEFAULT_COMPACTION_HEADROOM_TOKENS : DSH_0_4_COMPACTION_HEADROOM_TOKENS)
   const rawOutputReserve = params.outputReserveTokens
   const outputReserveTokens = typeof rawOutputReserve === 'number' && Number.isFinite(rawOutputReserve) && rawOutputReserve >= 0
     ? Math.floor(rawOutputReserve)
     : 0
+  const effectiveOutputReserve = deductOutputReserve ? outputReserveTokens : 0
   const ratioLimit = Math.floor(windowTokens * thresholdRatio)
-  const remainingBudget = windowTokens - outputReserveTokens - headroomTokens
-  // When outputReserve + headroom exhausts or leaves less than 15% of the window
+  const remainingBudget = windowTokens - effectiveOutputReserve - headroomTokens
+  // When reserves exhaust or leave less than 15% of the window
   // (e.g. a 128K window with maxTokens=65536 + default headroom=65536 = -3072),
   // compaction-basic treats the fixed headroom as inapplicable rather than
   // collapsing the trigger line to 1 token. Fall back to the window ratio limit.
@@ -310,6 +357,7 @@ export function explainCompactionTriggerTokens(params: {
     windowTokens,
     thresholdRatio,
     outputReserveTokens,
+    deductOutputReserve,
     headroomTokens,
     ratioLimit,
     remainingBudget,
@@ -322,8 +370,7 @@ export function explainCompactionTriggerTokens(params: {
 
 /**
  * Compute the effective compaction trigger limit `T_trigger` aligned with
- * `@deepseek-ai/dsh-compaction-basic`:
- * `max(1, floor(min(W * thresholdRatio, W - outputReserveTokens - headroomTokens)))`.
+ * `@deepseek-ai/dsh-compaction-basic`.
  * @param params - window, reserve, and compaction policy parameters.
  * @returns positive integer trigger threshold in tokens.
  */
@@ -332,6 +379,7 @@ export function computeCompactionTriggerTokens(params: {
   thresholdRatio?: number | undefined
   headroomTokens?: number | undefined
   outputReserveTokens?: number | undefined
+  deductOutputReserve?: boolean | undefined
 }): number {
   return explainCompactionTriggerTokens(params).effectiveTriggerTokens
 }

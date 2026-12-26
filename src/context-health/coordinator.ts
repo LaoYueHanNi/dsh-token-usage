@@ -12,7 +12,7 @@ import { boundContextSummary, createUserMessage, type UserMessage } from '@deeps
 import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { estimateHeuristicTokens } from '../context-composition.ts'
-import { DEFAULT_COMPACTION_RETAIN_RATIO } from '../context-health.ts'
+import { DEFAULT_COMPACTION_RETAIN_RATIO, isV04CompactionConfig } from '../context-health.ts'
 import type { ContextHealthService } from '../context-health-service.ts'
 import { consoleLogger, type LoggerLike } from '../log.ts'
 import type { CostState } from '../wire.ts'
@@ -81,11 +81,18 @@ interface CompactionEngineLike {
   config?: {
     retainRatio?: number
     retainTokens?: number
+    retainTail?: boolean
+    minSummaryTokens?: number
+    quoteRatio?: number
+    quoteTokens?: number
     modelPolicies?: readonly {
       provider?: string
       model?: string
       retainRatio?: number
       retainTokens?: number
+      retainTail?: boolean
+      quoteRatio?: number
+      quoteTokens?: number
     }[]
   }
   compactRegion?: (
@@ -388,6 +395,18 @@ function resolveRetainBudgetTokens(input: {
   const override = input.provider !== undefined && input.model !== undefined
     ? policies?.find(p => p.provider === input.provider && p.model === input.model)
     : undefined
+  // DSH 0.4.0+ defaults `retainTail` to `false`: the host passes `retainTokens = 0`
+  // with `keepUnread = true` and embeds recent dialogue quotes in the summary
+  // instead of holding back verbatim tail turns. Match that selection budget so
+  // active `compact_context(normal)` does not stay artificially more conservative.
+  if (isV04CompactionConfig(cfg)) {
+    const retainTail = typeof override?.retainTail === 'boolean'
+      ? override.retainTail
+      : typeof cfg?.retainTail === 'boolean'
+        ? cfg.retainTail
+        : false
+    if (!retainTail) return 0
+  }
   const retainTokens = override?.retainTokens ?? cfg?.retainTokens
   if (typeof retainTokens === 'number' && Number.isFinite(retainTokens) && retainTokens >= 0) {
     return Math.round(retainTokens)

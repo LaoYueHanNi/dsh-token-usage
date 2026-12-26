@@ -39,7 +39,7 @@ describe('classifyAuxRequest', () => {
     }))).toBe('session-title')
   })
 
-  it('classifies auto-review and timeline-report by their purpose markers with or without sessionId', () => {
+  it('classifies auto-review, timeline-report, and translation by their purpose markers with or without sessionId', () => {
     expect(classifyAuxRequest(request({
       sessionId: 'session-1' as GenerateOptions['sessionId'],
       purpose: 'auto-review' as GenerateOptions['purpose'],
@@ -54,6 +54,14 @@ describe('classifyAuxRequest', () => {
     expect(classifyAuxRequest(request({
       purpose: 'timeline-report' as GenerateOptions['purpose'],
     }))).toBe('timeline-report')
+    expect(classifyAuxRequest(request({
+      sessionId: 'session-1' as GenerateOptions['sessionId'],
+      purpose: 'translation' as GenerateOptions['purpose'],
+    }))).toBe('translation')
+    expect(classifyAuxRequest(request({
+      purpose: 'translation' as GenerateOptions['purpose'],
+      system: 'custom auxiliary translation prompt without legacy prefix',
+    }))).toBe('translation')
   })
 
   it('buckets an unrecognized purpose into other even when carrying a sessionId', () => {
