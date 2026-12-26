@@ -28,7 +28,7 @@ import { ExcludedCostValue } from './ExcludedCostText.tsx'
 import type { CurrencyView } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
 import { FailureHint } from './StatCard.tsx'
-import { bandOf, failureCodeLabel, formatCost, formatRequestRate, formatRequestRateExact, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
+import { bandOf, failureCodeLabel, formatCost, formatCostExact, formatRequestRate, formatRequestRateExact, formatTimeOfDay, formatTokens, formatTtft, isSubCentCost } from './format.ts'
 import { bandClassOf } from './HitRateText.tsx'
 import type { CompactionAttributionItem, CompactionRoiRecord, RequestAdvisoryView, RequestDetailCache, RequestDetailView, SessionRequestDetails } from '../wire.ts'
 import type { ConversationStatus } from '../wire.ts'
@@ -221,6 +221,21 @@ function speedTextOf(detail: RequestDetailView): string {
  * usage-less rows show — (never a fabricated zero). */
 function costTextOf(detail: RequestDetailView, view: CurrencyView): string {
   return detail.cost !== undefined && detail.pricingStatus === 'priced' ? formatCost(detail.cost, view) : '—'
+}
+
+/** Priced cost display node: attaches a compact exact-precision HoverHint only
+ * when the converted cost falls into the sub-cent `<0.01` bucket. */
+function CostValue({ detail, view, bold = false }: {
+  detail: RequestDetailView
+  view: CurrencyView
+  bold?: boolean
+}): ReactNode {
+  const text = costTextOf(detail, view)
+  const node = bold ? <b>{text}</b> : <span>{text}</span>
+  if (detail.cost !== undefined && detail.pricingStatus === 'priced' && isSubCentCost(detail.cost, view)) {
+    return <HoverHint label={formatCostExact(detail.cost, view)} side="top" nowrap>{node}</HoverHint>
+  }
+  return node
 }
 
 /** Compact amber peak-rate marker rendered beside a peak-billed request's cost. */
@@ -527,7 +542,7 @@ function PoolRow({
             : (
               <span className={styles['costCellInner']}>
                 <PeakCostTag detail={detail} t={t} />
-                <span>{costTextOf(detail, view)}</span>
+                <CostValue detail={detail} view={view} />
               </span>
             )}
         </td>
@@ -764,7 +779,7 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
                         {t('pool.metric.cost')}{' '}
                         {latest.pricingStatus === 'excluded'
                           ? <ExcludedCostValue excludedCost={latest.excludedCost} view={view} t={t} compact />
-                          : <><b>{costTextOf(latest, view)}</b><PeakCostTag detail={latest} t={t} /></>}
+                          : <><CostValue detail={latest} view={view} bold /><PeakCostTag detail={latest} t={t} /></>}
                       </span>
                       <span>{t('pool.metric.cacheRead')} <b>{tokenTextOf(latest.cacheReadTokens)}</b></span>
                       {showCacheWrite && <span>{t('pool.metric.cacheWrite')} <b>{tokenTextOf(latest.cacheWriteTokens)}</b></span>}

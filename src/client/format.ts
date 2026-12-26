@@ -197,17 +197,125 @@ export function currencyViewOf(summary: Pick<StatsCostTotalsFields, 'currency' |
 }
 
 /**
- * Cost as display text: two decimals plus the view's symbol SUFFIXED —
- * `1.25¥` — matching the dock row's number-first unit idiom (`12.2M tok`,
- * `98%`), where every reading leads with its magnitude. USD divides the
- * wire's RMB amount by the exchange rate (`0.18$` under a rate-7 view).
- * A cost is always shown, never omitted.
+ * Floor below which a converted monetary figure is treated as exact zero,
+ * filtering IEEE-754 subtraction noise (e.g. `tree.totalCost - self.totalCost`)
+ * while preserving every genuine 1-token charge (>= ~1e-8 even after USD FX).
+ */
+export const COST_ZERO_EPSILON = 1e-9
+
+/**
+ * Smallest two-decimal monetary display unit (`0.01` in the active display
+ * currency). Positive converted amounts strictly below this render as `<0.01`.
+ */
+export const COST_SUB_CENT_THRESHOLD = 0.01
+
+/** Convert a wire RMB cost into a non-negative finite display-currency amount,
+ * clamping floating-point residue at `<= COST_ZERO_EPSILON` to exact `0`. */
+function convertedCostOf(cost: number, view: CurrencyView): number {
+  if (!Number.isFinite(cost) || !Number.isFinite(view.rate) || view.rate <= 0) return 0
+  const converted = cost / view.rate
+  if (!Number.isFinite(converted) || converted <= COST_ZERO_EPSILON) return 0
+  return converted
+}
+
+/** Strip trailing fractional zeroes while keeping at least `minDecimals` digits. */
+function trimFractionalZeroes(fixed: string, minDecimals: number): string {
+  const dot = fixed.indexOf('.')
+  if (dot < 0) return fixed
+  let end = fixed.length
+  const floor = dot + 1 + minDecimals
+  while (end > floor && fixed.charCodeAt(end - 1) === 48) {
+    end -= 1
+  }
+  return fixed.slice(0, end)
+}
+
+/**
+ * Whether `cost` is a genuine positive charge strictly below one display cent
+ * (`COST_ZERO_EPSILON < cost / view.rate < 0.01`). Single source of truth used
+ * by UI surfaces to decide whether to attach an exact-precision hover hint.
  * @param cost - a non-negative cost in ¥ (as carried on the wire).
  * @param view - the display currency view.
- * @returns e.g. `1.25¥`, or `0.18$` under a rate-7 USD view.
+ */
+export function isSubCentCost(cost: number, view: CurrencyView = CNY_VIEW): boolean {
+  const converted = convertedCostOf(cost, view)
+  return converted > 0 && converted < COST_SUB_CENT_THRESHOLD
+}
+
+/**
+ * Cost as display text: two decimals plus the view's symbol SUFFIXED —
+ * `1.25￥` — matching the dock row's number-first unit idiom (`12.2M tok`,
+ * `98%`), where every reading leads with its magnitude. USD divides the
+ * wire's RMB amount by the exchange rate (`0.18$` under a rate-7 view).
+ * Genuine positive charges strictly below `0.01` in the active display
+ * currency render as `<0.01￥` / `<0.01$` so tiny billed requests never masquerade
+ * as zero-cost or excluded rows; exact zero (and floating-point residue at
+ * `<= COST_ZERO_EPSILON`) stays `0.00￥` / `0.00$`.
+ * @param cost - a non-negative cost in ¥ (as carried on the wire).
+ * @param view - the display currency view.
+ * @returns e.g. `1.25￥`, `<0.01￥`, or `0.18$` under a rate-7 USD view.
  */
 export function formatCost(cost: number, view: CurrencyView = CNY_VIEW): string {
-  return `${(cost / view.rate).toFixed(2)}${view.symbol}`
+  const converted = convertedCostOf(cost, view)
+  if (converted === 0) return `0.00${view.symbol}`
+  if (converted < COST_SUB_CENT_THRESHOLD) return `<0.01${view.symbol}`
+  return `${converted.toFixed(2)}${view.symbol}`
+}
+
+/**
+ * Higher-precision cost text for hover hints on sub-cent figures:
+ * - Zero / `>= 0.01`: matches {@link formatCost}.
+ * - `[0.0001, 0.00995)`: four decimals (`0.0034￥`).
+ * - `[0.00995, 0.01)`: up to six decimals without rounding up to `0.0100`, so
+ *   the tooltip never contradicts the `<0.01` main label.
+ * - `(COST_ZERO_EPSILON, 0.0001)`: up to six decimals stripped of trailing
+ *   zeroes, or `<0.000001` below `1e-6` so tiny billed charges never read `0.0000`.
+ * @param cost - a non-negative cost in ¥ (as carried on the wire).
+ * @param view - the display currency view.
+ */
+export function formatCostExact(cost: number, view: CurrencyView = CNY_VIEW): string {
+  const converted = convertedCostOf(cost, view)
+  if (converted === 0) return `0.00${view.symbol}`
+  if (converted >= COST_SUB_CENT_THRESHOLD) return `${converted.toFixed(2)}${view.symbol}`
+  if (converted < 1e-6) return `<0.000001${view.symbol}`
+  if (converted < 0.0001) {
+    return `${trimFractionalZeroes(converted.toFixed(6), 4)}${view.symbol}`
+  }
+  const fourDec = converted.toFixed(4)
+  if (Number(fourDec) < COST_SUB_CENT_THRESHOLD) {
+    return `${fourDec}${view.symbol}`
+  }
+  const sixDec = converted.toFixed(6)
+  if (Number(sixDec) < COST_SUB_CENT_THRESHOLD) {
+    return `${trimFractionalZeroes(sixDec, 4)}${view.symbol}`
+  }
+  return `0.009999${view.symbol}`
+}
+
+/**
+ * Compact cost label for chart Y-axis ticks and average-line annotations.
+ * Unlike {@link formatCost}, positive sub-cent tick values render with 3–4
+ * fractional digits (e.g. `0.002￥`, `0.0025￥`) instead of collapsing multiple
+ * ticks into duplicate `<0.01￥` labels.
+ * @param cost - a non-negative cost in ¥ (as carried on the wire).
+ * @param view - the display currency view.
+ */
+export function formatCostAxisTick(cost: number, view: CurrencyView = CNY_VIEW): string {
+  const converted = convertedCostOf(cost, view)
+  if (converted === 0) return `0.00${view.symbol}`
+  if (converted >= COST_SUB_CENT_THRESHOLD) return `${converted.toFixed(2)}${view.symbol}`
+  if (converted >= 0.001) {
+    const fixed = converted.toFixed(4)
+    if (Number(fixed) >= COST_SUB_CENT_THRESHOLD) return `0.0099${view.symbol}`
+    return `${trimFractionalZeroes(fixed, 3)}${view.symbol}`
+  }
+  if (converted >= 0.0001) {
+    return `${trimFractionalZeroes(converted.toFixed(4), 4)}${view.symbol}`
+  }
+  if (converted >= 1e-6) {
+    return `${trimFractionalZeroes(converted.toFixed(6), 4)}${view.symbol}`
+  }
+  return `<0.000001${view.symbol}`
 }
 
 /**
@@ -345,13 +453,23 @@ export function auxCallCount(totals: Pick<UsageTotals, 'requests' | 'failures'>)
 }
 
 /**
- * Format a compact budget number with thousand separators: non-finite or `<= 0`
- * yields `'0'`, `>= 100` rounds to integer, `>= 10` keeps at most 1 decimal,
- * and `< 10` keeps up to 2 decimals.
+ * Format a compact budget number with thousand separators: non-finite or
+ * `<= COST_ZERO_EPSILON` yields `'0'`, genuine positive values `< 0.01` yield
+ * `'<0.01'` (unless `allowSubCent: false`, used for configured limits),
+ * `>= 100` rounds to integer, `>= 10` keeps at most 1 decimal, and `< 10`
+ * keeps up to 2 decimals.
  * @param amount - budget spent or limit value.
+ * @param options - pass `{ allowSubCent: false }` for configured budget limits.
  */
-export function formatBudgetNumber(amount: number): string {
-  if (!Number.isFinite(amount) || amount <= 0) return '0'
+export function formatBudgetNumber(
+  amount: number,
+  options?: { allowSubCent?: boolean },
+): string {
+  if (!Number.isFinite(amount) || amount <= COST_ZERO_EPSILON) return '0'
+  if (amount < COST_SUB_CENT_THRESHOLD) {
+    if (options?.allowSubCent !== false) return '<0.01'
+    return Number(amount.toFixed(4)).toLocaleString('en-US', { maximumFractionDigits: 4 })
+  }
   if (amount >= 100) return Math.round(amount).toLocaleString('en-US')
   if (amount >= 10) return Number(amount.toFixed(1)).toLocaleString('en-US', { maximumFractionDigits: 1 })
   return Number(amount.toFixed(2)).toLocaleString('en-US', { maximumFractionDigits: 2 })
@@ -359,7 +477,7 @@ export function formatBudgetNumber(amount: number): string {
 
 /**
  * Format a compact budget figure for the given display currency with a suffixed
- * symbol matching {@link formatCost} (`200￥`, `6,000￥`, `55.6￥`, `5$`).
+ * symbol matching {@link formatCost} (`200￥`, `6,000￥`, `55.6￥`, `5$`, `<0.01￥`).
  * @param amount - non-negative amount in `currency`.
  * @param currency - active display currency (`'CNY'` or `'USD'`).
  */
@@ -369,6 +487,8 @@ export function formatBudgetAmount(amount: number, currency: DisplayCurrency): s
 
 /**
  * Format a budget `spent / limit` pair with a single trailing currency symbol.
+ * Sub-cent positive `spent` values render as `<0.01`, while configured `limit`
+ * values never collapse into `<0.01`.
  * @param spent - spent amount in `currency`, or `null` when pricing is unavailable.
  * @param limit - positive budget limit in `currency`.
  * @param currency - active display currency (`'CNY'` or `'USD'`).
@@ -383,7 +503,7 @@ export function formatBudgetPair(
   const sym = currency === 'USD' ? '$' : '￥'
   const sep = compact ? '/' : ' / '
   const left = spent === null ? '—' : formatBudgetNumber(spent)
-  return `${left}${sep}${formatBudgetNumber(limit)}${sym}`
+  return `${left}${sep}${formatBudgetNumber(limit, { allowSubCent: false })}${sym}`
 }
 
 /**

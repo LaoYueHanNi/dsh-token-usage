@@ -473,7 +473,12 @@ describe('TokenUsageSection', () => {
     expect(screen.getByText('请求数')).toBeTruthy()
     expect(screen.getByText('4')).toBeTruthy()
     expect(screen.getByText('失败 1')).toBeTruthy()
-    expect(screen.getAllByText('0.00￥').length).toBeGreaterThan(0)
+    // SUMMARY.totalCost is 0.0014 -> sub-cent display '<0.01￥' with exact hover hint.
+    const subCentCostNodes = screen.getAllByText('<0.01￥')
+    expect(subCentCostNodes.length).toBeGreaterThan(0)
+    fireEvent.mouseEnter(subCentCostNodes[0]!)
+    expect(screen.getByRole('tooltip').textContent).toBe('0.0014￥')
+    fireEvent.mouseLeave(subCentCostNodes[0]!)
     expect(screen.getByText('47')).toBeTruthy()
     expect(screen.getByText('9.1%')).toBeTruthy()
     // Same four-bucket colour as the header chip: 9.1% is `critical`.

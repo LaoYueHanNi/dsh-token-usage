@@ -396,4 +396,18 @@ describe('OverviewBoard', () => {
     expect(tip.textContent).toContain('87.50￥')
     expect(tip.textContent).toContain('10.00￥')
   })
+
+  it('shows <0.01￥ with an exact-precision HoverHint for sub-cent total cost and keeps exact zero plain', () => {
+    const { rerender } = render(board({ totalCost: 0.0034 }))
+    const subCentEl = screen.getByText('<0.01￥')
+    fireEvent.mouseEnter(subCentEl)
+    expect(screen.getByRole('tooltip').textContent).toBe('0.0034￥')
+    fireEvent.mouseLeave(subCentEl)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    rerender(board({ totalCost: 0 }))
+    const zeroEl = screen.getByText('0.00￥')
+    fireEvent.mouseEnter(zeroEl)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
 })

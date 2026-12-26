@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCost, formatRate, formatRateWithSymbol, overheadTooltip, providerLabel } from '../src/client/format.ts'
+import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCost, formatCostAxisTick, formatCostExact, formatRate, formatRateWithSymbol, isSubCentCost, overheadTooltip, providerLabel } from '../src/client/format.ts'
 import { en, zh } from '../src/client/locales.ts'
 
 const t = ((key: string): string => (zh as Record<string, string>)[key] ?? key) as TranslateNS<'token-usage'>
@@ -23,6 +23,66 @@ describe('formatCost', () => {
     expect(formatCost(7, usd)).toBe('1.00$')
     // 123.45 RMB ÷ 7 = 17.6357… → 17.64$.
     expect(formatCost(123.45, usd)).toBe('17.64$')
+  })
+
+  it('shows <0.01 for genuine positive charges strictly below 0.01 in display currency', () => {
+    // Sub-cent CNY charges (including the 0.005 rounding boundary) stay '<0.01￥'.
+    expect(formatCost(0.00001)).toBe('<0.01￥')
+    expect(formatCost(0.0049)).toBe('<0.01￥')
+    expect(formatCost(0.005)).toBe('<0.01￥')
+    expect(formatCost(0.00999)).toBe('<0.01￥')
+    expect(formatCost(0.01)).toBe('0.01￥')
+
+    // Zero, non-positive, non-finite, and IEEE-754 subtraction residue stay '0.00'.
+    expect(formatCost(0)).toBe('0.00￥')
+    expect(formatCost(-0.002)).toBe('0.00￥')
+    expect(formatCost(Number.NaN)).toBe('0.00￥')
+    expect(formatCost(1e-16)).toBe('0.00￥')
+    expect(formatCost(1e-9)).toBe('0.00￥')
+
+    // Threshold applies AFTER currency conversion.
+    const usd = currencyViewOf({ currency: 'USD', usdExchangeRate: 7 })
+    expect(formatCost(0.05, usd)).toBe('<0.01$') // 0.00714…$
+    expect(formatCost(0.069, usd)).toBe('<0.01$') // 0.00985…$
+    expect(formatCost(0.07, usd)).toBe('0.01$') // 0.01$
+  })
+})
+
+describe('isSubCentCost & formatCostExact & formatCostAxisTick', () => {
+  it('identifies sub-cent positive charges consistently with formatCost', () => {
+    const usd = currencyViewOf({ currency: 'USD', usdExchangeRate: 7 })
+    expect(isSubCentCost(0)).toBe(false)
+    expect(isSubCentCost(1e-16)).toBe(false)
+    expect(isSubCentCost(0.0034)).toBe(true)
+    expect(isSubCentCost(0.00999)).toBe(true)
+    expect(isSubCentCost(0.01)).toBe(false)
+    expect(isSubCentCost(0.05, usd)).toBe(true)
+    expect(isSubCentCost(0.07, usd)).toBe(false)
+  })
+
+  it('formats exact hover values without rounding up to 0.0100 or collapsing to 0.0000', () => {
+    expect(formatCostExact(0)).toBe('0.00￥')
+    expect(formatCostExact(0.0034)).toBe('0.0034￥')
+    expect(formatCostExact(0.005)).toBe('0.0050￥')
+    expect(formatCostExact(0.00994)).toBe('0.0099￥')
+    expect(formatCostExact(0.00995)).toBe('0.00995￥')
+    expect(formatCostExact(0.0099999)).toBe('0.009999￥')
+    expect(formatCostExact(0.00004)).toBe('0.00004￥')
+    expect(formatCostExact(5e-8)).toBe('<0.000001￥')
+    expect(formatCostExact(0.01)).toBe('0.01￥')
+    const usd = currencyViewOf({ currency: 'USD', usdExchangeRate: 7 })
+    expect(formatCostExact(0.028, usd)).toBe('0.0040$')
+  })
+
+  it('keeps sub-cent chart Y-axis ticks distinct instead of repeating <0.01', () => {
+    expect(formatCostAxisTick(0)).toBe('0.00￥')
+    expect(formatCostAxisTick(0.001)).toBe('0.001￥')
+    expect(formatCostAxisTick(0.0025)).toBe('0.0025￥')
+    expect(formatCostAxisTick(0.005)).toBe('0.005￥')
+    expect(formatCostAxisTick(0.0004)).toBe('0.0004￥')
+    expect(formatCostAxisTick(0.01)).toBe('0.01￥')
+    const usd = currencyViewOf({ currency: 'USD', usdExchangeRate: 7 })
+    expect(formatCostAxisTick(0.014, usd)).toBe('0.002$')
   })
 })
 
@@ -184,5 +244,18 @@ describe('budget formatting', () => {
     expect(formatBudgetPair(55.6, 6000, 'CNY', true)).toBe('55.6/6,000￥')
     expect(formatBudgetPair(0.25, 100, 'USD')).toBe('0.25 / 100$')
     expect(formatBudgetPair(null, 50, 'USD', true)).toBe('—/50$')
+  })
+
+  it('formats sub-cent positive spent/projected figures as <0.01 while preserving configured limits', () => {
+    expect(formatBudgetNumber(1e-12)).toBe('0')
+    expect(formatBudgetNumber(0.003)).toBe('<0.01')
+    expect(formatBudgetNumber(0.005)).toBe('<0.01')
+    expect(formatBudgetNumber(0.01)).toBe('0.01')
+    expect(formatBudgetNumber(0.005, { allowSubCent: false })).toBe('0.005')
+    expect(formatBudgetAmount(0.003, 'CNY')).toBe('<0.01￥')
+    expect(formatBudgetAmount(0.003, 'USD')).toBe('<0.01$')
+    expect(formatBudgetPair(0.003, 200, 'CNY')).toBe('<0.01 / 200￥')
+    expect(formatBudgetPair(0.003, 200, 'CNY', true)).toBe('<0.01/200￥')
+    expect(formatBudgetPair(0.002, 0.005, 'CNY')).toBe('<0.01 / 0.005￥')
   })
 })

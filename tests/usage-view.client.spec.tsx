@@ -1137,6 +1137,53 @@ describe('UsageView request pool', () => {
     expect(screen.getByRole('tooltip').textContent).toContain('内容安全拒绝 (CONTENT_REFUSED)')
   })
 
+  it('shows <0.01￥ with an exact-precision HoverHint for sub-cent request pool costs while leaving zero and >=0.01 plain', () => {
+    const props = { focusId: 'root', view: { symbol: '￥' as const, rate: 1 }, t }
+    const latestTiny = { ...LOSS_ROW, id: 'req-latest-tiny', cost: 0.0034, pricingStatus: 'priced' as const }
+    const histTiny = { ...LOSS_ROW, id: 'req-hist-tiny', cost: 0.0005, pricingStatus: 'priced' as const }
+    const histZero = { ...LOSS_ROW, id: 'req-hist-zero', cost: 0, pricingStatus: 'priced' as const }
+    const histRegular = { ...LOSS_ROW, id: 'req-hist-regular', cost: 0.02, pricingStatus: 'priced' as const }
+    const histExcludedTiny = {
+      ...LOSS_ROW,
+      id: 'req-hist-excluded-tiny',
+      cost: 0,
+      excludedCost: 0.0021,
+      pricingStatus: 'excluded' as const,
+    }
+    render(
+      <RequestPoolSections
+        {...props}
+        details={summaryWithRequestDetails([latestTiny, histTiny, histZero, histRegular, histExcludedTiny]).requestDetails!}
+      />,
+    )
+    const latest = screen.getByRole('region', { name: '最新请求' })
+    const latestCostEl = within(latest).getByText('<0.01￥')
+    fireEvent.mouseEnter(latestCostEl)
+    expect(screen.getByRole('tooltip').textContent).toBe('0.0034￥')
+    fireEvent.mouseLeave(latestCostEl)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    const table = screen.getByRole('table')
+    const subCentCells = within(table).getAllByText('<0.01￥')
+    expect(subCentCells).toHaveLength(2)
+
+    fireEvent.mouseEnter(subCentCells[0]!)
+    expect(screen.getByRole('tooltip').textContent).toBe('0.0005￥')
+    fireEvent.mouseLeave(subCentCells[0]!)
+
+    fireEvent.mouseEnter(subCentCells[1]!)
+    expect(screen.getByRole('tooltip').textContent).toBe('0.0021￥')
+    fireEvent.mouseLeave(subCentCells[1]!)
+
+    const zeroCell = within(table).getByText('0.00￥')
+    fireEvent.mouseEnter(zeroCell)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    const regularCell = within(table).getByText('0.02￥')
+    fireEvent.mouseEnter(regularCell)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it.each(['CONTENT_REFUSED', 'RATE_LIMIT', undefined])('keeps retry priority and explains retry cause %s', async code => {
     stubFetch({
       root: summaryWithRequestDetails([REFUSED_ROW], 0, {

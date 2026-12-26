@@ -206,6 +206,12 @@ describe('bill-share SVG cards', () => {
     expect(svg).toContain('&lt;script&gt;&quot;&amp;')
   })
 
+  it('escapes sub-cent <0.01 total cost safely in bill-share SVG', () => {
+    const tiny = { ...week, totalCost: 0.0042 }
+    const svg = renderBillShareSvg(tiny, { theme, label: '近 7 天' }).svg
+    expect(svg).toContain('&lt;0.01￥')
+  })
+
   it('renders an empty-state card for a range without usage', () => {
     const empty: BillShareSummary = {
       ...week,

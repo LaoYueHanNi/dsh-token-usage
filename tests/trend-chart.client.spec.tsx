@@ -696,4 +696,34 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     fireEvent.keyDown(hits[1]!, { key: 'Escape' })
     expect(container.querySelector('[data-active-pill="true"]')).toBeNull()
   })
+
+  it('keeps sub-cent cost Y-axis ticks distinct while formatting point tooltip costs as <0.01', () => {
+    const tinyRows: UsageDayRow[] = [
+      {
+        day: '2026-03-01',
+        cost: 0.0012,
+        totals: { requests: 1, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      },
+      {
+        day: '2026-03-02',
+        cost: 0.0038,
+        totals: { requests: 2, inputTokens: 300, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      },
+    ]
+    const { container } = render(
+      <TrendChart rows={tinyRows} metric="cost" costAvailable={true} t={t} />,
+    )
+    const yTicks = Array.from(container.querySelectorAll('text[text-anchor="end"]'))
+      .map(el => el.textContent ?? '')
+    expect(yTicks.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(yTicks).size).toBe(yTicks.length)
+    expect(yTicks.every(label => !label.startsWith('<0.01'))).toBe(true)
+    expect(yTicks).toContain('0.001￥')
+    expect(yTicks).toContain('0.004￥')
+
+    const hits = container.querySelectorAll('rect[role="button"]')
+    fireEvent.mouseEnter(hits[0]!)
+    const tooltip = container.querySelector('[data-trend-tooltip="true"]')
+    expect(tooltip?.textContent).toContain('<0.01￥')
+  })
 })

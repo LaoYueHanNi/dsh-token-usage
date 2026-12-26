@@ -262,4 +262,27 @@ describe('csv-export', () => {
     expect(enLines[1]).toContain(',Peak,,Included,1.5000')
     expect(enLines[2]).toContain(',Peak,,Not included,0.0000')
   })
+
+  it('keeps sub-cent costs as raw four-decimal numbers in CSV (never "<0.01")', () => {
+    const t = new Date(2026, 11, 6, 10, 0, 0).getTime()
+    const { csv } = exportRecordsCsv([
+      {
+        record: {
+          time: t,
+          sessionId: 's-tiny',
+          model: 'deepseek-chat',
+          provider: 'deepseek-official',
+          usage: { inputTokens: 20, outputTokens: 10 },
+        },
+        project: 'demo',
+        sessionTitle: 'Tiny',
+        model: 'deepseek-chat',
+        providerName: 'DeepSeek',
+        isPeak: undefined,
+        costRmb: 0.0034,
+      },
+    ], baseCtx({ lang: 'zh' }))
+    expect(csv).toContain(',计入,0.0034')
+    expect(csv).not.toContain('<0.01')
+  })
 })

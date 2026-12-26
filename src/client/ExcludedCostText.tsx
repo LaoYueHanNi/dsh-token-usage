@@ -9,7 +9,8 @@ import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CostState } from '../wire.ts'
 import type { CurrencyView } from './format.ts'
-import { formatCost } from './format.ts'
+import { formatCost, formatCostExact, isSubCentCost } from './format.ts'
+import { HoverHint } from './HoverHint.tsx'
 import { costsAvailable } from './PricingStatus.tsx'
 import styles from './ExcludedCostText.module.css'
 
@@ -56,19 +57,33 @@ export function costCardDisplay({
     return { value: '—', valueMuted: false }
   }
   if (totalCost === 0 && excludedProviderCount !== undefined && excludedProviderCount > 0) {
+    const refSpan = excludedCost !== undefined && excludedCost > 0
+      ? (
+          <span className={styles['heroStrike']} data-excluded-hero-ref="true">
+            {formatCost(excludedCost, view)}
+          </span>
+        )
+      : null
     return {
       valueMuted: true,
       value: (
         <>
           <span>{formatCost(0, view)}</span>
-          {excludedCost !== undefined && excludedCost > 0
-            ? <span className={styles['heroStrike']} data-excluded-hero-ref="true">{formatCost(excludedCost, view)}</span>
-            : null}
+          {refSpan !== null && excludedCost !== undefined && isSubCentCost(excludedCost, view)
+            ? <HoverHint label={formatCostExact(excludedCost, view)} side="bottom" nowrap>{refSpan}</HoverHint>
+            : refSpan}
         </>
       ),
     }
   }
-  return { value: formatCost(totalCost, view), valueMuted: false }
+  const text = formatCost(totalCost, view)
+  if (isSubCentCost(totalCost, view)) {
+    return {
+      value: <HoverHint label={formatCostExact(totalCost, view)} side="bottom" nowrap><span>{text}</span></HoverHint>,
+      valueMuted: false,
+    }
+  }
+  return { value: text, valueMuted: false }
 }
 
 /**
@@ -88,15 +103,21 @@ export function ExcludedCostValue({
   t: TranslateNS<'token-usage'>
   compact?: boolean | undefined
 }): ReactNode {
-  const refText = available && excludedCost !== undefined ? formatCost(excludedCost, view) : '—'
+  const hasRef = available && excludedCost !== undefined
+  const refText = hasRef ? formatCost(excludedCost, view) : '—'
+  const refSpan = (
+    <span className={hasRef ? styles['strike'] : styles['dash']}>
+      {refText}
+    </span>
+  )
   return (
     <span
       className={compact ? `${styles['wrap']} ${styles['compact']}` : styles['wrap']}
       data-excluded-cost="true"
     >
-      <span className={available && excludedCost !== undefined ? styles['strike'] : styles['dash']}>
-        {refText}
-      </span>
+      {hasRef && isSubCentCost(excludedCost, view)
+        ? <HoverHint label={formatCostExact(excludedCost, view)} side="top" nowrap>{refSpan}</HoverHint>
+        : refSpan}
       <span className={styles['badge']} data-excluded-badge="true">
         {t('providerCost.excludedBadge')}
       </span>

@@ -256,6 +256,28 @@ describe('BudgetBar', () => {
     expect(screen.queryByRole('button', { name: '调整' })).toBeNull()
   })
 
+  it('renders <0.01 spent consistently with the 2% minimum progress fill for sub-cent spending', () => {
+    const { container } = render(
+      <BudgetBar
+        budget={{
+          currency: 'CNY',
+          warnRatio: 0.8,
+          hardBlock: false,
+          costReady: true,
+          periods: [
+            { period: 'daily', key: '2026-12-06', limit: 200, spent: 0.003, ratio: 0.003 / 200, level: 'ok' },
+          ],
+          overall: 'ok',
+          blocked: false,
+        }}
+        t={t}
+      />,
+    )
+    expect(screen.getByText('<0.01 / 200￥')).toBeTruthy()
+    const fill = container.querySelector('[class*="fill"]') as HTMLElement
+    expect(fill.style.width).toBe('2%')
+  })
+
   it('renders warn, exceeded, hard-block pill, dual-period divider, and Adjust callback', () => {
     const onOpenSettings = vi.fn()
     const { container } = render(

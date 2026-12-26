@@ -16,7 +16,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AuxKind, BucketCosts, DailySlot, RequestAuxDetail, RequestPoint, UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
 import { peakWindowsInEpochSpan, peakWindowsOnLocalDay } from '../wire.ts'
 import type { CurrencyView } from './format.ts'
-import { formatCost, formatTokens } from './format.ts'
+import { formatCost, formatCostAxisTick, formatTokens } from './format.ts'
 import { formatCompactBytes } from './ImageCompressedViews.tsx'
 import { tickValues } from './trend-chart/axis.ts'
 import { barLayout, maxSequenceBars, stackedBarSegments } from './trend-chart/bars.ts'
@@ -315,6 +315,11 @@ function pointValueOf(
 /** Format one scalar chart value according to the active metric and currency view. */
 export function formatMetricValue(value: number, metric: TrendChartMetric, view: CurrencyView): string {
   return metric === 'cost' ? formatCost(value, view) : formatTokens(value)
+}
+
+/** Format one Y-axis tick or average-line label (keeps sub-cent cost ticks distinct). */
+function formatAxisValue(value: number, metric: TrendChartMetric, view: CurrencyView): string {
+  return metric === 'cost' ? formatCostAxisTick(value, view) : formatTokens(value)
 }
 
 /** Localized display label for an auxiliary call category. */
@@ -1036,7 +1041,7 @@ function TrendChartInner({
           <g key={tick}>
             <line x1={leftMargin} y1={y(tick)} x2={width - rightMargin} y2={y(tick)} className={styles['grid']} />
             <text x={leftMargin - 6} y={y(tick) + 3} textAnchor="end" className={styles['tick']}>
-              {formatMetricValue(tick, effectiveMetric, view)}
+              {formatAxisValue(tick, effectiveMetric, view)}
             </text>
           </g>
         ))}
@@ -1113,7 +1118,7 @@ function TrendChartInner({
                 y={y(avgValue) + 3}
                 className={styles['avgLabel']}
               >
-                {t('chart.avg', { value: formatMetricValue(avgValue, effectiveMetric, view) })}
+                {t('chart.avg', { value: formatAxisValue(avgValue, effectiveMetric, view) })}
               </text>
             </g>
           )
