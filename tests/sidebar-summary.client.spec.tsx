@@ -369,4 +369,30 @@ describe('SidebarSummaryCard (dual-state UI & HoverHint)', () => {
     expect(openPanel).toHaveBeenCalledTimes(1)
     controller.dispose()
   })
+
+  it('labels the current off-peak period as 谷时 in the status slot, matching the popover badge', async () => {
+    // Saturday 20:00 Beijing — weekday-only peak slots are inactive.
+    const nowMs = Date.UTC(2026, 11, 26, 12, 0, 0)
+    const payload = makePayload({ asOf: nowMs, day: '2026-12-26' })
+    const controller = new SidebarSummaryController({
+      now: () => nowMs,
+      fetchSummary: async () => payload,
+    })
+    controller.start()
+    await vi.waitFor(() => { expect(controller.getSnapshot().data).not.toBeNull() })
+
+    try {
+      render(<SidebarSummaryCard wide controller={controller} openPanel={vi.fn()} t={t} />)
+      const trigger = screen.getByRole('button')
+      expect(trigger.getAttribute('data-tone')).toBe('offpeak')
+      expect(trigger.querySelector('[data-sidebar-summary-status]')?.textContent).toBe('谷时')
+      expect(trigger.getAttribute('aria-label')).toContain('谷时')
+
+      fireEvent.mouseEnter(trigger)
+      const tooltip = screen.getByRole('tooltip')
+      expect(tooltip.querySelector('[data-peak="offpeak"]')?.textContent).toContain('谷时')
+    } finally {
+      controller.dispose()
+    }
+  })
 })

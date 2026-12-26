@@ -353,7 +353,7 @@ export const zh = {
   'card.sidebarEntry.pinned': '顶部导航行',
   'card.sidebarEntry.summary': '底部常驻迷你摘要',
   'sidebarSummary.status.peak': '高峰',
-  'sidebarSummary.status.offPeak': '平价',
+  'sidebarSummary.status.offPeak': '谷时',
   'sidebarSummary.status.warn': '预警',
   'sidebarSummary.status.exceeded': '超额',
   'sidebarSummary.popover.fallbackTitle': 'Token 用量',
