@@ -8,62 +8,22 @@
  */
 
 import type { UsageDayRow, UsageHourRow, UsageTotals } from '../wire.ts'
+import { dayKeyOf } from '../date-range.ts'
+
+export {
+  dayKeyOf,
+  lastMonthRange,
+  lastWeekRange,
+  monthToDateRange,
+  shiftedDayKey,
+  weekToDateRange,
+  yesterdayRange,
+  type LocalDayRange,
+} from '../date-range.ts'
 
 /** Total tokens across the four buckets (billed input = input + cacheRead + cacheWrite). */
 export function totalTokens(totals: UsageTotals): number {
   return totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
-}
-
-/** Local `YYYY-MM-DD` key of a date, matching the host's day-file convention. */
-export function dayKeyOf(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${date.getFullYear()}-${month}-${day}`
-}
-
-/** Local day key of today shifted by whole days (test seam on `now`). */
-export function shiftedDayKey(deltaDays: number, now: () => Date = () => new Date()): string {
-  const date = now()
-  date.setDate(date.getDate() + deltaDays)
-  return dayKeyOf(date)
-}
-
-/** Local `[yesterday, yesterday]` inclusive day range (test seam on `now`). */
-export function yesterdayRange(now: () => Date = () => new Date()): { from: string; to: string } {
-  const day = shiftedDayKey(-1, now)
-  return { from: day, to: day }
-}
-
-/** Local month-to-date `[YYYY-MM-01, today]` inclusive day range (test seam on `now`). */
-export function monthToDateRange(now: () => Date = () => new Date()): { from: string; to: string } {
-  const today = now()
-  const first = new Date(today.getFullYear(), today.getMonth(), 1)
-  return { from: dayKeyOf(first), to: dayKeyOf(today) }
-}
-
-/** Local week-to-date `[this Monday, today]` inclusive day range (test seam on `now`). */
-export function weekToDateRange(now: () => Date = () => new Date()): { from: string; to: string } {
-  const today = now()
-  const dowMon = (today.getDay() + 6) % 7 // Mon = 0 .. Sun = 6
-  const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - dowMon)
-  return { from: dayKeyOf(monday), to: dayKeyOf(today) }
-}
-
-/** Local previous calendar week `[last Monday, last Sunday]` inclusive day range (test seam on `now`). */
-export function lastWeekRange(now: () => Date = () => new Date()): { from: string; to: string } {
-  const today = now()
-  const dowMon = (today.getDay() + 6) % 7 // Mon = 0 .. Sun = 6
-  const lastMon = new Date(today.getFullYear(), today.getMonth(), today.getDate() - dowMon - 7)
-  const lastSun = new Date(today.getFullYear(), today.getMonth(), today.getDate() - dowMon - 1)
-  return { from: dayKeyOf(lastMon), to: dayKeyOf(lastSun) }
-}
-
-/** Local previous calendar month `[prev-YYYY-MM-01, prev-YYYY-MM-last]` inclusive day range (test seam on `now`). */
-export function lastMonthRange(now: () => Date = () => new Date()): { from: string; to: string } {
-  const today = now()
-  const first = new Date(today.getFullYear(), today.getMonth() - 1, 1)
-  const last = new Date(today.getFullYear(), today.getMonth(), 0)
-  return { from: dayKeyOf(first), to: dayKeyOf(last) }
 }
 
 /** A month the calendar panel shows (month is 0-based like Date). */

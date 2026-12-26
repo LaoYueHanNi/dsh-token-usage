@@ -1243,4 +1243,548 @@ describe('token_usage_stats agent tool', () => {
     assertValidOutput(tool, afterUnload)
     expect(afterUnload.quota).toEqual({ status: 'disabled' })
   })
+
+  it('resolves natural calendar range presets (yesterday/this_week/last_week/this_month/last_month) and computes summary comparisons on demand', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-tool-ranges-comp-'))
+    // Wednesday 2026-12-09 15:00 local time
+    const nowMs = new Date(2026, 11, 9, 15, 0, 0).getTime()
+    const mkTime = (year: number, month: number, day: number, hour = 10) =>
+      new Date(year, month - 1, day, hour, 0, 0).getTime()
+
+    const records = [
+      // Current week Mon 2026-12-07..Wed 2026-12-09 (3 days): 2 reqs, 300k tokens, ¥1.0, cacheHitRate = 100k / 200k = 0.5
+      {
+        requestId: 'r-this-week-1',
+        time: mkTime(2026, 12, 9, 10),
+        sessionId: 'sess-w',
+        model: 'deepseek-chat',
+        provider: 'ds-main',
+        usage: { inputTokens: 50_000, outputTokens: 50_000, cacheReadTokens: 50_000 },
+      },
+      {
+        requestId: 'r-yesterday',
+        time: mkTime(2026, 12, 8, 10),
+        sessionId: 'sess-w',
+        model: 'deepseek-chat',
+        provider: 'ds-main',
+        usage: { inputTokens: 50_000, outputTokens: 50_000, cacheReadTokens: 50_000 },
+      },
+      // Last week Mon 2026-11-30..Sun 2026-12-06 (7 days): 1 req on 2026-12-02, 200k tokens, cacheHitRate = 40k / 160k = 0.25
+      {
+        requestId: 'r-last-week',
+        time: mkTime(2026, 12, 2, 10),
+        sessionId: 'sess-lw',
+        model: 'deepseek-chat',
+        provider: 'ds-main',
+        usage: { inputTokens: 120_000, outputTokens: 40_000, cacheReadTokens: 40_000 },
+      },
+      // Previous week Mon 2026-11-23..Sun 2026-11-29 (7 days) — also inside last_month (2026-11)
+      {
+        requestId: 'r-prev-week-nov',
+        time: mkTime(2026, 11, 25, 10),
+        sessionId: 'sess-nov',
+        model: 'deepseek-chat',
+        provider: 'ds-main',
+        usage: { inputTokens: 200_000, outputTokens: 100_000, cacheReadTokens: 0 },
+      },
+      // October 2026 (prev-month baseline for last_month 2026-11)
+      {
+        requestId: 'r-oct',
+        time: mkTime(2026, 10, 15, 10),
+        sessionId: 'sess-oct',
+        model: 'deepseek-chat',
+        provider: 'ds-main',
+        usage: { inputTokens: 100_000, outputTokens: 50_000, cacheReadTokens: 100_000 },
+      },
+    ]
+
+    const byDay = new Map<string, string[]>()
+    for (const row of records) {
+      const dt = new Date(row.time)
+      const day = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+      const list = byDay.get(day) ?? []
+      list.push(JSON.stringify(row))
+      byDay.set(day, list)
+    }
+    for (const [day, lines] of byDay) {
+      await writeFile(join(dir, `usage-${day}.jsonl`), lines.join('\n') + '\n')
+    }
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      version: 1,
+      updatedAt: 1_780_000_000,
+      currency: 'RMB',
+      usdExchangeRate: 8,
+      models: [
+        {
+          modelId: 'deepseek-chat',
+          inputCostPerMillion: 2,
+          outputCostPerMillion: 4,
+          cacheReadCostPerMillion: 1,
+        },
+      ],
+    }))
+
+    let currency: 'CNY' | 'USD' = 'CNY'
+    let excluded = new Set<string>()
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      currency: () => currency,
+      excludedCostProviders: () => excluded,
+      now: () => nowMs,
+    })
+
+    // 1. yesterday -> [2026-12-08, 2026-12-08], contiguous vs 2026-12-07 (empty baseline -> omits delta pct/pp)
+    const yest = await tool.execute({ range: 'yesterday' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, yest)
+    expect(yest).toMatchObject({
+      range: { preset: 'yesterday', scope: 'global', from: '2026-12-08', to: '2026-12-08' },
+      totals: { requests: 1, totalTokens: 150_000, cost: 0.35 },
+      comparison: {
+        mode: 'contiguous',
+        spanDays: 1,
+        previousFrom: '2026-12-07',
+        previousTo: '2026-12-07',
+        previousSpanDays: 1,
+        previous: { requests: 0, failures: 0, totalTokens: 0, cost: 0 },
+        delta: {},
+        dailyAvg: {
+          current: { requests: 1, totalTokens: 150_000, cost: 0.35 },
+          previous: { requests: 0, totalTokens: 0, cost: 0 },
+        },
+      },
+    })
+    expect('cacheHitRate' in ((yest.comparison as { previous: Record<string, unknown> }).previous)).toBe(false)
+
+    // 2. this_week -> [2026-12-07, 2026-12-09] (3d) vs full prev-week [2026-11-30, 2026-12-06] (7d)
+    const thisWeek = await tool.execute({ range: 'this_week' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, thisWeek)
+    // Current: 2 reqs, 300k tokens, cost = 0.70, hit = 0.5
+    // Prev week: 1 req, 200k tokens, cost = 0.12*2 + 0.04*4 + 0.04*1 = 0.44, hit = 40/160 = 0.25
+    expect(thisWeek).toMatchObject({
+      range: { preset: 'this_week', scope: 'global', from: '2026-12-07', to: '2026-12-09' },
+      totals: { requests: 2, totalTokens: 300_000, cacheHitRate: 0.5, cost: 0.7 },
+      comparison: {
+        mode: 'prev-week',
+        spanDays: 3,
+        previousFrom: '2026-11-30',
+        previousTo: '2026-12-06',
+        previousSpanDays: 7,
+        previous: { requests: 1, failures: 0, totalTokens: 200_000, cacheHitRate: 0.25, cost: 0.44 },
+        delta: {
+          requestsPct: 100,
+          totalTokensPct: 50,
+          costPct: 59.1,
+          cacheHitRatePp: 25,
+        },
+        dailyAvg: {
+          current: { requests: 0.67, totalTokens: 100_000, cost: 0.2333 },
+          previous: { requests: 0.14, totalTokens: 28_571, cost: 0.0629 },
+        },
+      },
+    })
+
+    // 3. last_week -> [2026-11-30, 2026-12-06] (7d) vs contiguous [2026-11-23, 2026-11-29] (7d)
+    const lastWeek = await tool.execute({ range: 'last_week' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, lastWeek)
+    expect(lastWeek).toMatchObject({
+      range: { preset: 'last_week', from: '2026-11-30', to: '2026-12-06' },
+      comparison: {
+        mode: 'contiguous',
+        spanDays: 7,
+        previousFrom: '2026-11-23',
+        previousTo: '2026-11-29',
+        previousSpanDays: 7,
+        previous: { requests: 1, totalTokens: 300_000, cacheHitRate: 0, cost: 0.8 },
+        delta: {
+          requestsPct: 0,
+          totalTokensPct: -33.3,
+          costPct: -45,
+          cacheHitRatePp: 25,
+        },
+      },
+    })
+
+    // 4. this_month -> [2026-12-01, 2026-12-09] (9d) vs full prev-month [2026-11-01, 2026-11-30] (30d)
+    const thisMonth = await tool.execute({ range: 'this_month' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, thisMonth)
+    expect(thisMonth).toMatchObject({
+      range: { preset: 'this_month', from: '2026-12-01', to: '2026-12-09' },
+      comparison: {
+        mode: 'prev-month',
+        spanDays: 9,
+        previousFrom: '2026-11-01',
+        previousTo: '2026-11-30',
+        previousSpanDays: 30,
+        previous: { requests: 1, totalTokens: 300_000, cost: 0.8 },
+      },
+    })
+
+    // 5. last_month -> [2026-11-01, 2026-11-30] (30d) vs full prev-month [2026-10-01, 2026-10-31] (31d)
+    const lastMonth = await tool.execute({ range: 'last_month' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, lastMonth)
+    expect(lastMonth).toMatchObject({
+      range: { preset: 'last_month', from: '2026-11-01', to: '2026-11-30' },
+      comparison: {
+        mode: 'prev-month',
+        spanDays: 30,
+        previousFrom: '2026-10-01',
+        previousTo: '2026-10-31',
+        previousSpanDays: 31,
+        previous: { requests: 1, totalTokens: 250_000, cacheHitRate: 0.5, cost: 0.5 },
+        delta: {
+          requestsPct: 0,
+          totalTokensPct: 20,
+          costPct: 60,
+          cacheHitRatePp: -50,
+        },
+      },
+    })
+
+    // 6. USD conversion on comparison cost & dailyAvg
+    currency = 'USD'
+    const thisWeekUsd = await tool.execute({ range: 'this_week' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, thisWeekUsd)
+    expect(thisWeekUsd.comparison).toMatchObject({
+      previous: { cost: 0.055 }, // 0.44 / 8
+      delta: { costPct: 59.1 },
+      dailyAvg: {
+        current: { cost: 0.0292 }, // (0.7 / 3) / 8
+        previous: { cost: 0.0079 }, // (0.44 / 7) / 8
+      },
+    })
+
+    // 7. All-excluded provider omits comparison cost fields while keeping token/request deltas
+    currency = 'CNY'
+    excluded = new Set(['ds-main'])
+    const allExcluded = await tool.execute({ range: 'this_week' }, makeExec()) as {
+      comparison: {
+        previous: Record<string, unknown>
+        delta: Record<string, unknown>
+        dailyAvg: { current: Record<string, unknown>; previous: Record<string, unknown> }
+      }
+    }
+    assertValidOutput(tool, allExcluded)
+    expect('cost' in allExcluded.comparison.previous).toBe(false)
+    expect('costPct' in allExcluded.comparison.delta).toBe(false)
+    expect('cost' in allExcluded.comparison.dailyAvg.current).toBe(false)
+    expect('cost' in allExcluded.comparison.dailyAvg.previous).toBe(false)
+    expect(allExcluded.comparison.delta.requestsPct).toBe(100)
+
+    // 8. Non-summary groupBy, current_session scope, and unbounded 'all' omit comparison completely
+    excluded = new Set()
+    const byModel = await tool.execute({ range: 'this_week', groupBy: 'model' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, byModel)
+    expect('comparison' in byModel).toBe(false)
+
+    const sessionSummary = await tool.execute(
+      { range: 'this_week', scope: 'current_session', sessionId: 'sess-w' },
+      makeExec(),
+    ) as Record<string, unknown>
+    assertValidOutput(tool, sessionSummary)
+    expect('comparison' in sessionSummary).toBe(false)
+
+    const unboundedAll = await tool.execute({ range: 'all' }, makeExec()) as Record<string, unknown>
+    assertValidOutput(tool, unboundedAll)
+    expect('comparison' in unboundedAll).toBe(false)
+
+    // 9. Explicit bound inversion with preset rejects cleanly
+    await expect(tool.execute({ range: 'yesterday', from: '2026-12-10' }, makeExec())).rejects.toMatchObject({
+      violations: ['from must not be after to'],
+    })
+  })
+
+  it('supports groupBy=cache_survival with provider/model filters, limit truncation, and current_session idle status', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-tool-cache-surv-'))
+    const baseMs = new Date(2026, 11, 20, 12, 0, 0).getTime()
+    const min = 60_000
+
+    // Route 1: deepseek-official / deepseek-v4.1-flash (snapshots -1017 & -1214 merge into one family)
+    // Hits at 1m, 2m, 3m; timeout misses at 30m, 45m -> fitted missFromMs = 30m (1_800_000)
+    const records: Array<Record<string, unknown>> = []
+    let t = baseMs - 6 * 3_600_000
+    const pushReq = (id: string, sessionId: string, provider: string, model: string, idleMs: number, cacheRead: number) => {
+      t += idleMs
+      records.push({
+        requestId: id,
+        time: t,
+        startedAt: t,
+        sessionId,
+        provider,
+        model,
+        usage: {
+          inputTokens: 10_000 - cacheRead,
+          outputTokens: 500,
+          cacheReadTokens: cacheRead,
+        },
+      })
+    }
+
+    // Session 1: deepseek-v4.1-flash-1017 (3 hits at 1m/2m/3m, 1 miss at 30m)
+    pushReq('ds-0', 'sess-ds-1', 'deepseek-official', 'deepseek-v4.1-flash-1017', 0, 0)
+    pushReq('ds-1', 'sess-ds-1', 'deepseek-official', 'deepseek-v4.1-flash-1017', 1 * min, 9_000)
+    pushReq('ds-2', 'sess-ds-1', 'deepseek-official', 'deepseek-v4.1-flash-1017', 2 * min, 9_000)
+    pushReq('ds-3', 'sess-ds-1', 'deepseek-official', 'deepseek-v4.1-flash-1017', 3 * min, 9_000)
+    pushReq('ds-4', 'sess-ds-1', 'deepseek-official', 'deepseek-v4.1-flash-1017', 30 * min, 0)
+
+    // Session 2: deepseek-v4.1-flash-1214 (1 hit at 2m, 1 miss at 45m -> ends 40m before nowMs so current_session is expired)
+    t = baseMs - 90 * min
+    pushReq('ds-5', 'sess-ds-2', 'deepseek-official', 'deepseek-v4.1-flash-1214', 0, 0)
+    pushReq('ds-6', 'sess-ds-2', 'deepseek-official', 'deepseek-v4.1-flash-1214', 2 * min, 9_000)
+    pushReq('ds-7', 'sess-ds-2', 'deepseek-official', 'deepseek-v4.1-flash-1214', 45 * min, 0)
+
+    // Route 2: openrouter / claude-sonnet-4 (only 2 hits, 0 misses -> status='collecting')
+    t = baseMs - 20 * min
+    pushReq('or-0', 'sess-or', 'openrouter', 'claude-sonnet-4-20250514', 0, 0)
+    pushReq('or-1', 'sess-or', 'openrouter', 'claude-sonnet-4-20250514', 1 * min, 9_000)
+    pushReq('or-2', 'sess-or', 'openrouter', 'claude-sonnet-4-20250514', 2 * min, 9_000)
+
+    const dt = new Date(baseMs)
+    const dayKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+    await writeFile(join(dir, `usage-${dayKey}.jsonl`), records.map(r => JSON.stringify(r)).join('\n') + '\n')
+
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      providerNames: async () => ({ 'deepseek-official': 'DeepSeek Official', openrouter: 'OpenRouter' }),
+      now: () => baseMs,
+    })
+
+    // 1. Global cache_survival lists fitted routes before collecting routes
+    const allRes = await tool.execute({ groupBy: 'cache_survival' }, makeExec()) as {
+      cacheSurvival: {
+        windowDays: number
+        minHits: number
+        minMisses: number
+        strategy: string
+        fittedCount: number
+        totalItems: number
+        truncated: boolean
+        items: Array<Record<string, unknown>>
+      }
+    }
+    assertValidOutput(tool, allRes)
+    expect('groups' in allRes).toBe(false)
+    expect('comparison' in allRes).toBe(false)
+    expect(allRes.cacheSurvival).toMatchObject({
+      windowDays: 45,
+      minHits: 3,
+      minMisses: 2,
+      fittedCount: 1,
+      totalItems: 2,
+      truncated: false,
+      items: [
+        {
+          provider: 'deepseek-official',
+          providerLabel: 'DeepSeek Official',
+          model: 'deepseek-v4.1-flash',
+          status: 'fitted',
+          missFromMs: 30 * min,
+          hitCount: 4,
+          missCount: 2,
+          expiredMissCount: 2,
+          absorbedMissCount: 0,
+          maxHitIdleMs: 3 * min,
+          minExpiredMissIdleMs: 30 * min,
+          maxExpiredMissIdleMs: 45 * min,
+        },
+        {
+          provider: 'openrouter',
+          providerLabel: 'OpenRouter',
+          model: 'claude-sonnet-4',
+          status: 'collecting',
+          hitCount: 2,
+          missCount: 0,
+          expiredMissCount: 0,
+          absorbedMissCount: 0,
+          maxHitIdleMs: 2 * min,
+        },
+      ],
+    })
+    const meta = tool.output.presentationMeta?.({ groupBy: 'cache_survival' }, allRes as never)
+    expect(tool.presentResult?.({ groupBy: 'cache_survival' }, { content: [], isError: false, meta })?.title)
+      .toBe('Cache survival: 2 routes (1 fitted)')
+
+    // 2. Filter by snapshot model id matches normalized model family, limit truncates, and __missing__ yields empty
+    const bySnapshot = await tool.execute(
+      { groupBy: 'cache_survival', model: 'deepseek-v4.1-flash-1214', limit: 1 },
+      makeExec(),
+    ) as { cacheSurvival: { fittedCount: number; totalItems: number; items: Array<{ model: string }> } }
+    assertValidOutput(tool, bySnapshot)
+    expect(bySnapshot.cacheSurvival.totalItems).toBe(1)
+    expect(bySnapshot.cacheSurvival.fittedCount).toBe(1)
+    expect(bySnapshot.cacheSurvival.items[0]!.model).toBe('deepseek-v4.1-flash')
+
+    const missingProv = await tool.execute(
+      { groupBy: 'cache_survival', provider: '__missing__' },
+      makeExec(),
+    ) as { cacheSurvival: { fittedCount: number; totalItems: number; items: unknown[] } }
+    assertValidOutput(tool, missingProv)
+    expect(missingProv.cacheSurvival).toMatchObject({ fittedCount: 0, totalItems: 0, items: [] })
+
+    // 3. current_session attaches live idle-expired evaluation against fitted missFromMs
+    const sessionCache = await tool.execute(
+      { scope: 'current_session', sessionId: 'sess-ds-2', groupBy: 'cache_survival' },
+      makeExec(),
+    ) as { cacheSurvival: { currentSession?: Record<string, unknown> } }
+    assertValidOutput(tool, sessionCache)
+    expect(sessionCache.cacheSurvival.currentSession).toMatchObject({
+      provider: 'deepseek-official',
+      providerLabel: 'DeepSeek Official',
+      model: 'deepseek-v4.1-flash',
+      requestModel: 'deepseek-v4.1-flash-1214',
+      idleMs: 43 * min,
+      verdict: 'miss',
+      reason: 'idle-expired',
+      missFromMs: 30 * min,
+    })
+  })
+
+  it('surfaces sideConversations counts and sanitized GLM resetCards inventory without leaking secrets', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-tool-side-reset-'))
+    const nowMs = new Date(2026, 11, 20, 12, 0, 0).getTime()
+    const dt = new Date(nowMs)
+    const dayKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+
+    await writeFile(join(dir, `usage-${dayKey}.jsonl`), [
+      JSON.stringify({
+        requestId: 'r-main',
+        time: nowMs - 60_000,
+        sessionId: 'sess-main',
+        model: 'deepseek-chat',
+        provider: 'ds-main',
+        usage: { inputTokens: 1_000_000, outputTokens: 0 },
+      }),
+      JSON.stringify({
+        requestId: 'r-sub',
+        time: nowMs - 40_000,
+        sessionId: 'sess-sub',
+        model: 'deepseek-chat',
+        provider: 'ds-main',
+        usage: { inputTokens: 500_000, outputTokens: 0 },
+      }),
+      JSON.stringify({
+        requestId: 'r-side-1',
+        time: nowMs - 30_000,
+        sessionId: 'sess-side-1',
+        model: 'deepseek-chat',
+        provider: 'ds-main',
+        usage: { inputTokens: 250_000, outputTokens: 0 },
+      }),
+      JSON.stringify({
+        requestId: 'r-side-2',
+        time: nowMs - 20_000,
+        sessionId: 'sess-side-2',
+        model: 'deepseek-chat',
+        provider: 'ds-main',
+        usage: { inputTokens: 250_000, outputTokens: 0 },
+      }),
+    ].join('\n') + '\n')
+
+    await writeFile(join(dir, 'sessions.json'), JSON.stringify({
+      'sess-main': { title: 'Main Feature', cwd: '/work/app' },
+      'sess-sub': { parentSession: 'sess-main', origin: 'subagent' },
+      'sess-side-1': { parentSession: 'sess-main', origin: 'side', title: 'Quick question 1' },
+      'sess-side-2': { parentSession: 'sess-main', origin: 'side', title: 'Quick question 2' },
+    }))
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      version: 1,
+      updatedAt: 1_780_000_000,
+      currency: 'RMB',
+      usdExchangeRate: 8,
+      models: [{ modelId: 'deepseek-chat', inputCostPerMillion: 2, outputCostPerMillion: 4 }],
+    }))
+
+    const quotaPayload: QuotaOverviewPayload = {
+      status: 'ok',
+      fetchedAt: nowMs,
+      intervalSec: 60,
+      items: [
+        {
+          status: 'ok',
+          provider: 'zai-coding-cn',
+          providerName: '智谱 GLM',
+          adapterId: 'zhipu',
+          fetchedAt: nowMs,
+          intervalSec: 60,
+          planTier: 'Max',
+          windows: [{ tier: 'five_hour', usedPercent: 40, remainingPercent: 60 }],
+          resetCards: {
+            fiveHourCount: 2,
+            weekCount: 1,
+            earliestExpireAt: nowMs + 3_600_000,
+            earliestExpireTime: '2026-12-20 13:00:00',
+            fiveHour: [
+              { recordId: 987654, kind: 'five-hour', grantType: 'INTERNAL_SECRET_GRANT', expireTime: '2026-12-20 13:00:00', expireAt: nowMs + 3_600_000 },
+            ],
+            week: [
+              { recordId: 987655, kind: 'week', grantType: 'INTERNAL_WEEK_GRANT', expireTime: '2026-12-25 13:00:00', expireAt: nowMs + 5 * 86_400_000 },
+            ],
+            autoRedeem: {
+              enabled: true,
+              before: '1h',
+              next: { kind: 'five-hour', recordId: 987654, expireTime: '2026-12-20 13:00:00', expireAt: nowMs + 3_600_000 },
+              used: { count: 1, last: { at: nowMs - 7_200_000, kind: 'week' } },
+              error: { at: nowMs - 1_800_000, message: 'raw upstream error with token-secret', recordId: 987654 },
+            },
+          },
+        },
+      ],
+    }
+
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      currency: () => 'CNY',
+      quotaOverview: async () => quotaPayload,
+      now: () => nowMs,
+    })
+
+    // 1. groupBy='session' distinguishes subagentCount vs sideConversationCount/Cost
+    const bySession = await tool.execute({ range: 'today', groupBy: 'session' }, makeExec()) as {
+      groups: Array<Record<string, unknown>>
+    }
+    assertValidOutput(tool, bySession)
+    expect(bySession.groups).toHaveLength(1)
+    expect(bySession.groups[0]).toMatchObject({
+      key: 'sess-main',
+      label: 'Main Feature',
+      subagentCount: 1,
+      sideConversationCount: 2,
+      sideConversationCost: 1, // (250k + 250k) * 2 / 1M = 1.0
+      cost: 4,
+    })
+
+    // 2. current_session surfaces top-level sideConversations count
+    const currentRes = await tool.execute(
+      { scope: 'current_session', sessionId: 'sess-main', range: 'today' },
+      makeExec(),
+    ) as Record<string, unknown>
+    assertValidOutput(tool, currentRes)
+    expect(currentRes.sideConversations).toBe(2)
+
+    // 3. quota surfaces sanitized GLM resetCards summary and strips recordId / grantType / raw error message
+    const quotaRes = await tool.execute({ groupBy: 'quota' }, makeExec()) as {
+      quota: { items: Array<{ resetCards?: Record<string, unknown> }> }
+    }
+    assertValidOutput(tool, quotaRes)
+    expect(quotaRes.quota.items[0]!.resetCards).toEqual({
+      fiveHourCount: 2,
+      weekCount: 1,
+      earliestExpireAt: nowMs + 3_600_000,
+      earliestExpireTime: '2026-12-20 13:00:00',
+      autoRedeem: {
+        enabled: true,
+        before: '1h',
+        nextKind: 'five-hour',
+        nextExpireAt: nowMs + 3_600_000,
+        recentUsedCount: 1,
+        recentUsedKind: 'week',
+        recentUsedAt: nowMs - 7_200_000,
+        hasRecentError: true,
+      },
+    })
+    const rawJson = JSON.stringify(quotaRes)
+    expect(rawJson).not.toContain('987654')
+    expect(rawJson).not.toContain('987655')
+    expect(rawJson).not.toContain('INTERNAL_SECRET_GRANT')
+    expect(rawJson).not.toContain('token-secret')
+  })
 })

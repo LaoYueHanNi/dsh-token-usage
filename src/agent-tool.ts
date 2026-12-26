@@ -1,7 +1,8 @@
 /**
  * Lightweight read-only agent tool (`token_usage_stats`) allowing models to
- * inspect recorded token usage, billed costs, spending budget status, optional
- * context health & tool/MCP re-read attribution, and cached provider quotas
+ * inspect recorded token usage, billed costs, period-over-period comparisons,
+ * spending budget status, optional context health & tool/MCP re-read
+ * attribution, prompt-cache expiry observations, and cached provider quotas
  * without touching raw prompts, tool bodies, or API keys.
  *
  * @module token-usage/agent-tool
@@ -14,10 +15,33 @@ import {
   type GenericResultView,
   type ToolDefinition,
 } from '@deepseek-ai/dsh-tools'
+import { daysInclusive } from './bill-share.ts'
 import { localDayAndMonthKeys } from './budget.ts'
 import { evaluateGlobalBudget } from './budget-summary.ts'
+import {
+  DEFAULT_MIN_HITS,
+  DEFAULT_MIN_MISSES,
+  DEFAULT_SAMPLE_MAX_AGE_DAYS,
+  SURVIVAL_CURVE_STRATEGY,
+  evaluatePreSendCacheStatus,
+  extractSessionCacheAnchor,
+  fitCacheSurvival,
+  normalizeCacheModelFamily,
+  summarizeCacheSurvivalOverview,
+  type CacheHitPredictor,
+  type CacheSurvivalOverviewRow,
+} from './cache-survival.ts'
+import { readRecentCacheSamples } from './cache-survival-store.ts'
+import {
+  lastMonthRange,
+  lastWeekRange,
+  monthToDateRange,
+  shiftedDayKey,
+  weekToDateRange,
+  yesterdayRange,
+} from './date-range.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
-import type { PricingContext } from './pricing.ts'
+import { canonicalName, type PricingContext } from './pricing.ts'
 import { belongedCwdOf, dirTailOf, projectRowsOf } from './project-rows.ts'
 import { providerLabel } from './provider-label.ts'
 import { buildSessionRows } from './stats.ts'
@@ -31,14 +55,20 @@ import { buildGlobalToolAttributionOverview } from './tool-attribution.ts'
 import type { UsageRecord } from './usage-record.ts'
 import {
   DEFAULT_USD_EXCHANGE_RATE,
+  GLM_AUTO_REDEEM_BEFORE_KEYS,
   MISSING_PROVIDER_KEY,
   type BudgetConfig,
   type BudgetPeriodStatus,
   type CostedSummary,
   type DisplayCurrency,
+  type GlmAutoRedeemBefore,
+  type GlmResetCardKind,
   type PeakRuleOverride,
+  type PeriodCompareMode,
+  type PeriodComparison,
   type QuotaOverviewItem,
   type QuotaOverviewPayload,
+  type QuotaResetCardsSummary,
   type QuotaTier,
   type QuotaWindow,
   type SessionContextHealthSnapshot,
@@ -49,7 +79,18 @@ import {
 /** Canonical name of the read-only usage inspection tool. */
 export const TOKEN_USAGE_STATS_TOOL_NAME = 'token_usage_stats'
 
-const RANGE_PRESETS = ['today', '7d', '30d', 'all', 'custom'] as const
+const RANGE_PRESETS = [
+  'today',
+  'yesterday',
+  'this_week',
+  'last_week',
+  '7d',
+  '30d',
+  'this_month',
+  'last_month',
+  'all',
+  'custom',
+] as const
 const GROUP_BY_OPTIONS = [
   'summary',
   'day',
@@ -58,13 +99,18 @@ const GROUP_BY_OPTIONS = [
   'session',
   'provider',
   'tool_reread',
+  'cache_survival',
   'quota',
 ] as const
 const SCOPE_OPTIONS = ['global', 'current_session'] as const
+const COMPARE_MODE_OPTIONS = ['contiguous', 'prev-week', 'prev-month'] as const
 const QUOTA_STATUS_OPTIONS = ['ok', 'disabled', 'unavailable'] as const
 const TOOL_REREAD_STATUS_OPTIONS = ['ok', 'disabled'] as const
+const CACHE_SURVIVAL_STATUS_OPTIONS = ['fitted', 'collecting'] as const
+const SESSION_CACHE_REASON_OPTIONS = ['compaction', 'idle-expired', 'idle-uncertain', 'insufficient-data'] as const
 const QUOTA_TIER_OPTIONS = ['five_hour', 'weekly', 'monthly', 'balance', 'other'] as const
 const QUOTA_ERROR_KIND_OPTIONS = ['auth', 'no-credential', 'signed-out', 'http', 'network', 'parse'] as const
+const GLM_RESET_CARD_KIND_OPTIONS = ['five-hour', 'week'] as const
 const TOOL_SOURCE_KIND_OPTIONS = ['mcp', 'builtin', 'plugin'] as const
 
 const MIN_LIMIT = 1
@@ -99,19 +145,12 @@ export interface TokenUsageToolOptions {
   }) => Promise<SessionContextHealthSnapshot | undefined>
   /** Optional read-only provider quota overview reader (never exposes credentials). */
   quotaOverview?: (options?: { provider?: string }) => Promise<QuotaOverviewPayload>
+  /** Optional predictor override for `groupBy: 'cache_survival'` (defaults to weighted PAVA). */
+  cacheHitPredictor?: CacheHitPredictor
   /** Clock seam for preset date-range calculation (defaults to `Date.now`). */
   now?: () => number
   /** Diagnostic sink. */
   logger?: LoggerLike
-}
-
-function shiftLocalDayKey(nowMs: number, deltaDays: number): string {
-  const dt = new Date(nowMs)
-  const shifted = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + deltaDays)
-  const year = String(shifted.getFullYear()).padStart(4, '0')
-  const month = String(shifted.getMonth() + 1).padStart(2, '0')
-  const day = String(shifted.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
 }
 
 function effectiveRateOf(usdExchangeRate: number): number {
@@ -137,6 +176,12 @@ function roundRatio(value: number): number {
   return rounded === 0 ? 0 : rounded
 }
 
+function roundFixed1(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  const rounded = Number(value.toFixed(1))
+  return rounded === 0 ? 0 : rounded
+}
+
 function roundFixed2(value: number): number {
   if (!Number.isFinite(value)) return 0
   const rounded = Number(value.toFixed(2))
@@ -151,9 +196,28 @@ function nonNegInt(value: number | undefined): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined
 }
 
-function cacheHitRateOf(totals: Pick<UsageTotals, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>): number {
+function rawCacheHitRateOf(
+  totals: Pick<UsageTotals, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>,
+): number | undefined {
   const inputSide = totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
-  return inputSide > 0 ? roundRatio(totals.cacheReadTokens / inputSide) : 0
+  return inputSide > 0 ? totals.cacheReadTokens / inputSide : undefined
+}
+
+function cacheHitRateOf(totals: Pick<UsageTotals, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>): number {
+  const rate = rawCacheHitRateOf(totals)
+  return rate !== undefined ? roundRatio(rate) : 0
+}
+
+function deltaPercent(current: number, previous: number): number | undefined {
+  if (!Number.isFinite(current) || !Number.isFinite(previous) || previous <= 0) return undefined
+  const pct = ((current - previous) / previous) * 100
+  return Number.isFinite(pct) ? roundFixed1(pct) : undefined
+}
+
+function deltaPp(currentRate: number | undefined, previousRate: number | undefined): number | undefined {
+  if (currentRate === undefined || previousRate === undefined) return undefined
+  const diff = (currentRate - previousRate) * 100
+  return Number.isFinite(diff) ? roundFixed1(diff) : undefined
 }
 
 function totalTokensOf(totals: Pick<UsageTotals, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>): number {
@@ -177,7 +241,98 @@ interface CompactGroupRow {
   sessionCount?: number
   project?: string
   subagentCount?: number
+  sideConversationCount?: number
+  sideConversationCost?: number
   costExcluded?: boolean
+}
+
+interface CompactComparisonDailyAvg {
+  requests: number
+  totalTokens: number
+  cost?: number
+}
+
+interface CompactPeriodComparison {
+  mode: PeriodCompareMode
+  spanDays: number
+  previousFrom: string
+  previousTo: string
+  previousSpanDays: number
+  previous: {
+    requests: number
+    failures: number
+    totalTokens: number
+    cacheHitRate?: number
+    cost?: number
+  }
+  delta: {
+    requestsPct?: number
+    totalTokensPct?: number
+    costPct?: number
+    cacheHitRatePp?: number
+  }
+  dailyAvg: {
+    current: CompactComparisonDailyAvg
+    previous: CompactComparisonDailyAvg
+  }
+}
+
+interface CompactCacheSurvivalRow {
+  provider: string
+  providerLabel?: string
+  model: string
+  status: 'fitted' | 'collecting'
+  missFromMs?: number
+  sampleCount: number
+  hitCount: number
+  missCount: number
+  expiredMissCount: number
+  absorbedMissCount: number
+  maxHitIdleMs?: number
+  minExpiredMissIdleMs?: number
+  maxExpiredMissIdleMs?: number
+  lastSampleAt: number
+}
+
+interface CompactSessionCacheState {
+  provider: string
+  providerLabel?: string
+  model: string
+  requestModel: string
+  endedAt: number
+  idleMs: number
+  verdict: 'miss' | 'unknown'
+  reason: 'compaction' | 'idle-expired' | 'idle-uncertain' | 'insufficient-data'
+  missFromMs?: number
+}
+
+interface CompactCacheSurvivalBlock {
+  windowDays: number
+  minHits: number
+  minMisses: number
+  strategy: string
+  fittedCount: number
+  items: CompactCacheSurvivalRow[]
+  totalItems: number
+  truncated: boolean
+  currentSession?: CompactSessionCacheState
+}
+
+interface CompactQuotaResetCards {
+  fiveHourCount: number
+  weekCount: number
+  earliestExpireAt?: number
+  earliestExpireTime?: string
+  autoRedeem?: {
+    enabled: boolean
+    before: GlmAutoRedeemBefore
+    nextKind?: GlmResetCardKind
+    nextExpireAt?: number
+    recentUsedCount?: number
+    recentUsedKind?: GlmResetCardKind
+    recentUsedAt?: number
+    hasRecentError?: boolean
+  }
 }
 
 interface CompactToolRereadRow {
@@ -233,6 +388,7 @@ interface CompactQuotaRow {
   status: 'ok' | 'error'
   fetchedAt: number
   windows?: CompactQuotaWindow[]
+  resetCards?: CompactQuotaResetCards
   errorKind?: 'auth' | 'no-credential' | 'signed-out' | 'http' | 'network' | 'parse'
   errorReason?: string
   httpStatus?: number
@@ -344,6 +500,52 @@ function projectQuotaWindow(win: QuotaWindow): CompactQuotaWindow {
 }
 
 /**
+ * Project GLM Coding Plan reset-card inventory into a compact, sanitized summary.
+ * Never exposes internal `recordId`, `grantType`, raw card arrays, or raw upstream
+ * auto-redeem error messages.
+ */
+function projectQuotaResetCards(summary: QuotaResetCardsSummary | undefined): CompactQuotaResetCards | undefined {
+  if (summary === undefined) return undefined
+  const fiveHourCount = nonNegInt(summary.fiveHourCount) ?? 0
+  const weekCount = nonNegInt(summary.weekCount) ?? 0
+  const earliestExpireAt = nonNegInt(summary.earliestExpireAt)
+  const earliestExpireTime = typeof summary.earliestExpireTime === 'string' && summary.earliestExpireTime !== ''
+    ? summary.earliestExpireTime
+    : undefined
+  const rawAuto = summary.autoRedeem
+  const autoRedeem = rawAuto !== undefined
+    ? (() => {
+      const nextExpireAt = nonNegInt(rawAuto.next?.expireAt)
+      const recentUsedCount = nonNegInt(rawAuto.used?.count)
+      const recentUsedAt = nonNegInt(rawAuto.used?.last.at)
+      return {
+        enabled: rawAuto.enabled === true,
+        before: rawAuto.before,
+        ...(rawAuto.next !== null && nextExpireAt !== undefined
+          ? { nextKind: rawAuto.next.kind, nextExpireAt }
+          : {}),
+        ...(rawAuto.used !== null && recentUsedCount !== undefined && recentUsedCount > 0
+          ? {
+            recentUsedCount,
+            recentUsedKind: rawAuto.used.last.kind,
+            ...(recentUsedAt !== undefined ? { recentUsedAt } : {}),
+          }
+          : {}),
+        ...(rawAuto.error !== null ? { hasRecentError: true } : {}),
+      }
+    })()
+    : undefined
+  if (fiveHourCount === 0 && weekCount === 0 && autoRedeem === undefined) return undefined
+  return {
+    fiveHourCount,
+    weekCount,
+    ...(earliestExpireAt !== undefined ? { earliestExpireAt } : {}),
+    ...(earliestExpireTime !== undefined ? { earliestExpireTime } : {}),
+    ...(autoRedeem !== undefined ? { autoRedeem } : {}),
+  }
+}
+
+/**
  * Project one quota overview item into a compact, sanitized tool row.
  * Never exposes raw upstream `error.message`, `providerCode`, or `credentialEnv`.
  */
@@ -356,6 +558,7 @@ function projectQuotaItem(item: QuotaOverviewItem): CompactQuotaRow {
     : undefined
   const fetchedAt = nonNegInt(item.fetchedAt) ?? 0
   if (item.status === 'ok') {
+    const resetCards = projectQuotaResetCards(item.resetCards)
     return {
       provider: item.provider,
       ...(label !== undefined ? { label } : {}),
@@ -365,6 +568,7 @@ function projectQuotaItem(item: QuotaOverviewItem): CompactQuotaRow {
       status: 'ok',
       fetchedAt,
       windows: item.windows.map(projectQuotaWindow),
+      ...(resetCards !== undefined ? { resetCards } : {}),
     }
   }
   const httpStatus = nonNegInt(item.error.httpStatus)
@@ -378,6 +582,103 @@ function projectQuotaItem(item: QuotaOverviewItem): CompactQuotaRow {
     errorKind: item.error.kind,
     ...(item.error.reason !== undefined ? { errorReason: item.error.reason } : {}),
     ...(httpStatus !== undefined && httpStatus > 0 ? { httpStatus } : {}),
+  }
+}
+
+function projectCacheSurvivalRow(
+  row: CacheSurvivalOverviewRow,
+  providerNames: Readonly<Record<string, string>> | undefined,
+): CompactCacheSurvivalRow {
+  const display = providerLabel(row.provider, providerNames)
+  const missFromMs = nonNegInt(row.missFromMs)
+  const maxHitIdleMs = nonNegInt(row.maxHitIdleMs)
+  const minExpiredMissIdleMs = nonNegInt(row.minExpiredMissIdleMs)
+  const maxExpiredMissIdleMs = nonNegInt(row.maxExpiredMissIdleMs)
+  return {
+    provider: row.provider,
+    ...(display !== row.provider ? { providerLabel: display } : {}),
+    model: row.model,
+    status: row.status,
+    ...(missFromMs !== undefined && missFromMs > 0 ? { missFromMs } : {}),
+    sampleCount: nonNegInt(row.sampleCount) ?? 0,
+    hitCount: nonNegInt(row.hitCount) ?? 0,
+    missCount: nonNegInt(row.missCount) ?? 0,
+    expiredMissCount: nonNegInt(row.expiredMissCount) ?? 0,
+    absorbedMissCount: nonNegInt(row.absorbedMissCount) ?? 0,
+    ...(maxHitIdleMs !== undefined ? { maxHitIdleMs } : {}),
+    ...(minExpiredMissIdleMs !== undefined ? { minExpiredMissIdleMs } : {}),
+    ...(maxExpiredMissIdleMs !== undefined ? { maxExpiredMissIdleMs } : {}),
+    lastSampleAt: nonNegInt(row.lastSampleAt) ?? 0,
+  }
+}
+
+function buildCompactComparison(input: {
+  mode: PeriodCompareMode
+  comparison: PeriodComparison
+  currentTotals: UsageTotals
+  currentCostRmb: number
+  excludedCostRmb: number | undefined
+  costReady: boolean
+  currency: DisplayCurrency
+  usdExchangeRate: number
+}): CompactPeriodComparison {
+  const {
+    mode,
+    comparison,
+    currentTotals,
+    currentCostRmb,
+    excludedCostRmb,
+    costReady,
+    currency,
+    usdExchangeRate,
+  } = input
+  const spanDays = Math.max(1, comparison.spanDays)
+  const previousSpanDays = Math.max(1, daysInclusive(comparison.previousFrom, comparison.previousTo))
+  const curTokens = totalTokensOf(currentTotals)
+  const prevTokens = totalTokensOf(comparison.previousTotal)
+  const curHitRate = rawCacheHitRateOf(currentTotals)
+  const prevHitRate = rawCacheHitRateOf(comparison.previousTotal)
+
+  const allExcluded = currentCostRmb === 0 && (excludedCostRmb ?? 0) > 0
+  const canCompareCost = costReady && !allExcluded
+  const prevCostRmb = canCompareCost ? comparison.previousCost : undefined
+
+  const requestsPct = deltaPercent(currentTotals.requests, comparison.previousTotal.requests)
+  const totalTokensPct = deltaPercent(curTokens, prevTokens)
+  const costPct = prevCostRmb !== undefined ? deltaPercent(currentCostRmb, prevCostRmb) : undefined
+  const cacheHitRatePp = deltaPp(curHitRate, prevHitRate)
+
+  return {
+    mode,
+    spanDays,
+    previousFrom: comparison.previousFrom,
+    previousTo: comparison.previousTo,
+    previousSpanDays,
+    previous: {
+      requests: comparison.previousTotal.requests,
+      failures: comparison.previousTotal.failures ?? 0,
+      totalTokens: prevTokens,
+      ...(prevHitRate !== undefined ? { cacheHitRate: roundRatio(prevHitRate) } : {}),
+      ...(prevCostRmb !== undefined ? { cost: roundCost(prevCostRmb, currency, usdExchangeRate) } : {}),
+    },
+    delta: {
+      ...(requestsPct !== undefined ? { requestsPct } : {}),
+      ...(totalTokensPct !== undefined ? { totalTokensPct } : {}),
+      ...(costPct !== undefined ? { costPct } : {}),
+      ...(cacheHitRatePp !== undefined ? { cacheHitRatePp } : {}),
+    },
+    dailyAvg: {
+      current: {
+        requests: roundFixed2(currentTotals.requests / spanDays),
+        totalTokens: Math.round(curTokens / spanDays),
+        ...(canCompareCost ? { cost: roundCost(currentCostRmb / spanDays, currency, usdExchangeRate) } : {}),
+      },
+      previous: {
+        requests: roundFixed2(comparison.previousTotal.requests / previousSpanDays),
+        totalTokens: Math.round(prevTokens / previousSpanDays),
+        ...(prevCostRmb !== undefined ? { cost: roundCost(prevCostRmb / previousSpanDays, currency, usdExchangeRate) } : {}),
+      },
+    },
   }
 }
 
@@ -438,6 +739,31 @@ const QUOTA_WINDOW_SCHEMA = {
   },
 } as const
 
+const QUOTA_RESET_CARDS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    fiveHourCount: { type: 'integer', required: true },
+    weekCount: { type: 'integer', required: true },
+    earliestExpireAt: { type: 'integer' },
+    earliestExpireTime: { type: 'string' },
+    autoRedeem: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        enabled: { type: 'boolean', required: true },
+        before: { type: 'string', enum: GLM_AUTO_REDEEM_BEFORE_KEYS, required: true },
+        nextKind: { type: 'string', enum: GLM_RESET_CARD_KIND_OPTIONS },
+        nextExpireAt: { type: 'integer' },
+        recentUsedCount: { type: 'integer' },
+        recentUsedKind: { type: 'string', enum: GLM_RESET_CARD_KIND_OPTIONS },
+        recentUsedAt: { type: 'integer' },
+        hasRecentError: { type: 'boolean' },
+      },
+    },
+  },
+} as const
+
 const QUOTA_ITEM_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -450,9 +776,117 @@ const QUOTA_ITEM_SCHEMA = {
     status: { type: 'string', enum: ['ok', 'error'], required: true },
     fetchedAt: { type: 'integer', required: true },
     windows: { type: 'array', items: QUOTA_WINDOW_SCHEMA },
+    resetCards: QUOTA_RESET_CARDS_SCHEMA,
     errorKind: { type: 'string', enum: QUOTA_ERROR_KIND_OPTIONS },
     errorReason: { type: 'string' },
     httpStatus: { type: 'integer' },
+  },
+} as const
+
+const COMPARISON_DAILY_AVG_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    requests: { type: 'number', required: true },
+    totalTokens: { type: 'integer', required: true },
+    cost: { type: 'number' },
+  },
+} as const
+
+const PERIOD_COMPARISON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    mode: { type: 'string', enum: COMPARE_MODE_OPTIONS, required: true },
+    spanDays: { type: 'integer', required: true },
+    previousFrom: { type: 'string', required: true },
+    previousTo: { type: 'string', required: true },
+    previousSpanDays: { type: 'integer', required: true },
+    previous: {
+      type: 'object',
+      additionalProperties: false,
+      required: true,
+      properties: {
+        requests: { type: 'integer', required: true },
+        failures: { type: 'integer', required: true },
+        totalTokens: { type: 'integer', required: true },
+        cacheHitRate: { type: 'number' },
+        cost: { type: 'number' },
+      },
+    },
+    delta: {
+      type: 'object',
+      additionalProperties: false,
+      required: true,
+      properties: {
+        requestsPct: { type: 'number' },
+        totalTokensPct: { type: 'number' },
+        costPct: { type: 'number' },
+        cacheHitRatePp: { type: 'number' },
+      },
+    },
+    dailyAvg: {
+      type: 'object',
+      additionalProperties: false,
+      required: true,
+      properties: {
+        current: { ...COMPARISON_DAILY_AVG_SCHEMA, required: true },
+        previous: { ...COMPARISON_DAILY_AVG_SCHEMA, required: true },
+      },
+    },
+  },
+} as const
+
+const CACHE_SURVIVAL_ITEM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    provider: { type: 'string', required: true },
+    providerLabel: { type: 'string' },
+    model: { type: 'string', required: true },
+    status: { type: 'string', enum: CACHE_SURVIVAL_STATUS_OPTIONS, required: true },
+    missFromMs: { type: 'integer' },
+    sampleCount: { type: 'integer', required: true },
+    hitCount: { type: 'integer', required: true },
+    missCount: { type: 'integer', required: true },
+    expiredMissCount: { type: 'integer', required: true },
+    absorbedMissCount: { type: 'integer', required: true },
+    maxHitIdleMs: { type: 'integer' },
+    minExpiredMissIdleMs: { type: 'integer' },
+    maxExpiredMissIdleMs: { type: 'integer' },
+    lastSampleAt: { type: 'integer', required: true },
+  },
+} as const
+
+const SESSION_CACHE_STATE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    provider: { type: 'string', required: true },
+    providerLabel: { type: 'string' },
+    model: { type: 'string', required: true },
+    requestModel: { type: 'string', required: true },
+    endedAt: { type: 'integer', required: true },
+    idleMs: { type: 'integer', required: true },
+    verdict: { type: 'string', enum: ['miss', 'unknown'], required: true },
+    reason: { type: 'string', enum: SESSION_CACHE_REASON_OPTIONS, required: true },
+    missFromMs: { type: 'integer' },
+  },
+} as const
+
+const CACHE_SURVIVAL_BLOCK_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    windowDays: { type: 'integer', required: true },
+    minHits: { type: 'integer', required: true },
+    minMisses: { type: 'integer', required: true },
+    strategy: { type: 'string', required: true },
+    fittedCount: { type: 'integer', required: true },
+    items: { type: 'array', items: CACHE_SURVIVAL_ITEM_SCHEMA, required: true },
+    totalItems: { type: 'integer', required: true },
+    truncated: { type: 'boolean', required: true },
+    currentSession: SESSION_CACHE_STATE_SCHEMA,
   },
 } as const
 
@@ -468,7 +902,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
   return defineTool({
     name: TOKEN_USAGE_STATS_TOOL_NAME,
     description:
-      'Read-only query of recorded token usage, billed costs, spending budget, optional context health & tool/MCP re-read rankings, and cached provider quotas/balances. Supports date ranges, grouping dimensions, and project/provider/model filters without reading conversation text or API keys.',
+      'Read-only query of recorded token usage, billed costs, period-over-period comparisons/daily averages, spending budget, optional context health & tool/MCP re-read rankings, prompt-cache expiry observations, and cached provider quotas/balances. Supports natural week/month presets, grouping dimensions, and project/provider/model filters without reading conversation text or API keys.',
     timeoutMs: 10_000,
     isConcurrencySafe: () => true,
     parameters: {
@@ -476,7 +910,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         type: 'string',
         enum: RANGE_PRESETS,
         default: 'today',
-        description: "Time range preset (default 'today'). Use 'custom' with from and to dates.",
+        description: "Time range preset (default 'today'). Supports 'yesterday', 'this_week', 'last_week', '7d', '30d', 'this_month', 'last_month', 'all', or 'custom' with from and to dates.",
       },
       from: {
         type: 'string',
@@ -490,7 +924,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         type: 'string',
         enum: GROUP_BY_OPTIONS,
         default: 'summary',
-        description: "Breakdown dimension (default 'summary'). Use 'tool_reread' for tool/MCP cache re-read ranking or 'quota' for provider quotas/balances.",
+        description: "Breakdown dimension (default 'summary', which includes period comparison & daily averages for bounded global ranges). Use 'tool_reread' for tool/MCP cache re-read ranking, 'cache_survival' for provider+model prompt-cache expiry observations, or 'quota' for provider quotas/balances.",
       },
       scope: {
         type: 'string',
@@ -508,11 +942,11 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
       },
       provider: {
         type: 'string',
-        description: "Optional provider route key filter (applies to usage stats and narrows quota lookups; use '__missing__' for unattributed usage).",
+        description: "Optional provider route key filter (applies to usage stats and narrows cache_survival and quota lookups; use '__missing__' for unattributed usage).",
       },
       model: {
         type: 'string',
-        description: 'Optional model ID filter (matched against canonical pricing aliases).',
+        description: 'Optional model ID filter (matched against canonical pricing aliases and cache_survival model families).',
       },
       includeQuota: {
         type: 'boolean',
@@ -522,7 +956,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
       limit: {
         type: 'integer',
         default: DEFAULT_LIMIT,
-        description: 'Maximum rows returned for groups, toolReread, or quota items (1 to 20, default 10).',
+        description: 'Maximum rows returned for groups, toolReread, cacheSurvival, or quota items (1 to 20, default 10).',
       },
     },
     output: {
@@ -576,6 +1010,8 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
             type: 'array',
             items: { type: 'string' },
           },
+          sideConversations: { type: 'integer' },
+          comparison: PERIOD_COMPARISON_SCHEMA,
           budget: {
             type: 'object',
             additionalProperties: false,
@@ -630,6 +1066,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
               truncated: { type: 'boolean' },
             },
           },
+          cacheSurvival: CACHE_SURVIVAL_BLOCK_SCHEMA,
           quota: {
             type: 'object',
             additionalProperties: false,
@@ -663,6 +1100,8 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
                 sessionCount: { type: 'integer' },
                 project: { type: 'string' },
                 subagentCount: { type: 'integer' },
+                sideConversationCount: { type: 'integer' },
+                sideConversationCost: { type: 'number' },
                 costExcluded: { type: 'boolean' },
               },
             },
@@ -689,6 +1128,12 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
             toolRereadStatus: value.toolReread.status,
             ...(value.toolReread.items !== undefined ? { toolRereadCount: value.toolReread.items.length } : {}),
             ...(value.toolReread.totalRereadTokens !== undefined ? { toolRereadTokens: value.toolReread.totalRereadTokens } : {}),
+          }
+          : {}),
+        ...(value.cacheSurvival !== undefined
+          ? {
+            cacheSurvivalCount: value.cacheSurvival.items.length,
+            cacheSurvivalFitted: value.cacheSurvival.fittedCount,
           }
           : {}),
         ...(value.quota !== undefined
@@ -744,6 +1189,11 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         const count = typeof meta.toolRereadCount === 'number' ? meta.toolRereadCount : 0
         const tokens = typeof meta.toolRereadTokens === 'number' ? meta.toolRereadTokens : 0
         return { card: 'generic', title: `Tool re-reads: ${String(count)} tools, ${String(tokens)} reread tokens` }
+      }
+      if (meta.groupBy === 'cache_survival') {
+        const count = typeof meta.cacheSurvivalCount === 'number' ? meta.cacheSurvivalCount : 0
+        const fitted = typeof meta.cacheSurvivalFitted === 'number' ? meta.cacheSurvivalFitted : 0
+        return { card: 'generic', title: `Cache survival: ${String(count)} routes (${String(fitted)} fitted)` }
       }
       const requests = typeof meta.requests === 'number' ? meta.requests : 0
       const totalTokens = typeof meta.totalTokens === 'number' ? meta.totalTokens : 0
@@ -840,6 +1290,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
       }
 
       const nowMs = options.now?.() ?? Date.now()
+      const clock = () => new Date(nowMs)
       const todayKey = localDayAndMonthKeys(nowMs).day
       let from: string | undefined
       let to: string | undefined
@@ -848,23 +1299,61 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
           from = args.from ?? todayKey
           to = args.to ?? todayKey
           break
+        case 'yesterday': {
+          const range = yesterdayRange(clock)
+          from = args.from ?? range.from
+          to = args.to ?? range.to
+          break
+        }
+        case 'this_week': {
+          const range = weekToDateRange(clock)
+          from = args.from ?? range.from
+          to = args.to ?? range.to
+          break
+        }
+        case 'last_week': {
+          const range = lastWeekRange(clock)
+          from = args.from ?? range.from
+          to = args.to ?? range.to
+          break
+        }
         case '7d':
-          from = args.from ?? shiftLocalDayKey(nowMs, -6)
+          from = args.from ?? shiftedDayKey(-6, clock)
           to = args.to ?? todayKey
           break
         case '30d':
-          from = args.from ?? shiftLocalDayKey(nowMs, -29)
+          from = args.from ?? shiftedDayKey(-29, clock)
           to = args.to ?? todayKey
           break
-        case 'all':
-          from = args.from
-          to = args.to
+        case 'this_month': {
+          const range = monthToDateRange(clock)
+          from = args.from ?? range.from
+          to = args.to ?? range.to
           break
+        }
+        case 'last_month': {
+          const range = lastMonthRange(clock)
+          from = args.from ?? range.from
+          to = args.to ?? range.to
+          break
+        }
+        case 'all':
         case 'custom':
           from = args.from
           to = args.to
           break
       }
+      if (from !== undefined && to !== undefined && from > to) {
+        throw new ToolArgsError(['from must not be after to'])
+      }
+
+      const hasExplicitBounds = args.from !== undefined || args.to !== undefined
+      const compareMode: PeriodCompareMode = !hasExplicitBounds && preset === 'this_week'
+        ? 'prev-week'
+        : !hasExplicitBounds && (preset === 'this_month' || preset === 'last_month')
+          ? 'prev-month'
+          : 'contiguous'
+      const wantComparison = groupBy === 'summary' && effectiveScope === 'global'
 
       const dataDir = options.dir()
       const excludedCostProviders = options.excludedCostProviders?.()
@@ -876,6 +1365,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         metaStoreOf,
         ...(from !== undefined ? { from } : {}),
         ...(to !== undefined ? { to } : {}),
+        ...(wantComparison ? { compare: compareMode } : {}),
         ...(projectFilter !== undefined ? { project: projectFilter } : {}),
         ...(providerFilter !== undefined ? { provider: providerFilter } : {}),
         ...(modelFilter !== undefined ? { model: modelFilter } : {}),
@@ -884,7 +1374,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
         ...(peakRules !== undefined ? { peakRules } : {}),
         includeHeatmap: false,
-        includeComparison: false,
+        includeComparison: wantComparison,
         nowMs,
         logger,
         signal: exec.signal,
@@ -899,7 +1389,8 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
 
       const budgetCfg = options.budgetConfig?.()
       const hasProviderBudgetCfg = budgetCfg?.providers !== undefined && Object.keys(budgetCfg.providers).length > 0
-      const providerNames = (groupBy === 'provider' || hasProviderBudgetCfg) && options.providerNames !== undefined
+      const providerNames = (groupBy === 'provider' || groupBy === 'cache_survival' || hasProviderBudgetCfg)
+        && options.providerNames !== undefined
         ? await options.providerNames().catch(() => undefined)
         : undefined
       throwIfAborted(exec.signal)
@@ -1058,6 +1549,84 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         }
       }
 
+      let cacheSurvivalBlock: CompactCacheSurvivalBlock | undefined
+      if (groupBy === 'cache_survival') {
+        const samples = await readRecentCacheSamples(dataDir, { nowMs, logger }).catch((error: unknown) => {
+          throwIfAborted(exec.signal)
+          logger.warn('[token-usage] agent tool cache survival sample read failed:', error)
+          return []
+        })
+        throwIfAborted(exec.signal)
+        const predictor = options.cacheHitPredictor
+        const rawRows = summarizeCacheSurvivalOverview(samples, {
+          nowMs,
+          ...(predictor !== undefined ? { predictor } : {}),
+        })
+        const wantedModelFamily = modelFilter !== undefined ? normalizeCacheModelFamily(modelFilter) : undefined
+        const wantedCanonicalFamily = modelFilter !== undefined
+          ? normalizeCacheModelFamily(canonicalName(modelFilter, canonical))
+          : undefined
+        const filteredRows = rawRows.filter((row) => {
+          if (providerFilter !== undefined) {
+            if (providerFilter === MISSING_PROVIDER_KEY || row.provider !== providerFilter) return false
+          }
+          if (modelFilter !== undefined) {
+            const rowCanonicalFamily = normalizeCacheModelFamily(canonicalName(row.model, canonical))
+            if (
+              row.model !== modelFilter
+              && row.model !== wantedModelFamily
+              && rowCanonicalFamily !== wantedCanonicalFamily
+            ) {
+              return false
+            }
+          }
+          return true
+        })
+        let fittedCount = 0
+        for (const row of filteredRows) {
+          if (row.status === 'fitted') fittedCount += 1
+        }
+        let currentSessionState: CompactSessionCacheState | undefined
+        if (effectiveScope === 'current_session' && targetSessionId !== undefined && loaded.scoped !== undefined) {
+          const anchor = extractSessionCacheAnchor(loaded.scoped, targetSessionId)
+          if (anchor !== undefined) {
+            const survival = fitCacheSurvival({
+              anchor,
+              nowMs,
+              samples,
+              ...(predictor !== undefined ? { predictor } : {}),
+            })
+            const status = evaluatePreSendCacheStatus({ anchor, survival }, nowMs)
+            if (status !== undefined && status.reason !== 'model-switch') {
+              const display = providerLabel(anchor.provider, providerNames)
+              const missFromMs = nonNegInt(status.window?.missFromMs)
+              currentSessionState = {
+                provider: anchor.provider,
+                ...(display !== anchor.provider ? { providerLabel: display } : {}),
+                model: anchor.model,
+                requestModel: anchor.requestModel,
+                endedAt: nonNegInt(anchor.endedAt) ?? 0,
+                idleMs: nonNegInt(Math.max(0, nowMs - anchor.endedAt)) ?? 0,
+                verdict: status.verdict,
+                reason: status.reason,
+                ...(missFromMs !== undefined && missFromMs > 0 ? { missFromMs } : {}),
+              }
+            }
+          }
+        }
+        cacheSurvivalBlock = {
+          windowDays: DEFAULT_SAMPLE_MAX_AGE_DAYS,
+          minHits: DEFAULT_MIN_HITS,
+          minMisses: DEFAULT_MIN_MISSES,
+          strategy: predictor?.name ?? SURVIVAL_CURVE_STRATEGY,
+          fittedCount,
+          items: filteredRows.slice(0, limit).map(row => projectCacheSurvivalRow(row, providerNames)),
+          totalItems: filteredRows.length,
+          truncated: filteredRows.length > limit,
+          ...(currentSessionState !== undefined ? { currentSession: currentSessionState } : {}),
+        }
+      }
+
       const dailyPeriod = budgetSnapshot?.periods.find(p => p.period === 'daily')
       const monthlyPeriod = budgetSnapshot?.periods.find(p => p.period === 'monthly')
 
@@ -1083,8 +1652,33 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
           : {}),
       }
 
+      const comparisonBlock = wantComparison && loaded.periodComparison !== undefined
+        ? buildCompactComparison({
+          mode: compareMode,
+          comparison: loaded.periodComparison,
+          currentTotals: summary.total,
+          currentCostRmb: summary.totalCost,
+          excludedCostRmb: summary.excludedCost,
+          costReady,
+          currency,
+          usdExchangeRate,
+        })
+        : undefined
+
+      const sideConversationsCount = effectiveScope === 'current_session' && targetSessionId !== undefined
+        ? summary.bySession.reduce(
+          (count, row) => count + (row.sessionId !== targetSessionId && meta.get(row.sessionId)?.origin === 'side' ? 1 : 0),
+          0,
+        )
+        : 0
+
       let groupsResult: { items: CompactGroupRow[]; totalGroups: number; truncated: boolean } | undefined
-      if (groupBy !== 'summary' && groupBy !== 'tool_reread' && groupBy !== 'quota') {
+      if (
+        groupBy !== 'summary'
+        && groupBy !== 'tool_reread'
+        && groupBy !== 'cache_survival'
+        && groupBy !== 'quota'
+      ) {
         let rows: CompactGroupRow[] = []
         switch (groupBy) {
           case 'day':
@@ -1121,6 +1715,12 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
               if (row.title !== undefined && row.title !== '') base.label = row.title
               if (row.cwd !== undefined && row.cwd !== '') base.project = dirTailOf(belongedCwdOf(row.cwd))
               if (row.childCount !== undefined && row.childCount > 0) base.subagentCount = row.childCount
+              if (row.sideCount !== undefined && row.sideCount > 0) {
+                base.sideConversationCount = row.sideCount
+                if (costReady && row.sideCost !== undefined && row.sideCost > 0) {
+                  base.sideConversationCost = roundCost(row.sideCost, currency, usdExchangeRate)
+                }
+              }
               return base
             })
             break
@@ -1186,6 +1786,8 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         ...(activeFilters !== undefined ? { filters: activeFilters } : {}),
         totals,
         ...(excludedProviders.length > 0 ? { excludedProviders } : {}),
+        ...(sideConversationsCount > 0 ? { sideConversations: sideConversationsCount } : {}),
+        ...(comparisonBlock !== undefined ? { comparison: comparisonBlock } : {}),
         ...(budgetSnapshot !== undefined
           ? {
             budget: {
@@ -1216,6 +1818,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
           : {}),
         ...(contextHealth !== undefined ? { contextHealth } : {}),
         ...(toolRereadBlock !== undefined ? { toolReread: toolRereadBlock } : {}),
+        ...(cacheSurvivalBlock !== undefined ? { cacheSurvival: cacheSurvivalBlock } : {}),
         ...(quotaBlock !== undefined ? { quota: quotaBlock } : {}),
         ...(groupsResult !== undefined
           ? {
