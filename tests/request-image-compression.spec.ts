@@ -43,6 +43,7 @@ import {
   DEFAULT_IMAGE_COMPRESSION_PRESET,
   IMAGE_COMPRESSION_PRESET_SPECS,
   mountRequestImageCompression,
+  REQUEST_IMAGE_COMPRESSION_FALLBACK_CACHE_MAX,
   REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX,
   resolveImageCompressionPolicy,
   tightenImageRequestTarget,
@@ -937,9 +938,10 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
     }
   })
 
-  it('tightens imageTargetBytes proportionally for compact sources below preset cap while keeping tiny unresized images passthrough', () => {
-    const balanced = resolveImageCompressionPolicy({ preset: 'balanced' })
+  it('tightens imageTargetBytes proportionally while skipping lossy, tiny, and low-BPP unresized sources below targetBytes', () => {
     const compact = resolveImageCompressionPolicy({ preset: 'compact' })
+    const balanced = resolveImageCompressionPolicy({ preset: 'balanced' })
+    const quality = resolveImageCompressionPolicy({ preset: 'quality' })
     const routeTarget: ImageRequestTargetLike = {
       width: 2048,
       height: 2048,
@@ -953,6 +955,7 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
       width: 1440,
       height: 1480,
       bytes: 171_242,
+      mediaType: 'image/png',
     }, routeTarget, balanced)
     expect(chartBalanced).toEqual({
       width: 1245,
@@ -966,6 +969,7 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
       width: 1440,
       height: 1480,
       bytes: 171_242,
+      mediaType: 'image/png',
     }, routeTarget, compact)
     expect(chartCompact).toEqual({
       width: 996,
@@ -974,21 +978,70 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
       imageTargetBytes: Math.floor(171_242 * 0.45),
     })
 
-    // Unresized medium PNG (>= 64KB, e.g. 1200x900 180KB) also tightens proportionally.
+    // Unresized medium high-BPP PNG (1200x900 180KB -> BPP 0.167 >= 0.12) tightens proportionally.
     const mediumUnresized = tightenImageRequestTarget({
       width: 1200,
       height: 900,
       bytes: 180_000,
+      mediaType: 'image/png',
     }, routeTarget, balanced)
     expect(mediumUnresized.imageTargetBytes).toBe(Math.floor(180_000 * 0.60))
 
-    // Tiny unresized screenshot (< 64KB, e.g. 674x173 50KB) keeps absolute preset cap so DSH passes through losslessly.
-    const tinyUnresized = tightenImageRequestTarget({
+    // Unresized low-BPP PNG screenshot (1280x720 77KB -> BPP 0.086 < 0.12) skips ratio tightening.
+    const lowBppPng = tightenImageRequestTarget({
+      width: 1280,
+      height: 720,
+      bytes: 77 * 1024,
+      mediaType: 'image/png',
+    }, routeTarget, balanced)
+    expect(lowBppPng.imageTargetBytes).toBe(250 * 1024)
+
+    // Unresized already-lossy JPEG / WebP within policy.targetBytes skips secondary ratio tightening.
+    const unresizedJpeg = tightenImageRequestTarget({
+      width: 1200,
+      height: 900,
+      bytes: 180_000,
+      mediaType: 'image/jpeg',
+    }, routeTarget, balanced)
+    expect(unresizedJpeg.imageTargetBytes).toBe(250 * 1024)
+
+    const unresizedWebp = tightenImageRequestTarget({
+      width: 1200,
+      height: 900,
+      bytes: 180_000,
+      mediaType: 'image/webp',
+    }, routeTarget, balanced)
+    expect(unresizedWebp.imageTargetBytes).toBe(250 * 1024)
+
+    // Unresized lossy JPEG ABOVE policy.targetBytes (300KB > 250KB) still tightens proportionally.
+    const oversizedUnresizedJpeg = tightenImageRequestTarget({
+      width: 1200,
+      height: 900,
+      bytes: 300 * 1024,
+      mediaType: 'image/jpeg',
+    }, routeTarget, balanced)
+    expect(oversizedUnresizedJpeg.imageTargetBytes).toBe(Math.floor(300 * 1024 * 0.60))
+
+    // Preset-aligned small-image floor (compact: 32KB, balanced: 40KB, quality: 64KB):
+    // 674x173 36KB high-BPP PNG (BPP ~0.32) tightens under compact (>= 32KB) but passes through under balanced (< 40KB).
+    const small36Kb: ImageAttachmentRefLike = {
+      width: 674,
+      height: 173,
+      bytes: 36 * 1024,
+      mediaType: 'image/png',
+    }
+    expect(tightenImageRequestTarget(small36Kb, routeTarget, compact).imageTargetBytes).toBe(Math.floor(36 * 1024 * 0.45))
+    expect(tightenImageRequestTarget(small36Kb, routeTarget, balanced).imageTargetBytes).toBe(250 * 1024)
+
+    // 674x173 50KB high-BPP PNG (BPP ~0.43) tightens under balanced (>= 40KB) but passes through under quality (< 64KB).
+    const small50Kb: ImageAttachmentRefLike = {
       width: 674,
       height: 173,
       bytes: 50_682,
-    }, routeTarget, balanced)
-    expect(tinyUnresized.imageTargetBytes).toBe(250 * 1024)
+      mediaType: 'image/png',
+    }
+    expect(tightenImageRequestTarget(small50Kb, routeTarget, balanced).imageTargetBytes).toBe(Math.floor(50_682 * 0.60))
+    expect(tightenImageRequestTarget(small50Kb, routeTarget, quality).imageTargetBytes).toBe(450 * 1024)
 
     // Large source (2MB) stays bounded by absolute preset cap (250KB < 2MB * 0.60).
     const largeSource = tightenImageRequestTarget({
@@ -998,9 +1051,11 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
     }, routeTarget, balanced)
     expect(largeSource.imageTargetBytes).toBe(250 * 1024)
 
-    // Explicit targetBytes override disables relative ratio clamping.
+    // Explicit targetBytes override disables relative ratio clamping and preset minimum-savings thresholds.
     const explicitPolicy = resolveImageCompressionPolicy({ preset: 'balanced', targetBytes: 200 * 1024 })
     expect(explicitPolicy.targetByteRatio).toBeUndefined()
+    expect(explicitPolicy.minSavingsRatio).toBeUndefined()
+    expect(explicitPolicy.minSavedBytes).toBeUndefined()
     const explicitResult = tightenImageRequestTarget({
       width: 1440,
       height: 1480,
@@ -1295,6 +1350,473 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
     } finally {
       await fork.dispose()
       await rm(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not trigger a redundant pass-through fallback or ledger write when host already passes through original bytes', async () => {
+    const ctx = new Context()
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'llm' as never, true) }
+    })(ctx)
+    const calls: ImageRequestTargetLike[] = []
+    const attachments = new (class extends Service {
+      constructor(c: Context) { super(c, 'attachments' as never, true) }
+      async readImageRequest(ref: ImageAttachmentRefLike, target: ImageRequestTargetLike) {
+        calls.push(target)
+        if (target.width >= ref.width && target.height >= ref.height && (ref.bytes ?? 0) <= target.imageTargetBytes) {
+          return {
+            variantId: 'var:host-passthrough',
+            width: ref.width,
+            height: ref.height,
+            bytes: ref.bytes,
+            mediaType: ref.mediaType,
+          }
+        }
+        return {
+          variantId: 'var:unexpected-reencode',
+          width: target.width,
+          height: target.height,
+          bytes: 50_000,
+          mediaType: 'image/jpeg',
+        }
+      }
+    })(ctx)
+
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-img-prefilter-pt-'))
+    const compressionLog = new ImageCompressionLog(() => dataDir)
+    const fork = ctx.plugin({
+      name: 'test-image-prefilter-passthrough',
+      apply(subCtx) {
+        mountRequestImageCompression({
+          ctx: subCtx,
+          isEnabled: () => true,
+          getPolicy: () => resolveImageCompressionPolicy({ preset: 'balanced' }),
+          compressionLog,
+        })
+      },
+    })
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
+
+    const lowBppPng: ImageAttachmentRefLike = {
+      attachmentId: 'sha256:low-bpp-77k',
+      width: 1280,
+      height: 720,
+      bytes: 77 * 1024,
+      mediaType: 'image/png',
+    }
+    const unresizedJpeg: ImageAttachmentRefLike = {
+      attachmentId: 'sha256:jpeg-180k',
+      width: 1200,
+      height: 900,
+      bytes: 180 * 1024,
+      mediaType: 'image/jpeg',
+    }
+    const routeTarget: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 2 * 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+
+    try {
+      const iterable = (ctx as unknown as {
+        waterfall: (name: string, options: unknown, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>
+      }).waterfall('llm/stream', {
+        sessionId: 'sess-pt',
+        messages: [
+          { role: 'tool', content: [{ type: 'image', attachment: lowBppPng }] },
+          { role: 'user', content: [{ type: 'image', attachment: unresizedJpeg }] },
+        ],
+      }, async function* () {
+        const r1 = await attachments.readImageRequest(lowBppPng, routeTarget) as { variantId: string; bytes: number }
+        const r2 = await attachments.readImageRequest(unresizedJpeg, routeTarget) as { variantId: string; bytes: number }
+        expect(r1).toMatchObject({ variantId: 'var:host-passthrough', bytes: 77 * 1024 })
+        expect(r2).toMatchObject({ variantId: 'var:host-passthrough', bytes: 180 * 1024 })
+        yield { type: 'finish' }
+      })
+      for await (const _chunk of iterable) {
+        // drain
+      }
+      // Exactly 1 host call per image (no redundant passthrough retry).
+      expect(calls).toHaveLength(2)
+      expect(calls[0]?.imageTargetBytes).toBe(250 * 1024)
+      expect(calls[1]?.imageTargetBytes).toBe(250 * 1024)
+      await compressionLog.flush()
+      expect(await compressionLog.readAll()).toHaveLength(0)
+    } finally {
+      await fork.dispose()
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('falls back to original on insufficient savings ratio or saved bytes, respects preset thresholds and explicit targetBytes, and never falls back past route caps', async () => {
+    const ctx = new Context()
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'llm' as never, true) }
+    })(ctx)
+
+    let simulatedEncodedBytes = 72 * 1024
+    let liveConfig: ImageCompressionConfig = { enabled: true, preset: 'balanced' }
+    const calls: Array<{ attachmentId?: string; target: ImageRequestTargetLike }> = []
+    const attachments = new (class extends Service {
+      constructor(c: Context) { super(c, 'attachments' as never, true) }
+      async readImageRequest(ref: ImageAttachmentRefLike, target: ImageRequestTargetLike) {
+        calls.push({ attachmentId: ref.attachmentId, target })
+        if (target.width >= ref.width && target.height >= ref.height && (ref.bytes ?? 0) <= target.imageTargetBytes) {
+          return {
+            variantId: 'var:original',
+            width: ref.width,
+            height: ref.height,
+            bytes: ref.bytes,
+            mediaType: ref.mediaType,
+          }
+        }
+        return {
+          variantId: `var:encoded:${simulatedEncodedBytes}`,
+          width: target.width,
+          height: target.height,
+          bytes: simulatedEncodedBytes,
+          mediaType: 'image/jpeg',
+        }
+      }
+    })(ctx)
+
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-img-min-savings-'))
+    const compressionLog = new ImageCompressionLog(() => dataDir)
+    const fork = ctx.plugin({
+      name: 'test-image-min-savings',
+      apply(subCtx) {
+        mountRequestImageCompression({
+          ctx: subCtx,
+          isEnabled: () => liveConfig.enabled === true,
+          getPolicy: () => resolveImageCompressionPolicy(liveConfig),
+          compressionLog,
+        })
+      },
+    })
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
+
+    const routeTarget: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 512 * 1024,
+      imageTargetBytes: 512 * 1024,
+    }
+    const runRead = async (ref: ImageAttachmentRefLike, target = routeTarget) => {
+      let out: unknown
+      const iterable = (ctx as unknown as {
+        waterfall: (name: string, options: unknown, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>
+      }).waterfall('llm/stream', {
+        sessionId: 'sess-savings',
+        messages: [{ role: 'tool', content: [{ type: 'image', attachment: ref }] }],
+      }, async function* () {
+        out = await attachments.readImageRequest(ref, target)
+        yield { type: 'finish' }
+      })
+      for await (const _chunk of iterable) {
+        // drain
+      }
+      return out as { variantId: string; bytes: number; mediaType: string }
+    }
+
+    try {
+      // 1. Both ratio and bytes insufficient (77KB -> 72KB, -5KB / -6.5%) -> falls back to original, nothing logged.
+      const lowGainRef: ImageAttachmentRefLike = {
+        attachmentId: 'sha256:77k-to-72k',
+        width: 1440,
+        height: 900,
+        bytes: 77 * 1024,
+        mediaType: 'image/png',
+      }
+      simulatedEncodedBytes = 72 * 1024
+      expect(await runRead(lowGainRef)).toMatchObject({ variantId: 'var:original', bytes: 77 * 1024 })
+      expect(calls).toHaveLength(2)
+
+      // 2. Enough bytes (40KB >= 16KB) but ratio too low (300KB -> 260KB, -13.3% < 15%) -> falls back.
+      calls.length = 0
+      const lowRatioRef: ImageAttachmentRefLike = {
+        attachmentId: 'sha256:300k-to-260k',
+        width: 1440,
+        height: 900,
+        bytes: 300 * 1024,
+        mediaType: 'image/png',
+      }
+      simulatedEncodedBytes = 260 * 1024
+      expect(await runRead(lowRatioRef)).toMatchObject({ variantId: 'var:original', bytes: 300 * 1024 })
+      expect(calls).toHaveLength(2)
+
+      // 3. Enough ratio (25% >= 15%) but saved bytes too small (60KB -> 45KB, -15KB < 16KB) -> falls back.
+      calls.length = 0
+      const lowBytesRef: ImageAttachmentRefLike = {
+        attachmentId: 'sha256:60k-to-45k',
+        width: 1440,
+        height: 900,
+        bytes: 60 * 1024,
+        mediaType: 'image/png',
+      }
+      simulatedEncodedBytes = 45 * 1024
+      expect(await runRead(lowBytesRef)).toMatchObject({ variantId: 'var:original', bytes: 60 * 1024 })
+      expect(calls).toHaveLength(2)
+
+      // 4. Preset threshold differentiation: 200KB -> 176KB (-24KB, -12%):
+      //    balanced (15%) & quality (20%) fall back, compact (10%) keeps compressed result.
+      const presetRef: ImageAttachmentRefLike = {
+        attachmentId: 'sha256:200k-to-176k',
+        width: 1440,
+        height: 900,
+        bytes: 200 * 1024,
+        mediaType: 'image/png',
+      }
+      simulatedEncodedBytes = 176 * 1024
+      liveConfig = { enabled: true, preset: 'balanced' }
+      expect((await runRead(presetRef)).variantId).toBe('var:original')
+      liveConfig = { enabled: true, preset: 'quality' }
+      expect((await runRead(presetRef)).variantId).toBe('var:original')
+      liveConfig = { enabled: true, preset: 'compact' }
+      expect((await runRead(presetRef)).variantId).toBe(`var:encoded:${176 * 1024}`)
+
+      // 5. Meets both thresholds under balanced (133KB -> 107KB, -26KB / -19.5%) -> keeps compressed & logs.
+      liveConfig = { enabled: true, preset: 'balanced' }
+      const goodGainRef: ImageAttachmentRefLike = {
+        attachmentId: 'sha256:133k-to-107k',
+        width: 1280,
+        height: 720,
+        bytes: 133 * 1024,
+        mediaType: 'image/png',
+      }
+      simulatedEncodedBytes = 107 * 1024
+      expect(await runRead(goodGainRef)).toMatchObject({ variantId: `var:encoded:${107 * 1024}`, bytes: 107 * 1024 })
+
+      // 6. Explicit targetBytes override disables preset minimum-savings guard (keeps 130KB -> 115KB)
+      //    but still falls back on 0 savings / inflation.
+      liveConfig = { enabled: true, preset: 'balanced', targetBytes: 120 * 1024 }
+      const explicitRef: ImageAttachmentRefLike = {
+        attachmentId: 'sha256:explicit-130k',
+        width: 1200,
+        height: 800,
+        bytes: 130 * 1024,
+        mediaType: 'image/png',
+      }
+      simulatedEncodedBytes = 115 * 1024
+      expect((await runRead(explicitRef)).variantId).toBe(`var:encoded:${115 * 1024}`)
+      simulatedEncodedBytes = 130 * 1024
+      expect((await runRead({ ...explicitRef, attachmentId: 'sha256:explicit-zero' })).variantId).toBe('var:original')
+
+      // 7. Original exceeds route maxImageBytes (600KB > 512KB): NEVER fall back even when savings are tiny.
+      liveConfig = { enabled: true, preset: 'balanced' }
+      calls.length = 0
+      const overMaxBytesRef: ImageAttachmentRefLike = {
+        attachmentId: 'sha256:over-route-maxbytes',
+        width: 1200,
+        height: 800,
+        bytes: 600 * 1024,
+        mediaType: 'image/png',
+      }
+      simulatedEncodedBytes = 595 * 1024 // only -5KB / -0.8%
+      const strictRoute: ImageRequestTargetLike = {
+        width: 2048,
+        height: 2048,
+        maxImageBytes: 512 * 1024,
+        imageTargetBytes: 512 * 1024,
+      }
+      expect((await runRead(overMaxBytesRef, strictRoute)).variantId).toBe(`var:encoded:${595 * 1024}`)
+      expect(calls).toHaveLength(1)
+
+      await compressionLog.flush()
+      const loggedIds = (await compressionLog.readAll()).map(r => r.attachmentId)
+      expect(loggedIds).toEqual([
+        'sha256:200k-to-176k',
+        'sha256:133k-to-107k',
+        'sha256:explicit-130k',
+        'sha256:over-route-maxbytes',
+      ])
+    } finally {
+      await fork.dispose()
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('memoizes fallback decisions in a bounded in-process LRU, respects route caps & preset changes, propagates AbortError, and clears on dispose', async () => {
+    expect(REQUEST_IMAGE_COMPRESSION_FALLBACK_CACHE_MAX).toBe(500)
+    const ctx = new Context()
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'llm' as never, true) }
+    })(ctx)
+
+    let failPassthroughError: Error | undefined
+    const calls: Array<{ attachmentId?: string; target: ImageRequestTargetLike }> = []
+    const attachments = new (class extends Service {
+      constructor(c: Context) { super(c, 'attachments' as never, true) }
+      async readImageRequest(ref: ImageAttachmentRefLike, target: ImageRequestTargetLike, signal?: AbortSignal) {
+        calls.push({ attachmentId: ref.attachmentId, target })
+        const isPassthrough = target.width >= ref.width && target.height >= ref.height && (ref.bytes ?? 0) <= target.imageTargetBytes
+        if (isPassthrough) {
+          if (failPassthroughError !== undefined) {
+            throw failPassthroughError
+          }
+          signal?.throwIfAborted()
+          return {
+            variantId: 'var:original',
+            width: ref.width,
+            height: ref.height,
+            bytes: ref.bytes,
+            mediaType: ref.mediaType,
+          }
+        }
+        return {
+          variantId: 'var:low-gain',
+          width: target.width,
+          height: target.height,
+          bytes: Math.max(1, (ref.bytes ?? 80_000) - 5 * 1024),
+          mediaType: 'image/jpeg',
+        }
+      }
+    })(ctx)
+
+    let liveConfig: ImageCompressionConfig = { enabled: true, preset: 'balanced' }
+    const warn = vi.fn()
+    const mount = () => ctx.plugin({
+      name: 'test-image-fallback-lru',
+      apply(subCtx) {
+        mountRequestImageCompression({
+          ctx: subCtx,
+          isEnabled: () => liveConfig.enabled === true,
+          getPolicy: () => resolveImageCompressionPolicy(liveConfig),
+          logger: { warn },
+        })
+      },
+    })
+
+    let fork = mount()
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
+
+    const ref: ImageAttachmentRefLike = {
+      attachmentId: 'sha256:lru-77k',
+      width: 1440,
+      height: 900,
+      bytes: 77 * 1024,
+      mediaType: 'image/png',
+    }
+    const routeA: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+    // Route B produces the exact same `tighter` (1280x800) under balanced,
+    // but rejects original width (1440 > 1300) so fallback MUST NOT trigger.
+    const routeB: ImageRequestTargetLike = {
+      width: 1300,
+      height: 1300,
+      maxImageBytes: 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+
+    try {
+      // Turn 1: misses LRU -> tighter + passthrough (2 calls).
+      const r1 = await attachments.readImageRequest(ref, routeA) as { variantId: string }
+      expect(r1.variantId).toBe('var:original')
+      expect(calls).toHaveLength(2)
+
+      // Turn 2: hits LRU -> direct passthrough only (1 call), skipping tighter completely.
+      calls.length = 0
+      const r2 = await attachments.readImageRequest(ref, routeA) as { variantId: string }
+      expect(r2.variantId).toBe('var:original')
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.target.width).toBe(2048)
+
+      // Same ref on stricter route B: MUST NOT hit fallback LRU because original exceeds routeB.width.
+      calls.length = 0
+      const rB = await attachments.readImageRequest(ref, routeB) as { variantId: string }
+      expect(rB.variantId).toBe('var:low-gain')
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.target.width).toBe(1280)
+
+      // Switching preset changes `tighter` and thresholds, so old fallback LRU entry is NOT reused.
+      liveConfig = { enabled: true, preset: 'compact' }
+      calls.length = 0
+      const rCompact = await attachments.readImageRequest(ref, routeA) as { variantId: string }
+      expect(rCompact.variantId).toBe('var:original')
+      expect(calls).toHaveLength(2)
+      liveConfig = { enabled: true, preset: 'balanced' }
+
+      // AbortError on cached passthrough MUST rethrow instead of silently degrading.
+      const abortController = new AbortController()
+      const abortErr = new DOMException('Aborted', 'AbortError')
+      abortController.abort(abortErr)
+      failPassthroughError = abortErr
+      await expect(attachments.readImageRequest(ref, routeA, abortController.signal)).rejects.toBe(abortErr)
+      expect(warn).not.toHaveBeenCalled()
+
+      // Non-abort error on cached passthrough logs warning, evicts LRU entry, and degrades to tightened result.
+      failPassthroughError = new Error('transient disk hiccup')
+      calls.length = 0
+      const degraded = await attachments.readImageRequest(ref, routeA) as { variantId: string }
+      expect(degraded.variantId).toBe('var:low-gain')
+      expect(warn).toHaveBeenCalledTimes(2) // once on cached hit retry, once on post-tighter fallback
+      failPassthroughError = undefined
+
+      // AbortError on first-time fallback also rethrows cleanly.
+      const freshRef: ImageAttachmentRefLike = { ...ref, attachmentId: 'sha256:abort-first' }
+      const abortController2 = new AbortController()
+      const abortErr2 = new DOMException('Cancelled', 'AbortError')
+      abortController2.abort(abortErr2)
+      failPassthroughError = abortErr2
+      await expect(attachments.readImageRequest(freshRef, routeA, abortController2.signal)).rejects.toBe(abortErr2)
+      failPassthroughError = undefined
+
+      // Re-populate LRU for `ref`, then dispose and remount -> LRU must be empty (takes 2 calls again).
+      calls.length = 0
+      await attachments.readImageRequest(ref, routeA)
+      expect(calls).toHaveLength(2)
+      calls.length = 0
+      await attachments.readImageRequest(ref, routeA)
+      expect(calls).toHaveLength(1)
+
+      await fork.dispose()
+      fork = mount()
+      await fork
+      await vi.waitFor(() => {
+        expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+      }, { timeout: 5_000 })
+
+      calls.length = 0
+      await attachments.readImageRequest(ref, routeA)
+      expect(calls).toHaveLength(2)
+
+      // Bounded LRU eviction at 500 entries:
+      // `ref` is entry #0; add 499 more entries (#1..#499), touch `ref` to refresh it,
+      // then add entry #500 -> entry #1 is evicted while `ref` remains cached.
+      const makeRef = (i: number): ImageAttachmentRefLike => ({ ...ref, attachmentId: `sha256:evict-${i}` })
+      for (let i = 1; i < REQUEST_IMAGE_COMPRESSION_FALLBACK_CACHE_MAX; i += 1) {
+        await attachments.readImageRequest(makeRef(i), routeA)
+      }
+      // Refresh `ref` as most-recently-used.
+      calls.length = 0
+      await attachments.readImageRequest(ref, routeA)
+      expect(calls).toHaveLength(1)
+
+      // Insert 501st distinct entry -> evicts `evict-1`.
+      await attachments.readImageRequest(makeRef(REQUEST_IMAGE_COMPRESSION_FALLBACK_CACHE_MAX), routeA)
+
+      calls.length = 0
+      await attachments.readImageRequest(ref, routeA)
+      expect(calls).toHaveLength(1) // still cached
+
+      calls.length = 0
+      await attachments.readImageRequest(makeRef(1), routeA)
+      expect(calls).toHaveLength(2) // evicted, re-evaluated
+    } finally {
+      await fork.dispose()
     }
   })
 })

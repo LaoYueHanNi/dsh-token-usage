@@ -70,13 +70,37 @@ export interface ResolvedImageCompressionPolicy {
    * source (such as a compact chart PNG) is already smaller than `targetBytes`.
    */
   readonly targetByteRatio?: number
+  /**
+   * Optional minimum relative byte reduction (`(0, 1)`) required to retain a
+   * lossy re-encode when the original already fits the route's limits.
+   */
+  readonly minSavingsRatio?: number
+  /**
+   * Optional minimum absolute byte reduction required to retain a lossy
+   * re-encode when the original already fits the route's limits.
+   */
+  readonly minSavedBytes?: number
 }
 
 /**
- * Minimum source byte size for applying `targetByteRatio` when an image does
- * not require downscaling, avoiding lossy re-encoding of tiny screenshots/icons.
+ * Base minimum source byte size for applying `targetByteRatio` when an image
+ * does not require downscaling. Combined with `ceil(minSavedBytes / (1 - targetByteRatio))`
+ * so presets never send small unresized sources through `sharp` only to be
+ * rejected by post-encode savings guards (`compact: 32 KB`, `balanced: 40 KB`,
+ * `quality: 64 KB`).
  */
-export const MIN_RATIO_TIGHTEN_BYTES_WITHOUT_RESIZE = 64 * 1024
+export const MIN_RATIO_TIGHTEN_BYTES_WITHOUT_RESIZE = 32 * 1024
+
+/**
+ * Minimum bytes-per-pixel (`bytes / (width * height)`) for applying
+ * `targetByteRatio` to unresized lossless images already within `targetBytes`.
+ * Below `0.12` (~1 bit/px), PNG screenshots are typically flat UI/text with
+ * very little headroom for lossy re-encoding.
+ */
+export const MIN_RATIO_TIGHTEN_BPP_WITHOUT_RESIZE = 0.12
+
+/** Default minimum absolute byte savings required to keep a lossy re-encode. */
+export const DEFAULT_MIN_SAVED_BYTES = 16 * 1024
 
 /** Built-in preset definitions tuned for low-bandwidth gateways without hurting legibility. */
 export const IMAGE_COMPRESSION_PRESET_SPECS: Readonly<Record<ImageCompressionPreset, ResolvedImageCompressionPolicy>> = {
@@ -86,6 +110,8 @@ export const IMAGE_COMPRESSION_PRESET_SPECS: Readonly<Record<ImageCompressionPre
     targetBytes: 150 * 1024,
     maxBytes: 250 * 1024,
     targetByteRatio: 0.45,
+    minSavingsRatio: 0.10,
+    minSavedBytes: DEFAULT_MIN_SAVED_BYTES,
   },
   balanced: {
     preset: 'balanced',
@@ -93,6 +119,8 @@ export const IMAGE_COMPRESSION_PRESET_SPECS: Readonly<Record<ImageCompressionPre
     targetBytes: 250 * 1024,
     maxBytes: 400 * 1024,
     targetByteRatio: 0.60,
+    minSavingsRatio: 0.15,
+    minSavedBytes: DEFAULT_MIN_SAVED_BYTES,
   },
   quality: {
     preset: 'quality',
@@ -100,6 +128,8 @@ export const IMAGE_COMPRESSION_PRESET_SPECS: Readonly<Record<ImageCompressionPre
     targetBytes: 450 * 1024,
     maxBytes: 700 * 1024,
     targetByteRatio: 0.75,
+    minSavingsRatio: 0.20,
+    minSavedBytes: DEFAULT_MIN_SAVED_BYTES,
   },
 }
 
@@ -189,8 +219,17 @@ export function resolveImageCompressionPolicy(
     maxLongEdge,
     targetBytes: rawTargetBytes,
     maxBytes,
+    // Respect explicit `targetBytes` overrides by disabling both relative
+    // tightening and preset minimum-savings rejection (retaining only
+    // anti-inflation / zero-savings protection on fallback).
     ...(explicitTargetBytes === undefined && base.targetByteRatio !== undefined
       ? { targetByteRatio: base.targetByteRatio }
+      : {}),
+    ...(explicitTargetBytes === undefined && base.minSavingsRatio !== undefined
+      ? { minSavingsRatio: base.minSavingsRatio }
+      : {}),
+    ...(explicitTargetBytes === undefined && base.minSavedBytes !== undefined
+      ? { minSavedBytes: base.minSavedBytes }
       : {}),
   }
 }
@@ -219,6 +258,64 @@ function capLongEdge(width: number, height: number, maxLongEdge: number): { widt
     width: Math.max(1, Math.round(width * scale)),
     height: maxLongEdge,
   }
+}
+
+function isLossyMediaType(mediaType: string | undefined): boolean {
+  if (typeof mediaType !== 'string') return false
+  const normalized = mediaType.toLowerCase()
+  return normalized === 'image/jpeg' || normalized === 'image/webp'
+}
+
+function minRatioBytesWithoutResize(policy: ResolvedImageCompressionPolicy): number {
+  const ratio = policy.targetByteRatio
+  const minSaved = policy.minSavedBytes
+  if (ratio !== undefined
+    && Number.isFinite(ratio)
+    && ratio > 0
+    && ratio < 1
+    && minSaved !== undefined
+    && Number.isFinite(minSaved)
+    && minSaved > 0) {
+    return Math.max(
+      MIN_RATIO_TIGHTEN_BYTES_WITHOUT_RESIZE,
+      Math.ceil(minSaved / (1 - ratio)),
+    )
+  }
+  return MIN_RATIO_TIGHTEN_BYTES_WITHOUT_RESIZE
+}
+
+function shouldApplyTargetByteRatio(
+  ref: ImageAttachmentRefLike,
+  sourceWidth: number,
+  sourceHeight: number,
+  needsResize: boolean,
+  policy: ResolvedImageCompressionPolicy,
+): boolean {
+  if (policy.targetByteRatio === undefined
+    || !Number.isFinite(policy.targetByteRatio)
+    || policy.targetByteRatio <= 0
+    || policy.targetByteRatio >= 1
+    || !isPositiveSafeInt(ref.bytes)) {
+    return false
+  }
+  if (needsResize || ref.bytes > policy.targetBytes) {
+    return true
+  }
+  // Already-lossy images within the absolute byte budget skip secondary lossy
+  // re-encoding so DSH passes the original bytes through without generation loss.
+  if (isLossyMediaType(ref.mediaType)) {
+    return false
+  }
+  if (ref.bytes < minRatioBytesWithoutResize(policy)) {
+    return false
+  }
+  const sourcePixels = sourceWidth * sourceHeight
+  if (Number.isFinite(sourcePixels)
+    && sourcePixels > 0
+    && (ref.bytes / sourcePixels) < MIN_RATIO_TIGHTEN_BPP_WITHOUT_RESIZE) {
+    return false
+  }
+  return true
 }
 
 /**
@@ -255,13 +352,8 @@ export function tightenImageRequestTarget<T extends ImageRequestTargetLike>(
   const maxImageBytes = Math.max(1, Math.min(target.maxImageBytes, policy.maxBytes))
   const needsResize = width < sourceWidth || height < sourceHeight
   let effectiveTargetBytes = policy.targetBytes
-  if (policy.targetByteRatio !== undefined
-    && Number.isFinite(policy.targetByteRatio)
-    && policy.targetByteRatio > 0
-    && policy.targetByteRatio < 1
-    && isPositiveSafeInt(ref.bytes)
-    && (needsResize || ref.bytes >= MIN_RATIO_TIGHTEN_BYTES_WITHOUT_RESIZE)) {
-    const relativeTarget = Math.max(1024, Math.floor(ref.bytes * policy.targetByteRatio))
+  if (shouldApplyTargetByteRatio(ref, sourceWidth, sourceHeight, needsResize, policy)) {
+    const relativeTarget = Math.max(1024, Math.floor(ref.bytes! * policy.targetByteRatio!))
     effectiveTargetBytes = Math.min(effectiveTargetBytes, relativeTarget)
   }
   const imageTargetBytes = Math.max(1, Math.min(target.imageTargetBytes, effectiveTargetBytes, maxImageBytes))
@@ -357,6 +449,9 @@ export interface RequestImageCompressionOptions {
 /** Bounded LRU capacity for per-session image compression dedupe sets. */
 export const REQUEST_IMAGE_COMPRESSION_SESSION_CACHE_MAX = 500
 
+/** Bounded LRU capacity for in-process original-passthrough fallback memoization. */
+export const REQUEST_IMAGE_COMPRESSION_FALLBACK_CACHE_MAX = 500
+
 function readResultBytes(rawResult: unknown): number | undefined {
   if (typeof rawResult !== 'object' || rawResult === null) return undefined
   const result = rawResult as RequestImageResultLike
@@ -376,11 +471,91 @@ function canFallbackToOriginal(
     && ref.bytes <= routeTarget.maxImageBytes
 }
 
+function isHostOriginalPassthrough(
+  ref: ImageAttachmentRefLike,
+  effectiveTarget: ImageRequestTargetLike,
+): boolean {
+  return isPositiveSafeInt(ref.bytes)
+    && isPositiveSafeInt(ref.width)
+    && isPositiveSafeInt(ref.height)
+    && effectiveTarget.width >= ref.width
+    && effectiveTarget.height >= ref.height
+    && ref.bytes <= effectiveTarget.imageTargetBytes
+}
+
+function shouldFallbackForInsufficientSavings(
+  originalBytes: number,
+  resultBytes: number,
+  policy: ResolvedImageCompressionPolicy,
+): boolean {
+  const savedBytes = originalBytes - resultBytes
+  // Always reject size inflation or zero-byte lossy re-encoding.
+  if (savedBytes <= 0) return true
+  if (policy.minSavedBytes !== undefined
+    && Number.isFinite(policy.minSavedBytes)
+    && policy.minSavedBytes > 0
+    && savedBytes < policy.minSavedBytes) {
+    return true
+  }
+  if (policy.minSavingsRatio !== undefined
+    && Number.isFinite(policy.minSavingsRatio)
+    && policy.minSavingsRatio > 0
+    && (savedBytes / originalBytes) < policy.minSavingsRatio) {
+    return true
+  }
+  return false
+}
+
+function buildPassthroughTarget(
+  ref: ImageAttachmentRefLike & { readonly bytes: number },
+  routeTarget: ImageRequestTargetLike,
+): ImageRequestTargetLike {
+  return {
+    ...routeTarget,
+    imageTargetBytes: Math.min(routeTarget.maxImageBytes, Math.max(routeTarget.imageTargetBytes, ref.bytes)),
+  }
+}
+
+function fallbackCacheKey(
+  ref: ImageAttachmentRefLike,
+  tighter: ImageRequestTargetLike,
+  policy: ResolvedImageCompressionPolicy,
+): string | undefined {
+  if (typeof ref.attachmentId !== 'string' || ref.attachmentId === '') return undefined
+  return [
+    ref.attachmentId,
+    tighter.width,
+    tighter.height,
+    tighter.imageTargetBytes,
+    tighter.maxImageBytes,
+    policy.minSavingsRatio ?? '',
+    policy.minSavedBytes ?? '',
+  ].join('\0')
+}
+
 export function mountRequestImageCompression(options: RequestImageCompressionOptions): void {
   const { ctx, isEnabled, getPolicy, compressionLog, logger } = options
   const streamContext = new AsyncLocalStorage<ActiveStreamContext>()
   const recordedBySession = new Map<string, Set<string>>()
+  const fallbackToOriginalCache = new Set<string>()
   let disposed = false
+  const hasFallbackEntry = (key: string): boolean => {
+    if (!fallbackToOriginalCache.has(key)) return false
+    fallbackToOriginalCache.delete(key)
+    fallbackToOriginalCache.add(key)
+    return true
+  }
+  const rememberFallbackEntry = (key: string): void => {
+    if (fallbackToOriginalCache.has(key)) {
+      fallbackToOriginalCache.delete(key)
+    }
+    fallbackToOriginalCache.add(key)
+    while (fallbackToOriginalCache.size > REQUEST_IMAGE_COMPRESSION_FALLBACK_CACHE_MAX) {
+      const oldestKey = fallbackToOriginalCache.keys().next().value
+      if (oldestKey === undefined) break
+      fallbackToOriginalCache.delete(oldestKey)
+    }
+  }
   const getRecordedSession = (sessionId: string): Set<string> | undefined => {
     const existing = recordedBySession.get(sessionId)
     if (existing === undefined) return undefined
@@ -598,36 +773,74 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
         }
         const policy = getPolicy()
         const tighter = tightenImageRequestTarget(ref, target, policy)
-        const result = await original.call(attachments, ref, tighter, signal)
-        if (tighter !== target) {
-          // Guard against size inflation (e.g. a compact chart PNG re-encoded
-          // as a larger JPEG): when the original image already fits the route's
-          // dimensions and hard byte cap, fall back to a zero-reencode
-          // pass-through of the original instead of transmitting a larger image.
-          const resultBytes = readResultBytes(result)
-          if (resultBytes !== undefined
-            && canFallbackToOriginal(ref, target)
-            && resultBytes > ref.bytes) {
-            const passthroughTarget: ImageRequestTargetLike = {
-              ...target,
-              imageTargetBytes: Math.min(target.maxImageBytes, Math.max(target.imageTargetBytes, ref.bytes)),
-            }
-            try {
-              const fallback = await original.call(attachments, ref, passthroughTarget, signal)
-              const fallbackBytes = readResultBytes(fallback)
-              if (fallbackBytes !== undefined && fallbackBytes < resultBytes) {
-                return fallback
-              }
-            } catch {
-              // Keep the already-verified tightened result if fallback read fails.
-            }
-          }
-          await recordCompressionIfNeeded(ref, policy, result)
+        if (tighter === target) {
+          return original.call(attachments, ref, target, signal)
         }
+
+        const canFallback = canFallbackToOriginal(ref, target)
+        const alreadyPassthrough = isHostOriginalPassthrough(ref, tighter)
+        const fbKey = (canFallback && !alreadyPassthrough)
+          ? fallbackCacheKey(ref, tighter, policy)
+          : undefined
+
+        // Memoized in-process fallback: skip redundant reads of the low-savings
+        // tightened variant on subsequent turns while remaining strictly pure in
+        // `(ref, target, policy)` across restarts.
+        if (canFallback && fbKey !== undefined && hasFallbackEntry(fbKey)) {
+          const passthroughTarget = buildPassthroughTarget(ref, target)
+          try {
+            const fallback = await original.call(attachments, ref, passthroughTarget, signal)
+            const fallbackBytes = readResultBytes(fallback)
+            if (fallbackBytes !== undefined && fallbackBytes <= target.maxImageBytes) {
+              return fallback
+            }
+          } catch (err) {
+            if (signal?.aborted) throw err
+            logger?.warn?.(
+              `[token-usage-context-health] cached original pass-through fallback failed; retrying tightened read: ${err instanceof Error ? err.message : String(err)}`,
+            )
+          }
+          fallbackToOriginalCache.delete(fbKey)
+        }
+
+        const result = await original.call(attachments, ref, tighter, signal)
+        const resultBytes = readResultBytes(result)
+        // When `tighter` already satisfies DSH's zero-reencode pass-through
+        // condition and the host returned original-sized bytes, avoid a
+        // redundant pass-through call and do not pollute the fallback LRU.
+        if (alreadyPassthrough && (resultBytes === undefined || resultBytes === ref.bytes)) {
+          return result
+        }
+
+        // Guard against size inflation and low-savings lossy re-encodes when the
+        // original already fits the route's dimensions and hard byte cap.
+        if (resultBytes !== undefined
+          && canFallback
+          && shouldFallbackForInsufficientSavings(ref.bytes, resultBytes, policy)) {
+          const passthroughTarget = buildPassthroughTarget(ref, target)
+          try {
+            const fallback = await original.call(attachments, ref, passthroughTarget, signal)
+            const fallbackBytes = readResultBytes(fallback)
+            if (fallbackBytes !== undefined && fallbackBytes <= target.maxImageBytes) {
+              if (fbKey !== undefined) {
+                rememberFallbackEntry(fbKey)
+              }
+              return fallback
+            }
+          } catch (err) {
+            if (signal?.aborted) throw err
+            logger?.warn?.(
+              `[token-usage-context-health] original pass-through fallback failed; keeping tightened image: ${err instanceof Error ? err.message : String(err)}`,
+            )
+          }
+        }
+
+        await recordCompressionIfNeeded(ref, policy, result)
         return result
       }
       attachments.readImageRequest = wrapped
       return () => {
+        fallbackToOriginalCache.clear()
         // Inspect the own property descriptor rather than `attachments.readImageRequest`
         // directly: Cordis service proxies re-bind function properties on `get`, so
         // `attachments.readImageRequest === wrapped` would fail on a proxied service.
@@ -645,5 +858,6 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
   ctx.effect(() => () => {
     disposed = true
     recordedBySession.clear()
+    fallbackToOriginalCache.clear()
   }, 'token-usage-context-health: clear image compression dedupe cache')
 }
