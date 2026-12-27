@@ -1,0 +1,66 @@
+# GitHub Pages 宣传站自动构建与部署：
+# 仅在推送正式版本 tag（对齐 publish.yml 的 v* / [0-9]*，排除 *-alpha.* 等预发布 tag）或手动 workflow_dispatch 时触发，
+# 日常推送 main 不触发重建，避免频繁无意义部署。
+name: pages
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - '[0-9]*'
+      - '!*-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build promo site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+
+      - name: 安装宣传站依赖
+        working-directory: site
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建三页静态宣传站
+        working-directory: site
+        env:
+          SITE_BASE: /${{ github.event.repository.name }}/
+        run: pnpm run build
+
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: 上传 Pages 构建产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 发布至 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
