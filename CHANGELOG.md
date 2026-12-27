@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.5.12] - 2026-12-27
+
+### 宿主兼容与变更
+
+- **全面适配 DSH `0.4.0-rc.1`（兼容 `0.3.x` 与 `0.4.x` 双版本）**：
+  - 放宽 `peerDependencies` 至 `<0.5.0-0`、清理已移除的旧平台模块、将 `MessageSourceMap` 声明合并迁至 `@deepseek-ai/dsh-llm/types`，并双键兼容 `remote:pluginManager` / `remote.pluginManager`。
+  - 通过 compaction 配置特征探测自适应 `0.4` 自动压缩触发公式（不扣 `outputReserveTokens`、默认 `0.9 / 32768`）、`retainTail=false` 选区逻辑与健康卡片公式展示。
+  - `classifyAuxRequest` 显式识别 `purpose='translation'`；对接宿主 `token-meter v3`，将同 step 含终结 finish chunk 的非错误 `assistant/attempt` 独立计入账本与请求池链接。
+  - 引入 `data-usage-view-host` 自有标记并适配 `0.4` sticky composer 布局，脱离已移除的 `data-conversation-composer-overlay`，同时防御右栏 `background-eager` 预挂载误切主列。
+- **废弃 DSH `0.2.x` 运行时支持（最低宿主提升至 `>= 0.3.0-rc.4`）**：清理全部 `0.2.x` 运行时垫片，完整保留历史账本与会话日志只读兼容；仍在使用 DSH `0.2.x` 的用户请停留在 `0.5.11`。
+
+### 问题修复
+
+- **修复周日切换筛选时 `7d` 快捷区间跳变为「本周」**：切换模型 / 供应商 / 项目筛选时保留当前 `activePreset`，避免区间边界重合日（周日、周一、月初等）静默改写快捷区间与对比模式。
+- **统一侧栏摘要非峰状态文案**：将中文状态标签由「平价」改为「谷时」，与悬停弹层时段徽标保持一致。
+
 ## [0.5.11] - 2026-12-26
 
 ### 新增功能
@@ -933,7 +949,9 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.10...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.12...HEAD
+[0.5.12]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.11...v0.5.12
+[0.5.11]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.10...v0.5.11
 [0.5.10]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.9...v0.5.10
 [0.5.9]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.7...v0.5.8
