@@ -67,7 +67,7 @@ function addTotals(left: UsageTotals, right: UsageTotals): UsageTotals {
     }
     sum.failuresByCode = byCode
   }
-  for (const key of ['perfLatencyMsSum', 'perfLatencyCount', 'perfStreamTpsSum', 'perfStreamFirstMsSum', 'perfStreamCount'] as const) {
+  for (const key of ['perfLatencyMsSum', 'perfLatencyCount', 'perfStreamTpsSum', 'perfStreamFirstMsSum', 'perfStreamOutputSum', 'perfStreamLatencyMsSum', 'perfStreamCount'] as const) {
     if (left[key] !== undefined || right[key] !== undefined) sum[key] = (left[key] ?? 0) + (right[key] ?? 0)
   }
   return sum

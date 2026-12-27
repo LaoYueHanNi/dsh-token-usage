@@ -51,6 +51,7 @@ import {
   type CustomDateRange,
   type DatePreset,
   type DetailModePref,
+  type ModelPerfSpeedMode,
   type PageViewPref,
   type TrendModePref,
   type UiPrefs,
@@ -67,7 +68,7 @@ import { PricingOverviewDialog } from './PricingOverviewDialog.tsx'
 import { CacheSurvivalDialog } from './CacheSurvivalDialog.tsx'
 import { PricingAssociationProvider } from './PricingAssociations.tsx'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
-import { UsageRows, RowSortControl, PerfToggle } from './UsageRows.tsx'
+import { UsageRows, RowSortControl, PerfToggle, PerfSpeedControl, PerfSpeedHint } from './UsageRows.tsx'
 import type { RowSort } from './UsageRows.tsx'
 import { projectRowsOf } from './project-rows.ts'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
@@ -592,6 +593,13 @@ export function TokenUsageSection({
   const setModelPerfView = useCallback((next: boolean) => {
     setModelPerfViewState(next)
     updateUiPrefs({ modelPerfView: next })
+  }, [])
+  // The performance view's speed metric (total = first-token wait included,
+  // decode = pure post-TTFT speed). Defaults to total; persisted with the prefs.
+  const [modelPerfSpeedMode, setModelPerfSpeedModeState] = useState<ModelPerfSpeedMode>(initialPrefs.modelPerfSpeedMode)
+  const setModelPerfSpeedMode = useCallback((next: ModelPerfSpeedMode) => {
+    setModelPerfSpeedModeState(next)
+    updateUiPrefs({ modelPerfSpeedMode: next })
   }, [])
   const [providerSort, setProviderSortState] = useState<RowSort>(initialPrefs.providerSort)
   const setProviderSort = useCallback((next: RowSort) => {
@@ -1194,6 +1202,8 @@ export function TokenUsageSection({
                   onModelSortChange={setModelSort}
                   modelPerfView={modelPerfView}
                   onModelPerfToggle={setModelPerfView}
+                  modelPerfSpeedMode={modelPerfSpeedMode}
+                  onModelPerfSpeedModeChange={setModelPerfSpeedMode}
                   providerRows={state.value.byProvider ?? []}
                   providerNames={state.value.providerNames}
                   providerCostMultipliers={state.value.providerCostMultipliers}
@@ -1245,16 +1255,23 @@ export function TokenUsageSection({
                     </div>
                     {detailMode !== 'aux' && (
                       <div className={styles['sortRow']}>
-                        <span className={detailMode === 'model' && modelPerfView ? styles['sortHidden'] : undefined}>
-                          <RowSortControl
-                            compact
-                            value={detailMode === 'project' ? projectSort : detailMode === 'model' ? modelSort : detailMode === 'provider' ? providerSort : sessionSort}
-                            options={detailMode === 'project' ? PROJECT_SORT : detailMode === 'model' ? MODEL_SORT : detailMode === 'provider' ? PROVIDER_SORT : SESSION_SORT}
-                            onChange={detailMode === 'project' ? setProjectSort : detailMode === 'model' ? setModelSort : detailMode === 'provider' ? setProviderSort : setSessionSort}
-                            ariaLabel={t(detailLabelOf(detailMode))}
-                            t={t}
-                          />
-                        </span>
+                        {detailMode === 'model' && modelPerfView
+                          ? (
+                            <>
+                              <PerfSpeedControl compact value={modelPerfSpeedMode} onChange={setModelPerfSpeedMode} t={t} />
+                              <PerfSpeedHint t={t} />
+                            </>
+                          )
+                          : (
+                            <RowSortControl
+                              compact
+                              value={detailMode === 'project' ? projectSort : detailMode === 'model' ? modelSort : detailMode === 'provider' ? providerSort : sessionSort}
+                              options={detailMode === 'project' ? PROJECT_SORT : detailMode === 'model' ? MODEL_SORT : detailMode === 'provider' ? PROVIDER_SORT : SESSION_SORT}
+                              onChange={detailMode === 'project' ? setProjectSort : detailMode === 'model' ? setModelSort : detailMode === 'provider' ? setProviderSort : setSessionSort}
+                              ariaLabel={t(detailLabelOf(detailMode))}
+                              t={t}
+                            />
+                          )}
                         {detailMode === 'model' && <PerfToggle compact pressed={modelPerfView} onToggle={setModelPerfView} t={t} />}
                         {detailMode === 'provider' && openPluginSettingsAction !== undefined && (
                           <button type="button" className={styles['allSettingsBtn']} onClick={openPluginSettingsAction}>
@@ -1281,6 +1298,7 @@ export function TokenUsageSection({
                           modelResolutions={state.value.modelResolutions}
                           sort={detailMode === 'project' ? projectSort : detailMode === 'model' ? modelSort : detailMode === 'provider' ? providerSort : sessionSort}
                           perfView={detailMode === 'model' && modelPerfView}
+                          perfSpeedMode={modelPerfSpeedMode}
                           pricing={state.value.pricing}
                           costState={state.value.costState}
                           view={view}

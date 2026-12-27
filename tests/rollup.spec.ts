@@ -166,8 +166,8 @@ describe('readRollup / writeRollup', () => {
     ])
   })
 
-  it('uses aggregate format 6 and persists hour rates and providers without duplicate hourly totals', async () => {
-    expect(ROLLUP_AGGREGATE_FORMAT).toBe(6)
+  it('uses aggregate format 7 and persists hour rates and providers without duplicate hourly totals', async () => {
+    expect(ROLLUP_AGGREGATE_FORMAT).toBe(7)
     const dir = await mkdtemp(join(tmpdir(), 'token-usage-rollup-'))
     const t = new Date(2026, 0, 15, 9).getTime()
     const rollup = rollupWith('2026-01-15', [

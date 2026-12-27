@@ -550,6 +550,43 @@
   font-weight: 400;
 }
 
+/* Performance view, multi-provider model: the aggregate header row and its
+ * indented provider subrows read as one block; the group carries the list
+ * separator so the header/subrow seams stay quiet. */
+.perfGroup {
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.perfGroup:last-child {
+  border-bottom: none;
+}
+
+.perfGroup > .row {
+  border-bottom: none;
+}
+
+.perfSubRow {
+  padding: 2px 0;
+}
+
+.perfSubRow > .rowName {
+  box-sizing: border-box;
+  padding-left: 14px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.perfSubRow .nameText {
+  font-size: 11px;
+}
+
+.perfSubRow .perfNums {
+  font-size: 11px;
+}
+
+.perfSubRow .perfNums b {
+  font-weight: 500;
+}
+
 /* Session rows: two lines (title + figures, then directory · activity);
  * the bar track does not render. The figures and cost cells are the same
  * compact grammar every list reads — the user pinned the three lists to
@@ -643,6 +680,32 @@
   font-size: 10px;
   padding: 3px 7px;
   border-radius: 6px;
+}
+
+/* The `?` trigger beside the speed-metric switch: same compact hint pill
+ * grammar as the provider / explanation markers, sized to sit in the head. */
+.perfHint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1;
+  cursor: help;
+  transition: border-color 0.18s ease, color 0.18s ease;
+}
+
+.perfHint:hover,
+.perfHint:focus-visible {
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
 }
 
 /* Below the row's fixed-column floor, place identity above the figures

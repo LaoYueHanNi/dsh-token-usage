@@ -188,10 +188,6 @@
   margin-left: auto;
 }
 
-.sortHidden {
-  visibility: hidden;
-}
-
 .allSettingsBtn {
   border: 1px solid var(--dsw-alias-border-l1);
   background: transparent;

@@ -18,6 +18,9 @@ export type DatePreset = '1d' | 'yesterday' | 'thisWeek' | '7d' | 'lastWeek' | '
 export type DetailModePref = 'project' | 'model' | 'session' | 'provider' | 'aux'
 export type PageViewPref = 'usage' | 'context' | 'quota'
 export type TokenCostSort = 'tokens' | 'cost'
+/** Performance-view speed metric: `total` includes the first-token wait
+ * (overall effective speed, the default); `decode` is the decode-only mean. */
+export type ModelPerfSpeedMode = 'total' | 'decode'
 export type SessionSortPref = 'tokens' | 'cost' | 'recent' | 'loss'
 export type TrendModePref = 'interval' | 'cumulative' | 'heatmap'
 export type QuotaIntervalSec = 0 | 30 | 60 | 300 | 900
@@ -35,6 +38,7 @@ export interface UiPrefs {
   projectSort: TokenCostSort
   modelSort: TokenCostSort
   modelPerfView: boolean
+  modelPerfSpeedMode: ModelPerfSpeedMode
   providerSort: TokenCostSort
   sessionSort: SessionSortPref
   trendMode: TrendModePref
@@ -48,6 +52,7 @@ export const DEFAULT_UI_PREFS: Readonly<UiPrefs> = {
   projectSort: 'tokens',
   modelSort: 'tokens',
   modelPerfView: false,
+  modelPerfSpeedMode: 'total',
   providerSort: 'tokens',
   sessionSort: 'cost',
   trendMode: 'interval',
@@ -58,6 +63,7 @@ const DATE_PRESETS = new Set<DatePreset>(['1d', 'yesterday', 'thisWeek', '7d', '
 const DETAIL_MODES = new Set<DetailModePref>(['project', 'model', 'session', 'provider', 'aux'])
 const PAGE_VIEWS = new Set<PageViewPref>(['usage', 'context', 'quota'])
 const TOKEN_COST_SORTS = new Set<TokenCostSort>(['tokens', 'cost'])
+const MODEL_PERF_SPEED_MODES = new Set<ModelPerfSpeedMode>(['total', 'decode'])
 const SESSION_SORTS = new Set<SessionSortPref>(['tokens', 'cost', 'recent', 'loss'])
 const TREND_MODES = new Set<TrendModePref>(['interval', 'cumulative', 'heatmap'])
 const QUOTA_INTERVALS = new Set<QuotaIntervalSec>([0, 30, 60, 300, 900])
@@ -105,6 +111,7 @@ export function sanitizeUiPrefs(raw: unknown): UiPrefs {
     projectSort: pickFromSet(record['projectSort'], TOKEN_COST_SORTS, DEFAULT_UI_PREFS.projectSort),
     modelSort: pickFromSet(record['modelSort'], TOKEN_COST_SORTS, DEFAULT_UI_PREFS.modelSort),
     modelPerfView: typeof record['modelPerfView'] === 'boolean' ? record['modelPerfView'] : DEFAULT_UI_PREFS.modelPerfView,
+    modelPerfSpeedMode: pickFromSet(record['modelPerfSpeedMode'], MODEL_PERF_SPEED_MODES, DEFAULT_UI_PREFS.modelPerfSpeedMode),
     providerSort: pickFromSet(record['providerSort'], TOKEN_COST_SORTS, DEFAULT_UI_PREFS.providerSort),
     sessionSort: pickFromSet(record['sessionSort'], SESSION_SORTS, DEFAULT_UI_PREFS.sessionSort),
     trendMode: pickFromSet(record['trendMode'], TREND_MODES, DEFAULT_UI_PREFS.trendMode),

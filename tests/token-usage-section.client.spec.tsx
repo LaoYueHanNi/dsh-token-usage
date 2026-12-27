@@ -259,7 +259,10 @@ describe('TokenUsageSection', () => {
     expect(models.querySelector('[class*="track"]')).not.toBeNull()
     fireEvent.click(screen.getByRole('button', { name: t('perf.toggle') }))
     expect(screen.getByRole('button', { name: t('perf.toggle') }).getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByRole('group', { name: t('byModel.title') }).parentElement?.className).toContain('sortHidden')
+    // The performance view replaces the sort seat with the speed-metric
+    // switch (the 性能 toggle stays to its right).
+    expect(screen.getByRole('group', { name: t('perf.speed.aria') })).toBeTruthy()
+    expect(screen.queryByRole('group', { name: t('byModel.title') })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: t('bySession.title') }))
     const sessions = screen.getByRole('list', { name: t('bySession.title') })
     expect(sessions.className).not.toContain('rowsCompact')
@@ -603,7 +606,20 @@ describe('TokenUsageSection', () => {
     expect(screen.getByText('2 个 · 按费用')).toBeTruthy()
     expect(screen.getByText('1 个 · 按费用')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: t('perf.toggle') }))
-    expect(screen.getByText('1 个 · 按输出速度')).toBeTruthy()
+    expect(screen.getByText('1 个 · 按总速度')).toBeTruthy()
+    // The speed-metric switch sits left of the performance toggle; total
+    // speed is the default and decode speed is one click away.
+    const metricGroup = screen.getByRole('group', { name: t('perf.speed.aria') })
+    expect(within(metricGroup).getByRole('button', { name: t('perf.speed.total') }).getAttribute('aria-pressed')).toBe('true')
+    const decodeButton = within(metricGroup).getByRole('button', { name: t('perf.speed.decode') })
+    fireEvent.click(decodeButton)
+    expect(decodeButton.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText('1 个 · 按解码速度')).toBeTruthy()
+    // The ? hover explains both metrics.
+    fireEvent.mouseEnter(screen.getByRole('button', { name: t('perf.speed.hintAria') }))
+    const metricHint = screen.getByRole('tooltip')
+    expect(metricHint.textContent).toContain(zh['perf.speed.total'])
+    expect(metricHint.textContent).toContain(zh['perf.speed.decode'])
     fireEvent.click(screen.getByRole('button', { name: t('perf.toggle') }))
     expect(screen.getByText('1 个 · 按费用')).toBeTruthy()
     expect(screen.getByText('Token 用量页大屏适配')).toBeTruthy()

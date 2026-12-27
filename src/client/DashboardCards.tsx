@@ -15,9 +15,10 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ActivityInsights, AuxSummary, CostState, CostedModelRow, CostedProviderRow, ModelResolution, PricingTable, SessionUsageRow, WebSearchSummary } from '../wire.ts'
 import { ActivityInsightsCard } from './ActivityInsightsCard.tsx'
 import { OverheadRows } from './OverheadRows.tsx'
-import { UsageRows, RowSortControl, PerfToggle, AbnormalFilterToggle } from './UsageRows.tsx'
+import { UsageRows, RowSortControl, PerfToggle, PerfSpeedControl, PerfSpeedHint, AbnormalFilterToggle } from './UsageRows.tsx'
 import type { RowSort } from './UsageRows.tsx'
 import type { ProjectUsageRow } from './project-rows.ts'
+import type { ModelPerfSpeedMode } from './ui-prefs.ts'
 import type { CurrencyView } from './format.ts'
 import styles from './DashboardCards.module.css'
 import surface from './surface.module.css'
@@ -56,6 +57,9 @@ export interface DashboardCardsProps {
    * and the sort control yields its seat. */
   modelPerfView: boolean
   onModelPerfToggle: (next: boolean) => void
+  /** The models card's performance speed metric (`total` by default). */
+  modelPerfSpeedMode?: ModelPerfSpeedMode | undefined
+  onModelPerfSpeedModeChange?: ((next: ModelPerfSpeedMode) => void) | undefined
   /** The priced per-provider rows (providers card); `''` is the
    * unattributed remainder row. */
   providerRows: readonly CostedProviderRow[]
@@ -119,6 +123,8 @@ export function DashboardCards({
   onModelSortChange,
   modelPerfView,
   onModelPerfToggle,
+  modelPerfSpeedMode = 'total',
+  onModelPerfSpeedModeChange,
   providerRows,
   providerNames,
   providerCostMultipliers,
@@ -237,7 +243,7 @@ export function DashboardCards({
               {t('board.models')}
               <span className={styles['panelCount']}>
                 {modelPerfView
-                  ? t('board.bySpeed', { count: modelRows.length.toLocaleString() })
+                  ? t(modelPerfSpeedMode === 'decode' ? 'board.byDecodeSpeed' : 'board.bySpeed', { count: modelRows.length.toLocaleString() })
                   : modelSort === 'cost'
                     ? t('board.byCost', { count: modelRows.length.toLocaleString() })
                     : t('board.byTokens', { count: modelRows.length.toLocaleString() })}
@@ -245,23 +251,34 @@ export function DashboardCards({
             </span>
           </span>
           <span className={styles['panelHeadRight']}>
-            <span className={modelPerfView ? styles['headHidden'] : undefined}>
-              <RowSortControl
-                value={modelSort}
-                options={SORT_MODEL}
-                onChange={onModelSortChange}
-                ariaLabel={t('board.models')}
-                t={t}
-              />
-            </span>
+            {modelPerfView && onModelPerfSpeedModeChange !== undefined
+              ? (
+                <>
+                  <PerfSpeedControl value={modelPerfSpeedMode} onChange={onModelPerfSpeedModeChange} t={t} />
+                  <PerfSpeedHint t={t} />
+                </>
+              )
+              : (
+                <span className={modelPerfView ? styles['headHidden'] : undefined}>
+                  <RowSortControl
+                    value={modelSort}
+                    options={SORT_MODEL}
+                    onChange={onModelSortChange}
+                    ariaLabel={t('board.models')}
+                    t={t}
+                  />
+                </span>
+              )}
             <PerfToggle pressed={modelPerfView} onToggle={onModelPerfToggle} t={t} />
           </span>
         </div>
         <UsageRows
           kind="model"
           modelRows={modelRows}
+          providerNames={providerNames}
           sort={modelSort}
           perfView={modelPerfView}
+          perfSpeedMode={modelPerfSpeedMode}
           pricing={pricing}
           modelResolutions={modelResolutions}
           costState={costState}

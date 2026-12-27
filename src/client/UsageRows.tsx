@@ -22,11 +22,11 @@
  * @module token-usage/client/UsageRows
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, ModelResolution, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
+import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, ModelProviderPerf, ModelResolution, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
 import { formatCostMultiplier, hasReliableContextLoss, MIN_PERF_SAMPLES, MISSING_PROVIDER_KEY, sortSessionRowsByLoss } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { ExcludedCostValue } from './ExcludedCostText.tsx'
@@ -38,6 +38,7 @@ import { HoverHint } from './HoverHint.tsx'
 import { ModelAssociationBadge, UnpricedModelTag } from './PricingAssociations.tsx'
 import type { ProjectUsageRow } from './project-rows.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
+import type { ModelPerfSpeedMode } from './ui-prefs.ts'
 import styles from './UsageRows.module.css'
 
 export { sortSessionRowsByLoss }
@@ -62,6 +63,49 @@ function sortLabelOf(sort: RowSort, t: TranslateNS<'token-usage'>): string {
 
 function displayCurrencyOfView(view: CurrencyView): DisplayCurrency {
   return view.symbol === '$' ? 'USD' : 'CNY'
+}
+
+/** Whether a performance mean carries enough streaming samples to rank and
+ * draw a bar. */
+function perfRanked(perf: ModelPerf | undefined): perf is ModelPerf {
+  return perf !== undefined && perf.samples >= MIN_PERF_SAMPLES
+}
+
+/** The selected performance-view speed metric. `total` is the end-to-end
+ * effective speed (first-token wait included, falling back to the legacy
+ * decode mean on older payloads); `decode` is the pure post-TTFT mean. */
+function perfSpeed(perf: ModelPerf, mode: ModelPerfSpeedMode): number {
+  return mode === 'decode' ? perf.tokensPerSec : (perf.effectiveTokensPerSec ?? perf.tokensPerSec)
+}
+
+/** A performance row's bar value under the active metric when rankable, else zero. */
+function perfBarValue(perf: ModelPerf | undefined, mode: ModelPerfSpeedMode): number {
+  return perfRanked(perf) ? perfSpeed(perf, mode) : 0
+}
+
+type ProviderPerfWithMean = ModelProviderPerf & { perf: ModelPerf }
+
+/** Provider subrows for one model under the performance view. Routes without
+ * any performance data are dropped first; only a model with more than one
+ * data-bearing route splits, while a single-route model keeps its one
+ * compact line with no provider label. Within the group ranked routes lead
+ * by descending effective speed, low-sample routes sink name-ordered, and
+ * the unattributed remainder (`''`) always sinks last. */
+function perfProviderRowsOf(row: CostedModelRow, mode: ModelPerfSpeedMode): readonly ProviderPerfWithMean[] | undefined {
+  const providers = row.perfByProvider?.filter((provider): provider is ProviderPerfWithMean => provider.perf !== undefined)
+  if (providers === undefined || providers.length <= 1) return undefined
+  return [...providers].sort((left, right) => {
+    const leftRemainder = left.provider === ''
+    const rightRemainder = right.provider === ''
+    if (leftRemainder !== rightRemainder) return leftRemainder ? 1 : -1
+    const leftRanked = perfRanked(left.perf)
+    const rightRanked = perfRanked(right.perf)
+    if (leftRanked !== rightRanked) return leftRanked ? -1 : 1
+    if (leftRanked && rightRanked) {
+      return perfSpeed(right.perf, mode) - perfSpeed(left.perf, mode) || (left.provider < right.provider ? -1 : 1)
+    }
+    return left.provider < right.provider ? -1 : 1
+  })
 }
 
 const hasReliableLossAmount = hasReliableContextLoss
@@ -185,6 +229,46 @@ export function PerfToggle({ pressed, onToggle, t, compact = false }: {
   )
 }
 
+/** The performance view's speed-metric switch (left of the 性能 toggle):
+ * two mutually exclusive measures — total (first-token wait included) and
+ * decode-only — controlling the ranking, bars and headline figures. */
+export function PerfSpeedControl({ value, onChange, t, compact = false }: {
+  value: ModelPerfSpeedMode
+  onChange: (next: ModelPerfSpeedMode) => void
+  t: TranslateNS<'token-usage'>
+  compact?: boolean
+}): ReactNode {
+  return (
+    <div
+      className={compact ? `${styles['segmented']} ${styles['controlCompact']}` : styles['segmented']}
+      role="group"
+      aria-label={t('perf.speed.aria')}
+    >
+      {(['total', 'decode'] as const).map(option => (
+        <button
+          key={option}
+          type="button"
+          className={value === option ? `${styles['segBtn']} ${styles['segActive']}` : styles['segBtn']}
+          aria-pressed={value === option}
+          onClick={() => onChange(option)}
+        >
+          {t(option === 'total' ? 'perf.speed.total' : 'perf.speed.decode')}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** The compact `?` hint beside the speed-metric switch: one HoverHint
+ * explaining what each metric includes and how the ranking follows it. */
+export function PerfSpeedHint({ t }: { t: TranslateNS<'token-usage'> }): ReactNode {
+  return (
+    <HoverHint label={t('perf.speed.hint')} side="bottom" maxWidth={320}>
+      <button type="button" className={styles['perfHint']} aria-label={t('perf.speed.hintAria')}>?</button>
+    </HoverHint>
+  )
+}
+
 /** Whether Ctrl (or ⌘) is held right now: the jump affordances exist only
  * while it is, so plain clicks keep the rows inert. `blur` resets — a focus
  * loss can swallow the keyup and strand the state on. */
@@ -257,8 +341,9 @@ export interface UsageRowsProps {
   /** `kind: 'provider'` — the priced per-provider rows; `''` is the
    * unattributed remainder row. */
   providerRows?: readonly CostedProviderRow[] | undefined
-  /** Provider rows only: the route-key → display-name registry; a key
-   * without an entry falls back to the key itself. */
+  /** Provider rows and the performance view's provider subrows: the route-key
+   * → display-name registry; a key without an entry falls back to the key
+   * itself. */
   providerNames?: Readonly<Record<string, string>> | undefined
   /** Provider rows only: active non-1 custom billing multipliers keyed by route key. */
   providerCostMultipliers?: Readonly<Record<string, number>> | undefined
@@ -274,8 +359,15 @@ export interface UsageRowsProps {
   sort?: RowSort | undefined
   /** Model rows only: the performance view is up — the figures cells read
    * the speed means, the order is speed-fixed (ranked rows first, the
-   * dimmed ones sunk), and the sort pick yields until toggled off. */
+   * dimmed ones sunk), and the sort pick yields until toggled off. Models
+   * with more than one contributing provider expand one indented speed
+   * subrow per provider under their aggregate header row. */
   perfView?: boolean | undefined
+  /** Model rows only, performance view: which speed metric drives the
+   * ranking, bars and headline numbers — `total` includes the first-token
+   * wait (effective end-to-end speed, default); `decode` is the decode-only
+   * mean. */
+  perfSpeedMode?: ModelPerfSpeedMode | undefined
   /** The pricing table: which models are priced (name is the price
    * affordance) and the rates a model row's cost splits against. */
   pricing?: PricingTable | undefined
@@ -323,6 +415,7 @@ export function UsageRows({
   modelResolutions,
   sort,
   perfView,
+  perfSpeedMode = 'total',
   pricing,
   costState,
   view,
@@ -535,7 +628,7 @@ export function UsageRows({
         const rightRanked = ranked(right)
         if (leftRanked !== rightRanked) return leftRanked ? -1 : 1
         if (leftRanked && rightRanked) {
-          return right.perf!.tokensPerSec - left.perf!.tokensPerSec || (left.model < right.model ? -1 : 1)
+          return perfSpeed(right.perf!, perfSpeedMode) - perfSpeed(left.perf!, perfSpeedMode) || (left.model < right.model ? -1 : 1)
         }
         return left.model < right.model ? -1 : 1
       })
@@ -543,7 +636,7 @@ export function UsageRows({
     return models.sort(active === 'tokens'
       ? (left, right) => totalTokens(right.totals) - totalTokens(left.totals) || (left.model < right.model ? -1 : 1)
       : (left, right) => right.cost - left.cost || (left.model < right.model ? -1 : 1))
-  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode, onlyAbnormal, displayCurrency, optimisticExcluded, pendingProviders, normalizedQuery, modelAliasMap, t])
+  }, [kind, projectRows, modelRows, sessionRows, providerRows, active, perfMode, perfSpeedMode, onlyAbnormal, displayCurrency, optimisticExcluded, pendingProviders, normalizedQuery, modelAliasMap, t])
 
   // The bar scale: the tallest row of the *rendered* set is 100%,
   // measured in the active unit — a cost-sorted list bars by cost, the
@@ -555,7 +648,7 @@ export function UsageRows({
   // the named routes and the top line, not a route — it drops its bar
   // and must not stretch the scale the named routes are drawn against.
   const barValueOf = (row: ProjectUsageRow | CostedModelRow | SessionUsageRow | CostedProviderRow): number =>
-    perfMode ? ('perf' in row && row.perf !== undefined && row.perf.samples >= MIN_PERF_SAMPLES ? row.perf.tokensPerSec : 0)
+    perfMode ? ('perf' in row ? perfBarValue(row.perf, perfSpeedMode) : 0)
       : kind === 'provider' && (row as CostedProviderRow).provider === '' ? 0
         : active === 'cost'
           ? (kind === 'provider' ? effectiveProviderCost(row as CostedProviderRow) : row.cost)
@@ -563,11 +656,23 @@ export function UsageRows({
   const barMax = useMemo(() => {
     let max = 0
     for (const row of rows) {
-      const value = barValueOf(row)
-      if (value > max) max = value
+      if (perfMode) {
+        // Model headers and their provider subrows share one scale, so a
+        // faster route always draws the longer bar. Low-sample and
+        // unattributed subrows draw no bar and never stretch the scale.
+        const model = row as CostedModelRow
+        max = Math.max(max, perfBarValue(model.perf, perfSpeedMode))
+        for (const provider of perfProviderRowsOf(model, perfSpeedMode) ?? []) {
+          if (provider.provider === '') continue
+          max = Math.max(max, perfBarValue(provider.perf, perfSpeedMode))
+        }
+      } else {
+        const value = barValueOf(row)
+        if (value > max) max = value
+      }
     }
     return max
-  }, [rows, active, optimisticExcluded])
+  }, [rows, perfMode, perfSpeedMode, active, optimisticExcluded])
 
   const costText = (cost: number): string =>
     costsAvailable(costState) ? formatCost(cost, view) : '—'
@@ -599,7 +704,7 @@ export function UsageRows({
     if (perf === undefined) {
       return <span className={`${styles['perfNums']} ${styles['perfDim']}`}>{t('perf.noTiming')} · {count}</span>
     }
-    const speed = `${formatSpeed(perf.tokensPerSec)} tok/s`
+    const speed = `${formatSpeed(perfSpeed(perf, perfSpeedMode))} tok/s`
     if (perf.samples < MIN_PERF_SAMPLES) {
       return (
         <span className={`${styles['perfNums']} ${styles['perfDim']}`}>
@@ -728,10 +833,11 @@ export function UsageRows({
               // Under the performance view a row that cannot rank honestly
               // (too few streaming samples, or no timing) drops its bar and
               // lets the name take the width.
-              const perfRanked = model.perf !== undefined && model.perf.samples >= MIN_PERF_SAMPLES
-              return (
-                <div className={styles['row']} role="listitem" key={model.model}>
-                  <span className={perfMode && !perfRanked ? `${styles['rowName']} ${styles['nameGrow']}` : styles['rowName']}>
+              const modelRanked = perfRanked(model.perf)
+              const providerRows = perfMode ? perfProviderRowsOf(model, perfSpeedMode) : undefined
+              const header = (
+                <div className={styles['row']} role={providerRows === undefined ? 'listitem' : undefined}>
+                  <span className={perfMode && !modelRanked ? `${styles['rowName']} ${styles['nameGrow']}` : styles['rowName']}>
                     <span className={styles['nameLine']}>
                       {rules !== undefined
                         ? (
@@ -759,7 +865,7 @@ export function UsageRows({
                     </span>
                   </span>
                   {perfMode
-                    ? (perfRanked
+                    ? (modelRanked
                       ? (
                         <span className={styles['track']}>
                           {barMax > 0
@@ -786,8 +892,9 @@ export function UsageRows({
                       </span>
                     )}
                   {/* The performance view swaps the figures cell for the
-                   * speed means and drops the cost column — the row ends at
-                   * its figures, the same shape the demo pinned. */}
+                   * speed means, and drops the cost column. A multi-route
+                   * model also expands one indented subrow per provider
+                   * below this aggregate header row. */}
                   {perfMode ? perfCell(model.perf) : numsCell(model.totals)}
                   {perfMode
                     ? null
@@ -798,6 +905,66 @@ export function UsageRows({
                         </span>
                       )
                       : <span className={styles['rowCost']}>{rules !== undefined ? costText(model.cost) : '—'}</span>}
+                </div>
+              )
+              if (providerRows === undefined) {
+                return <Fragment key={model.model}>{header}</Fragment>
+              }
+              return (
+                <div className={styles['perfGroup']} role="listitem" key={model.model}>
+                  {header}
+                  {providerRows.map(provider => {
+                    const subPerf = provider.perf
+                    const unattributed = provider.provider === ''
+                    const displayName = unattributed
+                      ? t('byProvider.unattributed')
+                      : localizedProviderLabel(provider.provider, providerNames?.[provider.provider], t)
+                    // The unattributed remainder reconciles to the model
+                    // totals but is not a route: it sinks last and draws no
+                    // bar (nor stretches the scale), matching the provider
+                    // list's remainder row.
+                    const showBar = !unattributed && perfRanked(subPerf)
+                    const nameClass = showBar ? styles['rowName'] : `${styles['rowName']} ${styles['nameGrow']}`
+                    return (
+                      <div
+                        className={`${styles['row']} ${styles['perfSubRow']}`}
+                        key={unattributed ? '\u0000' : provider.provider}
+                        data-provider-subrow={unattributed ? '\u0000' : provider.provider}
+                      >
+                        <span className={nameClass}>
+                          <span className={styles['nameLine']}>
+                            {unattributed
+                              ? (
+                                <span className={styles['hintWrap']}>
+                                  <HoverHint label={unattributedTooltip(t)} side="bottom">
+                                    <span className={styles['nameText']} tabIndex={0} aria-label={displayName}>
+                                      {displayName}
+                                      <span className={styles['nameHint']} aria-hidden={true}>?</span>
+                                    </span>
+                                  </HoverHint>
+                                </span>
+                              )
+                              : <span className={styles['nameText']} title={provider.provider}>{displayName}</span>}
+                          </span>
+                        </span>
+                        {showBar
+                          ? (
+                            <span className={styles['track']}>
+                              {barMax > 0
+                                ? (
+                                  <span
+                                    className={styles['fill']}
+                                    style={{ width: `${(perfBarValue(subPerf, perfSpeedMode) / barMax) * 100}%` }}
+                                  />
+                                )
+                                : null}
+                            </span>
+                          )
+                          : null}
+                        {perfCell(subPerf)}
+                      </div>
+                    )
+                  })}
                 </div>
               )
             }

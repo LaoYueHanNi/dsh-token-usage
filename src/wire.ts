@@ -588,8 +588,10 @@ export interface UsageTotals {
   failuresByCode?: Record<string, number>
   /** Internal accumulators behind the model card's performance view: the
    * streaming samples' tokens-per-second and first-token-latency sums with
-   * their count, plus the end-to-end latency sum and valid timing count.
-   * Requests without timing never contribute to a performance mean.
+   * their count, the same samples' output-token and end-to-end latency sums
+   * (for the effective speed), plus the end-to-end latency sum and valid
+   * timing count over all successful requests. Requests without timing never
+   * contribute to a performance mean.
    * Absent on legacy rollups and
    * pre-timing shapes (reads as no samples) — the means are derived at the
    * cost layer, never stored. Timing figures follow the records' own
@@ -599,6 +601,8 @@ export interface UsageTotals {
    * the speed mean. */
   perfStreamTpsSum?: number
   perfStreamFirstMsSum?: number
+  perfStreamOutputSum?: number
+  perfStreamLatencyMsSum?: number
   perfStreamCount?: number
   perfLatencyMsSum?: number
   perfLatencyCount?: number
@@ -608,8 +612,15 @@ export interface UsageTotals {
  * Derived at the cost layer from the totals' timing accumulators — never
  * persisted itself, so a filter/merge re-derivation stays exact. */
 export interface ModelPerf {
-  /** Mean output speed over the streaming samples, tokens per second. */
+  /** Mean decode-only output speed over the streaming samples, tokens per
+   * second (the per-request token rate averaged across samples). */
   tokensPerSec: number
+  /** End-to-end effective output speed over the same streaming samples:
+   * their total output tokens divided by their total elapsed time (first-token
+   * wait + generation), tokens per second. The performance view ranks and
+   * scales bars by this measure so a long first-token wait counts against a
+   * route; absent only on legacy payloads lacking the token/elapsed sums. */
+  effectiveTokensPerSec?: number
   /** Mean first-token latency over the same streaming samples, ms. */
   firstTokenMs: number
   /** Mean end-to-end latency over successful requests with valid timing, ms. */
@@ -620,6 +631,18 @@ export interface ModelPerf {
    * {@link MIN_PERF_SAMPLES} the row reads 「样本不足」 instead of a full
    * figures cell. */
   samples: number
+}
+
+/** One provider route's slice of a model's performance means: the model
+ * card's speed view expands a multi-provider model into these subrows so a
+ * fast and a slow route are never averaged into one figure. Derived at the
+ * cost layer from the provider-tagged rate rows; never persisted. */
+export interface ModelProviderPerf {
+  /** Route key; `''` is the unattributed group (never merged into a named route). */
+  provider: string
+  /** The route's own means. Hosts omit routes without valid timing; the
+   * optional shape keeps clients tolerant of hand-built or legacy payloads. */
+  perf?: ModelPerf
 }
 
 /** Smallest streaming sample count a performance figures cell trusts; below
@@ -1825,7 +1848,16 @@ export interface TokenSummary {
 /** A per-model row carrying its billed cost (¥); 0 when the model is unpriced or excluded. */
 export type CostedModelRow = UsageModelRow & {
   cost: number
+  /** Aggregate means over every provider route of the model (sample-weighted
+   * across routes, the existing model-level semantics). */
   perf?: ModelPerf
+  /** Per-provider split behind `perf`: present only when the model has at
+   * least two data-bearing named/unattributed routes (routes without
+   * performance data are omitted, not rendered as empty subrows); absent on
+   * legacy payloads, single-route models, and models where only one route
+   * has timing data. Route-key ordered with the unattributed group (`''`)
+   * last. */
+  perfByProvider?: ModelProviderPerf[]
   /** Reference catalog cost (¥) from excluded-cost providers on this model, when present. */
   excludedCost?: number
   /** True when every request on this model came from excluded-cost providers. */

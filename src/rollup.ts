@@ -48,12 +48,14 @@ export async function withRollupLock<T>(dir: string, task: () => Promise<T>): Pr
  * behind the performance view made shape 2, its valid latency count made
  * shape 3, the provider route key on rate/session cells plus the
  * byProvider dimension made shape 4, and the provider route key on
- * byHour/auxRows made shape 5, and hourly rate cells made shape 6).
+ * byHour/auxRows made shape 5, hourly rate cells made shape 6, and the
+ * streaming output/elapsed accumulators behind the effective speed made
+ * shape 7).
  * An older shape rebuilds from the day files on the next stats read, through
  * the same path as a pricing-fingerprint change. If the source is unavailable,
  * the previous aggregate still supplies usage.
  */
-export const ROLLUP_AGGREGATE_FORMAT = 6
+export const ROLLUP_AGGREGATE_FORMAT = 7
 
 /** The rollup file name, exported so callers (e.g. the post-sync
  * invalidation in index.ts) can drop the derived state by one authority. */

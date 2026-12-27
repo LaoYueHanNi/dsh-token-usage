@@ -18,7 +18,7 @@ import type { RowSort } from '../src/client/UsageRows.tsx'
 import { formatCost, formatTokens, formatTtft, hitRateDisplay } from '../src/client/format.ts'
 import type { CurrencyView } from '../src/client/format.ts'
 import { zh } from '../src/client/locales.ts'
-import type { CostedModelRow, CostedProviderRow, PricingTable, ProjectUsageRow, SessionUsageRow, UsageSummary, UsageTotals } from '../src/wire.ts'
+import type { CostedModelRow, CostedProviderRow, ModelPerf, PricingTable, ProjectUsageRow, SessionUsageRow, UsageSummary, UsageTotals } from '../src/wire.ts'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Switch: ({ checked, onChange, label, disabled }: {
@@ -312,6 +312,200 @@ describe('UsageRows', () => {
     expect(fills).toHaveLength(2)
     expect(fills[0]!.style.width).toBe('100%')
     expect(fills[1]!.style.width).toBe(`${(53 / 177) * 100}%`)
+  })
+
+  it('expands a multi-provider model into indented provider speed subrows under its aggregate', () => {
+    const perf = (tokensPerSec: number, samples: number): {
+      tokensPerSec: number
+      firstTokenMs: number
+      latencyMs: number
+      timedRequests: number
+      samples: number
+    } => ({ tokensPerSec, firstTokenMs: 500, latencyMs: 1500, timedRequests: samples, samples })
+    const shared: CostedModelRow = {
+      model: 'shared-model',
+      totals: { ...totals(100, 10), requests: 100 },
+      cost: 1,
+      perf: perf(75, 10),
+      perfByProvider: [
+        { provider: 'slow', perf: perf(50, 5) },
+        { provider: 'fast', perf: perf(100, 5) },
+        // High speed but too few samples: dimmed, no bar, not on the bar scale.
+        { provider: 'thin', perf: perf(200, 2) },
+        // The unattributed remainder sinks last and never draws a bar.
+        { provider: '', perf: perf(400, 5) },
+        // Defensive: a route with no performance figure never renders an
+        // empty 「无计时数据」 subrow.
+        { provider: 'blind', perf: undefined },
+      ],
+    }
+    const solo: CostedModelRow = {
+      ...timedModel('solo-model', 120, 500, 1500),
+      perfByProvider: [
+        { provider: 'solo-route', perf: perf(120, 10) },
+        { provider: 'solo-blind', perf: undefined },
+      ],
+    }
+    const { container } = render(
+      <UsageRows
+        kind="model"
+        modelRows={[solo, shared]}
+        providerNames={{ fast: 'Fast 官方', slow: 'Slow 中转' }}
+        perfView={true}
+        costState="ready"
+        view={VIEW}
+        t={t}
+      />,
+    )
+    const list = screen.getByRole('list', { name: zh['byModel.title'] })
+    // Models still rank by their aggregate speed; a single-provider model
+    // keeps its compact line and never prints the provider label.
+    const soloRow = within(list).getByText('solo-model').closest('div[class*="row"]')!
+    const sharedRow = within(list).getByText('shared-model').closest('div[class*="row"]')!
+    expect(soloRow.textContent).toContain('120 tok/s')
+    expect(sharedRow.textContent).toContain('75 tok/s')
+    expect(list.textContent).not.toContain('solo-route')
+    expect(list.textContent).not.toContain('solo-blind')
+    // Provider subrows: ranked first by descending speed, then low-sample
+    // name-ordered, then the unattributed remainder last. Routes without
+    // performance data ('blind') are filtered out.
+    const subrows = [...list.querySelectorAll('[data-provider-subrow]')] as HTMLElement[]
+    expect(subrows.map(el => el.getAttribute('data-provider-subrow'))).toEqual(['fast', 'slow', 'thin', '\u0000'])
+    expect(list.textContent).not.toContain('blind')
+    expect(subrows[0]!.textContent).toContain('Fast 官方')
+    expect(subrows[0]!.textContent).toContain('100 tok/s')
+    expect(subrows[0]!.textContent).toContain(`${zh['perf.first']} ${formatTtft(500)}`)
+    expect(subrows[1]!.textContent).toContain('Slow 中转')
+    expect(subrows[1]!.textContent).toContain('50 tok/s')
+    // Unknown display names fall back to the route key.
+    expect(subrows[2]!.textContent).toContain('thin')
+    expect(subrows[2]!.textContent).toContain(zh['perf.lowSamples'])
+    expect(subrows[3]!.textContent).toContain(zh['byProvider.unattributed'])
+    // Bars share one scale across model headers and provider subrows; the
+    // low-sample and unattributed subrows render no track at all.
+    const fills = [...container.querySelectorAll('span[class*="fill"]')] as HTMLElement[]
+    expect(fills).toHaveLength(4)
+    expect(fills[0]!.style.width).toBe('100%')
+    expect(fills[1]!.style.width).toBe(`${(75 / 120) * 100}%`)
+    expect(fills[2]!.style.width).toBe(`${(100 / 120) * 100}%`)
+    expect(fills[3]!.style.width).toBe(`${(50 / 120) * 100}%`)
+    expect(subrows[2]!.querySelector('span[class*="track"]')).toBeNull()
+    expect(subrows[3]!.querySelector('span[class*="track"]')).toBeNull()
+  })
+
+  it('ranks and scales the performance view by effective speed including first-token wait', () => {
+    const perf = (
+      tokensPerSec: number,
+      effectiveTokensPerSec: number,
+      firstTokenMs: number,
+      latencyMs: number,
+      samples: number,
+    ): ModelPerf => ({
+      tokensPerSec,
+      effectiveTokensPerSec,
+      firstTokenMs,
+      latencyMs,
+      timedRequests: samples,
+      samples,
+    })
+    const model: CostedModelRow = {
+      model: 'deepseek-v4.1-flash',
+      totals: { ...totals(100, 10), requests: 200 },
+      cost: 1,
+      perf: perf(225, 120, 2300, 6900, 200),
+      perfByProvider: [
+        // Higher decode speed, but its 5s first-token wait makes it feel
+        // slower end to end than the faster-starting route below.
+        { provider: 'long-ttft', perf: perf(238, 40, 5000, 8200, 77) },
+        { provider: 'short-ttft', perf: perf(217, 140, 800, 6200, 131) },
+      ],
+    }
+    const { container } = render(
+      <UsageRows
+        kind="model"
+        modelRows={[model]}
+        providerNames={{ 'long-ttft': 'Magpie', 'short-ttft': 'qwen-token-plan-cn' }}
+        perfView={true}
+        costState="ready"
+        view={VIEW}
+        t={t}
+      />,
+    )
+    const list = screen.getByRole('list', { name: zh['byModel.title'] })
+    const subrows = [...list.querySelectorAll('[data-provider-subrow]')] as HTMLElement[]
+    expect(subrows.map(el => el.getAttribute('data-provider-subrow'))).toEqual(['short-ttft', 'long-ttft'])
+    const text = list.textContent ?? ''
+    // The primary displayed speed is the effective one, not the decode-only
+    // mean (238 / 217 tok/s must not appear as the headline figures).
+    expect(text).toContain('120 tok/s')
+    expect(text).toContain('140 tok/s')
+    expect(text).toContain('40 tok/s')
+    expect(text).not.toContain('238 tok/s')
+    expect(text).not.toContain('217 tok/s')
+    expect(text).toContain('Magpie')
+    expect(text).toContain('qwen-token-plan-cn')
+    // Bars share the effective-speed scale: model header, then subrows by
+    // effective speed (140 crowns at 100%).
+    const fills = [...container.querySelectorAll('span[class*="fill"]')] as HTMLElement[]
+    expect(fills).toHaveLength(3)
+    expect(fills[0]!.style.width).toBe(`${(120 / 140) * 100}%`)
+    expect(fills[1]!.style.width).toBe('100%')
+    expect(fills[2]!.style.width).toBe(`${(40 / 140) * 100}%`)
+  })
+
+  it('switches the performance view to decode speed for ranking, bars and headline figures', () => {
+    const perf = (
+      tokensPerSec: number,
+      effectiveTokensPerSec: number,
+      firstTokenMs: number,
+      latencyMs: number,
+      samples: number,
+    ): ModelPerf => ({
+      tokensPerSec,
+      effectiveTokensPerSec,
+      firstTokenMs,
+      latencyMs,
+      timedRequests: samples,
+      samples,
+    })
+    const model: CostedModelRow = {
+      model: 'deepseek-v4.1-flash',
+      totals: { ...totals(100, 10), requests: 200 },
+      cost: 1,
+      perf: perf(225, 120, 2300, 6900, 200),
+      perfByProvider: [
+        { provider: 'long-ttft', perf: perf(238, 40, 5000, 8200, 77) },
+        { provider: 'short-ttft', perf: perf(217, 140, 800, 6200, 131) },
+      ],
+    }
+    const { container } = render(
+      <UsageRows
+        kind="model"
+        modelRows={[model]}
+        providerNames={{ 'long-ttft': 'Magpie', 'short-ttft': 'qwen-token-plan-cn' }}
+        perfView={true}
+        perfSpeedMode="decode"
+        costState="ready"
+        view={VIEW}
+        t={t}
+      />,
+    )
+    const list = screen.getByRole('list', { name: zh['byModel.title'] })
+    const subrows = [...list.querySelectorAll('[data-provider-subrow]')] as HTMLElement[]
+    // Decode-only ordering puts the higher raw-decode route first again.
+    expect(subrows.map(el => el.getAttribute('data-provider-subrow'))).toEqual(['long-ttft', 'short-ttft'])
+    const text = list.textContent ?? ''
+    expect(text).toContain('225 tok/s')
+    expect(text).toContain('238 tok/s')
+    expect(text).toContain('217 tok/s')
+    expect(text).not.toContain('120 tok/s')
+    expect(text).not.toContain('140 tok/s')
+    expect(text).not.toContain('40 tok/s')
+    const fills = [...container.querySelectorAll('span[class*="fill"]')] as HTMLElement[]
+    expect(fills).toHaveLength(3)
+    expect(fills[0]!.style.width).toBe(`${(225 / 238) * 100}%`)
+    expect(fills[1]!.style.width).toBe('100%')
+    expect(fills[2]!.style.width).toBe(`${(217 / 238) * 100}%`)
   })
 
   it('opens a listed session only while Ctrl is held', () => {

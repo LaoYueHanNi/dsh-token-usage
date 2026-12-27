@@ -37,7 +37,7 @@
 | **Proactive Alerts** | Lightweight reminders before peak switches, on budget crossings, and on cache-hit collapses, with per-cycle dedupe, Mute today, and cross-tab sync. |
 | **Session Usage & Rightbar Docking** | Dedicated **Usage** tab per conversation with right-sidebar docking, live request pool (quick status filters), streaming speed estimates, and subagent drill-down. |
 | **Context Health (Beta)** | Opt-in sub-component: 5-bucket context composition, stale tool & MCP re-read rankings, optional request image compression, compaction break-even, and active compaction. |
-| **Cloud Pricing & Model Speed** | Auto-synced [model-price-table](https://github.com/LaoYueHanNi/model-price-table) rates with local alias mapping, plus streaming output speed (tok/s), TTFT, and latency rankings. |
+| **Cloud Pricing & Model Speed** | Auto-synced [model-price-table](https://github.com/LaoYueHanNi/model-price-table) rates with local alias mapping, plus switchable total/decode streaming output speed (tok/s), TTFT, and latency rankings. |
 | **Multi-Provider Quota Monitor** | Live quota & balance popover and Subscriptions overview for 19 providers including Zhipu GLM, Kimi, MiniMax, Xiaomi MiMo, StepFun, OpenCode Go, DeepSeek, SiliconFlow, OpenRouter, Sub2API, New API, and Magpie. |
 | **Read-Only Agent Query Tool** | Hot-toggleable `token_usage_stats` tool (off by default, zero extra schema overhead) for in-chat usage, cost, and budget queries. |
 
@@ -149,7 +149,7 @@ Enable **Context checkup (Beta)** in the plugin settings card to unlock single-s
 
 ### 4. Model Performance View
 
-Switch any model table to **mean output speed (tok/s)**, **time to first token (TTFT)**, and **request latency**. Only timed streaming samples are counted; models with fewer than 5 streaming samples are flagged instead of ranked.
+Switch any model table to **output speed (tok/s)**, **time to first token (TTFT)**, and **request latency**. The performance view's toggle offers two speed metrics: **Total speed** (default; streaming samples' total output tokens ÷ total elapsed time, including the first-token wait and generation, closer to perceived latency) and **Decode speed** (post-first-token generation span only). The ranking, bar scale and headline figures follow the selected metric, and the `?` hover explains both. Only timed streaming samples are counted; models with fewer than 5 streaming samples are flagged instead of ranked. When one model is served by multiple providers, its aggregate row expands into indented per-provider subrows with each route's own speed (in the selected metric), TTFT and latency; single-provider models stay a single compact row.
 
 ---
 

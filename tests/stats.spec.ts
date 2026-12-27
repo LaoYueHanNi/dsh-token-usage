@@ -368,6 +368,10 @@ describe('performance accumulators', () => {
     expect(totals.perfLatencyCount).toBe(3)
     expect(totals.perfStreamTpsSum).toBeCloseTo(100 / 1.5 + 50 / 0.5, 6)
     expect(totals.perfStreamFirstMsSum).toBe(500 + 1000)
+    // The effective-speed accumulators cover the same two streaming samples:
+    // total output tokens (150) and total elapsed time (2000 + 1500 ms).
+    expect(totals.perfStreamOutputSum).toBe(150)
+    expect(totals.perfStreamLatencyMsSum).toBe(3500)
   })
 
   it('leaves the performance keys unwritten when no record carries timing', () => {
@@ -414,6 +418,7 @@ describe('performance accumulators', () => {
     const glm = costed.byModel.find(row => row.model === 'glm-5.3')!
     expect(glm.perf).toEqual({
       tokensPerSec: (100 / 1.5 + 50 / 0.5) / 2,
+      effectiveTokensPerSec: 150 / 3.5,
       firstTokenMs: (500 + 1000) / 2,
       latencyMs: (2000 + 1500 + 3000) / 3,
       timedRequests: 3,
@@ -437,9 +442,82 @@ describe('performance accumulators', () => {
     const model = attachCosts({ dataDir: '/x', ...summary }, {}).byModel[0]!
     expect(model.totals.requests).toBe(102)
     expect(model.perf).toEqual({
-      tokensPerSec: 100 / 9, firstTokenMs: 1000, latencyMs: 10_000,
+      tokensPerSec: 100 / 9, effectiveTokensPerSec: 10, firstTokenMs: 1000, latencyMs: 10_000,
       samples: 5, timedRequests: 5,
     })
+  })
+
+  it('derives an effective speed that penalizes a long first-token wait at equal decode speed', () => {
+    const summary = summarizeRecords([
+      // Same 100 tok/s decode and 100 output tokens; only the first-token
+      // wait differs (200ms vs 5000ms).
+      { ...record(at, 'quick-ttft', { input: 10, output: 100 }), latencyMs: 1200, firstTokenLatencyMs: 200 },
+      { ...record(at + 1, 'slow-ttft', { input: 10, output: 100 }), latencyMs: 6000, firstTokenLatencyMs: 5000 },
+    ])
+    const costed = attachCosts({ dataDir: '/x', ...summary }, {})
+    const quick = costed.byModel.find(row => row.model === 'quick-ttft')!.perf!
+    const slow = costed.byModel.find(row => row.model === 'slow-ttft')!.perf!
+    expect(quick.tokensPerSec).toBeCloseTo(100, 6)
+    expect(slow.tokensPerSec).toBeCloseTo(100, 6)
+    expect(quick.effectiveTokensPerSec).toBeCloseTo(100 / 1.2, 6)
+    expect(slow.effectiveTokensPerSec).toBeCloseTo(100 / 6, 6)
+    expect(quick.effectiveTokensPerSec!).toBeGreaterThan(slow.effectiveTokensPerSec!)
+  })
+
+  it('derives a per-provider performance split beside the sample-weighted model mean', () => {
+    const sample = (offset: number, model: string, provider: string | undefined, output: number, genMs: number) => ({
+      ...record(at + offset, model, { input: 10, output }, undefined, provider),
+      latencyMs: genMs + 500,
+      firstTokenLatencyMs: 500,
+    })
+    const summary = summarizeRecords([
+      // fast: five streaming samples at 100 tok/s.
+      ...Array.from({ length: 5 }, (_, i) => sample(i, 'shared-model', 'fast', 100, 1000)),
+      // slow: five streaming samples at 50 tok/s.
+      ...Array.from({ length: 5 }, (_, i) => sample(10 + i, 'shared-model', 'slow', 50, 1000)),
+      // Untimed successful requests carry no performance figure and never
+      // surface as an empty provider subrow.
+      ...Array.from({ length: 2 }, (_, i) => record(at + 50 + i, 'shared-model', { input: 10, output: 10 }, undefined, 'untimed')),
+      // One provider only: no split; the line stays compact.
+      ...Array.from({ length: 5 }, (_, i) => sample(20 + i, 'solo-model', 'fast', 100, 1000)),
+      ...Array.from({ length: 2 }, (_, i) => record(at + 60 + i, 'solo-model', { input: 10, output: 10 }, undefined, 'solo-untimed')),
+      // The unattributed remainder rides beside a named route on the same model.
+      ...Array.from({ length: 5 }, (_, i) => sample(30 + i, 'legacy-model', 'fast', 100, 1000)),
+      ...Array.from({ length: 5 }, (_, i) => sample(40 + i, 'legacy-model', undefined, 50, 1000)),
+    ])
+    const costed = attachCosts({ dataDir: '/x', ...summary }, {})
+    const shared = costed.byModel.find(row => row.model === 'shared-model')!
+    // The aggregate stays the sample-weighted decode mean across routes, and
+    // the effective speed folds the streaming samples' first-token wait in.
+    expect(shared.perf).toMatchObject({ tokensPerSec: 75, effectiveTokensPerSec: 50, samples: 10, timedRequests: 10 })
+    expect(shared.perfByProvider).toEqual([
+      { provider: 'fast', perf: { tokensPerSec: 100, effectiveTokensPerSec: 500 / 7.5, firstTokenMs: 500, latencyMs: 1500, timedRequests: 5, samples: 5 } },
+      { provider: 'slow', perf: { tokensPerSec: 50, effectiveTokensPerSec: 250 / 7.5, firstTokenMs: 500, latencyMs: 1500, timedRequests: 5, samples: 5 } },
+    ])
+    const solo = costed.byModel.find(row => row.model === 'solo-model')!
+    expect(solo.perfByProvider).toBeUndefined()
+    const legacy = costed.byModel.find(row => row.model === 'legacy-model')!
+    expect(legacy.perfByProvider?.map(row => row.provider)).toEqual(['fast', ''])
+    expect(legacy.perfByProvider?.[1]?.perf?.tokensPerSec).toBe(50)
+    // Once a provider filter leaves one route, the split disappears and the
+    // aggregate becomes that route's own mean.
+    const filtered = filterSummary({ dataDir: '/x', ...summary }, undefined, undefined, undefined, undefined, 'fast')
+    const sharedFiltered = attachCosts(filtered, {}).byModel.find(row => row.model === 'shared-model')!
+    expect(sharedFiltered.perfByProvider).toBeUndefined()
+    expect(sharedFiltered.perf?.tokensPerSec).toBe(100)
+    expect(sharedFiltered.perf?.effectiveTokensPerSec).toBeCloseTo(500 / 7.5, 6)
+    // Canonical alias folding merges the same provider under two aliases of
+    // one priced family into one provider cell.
+    const aliased = summarizeRecords([
+      ...Array.from({ length: 5 }, (_, i) => sample(i, 'glm-5.3', 'fast', 100, 1000)),
+      ...Array.from({ length: 5 }, (_, i) => sample(10 + i, 'glm-alias', 'fast', 50, 1000)),
+    ])
+    const canonical = new Map([['glm-alias', 'glm-5.3']])
+    const merged = attachCosts({ dataDir: '/x', ...aliased }, {}, canonical).byModel
+    expect(merged).toHaveLength(1)
+    expect(merged[0]!.model).toBe('glm-5.3')
+    expect(merged[0]!.perfByProvider).toBeUndefined()
+    expect(merged[0]!.perf).toMatchObject({ tokensPerSec: 75, samples: 10 })
   })
 })
 

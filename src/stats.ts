@@ -42,6 +42,7 @@ import type {
   GlobalExtraLossBucket,
   GlobalModelTrailSegment,
   ModelSwitchSegment,
+  ModelProviderPerf,
   StatsScope,
   ModelPerf,
   ModelRates,
@@ -136,6 +137,12 @@ function addTotals(target: UsageTotals, source: UsageTotals): void {
     target.perfStreamCount = (target.perfStreamCount ?? 0) + source.perfStreamCount
     target.perfStreamTpsSum = (target.perfStreamTpsSum ?? 0) + (source.perfStreamTpsSum ?? 0)
     target.perfStreamFirstMsSum = (target.perfStreamFirstMsSum ?? 0) + (source.perfStreamFirstMsSum ?? 0)
+  }
+  if (source.perfStreamOutputSum !== undefined) {
+    target.perfStreamOutputSum = (target.perfStreamOutputSum ?? 0) + source.perfStreamOutputSum
+  }
+  if (source.perfStreamLatencyMsSum !== undefined) {
+    target.perfStreamLatencyMsSum = (target.perfStreamLatencyMsSum ?? 0) + source.perfStreamLatencyMsSum
   }
 }
 
@@ -317,6 +324,8 @@ function addUsage(totals: UsageTotals, record: UsageRecord): void {
       if (genMs >= PERF_STREAM_MIN_GEN_MS && output > 0) {
         totals.perfStreamTpsSum = (totals.perfStreamTpsSum ?? 0) + output / (genMs / 1000)
         totals.perfStreamFirstMsSum = (totals.perfStreamFirstMsSum ?? 0) + first
+        totals.perfStreamOutputSum = (totals.perfStreamOutputSum ?? 0) + output
+        totals.perfStreamLatencyMsSum = (totals.perfStreamLatencyMsSum ?? 0) + latency
         totals.perfStreamCount = (totals.perfStreamCount ?? 0) + 1
       }
     }
@@ -1107,18 +1116,29 @@ export function summaryForSessions(summary: TokenSummary, sessionIds: readonly s
 
 /**
  * Derive the model card's performance means from one folded totals row:
- * speed and first token over the streaming samples, end-to-end latency over
- * successful requests with valid timing only. No streaming samples (or no
- * timed requests at all) yields `undefined` — the row renders 「无计时数据」 rather than a
- * fabricated mean.
+ * decode speed, effective (first-token-inclusive) speed and first token over
+ * the streaming samples, end-to-end latency over successful requests with
+ * valid timing only. No streaming samples (or no timed requests at all)
+ * yields `undefined` — the row renders 「无计时数据」 rather than a fabricated
+ * mean.
  */
 function perfOf(totals: UsageTotals): ModelPerf | undefined {
   const samples = totals.perfStreamCount ?? 0
   const latencySum = totals.perfLatencyMsSum
   const timedRequests = totals.perfLatencyCount ?? 0
   if (samples <= 0 || timedRequests <= 0 || latencySum === undefined) return undefined
+  // Effective speed folds the first-token wait back in: over the same
+  // streaming samples, total output tokens ÷ total elapsed time (first token
+  // + generation). Legacy totals without the two sums keep only the
+  // decode-only mean and let the client fall back to it.
+  const streamedOutput = totals.perfStreamOutputSum
+  const streamedLatency = totals.perfStreamLatencyMsSum
+  const effectiveTokensPerSec = streamedOutput !== undefined && streamedLatency !== undefined && streamedLatency > 0
+    ? streamedOutput / (streamedLatency / 1000)
+    : undefined
   return {
     tokensPerSec: (totals.perfStreamTpsSum ?? 0) / samples,
+    ...(effectiveTokensPerSec !== undefined ? { effectiveTokensPerSec } : {}),
     firstTokenMs: (totals.perfStreamFirstMsSum ?? 0) / samples,
     latencyMs: latencySum / timedRequests,
     timedRequests,
@@ -1205,11 +1225,26 @@ export function attachCosts(
   let peakRequests = 0
   let peakTokens = 0
   let offPeakSaving = 0
+  // Provider performance splits: byModel folds every route's timing
+  // accumulators into one mean, while the model card's speed view wants each
+  // (canonical model, route key) cell on its own. Every rate row already
+  // carries its provider and the performance accumulators, so the split is
+  // derived here with the same canonical folding (and rides every summary
+  // source — summarize, merge, filter and session refolds). Only successful
+  // requests contribute a cell: a failure-only route has no performance
+  // figure to show and would just add an empty subrow.
+  const modelProviderTotals = new Map<string, { model: string, provider: string, totals: UsageTotals }>()
   for (const row of summary.rateRows) {
     const provider = row.provider ?? ''
     const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
     const rules = rulesOf(row.model, row.provider)
     const canonicalModelKey = row.model !== '' ? modelKey(canonicalName(row.model, canonical)) : ''
+    if (canonicalModelKey !== '' && row.totals.requests > 0) {
+      const splitKey = `${canonicalModelKey}\n${provider}`
+      const cell = modelProviderTotals.get(splitKey) ?? { model: canonicalModelKey, provider, totals: emptyTotals() }
+      addTotals(cell.totals, row.totals)
+      modelProviderTotals.set(splitKey, cell)
+    }
     if (excluded) {
       excludedProvidersInWindow.add(provider)
       if (canonicalModelKey !== '') excludedModelKeys.add(canonicalModelKey)
@@ -1357,12 +1392,36 @@ export function attachCosts(
       existing.excludedCost += modelExcludedCosts.get(row.model) ?? 0
     }
   }
+  // Group the provider cells that carry performance means under their
+  // canonical model; route-key order (unattributed last) keeps the wire
+  // deterministic — the speed view applies its own ranked/low-sample
+  // ordering when it renders the subrows. A provider with successful but
+  // untimed requests has no performance figure to show, so it is omitted
+  // rather than rendered as an empty subrow.
+  const providerPerf = new Map<string, ModelProviderPerf[]>()
+  for (const cell of modelProviderTotals.values()) {
+    const perf = perfOf(cell.totals)
+    if (perf === undefined) continue
+    const key = modelKey(cell.model)
+    const list = providerPerf.get(key) ?? []
+    list.push({ provider: cell.provider, perf })
+    providerPerf.set(key, list)
+  }
+  for (const list of providerPerf.values()) {
+    list.sort((left, right) =>
+      (left.provider === '' ? 1 : 0) - (right.provider === '' ? 1 : 0)
+      || (left.provider < right.provider ? -1 : left.provider > right.provider ? 1 : 0))
+  }
   // The performance means derive once per folded model row, after every
   // same-family row's accumulators merged — a per-row derivation would
   // average the aliases separately and disagree with the folded tokens.
+  // A model with more than one contributing route also carries its
+  // per-provider split; single-route models stay a single compact line.
   const byModel: CostedModelRow[] = [...folded.values()].map(row => {
     const perf = perfOf(row.totals)
     const key = modelKey(row.model)
+    const providers = providerPerf.get(key)
+    const perfByProvider = providers !== undefined && providers.length > 1 ? providers : undefined
     const hasExcluded = excludedModelKeys.has(key)
     const allCostExcluded = hasExcluded && !billedModelKeys.has(key)
     const hasExcludedRefCost = row.excludedCost > 0
@@ -1372,6 +1431,7 @@ export function attachCosts(
       totals: row.totals,
       cost: row.cost,
       ...(perf !== undefined ? { perf } : {}),
+      ...(perfByProvider !== undefined ? { perfByProvider } : {}),
       ...(hasExcludedRefCost ? { excludedCost: row.excludedCost } : {}),
       ...(allCostExcluded ? { allCostExcluded: true as const } : {}),
     }
