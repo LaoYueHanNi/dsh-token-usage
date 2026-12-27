@@ -17,7 +17,7 @@ import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import * as plugin from '../src/index.ts'
 import * as quotaPlugin from '../src/quota/plugin.ts'
 import { QUOTA_CUSTOM_CONFIG_PATH, type CustomQuotaConfigPayload, type QuotaPayload } from '../src/wire.ts'
-import { MockConnection } from './helpers.ts'
+import { MockConnection, OWNER_PEER_VERDICT } from './helpers.ts'
 
 /** Returns persisted sessions from a shared mutable list. */
 function persistenceService(sessions: Array<{ id: string; events: unknown[] }>) {
@@ -185,7 +185,10 @@ class MockWebServer extends Service {
   }
 
   register(route: WebRoute): () => void {
-    this.routes.push(route)
+    this.routes.push({
+      ...route,
+      handler: (req, res, peer = OWNER_PEER_VERDICT.peer as never) => route.handler(req, res, peer),
+    })
     return () => {}
   }
 }

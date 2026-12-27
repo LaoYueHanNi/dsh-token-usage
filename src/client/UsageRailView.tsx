@@ -30,12 +30,9 @@ const USE_TAB_INFO_FALLBACK: UseSidebarRightTabInfoLike = () => TAB_INFO_FALLBAC
 const EMPTY_SESSIONS_STATE: SessionListState = {
   ids: [],
   byId: {},
-  current: undefined,
   phase: 'ready',
-  subagentsByParent: {},
-  jobsBySession: {},
-  currentAddress: undefined,
-} as unknown as SessionListState
+  projectionsBySession: {},
+}
 
 export interface UsageRailViewProps {
   readonly sessionId: SessionId
@@ -211,8 +208,6 @@ export interface CurrentSessionKeySource {
 }
 
 function readSessionFromListState(state: SessionListState): SessionId | undefined {
-  const legacyCurrent = normalizeSessionId((state as { readonly current?: unknown }).current)
-  if (legacyCurrent !== undefined) return legacyCurrent
   for (const item of Object.values(state.byId)) {
     const retainedBy = (item as { readonly retainedBy?: { readonly mainView?: number } }).retainedBy
     if ((retainedBy?.mainView ?? 0) > 0) {

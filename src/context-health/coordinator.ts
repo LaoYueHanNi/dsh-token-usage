@@ -9,6 +9,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { boundContextSummary, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm/types'
 import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { estimateHeuristicTokens } from '../context-composition.ts'
@@ -47,7 +48,7 @@ import {
 } from './advisory-log.ts'
 import type { TokenUsageCoreService } from './contract.ts'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'token-usage-context-advisory': {
       readonly kind: 'token-usage-context-advisory'

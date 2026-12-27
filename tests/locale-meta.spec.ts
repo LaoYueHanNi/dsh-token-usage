@@ -190,7 +190,7 @@ describe('插件图标与 DSH 引擎元数据', () => {
   it('package.json 声明顶层 icon 与 engines.dsh，且 files 收录 icon.svg', () => {
     expect(pkg.icon).toBe('./icon.svg')
     expect(pkg.files).toContain('icon.svg')
-    expect(pkg.engines?.dsh).toBe('>=0.2.1-rc.3')
+    expect(pkg.engines?.dsh).toBe('>=0.3.0-rc.4')
   })
 
   it('icon.svg 存在、在 256 KiB 上限内且符合自包含几何 SVG 规范', () => {

@@ -79,6 +79,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 // Trajectory tabs live in. No runtime import — the slot service provides
 // the standard kit (useSession/useSessions/useProjection/sessionId).
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ConversationFocus } from '@deepseek-ai/dsh-client-ui-conversation/client'
 // Type-only: pulls the locale service's Context merge (ctx.locale) and the
 // shared `common` vocabulary into the `t` seat's key domain.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -235,9 +236,7 @@ export interface SyncedConfigRefLike<T = unknown> {
 
 /**
  * Minimal SyncedConfig map passed as the second argument of `apply(ctx, config)`
- * on hosts that project Host `.volatile()` fields to the browser. Absent
- * (`undefined`) on DSH 0.2.1-rc.3 ~ 0.2.2-rc.5, where `configForms` remains
- * the fallback read source.
+ * on DSH 0.3.0+ hosts that project Host `.volatile()` fields to the browser.
  */
 export interface SyncedConfigLike {
   readonly sidebarPinned?: SyncedConfigRefLike<boolean | undefined>
@@ -323,17 +322,12 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     ;(ctx.get?.('layout') as { selectPanel?: (id: MainPanelId | null) => void } | undefined)?.selectPanel?.(id)
   }
   // Navigate to this plugin's settings card (where full scan lives) via the
-  // host pluginNavigation seam, falling back to the plugins main panel on
-  // older shells.
+  // host pluginNavigation seam.
   const openPluginSettings = (): void => {
     const pluginNav = ctx.get('pluginNavigation' as never) as {
       openBundle?: (bundleName: string) => void
     } | undefined
-    if (typeof pluginNav?.openBundle === 'function') {
-      pluginNav.openBundle('@laoyuehanni/dsh-token-usage')
-      return
-    }
-    selectMainPanel('plugins' as MainPanelId)
+    pluginNav?.openBundle?.('@laoyuehanni/dsh-token-usage')
   }
 
   // Configuration source resolution: ctx.configForms provides the ConfigForm
@@ -459,17 +453,10 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       if (chSnap.value?.contextHealthEnabled !== undefined) {
         return chSnap.value.contextHealthEnabled === true
       }
-      const legacy = contextHealthRef !== undefined
-        ? contextHealthRef.get()
-        : activeTarget.getSnapshot().value?.contextHealthEnabled
-      return legacy === true
+      return contextHealthRef?.get() === true
     }
     if (contextHealthSubcomponentMissingAfterSeen) return false
-    return (
-      contextHealthRef !== undefined
-        ? contextHealthRef.get()
-        : activeTarget.getSnapshot().value?.contextHealthEnabled
-    ) === true
+    return contextHealthRef?.get() === true
   }
   let currentContextHealthEnabled = readContextHealthEnabled()
   const contextHealthListeners = new Set<() => void>()
@@ -601,13 +588,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     nativeGuideIcon: UsagePluginIcon,
     getExpandFallbackMessage: () => t('view.expandFallback'),
   })
-  // 0.3.0-rc.1 typings drop `inject` from `conversation.view` and make `openView`'s
-  // focus an object; 0.2.x hosts still need `inject` and a string focus. Register
-  // through a loose signature so one build serves both host generations.
-  const registerView = ctx.slots as unknown as {
-    register(options: Record<string, unknown>, component: unknown): () => void
-  }
-  ctx.slots.inject('conversation.view', () => registerView.register({
+  ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: 'usage',
     order: 20,
@@ -618,10 +599,10 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       compactSession: () => compactSession(sessionId),
       contextHealthFeature,
       dockAvailableSource: dockController.availableSource,
-      onDockToRail: (openView?: ((view: string, focus: string) => void) | undefined) =>
+      onDockToRail: (openView?: ((view: string, focus: ConversationFocus) => void) | undefined) =>
         dockController.dockToRail(sessionId, openView),
       onExpandToInline: () => dockController.expandToInline(sessionId),
-      onInlineMounted: (sid: SessionId, openView: ((view: string, focus: string) => void) | undefined) =>
+      onInlineMounted: (sid: SessionId, openView: ((view: string, focus: ConversationFocus) => void) | undefined) =>
         dockController.onInlineMounted(sid, openView),
       viewStateStore: dockController,
     }),
@@ -824,14 +805,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   }
 
   const alertsController = new ProactiveAlertsController({
-    getConfig: () => resolveAlertsConfig(
-      alertsRef !== undefined ? alertsRef.get() : activeTarget.getSnapshot().value?.alerts,
-    ),
-    subscribeConfig: (listener) => {
-      if (alertsRef !== undefined) return alertsRef.subscribe(listener)
-      targetListeners.add(listener)
-      return () => { targetListeners.delete(listener) }
-    },
+    getConfig: () => resolveAlertsConfig(alertsRef?.get()),
+    subscribeConfig: (listener) => alertsRef?.subscribe(listener) ?? (() => {}),
     getActiveSessionId,
     getModelSelection,
     subscribeSessionChanges,
@@ -1181,10 +1156,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   let residentDisposer: (() => void) | undefined
   let moreDisposer: (() => void) | undefined
   const syncEntries = (): void => {
-    const snapshotValue = (pinnedRef === undefined || summaryRef === undefined || sectionRef === undefined)
-      ? activeTarget.getSnapshot().value
-      : undefined
-    const sectionEnabled = (sectionRef !== undefined ? sectionRef.get() : snapshotValue?.settingsSectionEnabled) !== false
+    const sectionEnabled = sectionRef?.get() !== false
     if (sectionEnabled && settingsSectionDisposer === undefined) {
       try {
         settingsSectionDisposer = ctx.slots.register({
@@ -1203,7 +1175,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       settingsSectionDisposer = undefined
       dispose()
     }
-    const wantSummary = (summaryRef !== undefined ? summaryRef.get() : snapshotValue?.sidebarSummaryEnabled) === true
+    const wantSummary = summaryRef?.get() === true
     if (wantSummary && summaryDisposer === undefined) {
       try {
         summaryDisposer = ctx.slots.register({
@@ -1230,7 +1202,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       dispose()
     }
     const summaryMounted = summaryDisposer !== undefined
-    const pinned = !summaryMounted && (pinnedRef !== undefined ? pinnedRef.get() : snapshotValue?.sidebarPinned) === true
+    const pinned = !summaryMounted && pinnedRef?.get() === true
     if (pinned && residentDisposer === undefined) {
       try {
         residentDisposer = ctx.slots.register({
@@ -1279,9 +1251,6 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       clearUsageViewCache()
       notifyContextHealth()
     })
-    const fallbackToTarget = pinnedRef === undefined || summaryRef === undefined || sectionRef === undefined
-    if (fallbackToTarget) targetListeners.add(syncEntries)
-    targetListeners.add(notifyContextHealth)
     contextHealthTargetListeners.add(notifyContextHealth)
     syncEntries()
     notifyContextHealth()
@@ -1290,8 +1259,6 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       unsubSummary?.()
       unsubSection?.()
       unsubContextHealth?.()
-      if (fallbackToTarget) targetListeners.delete(syncEntries)
-      targetListeners.delete(notifyContextHealth)
       contextHealthTargetListeners.delete(notifyContextHealth)
       if (settingsSectionDisposer !== undefined) {
         const dispose = settingsSectionDisposer

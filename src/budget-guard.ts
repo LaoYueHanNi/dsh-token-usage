@@ -71,34 +71,12 @@ interface CachedBudget {
 }
 
 /**
- * Construct a `BUDGET_EXCEEDED` error compatible with both newer `dsh-llm`
- * (`LlmError.fromFailure`) and `0.2.1-rc.3` (`new LlmError(message, code)`),
- * falling back to a plain `Error` carrying `.code` and `.failure` when
- * `LlmError` is unavailable in a minimal test environment.
+ * Construct a `BUDGET_EXCEEDED` `LlmError` via `LlmError.fromFailure`.
  * @param message - non-empty human-readable block summary.
  */
-export function createBudgetExceededError(message: string): Error {
+export function createBudgetExceededError(message: string): LlmError {
   const text = message.trim() !== '' ? message : '消费已达预算上限，请调整预算设置后重试。'
-  const ctor = LlmError as (typeof LlmError & {
-    fromFailure?: (failure: { code: string; message: string }) => LlmError
-  }) | undefined
-  if (ctor !== undefined) {
-    if (typeof ctor.fromFailure === 'function') {
-      return ctor.fromFailure({ code: BUDGET_EXCEEDED_CODE, message: text })
-    }
-    if (typeof ctor === 'function') {
-      // Newer typings narrow the code to `BuiltinLlmFailureCode`; the legacy constructor accepts any string.
-      return new ctor(text, BUDGET_EXCEEDED_CODE as never)
-    }
-  }
-  const fallback = new Error(text) as Error & {
-    code: string
-    failure: { readonly code: string; readonly message: string }
-  }
-  fallback.name = 'LlmError'
-  fallback.code = BUDGET_EXCEEDED_CODE
-  fallback.failure = Object.freeze({ code: BUDGET_EXCEEDED_CODE, message: text })
-  return fallback
+  return LlmError.fromFailure({ code: BUDGET_EXCEEDED_CODE, message: text })
 }
 
 /**

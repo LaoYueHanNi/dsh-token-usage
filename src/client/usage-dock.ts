@@ -12,6 +12,7 @@
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
+import type { ConversationFocus } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ComponentType, ReactNode } from 'react'
 import type { BucketKey, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 
@@ -268,7 +269,7 @@ function isValidSessionId(sessionId: unknown): sessionId is SessionId {
 export class UsageDockController implements UsageViewStateStore {
   private readonly dockStates = new Map<SessionId, DockState>()
   private readonly viewStates = new Map<SessionId, UsageViewControlState>()
-  private readonly openViewCallbacks = new Map<SessionId, (view: string, focus: string) => void>()
+  private readonly openViewCallbacks = new Map<SessionId, (view: string, focus: ConversationFocus) => void>()
   private readonly nativeTabIds = new Map<SessionId, string>()
   private readonly betterSidebarTabIds = new Map<SessionId, string>()
   private readonly expandingSessions = new Set<SessionId>()
@@ -406,7 +407,7 @@ export class UsageDockController implements UsageViewStateStore {
     const openView = this.openViewCallbacks.get(sessionId)
     if (openView !== undefined) {
       try {
-        openView('chat', '')
+        openView('chat', '' as never)
       } catch {
         // Ignore stale callback when session was recreated or detached.
       }
@@ -444,7 +445,7 @@ export class UsageDockController implements UsageViewStateStore {
    */
   dockToRail(
     sessionId: SessionId,
-    explicitOpenView?: ((view: string, focus: string) => void) | undefined,
+    explicitOpenView?: ((view: string, focus: ConversationFocus) => void) | undefined,
   ): void {
     if (this.disposed || !this.isDockAvailable() || !isValidSessionId(sessionId)) return
     if (typeof explicitOpenView === 'function') {
@@ -458,7 +459,7 @@ export class UsageDockController implements UsageViewStateStore {
       const openView = explicitOpenView ?? this.openViewCallbacks.get(sessionId)
       if (openView !== undefined) {
         try {
-          openView('chat', '')
+          openView('chat', '' as never)
         } catch {
           // Session may have been recreated or detached; still proceed to open rail.
         }
@@ -496,7 +497,7 @@ export class UsageDockController implements UsageViewStateStore {
         let openViewInvoked = false
         if (openView !== undefined) {
           try {
-            openView('usage', '')
+            openView('usage', '' as never)
             openViewInvoked = true
           } catch {
             // Fall through to DOM tab click fallback before showing notice.
@@ -527,7 +528,7 @@ export class UsageDockController implements UsageViewStateStore {
    */
   onInlineMounted(
     sessionId: SessionId,
-    openView?: ((view: string, focus: string) => void) | undefined,
+    openView?: ((view: string, focus: ConversationFocus) => void) | undefined,
   ): void {
     if (this.disposed || !isValidSessionId(sessionId)) return
     if (typeof openView === 'function') {
@@ -948,7 +949,7 @@ export class UsageDockController implements UsageViewStateStore {
               const openView = this.openViewCallbacks.get(entry.sessionId)
               if (openView !== undefined) {
                 try {
-                  openView('chat', '')
+                  openView('chat', '' as never)
                 } catch {
                   // Ignore stale cached callback when externally opened.
                 }

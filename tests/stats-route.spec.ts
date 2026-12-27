@@ -17,7 +17,7 @@ import { createPricingSyncRoute } from '../src/stats-route.ts'
 import { AssociationError } from '../src/pricing-associations.ts'
 import { DEFAULT_PRICING_URL_OVERSEAS } from '../src/pricing.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
-import { messageEvent, MockConnection } from './helpers.ts'
+import { messageEvent, MockConnection, OWNER_PEER_VERDICT } from './helpers.ts'
 import { SESSION_ROW_LIMIT } from '../src/stats.ts'
 import type { ActivityInsights, ProjectUsageRow, SessionRequestDetails, SessionUsageRow } from '../src/wire.ts'
 
@@ -30,7 +30,10 @@ class MockWebServer extends Service {
   }
 
   register(route: WebRoute): () => void {
-    this.routes.push(route)
+    this.routes.push({
+      ...route,
+      handler: (req, res, peer = OWNER_PEER_VERDICT.peer as never) => route.handler(req, res, peer),
+    })
     return () => {}
   }
 }

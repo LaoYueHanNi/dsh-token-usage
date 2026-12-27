@@ -679,10 +679,9 @@ export function apply(ctx: Context, config: Config = {}) {
     )
   }
 
-  // Live open-turn tracking: avoids calling the deprecated `session.snapshotEvents()`
-  // on every directory-guard / relocation check. When `ctx.agents.turnBoundaryOf`
-  // is available (DSH 0.2.2+), read the projection in O(1); otherwise maintain an
-  // incremental Set from `turn/start` / `turn/end` events seeded once at startup.
+  // Live open-turn tracking: when `ctx.agents.turnBoundaryOf` is available,
+  // read the projection in O(1); otherwise maintain an incremental Set from
+  // `turn/start` / `turn/end` events without calling `session.snapshotEvents()`.
   const openTurns = new Set<string>()
   const readTurnBoundaryOf = (): ((session: Session) => { readonly openTurnStartSeq: number | null }) | undefined => {
     const agents = ctx.get?.('agents') as AgentsTurnBoundaryLike | undefined
@@ -690,12 +689,10 @@ export function apply(ctx: Context, config: Config = {}) {
   }
   {
     const turnBoundaryOf = readTurnBoundaryOf()
-    for (const session of ctx.sessions.list()) {
-      if (typeof session.id !== 'string') continue
-      if (turnBoundaryOf !== undefined) {
+    if (turnBoundaryOf !== undefined) {
+      for (const session of ctx.sessions.list()) {
+        if (typeof session.id !== 'string') continue
         if (turnBoundaryOf(session).openTurnStartSeq !== null) openTurns.add(session.id)
-      } else if (typeof session.snapshotEvents === 'function') {
-        if (countInteractingSessions([session.snapshotEvents()]) > 0) openTurns.add(session.id)
       }
     }
   }

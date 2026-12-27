@@ -169,9 +169,8 @@ export function isSameOriginFetch(req: IncomingMessage): boolean {
 /** Host admission handed to a route factory; see {@link routeRejection}. */
 export interface RouteGuardOptions {
   /**
-   * The composition's admission check (`connection.admit`, adapted by
-   * `connectionAdmissionOf`). Omitted by unit callers, which leaves the
-   * same-origin guard alone.
+   * The host peer admission check (adapted by `connectionAdmissionOf`).
+   * Omitted by unit callers, which leaves the same-origin guard alone.
    */
   admission?: RouteAdmission
 }

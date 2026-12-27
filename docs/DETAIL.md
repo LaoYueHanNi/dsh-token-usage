@@ -18,4 +18,4 @@ Automatically tracks per-request tokens, latency, and cost across the **Usage An
 ## Privacy & Notes
 
 - **Local-First**: All usage logs stay locally in `~/.dsh/token-usage/`. The core component never reads API keys; only the separate **Quota & balance lookup** sub-component queries provider endpoints on demand.
-- **Compatibility**: Works with `dsh >= 0.2.1-rc.3` (both 0.2.x and 0.3.x hosts). See the repository README for full configuration reference.
+- **Compatibility**: Works with `dsh >= 0.3.0-rc.4` (0.3.x and 0.4.x hosts). See the repository README for full configuration reference.

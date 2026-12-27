@@ -306,20 +306,17 @@ const TREE_SUMMARY: UsageSummary = {
   totalCost: 1.46,
 }
 
-const BY_ID: SessionListState['byId'] = {
-  root: { id: 'root', displayTitle: 'Root', parentId: undefined, blank: false, running: false, updatedAt: 1 },
+const BY_ID = {
+  root: { id: 'root', displayTitle: 'Root', parentId: undefined, blank: false, running: false, updatedAt: 1, retainedBy: { mainView: 1 } },
   child: { id: 'child', displayTitle: 'Subagent A', parentId: 'root', origin: 'subagent', blank: false, running: false, updatedAt: 2 },
-}
+} as unknown as SessionListState['byId']
 
 const SESSION_STATE = {
   ids: ['root', 'child'],
   byId: BY_ID,
-  current: 'root',
   phase: 'ready',
-  subagentsByParent: {},
-  jobsBySession: {},
-  currentAddress: undefined,
-} as SessionListState
+  projectionsBySession: {},
+} as unknown as SessionListState
 
 beforeEach(() => {
   clearUsageViewCache()
@@ -665,7 +662,7 @@ describe('UsageView & UsageRailView cross-dock state preservation', () => {
     controller.dispose()
   })
 
-  it('resolves sessionId from sessions.list.current when betterSidebar omits props.sessionId, switches main view to chat, and never fetches global stats', async () => {
+  it('resolves sessionId from sessions.list retainedBy.mainView when betterSidebar omits props.sessionId, switches main view to chat, and never fetches global stats', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       expect(url.searchParams.get('root')).toBe('root')
@@ -723,7 +720,10 @@ describe('UsageView & UsageRailView cross-dock state preservation', () => {
 
     // When no active session exists at all, renders nothing and never issues a global stats fetch.
     fetchMock.mockClear()
-    const emptyListState = { ...SESSION_STATE, current: undefined }
+    const emptyListState = {
+      ...SESSION_STATE,
+      byId: { ...BY_ID, root: { ...BY_ID['root' as SessionId], retainedBy: undefined } },
+    } as unknown as SessionListState
     const EmptyBetterComp = createBetterSidebarUsageRailComponent({
       dockController: controller,
       getSessions: () => ({
@@ -828,7 +828,10 @@ describe('UsageView & UsageRailView cross-dock state preservation', () => {
     controller.onInlineMounted('s-a' as SessionId, openViewA)
     controller.onInlineMounted('s-b' as SessionId, openViewB)
 
-    const emptyListState = { ...SESSION_STATE, current: undefined }
+    const emptyListState = {
+      ...SESSION_STATE,
+      byId: { ...BY_ID, root: { ...BY_ID['root' as SessionId], retainedBy: undefined } },
+    } as unknown as SessionListState
     const PassiveBetterComp = createBetterSidebarUsageRailComponent({
       dockController: controller,
       getSessions: () => ({

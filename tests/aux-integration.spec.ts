@@ -18,7 +18,7 @@ import * as plugin from '../src/index.ts'
 import { STATS_PATH } from '../src/stats-route.ts'
 import { syncHistory } from '../src/sync.ts'
 import { UsageLog } from '../src/usage-log.ts'
-import { messageEvent, MockConnection, retryEvent } from './helpers.ts'
+import { messageEvent, MockConnection, OWNER_PEER_VERDICT, retryEvent } from './helpers.ts'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 
 /** Minimal host service stubs: the plugin only needs their presence. */
@@ -375,7 +375,13 @@ describe('auxiliary request recording', () => {
     const routes: WebRoute[] = []
     class MockWebServer extends Service {
       constructor(c: Context) { super(c, 'webServer') }
-      register(route: WebRoute): () => void { routes.push(route); return () => {} }
+      register(route: WebRoute): () => void {
+        routes.push({
+          ...route,
+          handler: (req, res, peer = OWNER_PEER_VERDICT.peer as never) => route.handler(req, res, peer),
+        })
+        return () => {}
+      }
     }
     const next = new Context()
     await next.plugin(MockSessions)

@@ -84,8 +84,8 @@ function satisfiesPlainSemver(version: string, range: string): boolean {
   })
 }
 
-describe('DSH 0.3.0-rc.4 compatibility: peerDependencies semver matrix, deepseekAuth, provider labels, and pi-ai 1.9 image tokens', () => {
-  it('accepts all supported 0.2.x and 0.3.x prerelease and stable host versions under plain semver', () => {
+describe('DSH 0.3.x + 0.4.0-rc.1 compatibility: peerDependencies semver matrix, deepseekAuth, provider labels, and pi-ai 1.9 image tokens', () => {
+  it('accepts all supported 0.3.x and 0.4.x prerelease and stable host versions under plain semver', () => {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
       peerDependencies: Record<string, string>
       devDependencies: Record<string, string>
@@ -97,27 +97,18 @@ describe('DSH 0.3.0-rc.4 compatibility: peerDependencies semver matrix, deepseek
       '@deepseek-ai/dsh-tools',
     ]
     const allowed = [
-      '0.2.1-rc.3',
-      '0.2.1',
-      '0.2.2-rc.1',
-      '0.2.2-rc.5',
-      '0.2.2',
-      '0.2.3-alpha.4',
-      '0.2.3',
-      '0.3.0-alpha.1',
-      '0.3.0-rc.1',
-      '0.3.0-rc.2',
-      '0.3.0-rc.3',
       '0.3.0-rc.4',
+      '0.3.0-rc.5',
       '0.3.0',
       '0.3.1',
       '0.4.0-alpha.1',
       '0.4.0-alpha.2',
+      '0.4.0-alpha.3',
       '0.4.0-rc.1',
       '0.4.0',
       '0.4.1',
     ]
-    const rejected = ['0.2.1-rc.2', '0.2.0', '0.5.0-alpha.1', '0.5.0']
+    const rejected = ['0.2.1-rc.3', '0.2.2', '0.2.3', '0.3.0-rc.3', '0.3.0-alpha.1', '0.5.0-alpha.1', '0.5.0']
 
     for (const name of peerNames) {
       const range = pkg.peerDependencies[name]
@@ -131,7 +122,7 @@ describe('DSH 0.3.0-rc.4 compatibility: peerDependencies semver matrix, deepseek
     }
 
     // All `@deepseek-ai/dsh-*` devDependencies must stay aligned on one exact version
-    // within our declared peer range (allows CI's 0.2.1-rc.3 floor matrix rewrite).
+    // within our declared peer range (allows CI's 0.3.0-rc.4 floor matrix rewrite).
     const devDshVersions = new Set<string>()
     for (const [name, ver] of Object.entries(pkg.devDependencies)) {
       if (name.startsWith('@deepseek-ai/dsh-')) {
@@ -145,9 +136,9 @@ describe('DSH 0.3.0-rc.4 compatibility: peerDependencies semver matrix, deepseek
     expect(devDshVersions.size, 'all @deepseek-ai/dsh-* devDependencies should pin the same host version').toBe(1)
     const pinnedHost = [...devDshVersions][0]
     if (process.env['CI'] === 'true') {
-      expect(['0.2.1-rc.3', '0.3.0-rc.4', '0.4.0-alpha.2']).toContain(pinnedHost)
+      expect(['0.3.0-rc.4', '0.4.0-rc.1']).toContain(pinnedHost)
     } else {
-      expect(pinnedHost).toBe('0.3.0-rc.4')
+      expect(pinnedHost).toBe('0.4.0-rc.1')
     }
   })
   it('prefers ctx.deepseekAuth api-key authorization for deepseek-official and falls back cleanly when absent', async () => {

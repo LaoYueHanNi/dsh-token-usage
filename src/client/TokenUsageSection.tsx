@@ -313,14 +313,14 @@ function FilterBar({
         grow
         value={filters.project}
         options={[{ value: '', label: t('filter.allProjects') }, ...projects]}
-        onChange={project => onChange({ ...filters, project })}
+        onChange={project => onChange({ ...filters, project }, activePreset)}
       />
       <MenuSelect
         ariaLabel={t('filter.provider')}
         grow
         value={filters.provider}
         options={[{ value: '', label: t('filter.allProviders') }, ...providers]}
-        onChange={provider => onChange({ ...filters, provider })}
+        onChange={provider => onChange({ ...filters, provider }, activePreset)}
       />
       {contextMode
         ? (
@@ -344,7 +344,7 @@ function FilterBar({
             grow
             value={filters.model}
             options={[{ value: '', label: t('filter.allModels') }, ...models.map(model => ({ value: model, label: model }))]}
-            onChange={model => onChange({ ...filters, model })}
+            onChange={model => onChange({ ...filters, model }, activePreset)}
           />
         )}
       {/* The tail actions of the tool row: optional CSV export menu followed
@@ -517,10 +517,18 @@ export function TokenUsageSection({
       ))
     }
   }, [filters.from, filters.to])
+  const filtersRef = useRef(filters)
+  filtersRef.current = filters
+  const datePresetRef = useRef(datePreset)
+  datePresetRef.current = datePreset
   const handleFilterChange = useCallback((next: Filters, presetHint?: DatePreset) => {
     setDrillOrigin(null)
+    const prev = filtersRef.current
+    const effectiveHint = presetHint !== undefined
+      ? presetHint
+      : (next.from === prev.from && next.to === prev.to ? datePresetRef.current : undefined)
     setFilters(next)
-    const nextPreset = detectDatePreset(next, presetHint)
+    const nextPreset = detectDatePreset(next, effectiveHint)
     setDatePreset(nextPreset)
     updateUiPrefs(
       nextPreset === 'custom'

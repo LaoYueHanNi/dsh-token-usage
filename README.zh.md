@@ -10,7 +10,7 @@
   <a href="https://awesome-dsh-plugin.com"><img src="https://awesome-dsh-plugin.com/badge.svg" alt="awesome · DSH plugin" height="20" /></a>
   <a href="https://www.npmjs.com/package/@laoyuehanni/dsh-token-usage"><img src="https://img.shields.io/npm/v/%40laoyuehanni%2Fdsh-token-usage?color=cb3837" alt="npm version" height="20" /></a>
   <a href="https://www.npmjs.com/package/@laoyuehanni/dsh-token-usage"><img src="https://img.shields.io/npm/dm/%40laoyuehanni%2Fdsh-token-usage?color=0ea5e9" alt="npm downloads" height="20" /></a>
-  <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/dsh-%3E%3D0.2.1--rc.3-6366f1" alt="dsh >= 0.2.1-rc.3" height="20" /></a>
+  <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.4-6366f1" alt="dsh >= 0.3.0-rc.4" height="20" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/LaoYueHanNi/dsh-token-usage" alt="MIT License" height="20" /></a>
 </p>
 
@@ -45,7 +45,7 @@
 
 ## 安装
 
-需要 **dsh `0.2.1-rc.3`** 及以上版本（兼容 0.2.x 与 0.3.x 预发布/正式宿主）。
+需要 **dsh `0.3.0-rc.4`** 及以上版本（兼容 0.3.x 与 0.4.x 预发布/正式宿主）。
 
 ```sh
 dsh plugin --profile web add @laoyuehanni/dsh-token-usage

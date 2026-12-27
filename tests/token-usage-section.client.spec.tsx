@@ -176,6 +176,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup()
   clearUiPrefsCache()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -2041,5 +2042,58 @@ describe('TokenUsageSection provider cost integration', () => {
     expect(lmUrl.searchParams.get('compare')).toBe('prev-month')
     expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe(zh['filter.lastMonth'])
     expect(loadUiPrefs().datePreset).toBe('lastMonth')
+  })
+
+  it('retains 7d preset when switching model, project, or provider on Sunday when 7d overlaps thisWeek, and recomputes on DateRangePicker change', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    // 2026-12-27 is a Sunday: 7d (2026-12-21..2026-12-27) and thisWeek (Mon 2026-12-21..Sun 2026-12-27) share identical bounds.
+    vi.setSystemTime(new Date(2026, 11, 27, 12, 0, 0))
+    const fetch = vi.fn(async () => Response.json({
+      ...SUMMARY,
+      projectRows: [
+        { name: 'repo-alpha', totals: SUMMARY.total, cost: 0.0014 },
+      ],
+    }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<TokenUsageSection close={() => {}} t={t} />)
+    await screen.findAllByText('总 token')
+
+    // Select 7d quick range.
+    fireEvent.click(screen.getByRole('button', { name: '快捷区间' }))
+    fireEvent.click(screen.getByRole('option', { name: '7d' }))
+    await waitForCall(fetch, 2)
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('7d')
+    expect(loadUiPrefs().datePreset).toBe('7d')
+
+    // Switch model -> 7d must stay 7d (not flip to 本周).
+    fireEvent.click(screen.getByRole('button', { name: '模型' }))
+    fireEvent.click(screen.getByRole('option', { name: 'deepseek-reasoner' }))
+    await waitForCall(fetch, 3)
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('7d')
+    expect(loadUiPrefs().datePreset).toBe('7d')
+    expect(new URL(String(fetch.mock.calls[2]![0]), 'http://localhost').searchParams.get('compare')).toBeNull()
+
+    // Switch project -> 7d must stay 7d.
+    fireEvent.click(screen.getByRole('button', { name: '项目' }))
+    fireEvent.click(screen.getByRole('option', { name: 'repo-alpha' }))
+    await waitForCall(fetch, 4)
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('7d')
+    expect(loadUiPrefs().datePreset).toBe('7d')
+
+    // Switch provider -> 7d must stay 7d.
+    fireEvent.click(screen.getByRole('button', { name: '供应商' }))
+    fireEvent.click(screen.getByRole('option', { name: 'DeepSeek API' }))
+    await waitForCall(fetch, 5)
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('7d')
+    expect(loadUiPrefs().datePreset).toBe('7d')
+
+    // Modifying from/to through DateRangePicker recomputes the preset for the new bounds.
+    fireEvent.click(screen.getByRole('button', { name: zh['filter.dateRange'] }))
+    fireEvent.click(screen.getByRole('button', { name: '2026-12-27' }))
+    fireEvent.click(screen.getByRole('button', { name: '2026-12-27' }))
+    await waitForCall(fetch, 6)
+    expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('1d')
+    expect(loadUiPrefs().datePreset).toBe('1d')
   })
 })

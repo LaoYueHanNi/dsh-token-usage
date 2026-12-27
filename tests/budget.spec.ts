@@ -34,7 +34,7 @@ import {
   type BudgetSnapshot,
   type UsageDayRow,
 } from '../src/wire.ts'
-import { messageEvent, MockConnection, turnEndEvent } from './helpers.ts'
+import { messageEvent, MockConnection, OWNER_PEER_VERDICT, turnEndEvent } from './helpers.ts'
 
 const tempDirs: string[] = []
 
@@ -151,7 +151,7 @@ class BudgetTestWebServer extends Service {
       headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
     }) as unknown as IncomingMessage
     const response = fakeResponse()
-    await route.handler(req, response.res)
+    await route.handler(req, response.res, OWNER_PEER_VERDICT.peer as never)
     return { status: response.status(), body: response.readJson() }
   }
 }
@@ -824,20 +824,20 @@ describe('BudgetGuard & hard-block integration', () => {
     expect(guard.getSnapshot()).toBeUndefined()
   })
 
-  it('creates LlmError with BUDGET_EXCEEDED and degrades cleanly if fromFailure/LlmError differs', () => {
-    const err = createBudgetExceededError('over budget')
-    expect(err).toBeInstanceOf(LlmError)
-    expect((err as LlmError).code).toBe(BUDGET_EXCEEDED_CODE)
-    expect((err as LlmError).failure).toEqual({ code: BUDGET_EXCEEDED_CODE, message: 'over budget' })
-
-    const fromFailureSpy = vi.fn((f: { code: string; message: string }) => new LlmError(f.message, f.code))
-    ;(LlmError as unknown as { fromFailure?: typeof fromFailureSpy }).fromFailure = fromFailureSpy
+  it('creates LlmError with BUDGET_EXCEEDED via LlmError.fromFailure', () => {
+    const fromFailureSpy = vi.spyOn(LlmError, 'fromFailure')
     try {
-      const err2 = createBudgetExceededError('via fromFailure')
-      expect(fromFailureSpy).toHaveBeenCalledWith({ code: BUDGET_EXCEEDED_CODE, message: 'via fromFailure' })
-      expect((err2 as LlmError).code).toBe(BUDGET_EXCEEDED_CODE)
+      const err = createBudgetExceededError('over budget')
+      expect(err).toBeInstanceOf(LlmError)
+      expect((err as LlmError).code).toBe(BUDGET_EXCEEDED_CODE)
+      expect((err as LlmError).failure).toEqual({ code: BUDGET_EXCEEDED_CODE, message: 'over budget' })
+      expect(fromFailureSpy).toHaveBeenCalledWith({ code: BUDGET_EXCEEDED_CODE, message: 'over budget' })
+
+      const fallbackMsgErr = createBudgetExceededError('   ')
+      expect((fallbackMsgErr as LlmError).code).toBe(BUDGET_EXCEEDED_CODE)
+      expect((fallbackMsgErr as LlmError).failure.message).toBe('消费已达预算上限，请调整预算设置后重试。')
     } finally {
-      delete (LlmError as unknown as { fromFailure?: typeof fromFailureSpy }).fromFailure
+      fromFailureSpy.mockRestore()
     }
   })
 

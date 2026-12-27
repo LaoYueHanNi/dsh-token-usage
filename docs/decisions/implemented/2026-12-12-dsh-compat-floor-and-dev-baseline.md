@@ -14,6 +14,9 @@ DSH 0.3.0-rc.1 发布后，宿主在签名不变的情况下改变了运行时�
 
 ## Decision
 
+> [!NOTE]
+> 本决策中的运行时兼容下限（第 1 条）、开发依赖基线（第 2 条）、第 3 条中的 `as never` 与 `conversation.view` 宽松包装，以及 CI 矩阵旧版本项（第 4 条）已于 2026-12-27 由 [DR: 废弃 DSH 0.2.x 运行时支持、迁移 LLM 类型声明并升级开发基线至 0.4.0-rc.1](../implemented/2026-12-27-drop-dsh-0-2-runtime-and-upgrade-baseline.md) 取代。第 5 条（`@deepseek-ai/*` 免于 `minimumReleaseAge` 冷却）与第 3 条中的 `origin: string` 放宽仍然生效。
+
 1. **运行时下限不变，多段预发布区间消除 plain semver 漏判**：`package.json` 的 `engines.dsh` 保持 `>=0.2.1-rc.3`，4 个 `@deepseek-ai/dsh-*` 的 `peerDependencies` 声明为 `>=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || >=0.4.0-0 <0.5.0-0`（2026-12-26 随 [DSH 0.4.0-alpha.2 兼容与失准修复](./2026-12-26-dsh-0-4-compat-adaptation.md) 扩展至 `0.4.x`）。旧写法 `>=0.2.1-rc.3 || >=0.3.0-rc.1` 在 npm/pnpm 默认 plain semver（不带 `includePrerelease`）下仅匹配同 `[major, minor, patch]` 元组的预发布版，导致 `0.2.2-rc.*`、`0.2.3-alpha.*`、`0.3.0-alpha.1` 被误判不满足；多段预发布区间显式覆盖 `0.2.1-rc.3+`、`0.2.2`、`0.2.3`、`0.3.x` 与 `0.4.x` 预发布及正式版（README 徽章与 "Requires dsh `0.2.1-rc.3` or newer" 同步不变）。
 2. **开发依赖基线升到 `0.3.0-rc.4`**：`devDependencies` 中所有精确钉死的 `@deepseek-ai/dsh-*` 随宿主升级至 `0.3.0-rc.4`，类型检查与测试以当前新宿主为准，使新宿主的类型漂移第一时间暴露。
 3. **类型层面放宽而不改运行时**，让同一份源码在两代宿主下都通过类型检查：

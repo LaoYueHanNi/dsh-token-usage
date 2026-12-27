@@ -37,6 +37,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { SnapshotSelectorHook, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ConversationFocus, ConversationViewRequest } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionListState, SessionSnapshot, UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 // Type-only: merges the sessionStats key into SessionProjectionMap so
@@ -165,9 +166,9 @@ export interface UsageViewProps {
   /** Live-subscribed Beta Context Checkup feature source injected by the client plugin entry. */
   contextHealthFeature?: ContextHealthFeatureSource | undefined
   /** Host conversation-view callback to switch views within the current session. */
-  openView?: ((view: string, focus: string) => void) | undefined
+  openView?: ((view: string, focus: ConversationFocus) => void) | undefined
   /** One-shot focus request delivered by `conversation.view`. */
-  viewRequest?: { readonly view: string; readonly focus: string } | null | undefined
+  viewRequest?: ConversationViewRequest | { readonly view: string; readonly focus: unknown } | null | undefined
   /** Acknowledge a consumed `viewRequest` on `conversation.view`. */
   completeViewRequest?: (() => void) | undefined
   /** Current container dock placement (`'inline'` in main view, `'rail'` in right sidebar). */
@@ -177,13 +178,13 @@ export interface UsageViewProps {
   /** Live-subscribed availability source for right-sidebar docking. */
   dockAvailableSource?: ObservableBooleanSource | undefined
   /** Action invoked when the user clicks "Dock to sidebar" in inline mode. */
-  onDockToRail?: ((openView?: ((view: string, focus: string) => void) | undefined) => void) | undefined
+  onDockToRail?: ((openView?: ((view: string, focus: ConversationFocus) => void) | undefined) => void) | undefined
   /** Action invoked when the user clicks "Expand" in rail mode. */
   onExpandToInline?: (() => void) | undefined
   /** Lifted per-session view control store shared across inline <-> rail transitions. */
   viewStateStore?: UsageViewStateStore | undefined
   /** Notification fired when inline UsageView mounts or updates its `openView` callback. */
-  onInlineMounted?: ((sessionId: SessionId, openView: ((view: string, focus: string) => void) | undefined) => void) | undefined
+  onInlineMounted?: ((sessionId: SessionId, openView: ((view: string, focus: ConversationFocus) => void) | undefined) => void) | undefined
   t: TranslateNS<'token-usage'>
 }
 

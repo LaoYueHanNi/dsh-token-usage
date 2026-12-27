@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import { admissionOf, connectionAdmissionOf, type RouteAdmission } from '../src/route-admission.ts'
+import { connectionAdmissionOf, peerStatusOf, type RouteAdmission } from '../src/route-admission.ts'
 import {
   createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute,
   createPricingRoute, createPricingSyncRoute, createStatsRoute, routeRejection,
@@ -71,135 +71,44 @@ const ALL_PATHS = [
   QUOTA_CUSTOM_CONFIG_PATH, QUOTA_CUSTOM_TEST_PATH, QUOTA_GLM_AUTO_REDEEM_PATH,
 ]
 
-describe('admissionOf', () => {
-  it('answers undefined when the composition has no connection service', () => {
-    expect(admissionOf(() => undefined)(fakeRequest())).toBeUndefined()
-  })
-
-  it('answers undefined when the connection service exposes no admit member', () => {
-    expect(admissionOf(() => ({}))(fakeRequest())).toBeUndefined()
-  })
-
-  it('forwards request headers, method, url, and socket and answers undefined for an admitted owner peer', () => {
-    const admit = vi.fn(() => OWNER_PEER_VERDICT)
-    const admission = admissionOf(() => ({ admit }))
-    const socket = { destroyed: false } as IncomingMessage['socket']
-    const req = fakeRequest({ method: 'POST', url: '/token-usage/stats', headers: { cookie: 'session=1' }, socket })
-    expect(admission(req)).toBeUndefined()
-    expect(admit).toHaveBeenCalledWith({
-      headers: req.headers,
-      method: 'POST',
-      url: '/token-usage/stats',
-      socket,
-    })
-  })
-
+describe('peerStatusOf', () => {
   it('allows an owner peer whose signal is not aborted', () => {
-    const admission = admissionOf(() => ({
-      admit: () => ({ peer: { principal: { kind: 'owner' }, signal: { aborted: false } } }),
-    }))
-    expect(admission(fakeRequest())).toBeUndefined()
+    expect(peerStatusOf(OWNER_PEER_VERDICT.peer)).toBeUndefined()
+    expect(peerStatusOf({ principal: { kind: 'owner' }, signal: { aborted: false } })).toBeUndefined()
   })
 
   it('refuses an aborted peer with 401', () => {
-    const admission = admissionOf(() => ({
-      admit: () => ({ peer: { principal: { kind: 'owner' }, signal: { aborted: true } } }),
-    }))
-    expect(admission(fakeRequest())).toBe(401)
+    expect(peerStatusOf({ principal: { kind: 'owner' }, signal: { aborted: true } })).toBe(401)
   })
 
   it.each(['guest', 'connector', 'readonly'])('refuses a non-owner principal (%s) with 403', kind => {
-    const admission = admissionOf(() => ({
-      admit: () => ({ peer: { principal: { kind } } }),
-    }))
-    expect(admission(fakeRequest())).toBe(403)
-  })
-
-  it.each([401, 403, 503])('answers %i when the host refuses the request', status => {
-    const admission = admissionOf(() => ({ admit: () => ({ rejection: status }) }))
-    expect(admission(fakeRequest())).toBe(status)
-  })
-
-  it('reads the service per request, so a late mount still guards the route', () => {
-    let connection: { admit?: () => { rejection: number } } | undefined
-    const admission = admissionOf(() => connection)
-    expect(admission(fakeRequest())).toBeUndefined()
-    connection = { admit: () => ({ rejection: 401 }) }
-    expect(admission(fakeRequest())).toBe(401)
+    expect(peerStatusOf({ principal: { kind } })).toBe(403)
   })
 
   it.each([
-    ['an empty verdict', {}],
-    ['a rejection without a status', { rejection: undefined }],
-    ['a rejection that is not a number', { rejection: '401' }],
-    ['a NaN rejection', { rejection: Number.NaN }],
-    ['an infinite rejection', { rejection: Number.POSITIVE_INFINITY }],
-    ['a zero rejection', { rejection: 0 }],
-    ['a 200 rejection', { rejection: 200 }],
-    ['a 399 rejection', { rejection: 399 }],
-    ['a fractional rejection', { rejection: 401.5 }],
-    ['an out-of-range 600 rejection', { rejection: 600 }],
-    ['a negative rejection', { rejection: -401 }],
-    ['a peer-less verdict', { peer: undefined }],
-    ['a null peer', { peer: null }],
-    ['a primitive peer', { peer: 'owner' }],
-    ['a peer without principal', { peer: {} }],
-    ['a string principal', { peer: { principal: 'owner' } }],
-    ['a null principal', { peer: { principal: null } }],
-    ['a principal without kind', { peer: { principal: {} } }],
-    ['an empty principal kind', { peer: { principal: { kind: '' } } }],
-    ['a non-string principal kind', { peer: { principal: { kind: 42 } } }],
-    ['no verdict at all', undefined],
-    ['a null verdict', null],
-    ['a primitive verdict', 401],
-    ['a string verdict', 'admitted'],
-  ])('fails closed with 503 for %s', (_label, verdict) => {
-    const admission = admissionOf(() => ({ admit: () => verdict }))
-    expect(admission(fakeRequest())).toBe(503)
-  })
-
-  it('honors a refusal even when the verdict also names an owner peer', () => {
-    const admission = admissionOf(() => ({ admit: () => ({ rejection: 403, peer: OWNER_PEER_VERDICT.peer }) }))
-    expect(admission(fakeRequest())).toBe(403)
-  })
-
-  it('fails closed with 503 when admission throws', () => {
-    const throwing = admissionOf(() => ({ admit: () => { throw new Error('boom') } }))
-    expect(throwing(fakeRequest())).toBe(503)
+    ['an undefined peer', undefined],
+    ['a null peer', null],
+    ['a primitive peer', 'owner'],
+    ['a peer without principal', {}],
+    ['a string principal', { principal: 'owner' }],
+    ['a null principal', { principal: null }],
+    ['a principal without kind', { principal: {} }],
+    ['an empty principal kind', { principal: { kind: '' } }],
+    ['a non-string principal kind', { principal: { kind: 42 } }],
+  ])('fails closed with 503 for %s', (_label, peer) => {
+    expect(peerStatusOf(peer)).toBe(503)
   })
 })
 
 describe('connectionAdmissionOf', () => {
-  it('fails closed with 503 on a context that never injected connection', () => {
+  it('consumes the host-admitted peer passed as the 3rd handler arg without calling connection.admit', async () => {
     const ctx = new Context()
-    expect(connectionAdmissionOf(ctx)(fakeRequest())).toBe(503)
-  })
-
-  it('fails closed with 503 when the injected connection service exposes no admit method', async () => {
-    const ctx = new Context()
+    const admit = vi.fn(() => { throw new Error('uninjected connection.authentication') })
     await ctx.plugin(class extends Service {
       constructor(context: Context) { super(context, 'connection') }
+      admit = admit
     })
-    expect(connectionAdmissionOf(ctx)(fakeRequest())).toBe(503)
-  })
-
-  it('reads the verdict of the injected connection service', async () => {
-    const ctx = new Context()
-    await ctx.plugin(MockConnection)
-    const connection = ctx.get('connection') as MockConnection
     const admission = connectionAdmissionOf(ctx)
-    expect(admission(fakeRequest())).toBeUndefined()
-    connection.verdict = () => ({ rejection: 401 })
-    expect(admission(fakeRequest())).toBe(401)
-    connection.verdict = () => ({ peer: { principal: { kind: 'guest' } } })
-    expect(admission(fakeRequest())).toBe(403)
-    connection.verdict = () => ({ rejection: 503 })
-    expect(admission(fakeRequest())).toBe(503)
-  })
-
-  it('reuses a host-admitted peer passed as the 3rd handler arg without calling connection.admit (DSH 0.3.0-rc.1+)', () => {
-    const admit = vi.fn(() => { throw new Error('uninjected connection.authentication') })
-    const admission = admissionOf(() => ({ admit }))
     const ownerPeer = { principal: { kind: 'owner' }, signal: { aborted: false } }
     expect(admission(fakeRequest(), ownerPeer)).toBeUndefined()
     expect(admit).not.toHaveBeenCalled()
@@ -207,6 +116,7 @@ describe('connectionAdmissionOf', () => {
     expect(admission(fakeRequest(), { principal: { kind: 'guest' }, signal: { aborted: false } })).toBe(403)
     expect(admission(fakeRequest(), { principal: { kind: 'owner' }, signal: { aborted: true } })).toBe(401)
     expect(admission(fakeRequest(), { principal: {} })).toBe(503)
+    expect(admission(fakeRequest(), undefined)).toBe(503)
     expect(admission(fakeRequest(), null)).toBe(503)
   })
 })
@@ -391,7 +301,6 @@ describe('plugin wiring: every route rides on the host admission', () => {
 
   let ctx: Context | undefined
   let web: LiveWebServer | undefined
-  let connection: MockConnection | undefined
 
   /** Mount both entries over a webserver and (optionally) a connection service. */
   async function mount(withConnection: boolean, quotaEnabled = false): Promise<void> {
@@ -410,10 +319,8 @@ describe('plugin wiring: every route rides on the host admission', () => {
       constructor(context: Context) { super(context, 'commands') }
       register() { return () => {} }
     })
-    connection = undefined
     if (withConnection) {
       await next.plugin(MockConnection)
-      connection = next.get('connection') as MockConnection
     }
     await next.plugin(plugin, {})
     await next.plugin(quotaPlugin, { enabled: quotaEnabled })
@@ -438,11 +345,10 @@ describe('plugin wiring: every route rides on the host admission', () => {
       ctx.registry.delete(quotaPlugin)
       ctx = undefined
     }
-    connection = undefined
     vi.unstubAllEnvs()
   })
 
-  it.each([false, true])('registers all ten routes once webServer and connection are both present (quota enabled=%s)', async quotaEnabled => {
+  it.each([false, true])('registers all routes once webServer and connection are both present (quota enabled=%s)', async quotaEnabled => {
     await mount(true, quotaEnabled)
     const routes = await settle(ALL_PATHS.length)
     expect(routes.map(route => route.path).sort()).toEqual([...ALL_PATHS].sort())
@@ -456,25 +362,19 @@ describe('plugin wiring: every route rides on the host admission', () => {
     expect(web!.routes).toEqual([])
   })
 
-  it.each([401, 403, 503])('answers %i on all ten routes when the host refuses (quota enabled)', async status => {
+  it('answers 401/403/503 on all routes for aborted, non-owner, or missing peer (quota enabled)', async () => {
     await mount(true, true)
     await settle(ALL_PATHS.length)
-    connection!.verdict = () => ({ rejection: status })
-    for (const route of web!.routes) {
-      const { res, captured } = fakeResponse()
-      await route.handler(fakeRequest({ method: 'GET', url: route.path }), res)
-      expect(captured.status, route.path).toBe(status)
-    }
-  })
-
-  it('answers 403 on all ten routes for a non-owner principal', async () => {
-    await mount(true, true)
-    await settle(ALL_PATHS.length)
-    connection!.verdict = () => ({ peer: { principal: { kind: 'guest' } } })
-    for (const route of web!.routes) {
-      const { res, captured } = fakeResponse()
-      await route.handler(fakeRequest({ method: 'GET', url: route.path }), res)
-      expect(captured.status, route.path).toBe(403)
+    for (const [peer, expected] of [
+      [{ principal: { kind: 'owner' }, signal: { aborted: true } }, 401],
+      [{ principal: { kind: 'guest' } }, 403],
+      [undefined, 503],
+    ] as const) {
+      for (const route of web!.routes) {
+        const { res, captured } = fakeResponse()
+        await route.handler(fakeRequest({ method: 'GET', url: route.path }), res, peer as never)
+        expect(captured.status, route.path).toBe(expected)
+      }
     }
   })
 

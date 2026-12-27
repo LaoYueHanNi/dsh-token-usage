@@ -264,18 +264,34 @@ describe('sidebar pin row (sidebarPinned setting)', () => {
     }
   }
 
+  const makeRef = <T,>(initial: T) => {
+    let current = initial
+    const listeners = new Set<() => void>()
+    return {
+      get: () => current,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      set: (next: T) => {
+        current = next
+        for (const listener of [...listeners]) listener()
+      },
+    }
+  }
+
   it('keeps the entry in the More menu while the setting reads false or unset', () => {
-    for (const value of [undefined, { sidebarPinned: false }] as const) {
-      const { ctx, slots } = createAppWithConfig({ status: 'ready', value: value as { sidebarPinned?: boolean } | undefined })
-      client.apply(ctx)
+    for (const initial of [undefined, false] as const) {
+      const { ctx, slots } = createAppWithConfig({ status: 'ready' })
+      client.apply(ctx, { sidebarPinned: makeRef<boolean | undefined>(initial) })
       expect(slots.registered.some(row => row.name === 'sidebar.panellist')).toBe(false)
       expect(slots.registered.some(row => row.name === 'sidebar.panellist.actions' && row.id === 'token-usage-more')).toBe(true)
     }
   })
 
   it('registers the resident row instead of the More-menu row when the setting reads true', () => {
-    const { ctx, slots } = createAppWithConfig({ status: 'ready', value: { sidebarPinned: true } })
-    client.apply(ctx)
+    const { ctx, slots } = createAppWithConfig({ status: 'ready' })
+    client.apply(ctx, { sidebarPinned: makeRef<boolean | undefined>(true) })
     const row = slots.registered.find(row => row.name === 'sidebar.panellist')
     expect(row?.id).toBe('token-usage')
     expect(row?.order).toBe(50)
@@ -285,39 +301,29 @@ describe('sidebar pin row (sidebarPinned setting)', () => {
   })
 
   it('follows the setting live: the two entries swap, never coexist', () => {
-    const { ctx, slots, setSnapshot } = createAppWithConfig({ status: 'ready', value: { sidebarPinned: false } })
-    client.apply(ctx)
+    const { ctx, slots } = createAppWithConfig({ status: 'ready' })
+    const sidebarPinned = makeRef<boolean | undefined>(false)
+    client.apply(ctx, { sidebarPinned })
     expect(slots.registered.some(row => row.name === 'sidebar.panellist.actions' && row.id === 'token-usage-more')).toBe(true)
     expect(slots.registered.some(row => row.name === 'sidebar.panellist')).toBe(false)
     // Pinning disposes the More-menu row and registers the resident row.
-    setSnapshot({ status: 'ready', writable: true, value: { sidebarPinned: true } })
+    sidebarPinned.set(true)
     expect(slots.disposals.some(row => row.id === 'token-usage-more')).toBe(true)
     expect(slots.registered.filter(row => row.name === 'sidebar.panellist')).toHaveLength(1)
     // Unpinning restores the More-menu row and disposes the resident row.
-    setSnapshot({ status: 'ready', writable: true, value: { sidebarPinned: false } })
+    sidebarPinned.set(false)
     expect(slots.disposals.filter(row => row.name === 'sidebar.panellist')).toHaveLength(1)
     expect(slots.registered.filter(row => row.name === 'sidebar.panellist.actions' && row.id === 'token-usage-more')).toHaveLength(2)
   })
 
-  it('waits for the configuration target to become ready before reading the setting', () => {
-    const { ctx, slots, setSnapshot } = createAppWithConfig({ status: 'loading' })
-    client.apply(ctx)
-    // The setting is unreadable, so the default More-menu entry is up.
-    expect(slots.registered.some(row => row.name === 'sidebar.panellist')).toBe(false)
-    expect(slots.registered.some(row => row.name === 'sidebar.panellist.actions')).toBe(true)
-    setSnapshot({ status: 'ready', writable: true, value: { sidebarPinned: true } })
-    expect(slots.registered.filter(row => row.name === 'sidebar.panellist')).toHaveLength(1)
-    expect(slots.disposals.some(row => row.id === 'token-usage-more')).toBe(true)
-  })
-
   it('a rejecting panellist register cannot fail activation', () => {
-    const { ctx, slots } = createAppWithConfig({ status: 'ready', value: { sidebarPinned: true } })
+    const { ctx, slots } = createAppWithConfig({ status: 'ready' })
     const original = slots.register.bind(slots)
     slots.register = (declaration: RegisteredSlot, component: unknown) => {
       if (declaration.name === 'sidebar.panellist') throw new Error('cell occupied')
       return original(declaration, component)
     }
-    expect(() => client.apply(ctx)).not.toThrow()
+    expect(() => client.apply(ctx, { sidebarPinned: makeRef<boolean | undefined>(true) })).not.toThrow()
     expect(slots.registered.some(row => row.name === 'main' && row.key === 'token-usage')).toBe(true)
   })
 
@@ -351,15 +357,16 @@ describe('sidebar pin row (sidebarPinned setting)', () => {
   })
 
   it('registers settings.section by default and unregisters it when settingsSectionEnabled reads false', () => {
-    const { ctx, slots, setSnapshot } = createAppWithConfig({ status: 'ready', value: {} })
-    client.apply(ctx)
+    const { ctx, slots } = createAppWithConfig({ status: 'ready' })
+    const settingsSectionEnabled = makeRef<boolean | undefined>(undefined)
+    client.apply(ctx, { settingsSectionEnabled })
     expect(slots.registered.filter(row => row.name === 'settings.section' && row.id === 'token-usage')).toHaveLength(1)
     // Disabling disposes the settings.section registration while keeping sidebar entries intact.
-    setSnapshot({ status: 'ready', writable: true, value: { settingsSectionEnabled: false } })
+    settingsSectionEnabled.set(false)
     expect(slots.disposals.filter(row => row.name === 'settings.section' && row.id === 'token-usage')).toHaveLength(1)
     expect(slots.registered.some(row => row.name === 'sidebar.panellist.actions' && row.id === 'token-usage-more')).toBe(true)
     // Re-enabling registers settings.section again.
-    setSnapshot({ status: 'ready', writable: true, value: { settingsSectionEnabled: true } })
+    settingsSectionEnabled.set(true)
     expect(slots.registered.filter(row => row.name === 'settings.section' && row.id === 'token-usage')).toHaveLength(2)
   })
 
@@ -419,24 +426,7 @@ describe('sidebar pin row (sidebarPinned setting)', () => {
     expect(slots.registered.filter(row => row.name === 'settings.section')).toHaveLength(1)
   })
 
-  it('defaults contextHealthFeature to false and pushes live updates from SyncedConfig or configForms', () => {
-    const makeRef = <T,>(initial: T) => {
-      let current = initial
-      const listeners = new Set<() => void>()
-      return {
-        get: () => current,
-        subscribe: (listener: () => void) => {
-          listeners.add(listener)
-          return () => { listeners.delete(listener) }
-        },
-        set: (next: T) => {
-          current = next
-          for (const listener of [...listeners]) listener()
-        },
-      }
-    }
-
-    // 1. SyncedConfig path (defaults to false when ref reads undefined)
+  it('defaults contextHealthFeature to false and pushes live updates from SyncedConfig', () => {
     const syncedApp = createAppWithConfig({ status: 'loading' })
     const contextHealthRef = makeRef<boolean | undefined>(undefined)
     client.apply(syncedApp.ctx, { contextHealthEnabled: contextHealthRef })
@@ -458,18 +448,6 @@ describe('sidebar pin row (sidebarPinned setting)', () => {
     expect(onViewChange).toHaveBeenCalledTimes(1)
     unsubMain()
     unsubView()
-
-    // 2. configForms fallback path
-    const fallbackApp = createAppWithConfig({ status: 'ready', value: {} })
-    client.apply(fallbackApp.ctx)
-    const fbMain = fallbackApp.slots.registered.find(row => row.name === 'main')!
-    const fbFeature = (fbMain.inject!() as { contextHealthFeature: { getSnapshot(): boolean; subscribe(l: () => void): () => void } }).contextHealthFeature
-    expect(fbFeature.getSnapshot()).toBe(false)
-    const onFallbackChange = vi.fn()
-    fbFeature.subscribe(onFallbackChange)
-    fallbackApp.setSnapshot({ status: 'ready', writable: true, value: { contextHealthEnabled: true } })
-    expect(fbFeature.getSnapshot()).toBe(true)
-    expect(onFallbackChange).toHaveBeenCalledTimes(1)
   })
 
   it('mounts sidebar.footer.action when sidebarSummaryEnabled is true and suppresses panellist & More rows to prevent duplicate entries', () => {
@@ -506,12 +484,12 @@ describe('sidebar pin row (sidebarPinned setting)', () => {
   })
 
   it('falls back to More-menu entry when sidebarSummaryEnabled is true on an older host without sidebar.footer.action', () => {
-    const { ctx, slots } = createAppWithConfig({
-      status: 'ready',
-      value: { sidebarPinned: false, sidebarSummaryEnabled: true } as never,
-    })
+    const { ctx, slots } = createAppWithConfig({ status: 'ready' })
     // PIN_DECLARATIONS intentionally omits `sidebar.footer.action`.
-    expect(() => client.apply(ctx)).not.toThrow()
+    expect(() => client.apply(ctx, {
+      sidebarPinned: makeRef<boolean | undefined>(false),
+      sidebarSummaryEnabled: makeRef<boolean | undefined>(true),
+    })).not.toThrow()
     expect(slots.registered.some(row => row.name === 'sidebar.footer.action')).toBe(false)
     expect(slots.registered.some(row => row.name === 'sidebar.panellist.actions' && row.id === 'token-usage-more')).toBe(true)
   })
