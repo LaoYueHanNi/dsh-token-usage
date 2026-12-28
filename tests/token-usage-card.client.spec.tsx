@@ -389,36 +389,29 @@ describe('TokenUsageCard', () => {
     expect(container.firstElementChild).toBeNull()
   })
 
-  it('shows the title over a description line in the header', () => {
+  it('renders flat section headers without an outer collapsible card header', () => {
     const scope = new FakeScope(ready({}))
-    render(<TokenUsageCard {...propsOf(scope)} />)
-    const header = screen.getByRole('button', { name: '展开: Token 用量' })
-    // The description rides under the title inside the header, like the
-    // built-in plugin cards ("DeepSeek 搜索提供方" style).
-    expect(within(header).getByText('Token 用量')).not.toBeNull()
-    expect(within(header).getByText('数据目录与定价数据源')).not.toBeNull()
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
+    expect(screen.queryByRole('button', { name: /展开|折叠/ })).toBeNull()
+    expect(screen.getByText('基础与定价')).not.toBeNull()
+    expect(screen.getByText('工具与数据')).not.toBeNull()
   })
 
-  it('discloses the region control on header click', () => {
+  it('renders the region control directly on the page', () => {
     const scope = new FakeScope(ready({ value: { pricingRegion: 'overseas' } }))
-    render(<TokenUsageCard {...propsOf(scope)} />)
-    expect(screen.queryByLabelText('定价区域')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
     expect(screen.getByLabelText('定价区域').textContent).toBe(t('card.region.overseas'))
   })
 
-  it('discloses the data-directory control seeded from the resolved value', () => {
+  it('renders the data-directory control seeded from the resolved value', () => {
     const scope = new FakeScope(ready({ value: { path: 'D:/data' } }))
-    render(<TokenUsageCard {...propsOf(scope)} />)
-    expect(screen.queryByLabelText('数据目录')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
     expect((screen.getByLabelText('数据目录') as HTMLInputElement).value).toBe('D:/data')
   })
 
-  it('carries the unsaved badge on the header once edited', () => {
+  it('shows the unsaved badge in the footer once edited', () => {
     const scope = new FakeScope(ready({}))
-    render(<TokenUsageCard {...propsOf(scope)} />)
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
     expect(screen.queryByText('未保存')).toBeNull()
     fireEvent.click(screen.getByLabelText('定价区域'))
     fireEvent.click(screen.getByRole('option', { name: t('card.region.overseas') }))
@@ -427,16 +420,14 @@ describe('TokenUsageCard', () => {
 
   it('disables the control and shows the notice when the document is read-only', () => {
     const scope = new FakeScope({ ...ready({}), writable: false })
-    render(<TokenUsageCard {...propsOf(scope)} />)
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
     expect((screen.getByLabelText('定价区域') as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText('设置文档当前为只读，本次无法修改。')).not.toBeNull()
   })
 
   it('gates the save button on dirtiness', () => {
     const scope = new FakeScope(ready({}))
-    render(<TokenUsageCard {...propsOf(scope)} />)
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
     const save = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement
     expect(save.disabled).toBe(true)
     fireEvent.click(screen.getByLabelText('定价区域'))
@@ -511,10 +502,10 @@ describe('TokenUsageCard', () => {
     const fetch = vi.fn(async () => Response.json({ version: 12, updatedAt: 1, models: 3, aliasPatterns: 1, usdExchangeRate: 7 }))
     vi.stubGlobal('fetch', fetch)
     render(<TokenUsageCard {...propsOf(new FakeScope(ready({})))} view="page" />)
-    const checkbox = screen.getByLabelText('在设置中显示 Token 用量') as HTMLInputElement
-    expect(checkbox.checked).toBe(true)
-    fireEvent.click(checkbox)
-    expect(checkbox.checked).toBe(false)
+    const toggle = screen.getByRole('switch', { name: '在设置中显示 Token 用量' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(screen.getByText(t('card.unsaved'))).not.toBeNull()
     const button = screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement
     expect(button.disabled).toBe(false)
@@ -528,8 +519,7 @@ describe('TokenUsageCard', () => {
       ...base,
       useTokenUsageCard: (select: (state: CardState) => CardState) => select({ ...base.useTokenUsageCard((s: CardState) => s), migration: { done: 3, total: 5, phase: 'copying' as const } }),
     } as unknown as TokenUsageCardProps
-    render(<TokenUsageCard {...withMigration} />)
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...withMigration} view="page" />)
     expect(screen.getByText('正在复制数据 3/5 个文件…')).not.toBeNull()
     expect((screen.getByLabelText('数据目录') as HTMLInputElement).disabled).toBe(true)
     expect((screen.getByLabelText('定价区域') as HTMLSelectElement).disabled).toBe(true)
@@ -546,15 +536,13 @@ describe('TokenUsageCard', () => {
       ...base,
       useTokenUsageCard: (select: (state: CardState) => CardState) => select({ ...base.useTokenUsageCard((s: CardState) => s), failed: true, refusal: { kind: 'sessions-interacting' as const, interactingSessions: 2 } }),
     } as unknown as TokenUsageCardProps
-    render(<TokenUsageCard {...refused} />)
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...refused} view="page" />)
     expect(screen.getByText('有会话正在进行对话，无法保存目录修改；请等待对话结束（当前 2 个）。')).not.toBeNull()
   })
 
   it('shows the directory hint in a HoverHint badge rather than inline below the field, even when overridden', () => {
     const scope = new FakeScope(ready({ value: { path: 'D:/data' }, user: { path: 'D:/data' } }))
-    render(<TokenUsageCard {...propsOf(scope)} />)
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...propsOf(scope)} view="page" />)
     expect(screen.queryByText('留空使用默认位置（~/.dsh/token-usage）。')).toBeNull()
     const pathLabel = screen.getByText('数据目录')
     const badge = pathLabel.parentElement?.querySelector('[role="note"]')
@@ -574,13 +562,14 @@ describe('TokenUsageCard', () => {
     expect(screen.queryByText(/固定为左侧边栏的一行/)).toBeNull()
     expect(screen.queryByText(/关闭后隐藏设置内的该扩展页/)).toBeNull()
 
-    const contextHealthCheckbox = screen.getByLabelText('上下文体检') as HTMLInputElement
-    expect(contextHealthCheckbox.checked).toBe(false)
+    const contextHealthSwitch = screen.getByRole('switch', { name: '上下文体检' })
+    expect(contextHealthSwitch.getAttribute('aria-checked')).toBe('false')
     const hintText = '开启后的能力范围（更改随「保存」生效）：\n  1. 启用单会话「用量」页的上下文健康分析\n  2. 启用「用量分析 → 上下文体检」全局复盘\n  3. 在对话结算及全量扫描时计算上下文健康指标'
-    const badge = contextHealthCheckbox.closest('div')?.querySelector('[role="note"]')
+    const labelText = screen.getByText('上下文体检')
+    const badge = labelText.parentElement?.querySelector('[role="note"]')
     expect(badge).not.toBeNull()
     fireEvent.click(badge!)
-    expect(contextHealthCheckbox.checked).toBe(false)
+    expect(contextHealthSwitch.getAttribute('aria-checked')).toBe('false')
     fireEvent.mouseEnter(badge!)
     expect(screen.getByRole('tooltip').textContent).toBe(hintText)
   })
@@ -588,8 +577,7 @@ describe('TokenUsageCard', () => {
   it('stages the picked directory into the input as a dirty draft', async () => {
     const scope = new FakeScope(ready({}))
     const pickDirectory = vi.fn(async () => 'D:/picked/usage')
-    render(<TokenUsageCard {...propsOf(scope, pickDirectory)} />)
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...propsOf(scope, pickDirectory)} view="page" />)
     fireEvent.click(screen.getByRole('button', { name: '浏览…' }))
     await vi.waitFor(() => {
       expect((screen.getByLabelText('数据目录') as HTMLInputElement).value).toBe('D:/picked/usage')
@@ -602,8 +590,7 @@ describe('TokenUsageCard', () => {
   it('leaves the draft untouched when the dialog is dismissed', async () => {
     const scope = new FakeScope(ready({ value: { path: 'D:/current' } }))
     const pickDirectory = vi.fn(async () => null)
-    render(<TokenUsageCard {...propsOf(scope, pickDirectory)} />)
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...propsOf(scope, pickDirectory)} view="page" />)
     fireEvent.click(screen.getByRole('button', { name: '浏览…' }))
     await vi.waitFor(() => {
       expect(pickDirectory).toHaveBeenCalledTimes(1)
@@ -616,8 +603,7 @@ describe('TokenUsageCard', () => {
   it('keeps the draft when the picker fails', async () => {
     const scope = new FakeScope(ready({}))
     const pickDirectory = vi.fn(async () => { throw new Error('picker unavailable') })
-    render(<TokenUsageCard {...propsOf(scope, pickDirectory)} />)
-    fireEvent.click(screen.getByRole('button', { name: '展开: Token 用量' }))
+    render(<TokenUsageCard {...propsOf(scope, pickDirectory)} view="page" />)
     fireEvent.click(screen.getByRole('button', { name: '浏览…' }))
     await vi.waitFor(() => {
       expect(pickDirectory).toHaveBeenCalledTimes(1)
@@ -636,14 +622,14 @@ describe('TokenUsageCard', () => {
     expect(screen.queryByLabelText('数据目录')).toBeNull()
   })
 
-  it('defaults to open when view is page under plugins.bundle.config', () => {
+  it('renders directly without a collapsible header when view is page under plugins.bundle.config', () => {
     const scope = new FakeScope(ready({ value: { path: 'D:/custom/path' } }))
     const props = { ...propsOf(scope), view: 'page' as const }
     render(<TokenUsageCard {...props} />)
-    // Directly visible without manual expansion
+    // Directly visible without manual expansion or collapsible chrome
     const input = screen.getByLabelText('数据目录') as HTMLInputElement
     expect(input.value).toBe('D:/custom/path')
-    expect(screen.getByRole('button', { name: '折叠: Token 用量' })).not.toBeNull()
+    expect(screen.queryByRole('button', { name: /展开|折叠/ })).toBeNull()
   })
 
   it('discards staged edits automatically when unmounted', () => {
@@ -686,15 +672,15 @@ describe('TokenUsageCard', () => {
     const scope = new FakeScope(ready({}))
     render(<TokenUsageCard {...propsOf(scope)} view="page" />)
 
-    const checkbox = screen.getByLabelText(/上下文体检/) as HTMLInputElement
-    expect(checkbox.checked).toBe(false)
+    const toggle = screen.getByRole('switch', { name: /上下文体检/ })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(screen.getByText('Beta')).not.toBeNull()
     expect(screen.getByText(/在上下文体检或压缩中遇到问题/)).not.toBeNull()
     expect(screen.getByRole('link', { name: t('card.contextHealthSection.previewIssue') }).getAttribute('href'))
       .toBe('https://github.com/LaoYueHanNi/dsh-token-usage/issues')
 
-    fireEvent.click(checkbox)
-    expect(checkbox.checked).toBe(true)
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
     expect(screen.getByText(t('card.unsaved'))).not.toBeNull()
     expect((screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement).disabled).toBe(false)
     expect(scope.set).not.toHaveBeenCalled()
@@ -739,22 +725,22 @@ describe('TokenUsageCard', () => {
     const scope = new FakeScope(ready({}))
     render(<TokenUsageCard {...propsOf(scope)} view="page" />)
 
-    const checkbox = screen.getByLabelText(/启用 Agent 用量查询工具/) as HTMLInputElement
-    expect(checkbox.checked).toBe(false)
+    const toggle = screen.getByRole('switch', { name: /启用 Agent 用量查询工具/ }) as HTMLButtonElement
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(screen.getByText('token_usage_stats')).not.toBeNull()
 
-    fireEvent.click(checkbox)
-    expect(checkbox.checked).toBe(true)
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
     expect(screen.getByText(t('card.unsaved'))).not.toBeNull()
     expect((screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement).disabled).toBe(false)
 
     // Discard restores back to false
     fireEvent.click(screen.getByRole('button', { name: '放弃' }))
-    expect(checkbox.checked).toBe(false)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(screen.queryByText(t('card.unsaved'))).toBeNull()
 
     // Check again and save
-    fireEvent.click(checkbox)
+    fireEvent.click(toggle)
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await vi.waitFor(() => {
       expect(scope.set).toHaveBeenCalledWith('agentToolEnabled', true)
@@ -762,8 +748,8 @@ describe('TokenUsageCard', () => {
     })
 
     // 2. User override true (not inherited) -> uncheck -> save unsets to keep user layer clean
-    fireEvent.click(checkbox)
-    expect(checkbox.checked).toBe(false)
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await vi.waitFor(() => {
       expect(scope.unset).toHaveBeenCalledWith('agentToolEnabled')
@@ -782,21 +768,21 @@ describe('TokenUsageCard', () => {
       mode: 'host',
     })
     render(<TokenUsageCard {...propsOf(inheritedScope, async () => null, tWithVars)} view="page" />)
-    const inheritedCheckbox = screen.getByLabelText(/启用 Agent 用量查询工具/) as HTMLInputElement
-    expect(inheritedCheckbox.checked).toBe(true)
-    fireEvent.click(inheritedCheckbox)
-    expect(inheritedCheckbox.checked).toBe(false)
+    const inheritedToggle = screen.getByRole('switch', { name: /启用 Agent 用量查询工具/ }) as HTMLButtonElement
+    expect(inheritedToggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(inheritedToggle)
+    expect(inheritedToggle.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await vi.waitFor(() => {
       expect(inheritedScope.set).toHaveBeenCalledWith('agentToolEnabled', false)
       expect(inheritedScope.unset).not.toHaveBeenCalled()
     })
 
-    // 4. Read-only locks the checkbox
+    // 4. Read-only locks the switch
     cleanup()
     const readOnlyScope = new FakeScope({ ...ready({}), writable: false })
     render(<TokenUsageCard {...propsOf(readOnlyScope)} view="page" />)
-    expect((screen.getByLabelText(/启用 Agent 用量查询工具/) as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByRole('switch', { name: /启用 Agent 用量查询工具/ }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('binds contextHealthEnabled & tiered activeCompaction switches to the sub-component namespace and gates them on contextHealthEnabled', async () => {
@@ -830,13 +816,13 @@ describe('TokenUsageCard', () => {
       />,
     )
 
-    const healthBox = screen.getByLabelText(/上下文体检/) as HTMLInputElement
-    const activeBox = screen.getByLabelText(/允许模型主动压缩上下文/) as HTMLInputElement
+    const healthBox = screen.getByRole('switch', { name: /上下文体检/ }) as HTMLButtonElement
+    const activeBox = screen.getByRole('switch', { name: /允许模型主动压缩上下文/ }) as HTMLButtonElement
 
     // When contextHealthEnabled is off, the unified active-compaction switch is disabled
     // while inheriting legacy `toolEnabled: true` as checked.
-    expect(healthBox.checked).toBe(false)
-    expect(activeBox.checked).toBe(true)
+    expect(healthBox.getAttribute('aria-checked')).toBe('false')
+    expect(activeBox.getAttribute('aria-checked')).toBe('true')
     expect(activeBox.disabled).toBe(true)
 
     // Turning on contextHealthEnabled unlocks the unified switch; toggling & saving writes
@@ -844,7 +830,7 @@ describe('TokenUsageCard', () => {
     fireEvent.click(healthBox)
     expect(activeBox.disabled).toBe(false)
     fireEvent.click(activeBox)
-    expect(activeBox.checked).toBe(false)
+    expect(activeBox.getAttribute('aria-checked')).toBe('false')
     // Staged checkboxes must not block pricing sync.
     expect((screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement).disabled).toBe(false)
 
@@ -892,12 +878,12 @@ describe('TokenUsageCard', () => {
       />,
     )
 
-    const healthBox = screen.getByLabelText(/上下文体检/) as HTMLInputElement
-    const imgCompBox = screen.getByLabelText(/压缩发往模型的请求图片/) as HTMLInputElement
+    const healthBox = screen.getByRole('switch', { name: /上下文体检/ }) as HTMLButtonElement
+    const imgCompBox = screen.getByRole('switch', { name: /压缩发往模型的请求图片/ }) as HTMLButtonElement
 
     // Independent from contextHealthEnabled: editable even while contextHealthEnabled is off.
-    expect(healthBox.checked).toBe(false)
-    expect(imgCompBox.checked).toBe(false)
+    expect(healthBox.getAttribute('aria-checked')).toBe('false')
+    expect(imgCompBox.getAttribute('aria-checked')).toBe('false')
     expect(imgCompBox.disabled).toBe(false)
     expect(screen.queryByLabelText(/压缩档位/)).toBeNull()
 

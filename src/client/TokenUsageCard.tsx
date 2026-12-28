@@ -1,16 +1,15 @@
 /**
- * The token-usage card on the Plugins configuration tab: a collapsible row
- * whose header names the plugin over a one-line description of what its
- * settings govern, disclosing the data-directory control and the mirror
- * region pick (`domestic` gitee / `overseas` github) when open. The card owns
- * everything inside it — chrome, controls, and copy — per the keyed-slot
- * contract; the tab only dispatches it under the `token-usage` namespace key.
+ * The token-usage bundle configuration view on the Plugins page. The host page
+ * owns the title, icon, tabs, and version sidebar; this component answers the
+ * slot's owner props — `view: 'summary'` renders one descriptive line on the
+ * bundle row, `view: 'page'` renders the flat configuration form directly on
+ * the panel surface without an outer card wrapper.
  *
  * Renders nothing while the namespace is unavailable: a deployment that did
- * not compose the host half shows no trace of the card. A region change takes
- * effect live (the host re-syncs the pricing mirror); a directory change the
- * guard refuses while conversations run shows the wait-for-them notice on the
- * failure line, and one that lands migrates the data across under a live
+ * not compose the host half shows no trace of the settings. A region change
+ * takes effect live (the host re-syncs the pricing mirror); a directory change
+ * the guard refuses while conversations run shows the wait-for-them notice on
+ * the failure line, and one that lands migrates the data across under a live
  * progress bar that locks the controls until it settles.
  *
  * @module token-usage/client/TokenUsageCard
@@ -18,7 +17,7 @@
 
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CardActions, CardStore, ImageCompressionPreset, SidebarEntryMode } from './card-form.ts'
 import {
@@ -95,7 +94,6 @@ export interface TokenUsageCardFace extends CardActions {
  * @returns the card, or nothing when the namespace is unavailable.
  */
 export function TokenUsageCard(props: TokenUsageCardProps) {
-  const [open, setOpen] = useState(props.view === 'page')
   const [picking, setPicking] = useState(false)
   const [providersDialogOpen, setProvidersDialogOpen] = useState(false)
   const [customQuotaDialogOpen, setCustomQuotaDialogOpen] = useState(false)
@@ -105,9 +103,10 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const [alertsDialogOpen, setAlertsDialogOpen] = useState(false)
   const { t } = props
   const state = props.useTokenUsageCard(snapshot => snapshot)
+  const onPage = props.view !== 'summary'
 
   useEffect(() => {
-    if (!open || !state.available) return
+    if (!onPage || !state.available) return
     let cancelled = false
     const loadSummary = async (): Promise<void> => {
       try {
@@ -126,7 +125,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
     }
     void loadSummary()
     return () => { cancelled = true }
-  }, [open, state.available])
+  }, [onPage, state.available])
 
   // Discard unstaged changes when navigating away from the page.
   const discardRef = useRef(props.discard)
@@ -142,8 +141,8 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   const regionDraftPending = state.available && state.textDirty && state.fields.pricingRegion !== committedRegionRef.current
 
   if (!state.available) return null
-  if (props.view === 'summary') {
-    return <span className={css.description}>{t('card.description')}</span>
+  if (!onPage) {
+    return <p className={css.summary}>{t('card.description')}</p>
   }
   const migrating = state.migration !== undefined
   const lockInput = !state.writable || migrating
@@ -267,625 +266,613 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
   }, [fetchFullSync])
 
   return (
-    <li className={open ? `${css.card} ${css.cardOpen}` : css.card}>
-      <button
-        type="button"
-        className={css.header}
-        aria-expanded={open}
-        aria-label={`${t(open ? 'card.collapse' : 'card.expand')}: ${t('card.title')}`}
-        onClick={() => { setOpen(!open) }}
-      >
-        <span className={css.headText}>
-          <span className={css.name}>{t('card.title')}</span>
-          <span className={css.description}>{t('card.description')}</span>
+    <div className={css.page}>
+      {!state.writable ? <p className={css.note} role="status">{t('card.readOnly')}</p> : null}
+
+      <div className={css.sectionTitle}>{t('card.section.general')}</div>
+      <div className={css.field}>
+        <div className={css.labelRow}>
+          <label className={css.fieldLabel} htmlFor="token-usage-card-path">{t('card.pathLabel')}</label>
+          <SettingHint label={t('card.pathHint')} ariaLabel={t('card.hintBadgeAria')} />
+        </div>
+        <span className={css.inputRow}>
+          <input
+            id="token-usage-card-path"
+            className={css.input}
+            type="text"
+            spellCheck={false}
+            value={state.fields.path}
+            disabled={lockInput}
+            onChange={event => { props.editField('path', event.target.value) }}
+          />
+          <button
+            type="button"
+            className={css.actionButton}
+            disabled={lockInput || picking}
+            onClick={() => { void browse() }}
+          >
+            {t(picking ? 'card.picking' : 'card.browse')}
+          </button>
         </span>
-        {state.dirty ? <span className={css.pending}>{t('card.unsaved')}</span> : null}
-        <IconChevronDownOutlineMedium className={open ? `${css.chevron} ${css.chevronOpen}` : css.chevron} />
-      </button>
-      {open
+      </div>
+      <div className={css.field}>
+        <div className={css.labelRow}>
+          <label className={css.fieldLabel} htmlFor="token-usage-card-region">{t('card.regionLabel')}</label>
+          <SettingHint label={t('card.hint')} ariaLabel={t('card.hintBadgeAria')} />
+          {state.overridden.pricingRegion ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+        </div>
+        <div className={css.regionRow}>
+          <MenuSelect
+            id="token-usage-card-region"
+            ariaLabel={t('card.regionLabel')}
+            value={state.fields.pricingRegion}
+            disabled={lockInput}
+            fullWidth
+            options={[
+              { value: '', label: t('card.regionDefault') },
+              { value: 'domestic', label: t('card.region.domestic') },
+              { value: 'overseas', label: t('card.region.overseas') },
+            ]}
+            onChange={next => { props.editField('pricingRegion', next) }}
+          />
+          <PricingSyncButton disabled={lockInput || state.saving || state.textDirty} dirty={state.textDirty} t={t} />
+        </div>
+      </div>
+      <div className={css.field}>
+        <div className={css.labelRow}>
+          <label className={css.fieldLabel} htmlFor="token-usage-card-sidebar-entry">
+            {t('card.sidebarEntry.label')}
+          </label>
+          <SettingHint label={t('card.sidebarEntry.hint')} ariaLabel={t('card.hintBadgeAria')} />
+        </div>
+        <MenuSelect
+          id="token-usage-card-sidebar-entry"
+          ariaLabel={t('card.sidebarEntry.label')}
+          value={state.sidebarEntryMode}
+          disabled={lockInput}
+          fullWidth
+          options={[
+            { value: 'more', label: t('card.sidebarEntry.more') },
+            { value: 'pinned', label: t('card.sidebarEntry.pinned') },
+            { value: 'summary', label: t('card.sidebarEntry.summary') },
+          ]}
+          onChange={next => { props.editSidebarEntryMode(next as SidebarEntryMode) }}
+        />
+      </div>
+      <div className={css.toggleRow}>
+        <span className={css.toggleText}>
+          <span className={css.toggleLabel}>{t('card.settingsSectionEnabled.label')}</span>
+        </span>
+        <span className={css.toggleControl}>
+          <Switch
+            label={t('card.settingsSectionEnabled.label')}
+            disabled={lockInput}
+            checked={state.settingsSectionDraft ?? state.settingsSectionEnabled}
+            onChange={next => { props.editSettingsSection(next) }}
+          />
+        </span>
+      </div>
+
+      <div className={css.sectionTitle}>
+        <span className={css.sectionTitleText}>{t('card.contextHealthSection.title')}</span>
+        {state.contextHealthSubcomponentAvailable
+          ? (
+            <span className={css.betaNotice}>
+              {t('card.contextHealthSection.previewBefore')}
+              <a
+                className={css.betaNoticeLink}
+                href={CONTEXT_HEALTH_ISSUE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t('card.contextHealthSection.previewIssue')}
+              </a>
+              {t('card.contextHealthSection.previewAfter')}
+            </span>
+          )
+          : null}
+        <span className={css.betaBadge}>{t('card.betaBadge')}</span>
+      </div>
+      {state.contextHealthSubcomponentAvailable
         ? (
-          <div className={css.body}>
-            {!state.writable ? <p className={css.note} role="status">{t('card.readOnly')}</p> : null}
-            <div className={css.field}>
-              <div className={css.labelRow}>
-                <label className={css.fieldLabel} htmlFor="token-usage-card-path">{t('card.pathLabel')}</label>
-                <SettingHint label={t('card.pathHint')} ariaLabel={t('card.hintBadgeAria')} />
-              </div>
-              <span className={css.inputRow}>
-                <input
-                  id="token-usage-card-path"
-                  className={css.input}
-                  type="text"
-                  spellCheck={false}
-                  value={state.fields.path}
-                  disabled={lockInput}
-                  onChange={event => { props.editField('path', event.target.value) }}
+          <div className={css.groupStack}>
+            <div className={css.toggleRow}>
+              <span className={css.toggleText}>
+                <span className={css.labelRow}>
+                  <span className={css.toggleLabel}>{t('card.contextHealthEnabled.label')}</span>
+                  <SettingHint label={t('card.contextHealthEnabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                </span>
+              </span>
+              <span className={css.toggleControl}>
+                <Switch
+                  label={t('card.contextHealthEnabled.label')}
+                  disabled={lockHealthInput}
+                  checked={contextHealthChecked}
+                  onChange={next => { props.editContextHealth(next) }}
                 />
-                <button
-                  type="button"
-                  className={css.browse}
-                  disabled={lockInput || picking}
-                  onClick={() => { void browse() }}
-                >
-                  {t(picking ? 'card.picking' : 'card.browse')}
-                </button>
               </span>
             </div>
-            <div className={css.field}>
-              <div className={css.labelRow}>
-                <label className={css.fieldLabel} htmlFor="token-usage-card-region">{t('card.regionLabel')}</label>
-                <SettingHint label={t('card.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                {state.overridden.pricingRegion ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
-              </div>
-              <div className={css.regionRow}>
-                <MenuSelect
-                  id="token-usage-card-region"
-                  ariaLabel={t('card.regionLabel')}
-                  value={state.fields.pricingRegion}
-                  disabled={lockInput}
-                  fullWidth
-                  options={[
-                    { value: '', label: t('card.regionDefault') },
-                    { value: 'domestic', label: t('card.region.domestic') },
-                    { value: 'overseas', label: t('card.region.overseas') },
-                  ]}
-                  onChange={next => { props.editField('pricingRegion', next) }}
-                />
-                <PricingSyncButton disabled={lockInput || state.saving || state.textDirty} dirty={state.textDirty} t={t} />
-              </div>
-            </div>
-            <div className={css.field}>
-              <div className={css.labelRow}>
-                <label className={css.fieldLabel} htmlFor="token-usage-card-sidebar-entry">
-                  {t('card.sidebarEntry.label')}
-                </label>
-                <SettingHint label={t('card.sidebarEntry.hint')} ariaLabel={t('card.hintBadgeAria')} />
-              </div>
-              <MenuSelect
-                id="token-usage-card-sidebar-entry"
-                ariaLabel={t('card.sidebarEntry.label')}
-                value={state.sidebarEntryMode}
-                disabled={lockInput}
-                fullWidth
-                options={[
-                  { value: 'more', label: t('card.sidebarEntry.more') },
-                  { value: 'pinned', label: t('card.sidebarEntry.pinned') },
-                  { value: 'summary', label: t('card.sidebarEntry.summary') },
-                ]}
-                onChange={next => { props.editSidebarEntryMode(next as SidebarEntryMode) }}
-              />
-            </div>
-            <div className={css.field}>
-              <label className={css.pinRow} htmlFor="token-usage-card-settings-section">
-                <input
-                  id="token-usage-card-settings-section"
-                  type="checkbox"
-                  className={css.pinCheck}
-                  checked={state.settingsSectionDraft ?? state.settingsSectionEnabled}
-                  disabled={lockInput}
-                  onChange={event => { props.editSettingsSection(event.target.checked) }}
-                />
-                <span className={css.fieldLabel}>{t('card.settingsSectionEnabled.label')}</span>
-              </label>
-            </div>
-            <div className={css.contextHealthSection}>
-              <div className={css.budgetHead}>
-                <span className={css.budgetTitle}>
-                  {t('card.contextHealthSection.title')}
+            <div className={contextHealthChecked ? css.nestedToggles : `${css.nestedToggles} ${css.nestedTogglesDisabled}`}>
+              <p className={css.nestedSectionLead}>
+                {t(contextHealthChecked ? 'card.activeCompaction.lead' : 'card.activeCompaction.requiresHealth')}
+              </p>
+              <div className={css.toggleRow}>
+                <span className={css.toggleText}>
+                  <span className={css.labelRow}>
+                    <span className={css.toggleLabel}>{t('card.activeCompaction.enabled.label')}</span>
+                    <span className={css.codeTag}>compact_context</span>
+                    <span className={css.codeTag}>defer_compaction</span>
+                    <SettingHint label={t('card.activeCompaction.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                  </span>
                 </span>
-                {state.contextHealthSubcomponentAvailable
-                  ? (
-                    <span className={css.betaNotice}>
-                      {t('card.contextHealthSection.previewBefore')}
-                      <a
-                        className={css.betaNoticeLink}
-                        href={CONTEXT_HEALTH_ISSUE_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {t('card.contextHealthSection.previewIssue')}
-                      </a>
-                      {t('card.contextHealthSection.previewAfter')}
-                    </span>
-                  )
-                  : null}
-                <span className={css.betaBadge}>{t('card.betaBadge')}</span>
-              </div>
-              {state.contextHealthSubcomponentAvailable
-                ? (
-                  <>
-                    <div className={css.field}>
-                      <div className={css.checkFieldRow}>
-                        <label className={css.pinRow} htmlFor="token-usage-card-context-health">
-                          <input
-                            id="token-usage-card-context-health"
-                            type="checkbox"
-                            className={css.pinCheck}
-                            checked={contextHealthChecked}
-                            disabled={lockHealthInput}
-                            onChange={event => { props.editContextHealth(event.target.checked) }}
-                          />
-                          <span className={css.fieldLabel}>{t('card.contextHealthEnabled.label')}</span>
-                        </label>
-                        <SettingHint label={t('card.contextHealthEnabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                      </div>
-                    </div>
-                    <div className={contextHealthChecked ? css.nestedToggles : `${css.nestedToggles} ${css.nestedTogglesDisabled}`}>
-                      <p className={css.nestedSectionLead}>
-                        {t(contextHealthChecked ? 'card.activeCompaction.lead' : 'card.activeCompaction.requiresHealth')}
-                      </p>
-                      <div className={css.field}>
-                        <div className={css.checkFieldRow}>
-                          <label className={css.pinRow} htmlFor="token-usage-card-active-compaction">
-                            <input
-                              id="token-usage-card-active-compaction"
-                              type="checkbox"
-                              className={css.pinCheck}
-                              checked={activeCompactionChecked}
-                              disabled={lockActiveCompaction}
-                              onChange={event => { props.editActiveCompaction(event.target.checked) }}
-                            />
-                            <span className={css.fieldLabel}>{t('card.activeCompaction.enabled.label')}</span>
-                            <span className={css.codeTag}>compact_context</span>
-                            <span className={css.codeTag}>defer_compaction</span>
-                          </label>
-                          <SettingHint label={t('card.activeCompaction.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                        </div>
-                      </div>
-                    </div>
-                    <div className={css.independentSubBlock}>
-                      <div className={css.field}>
-                        <div className={css.checkFieldRow}>
-                          <label className={css.pinRow} htmlFor="token-usage-card-image-compression">
-                            <input
-                              id="token-usage-card-image-compression"
-                              type="checkbox"
-                              className={css.pinCheck}
-                              checked={imageCompressionChecked}
-                              disabled={lockHealthInput}
-                              onChange={event => { props.editImageCompressionEnabled(event.target.checked) }}
-                            />
-                            <span className={css.fieldLabel}>{t('card.imageCompression.enabled.label')}</span>
-                          </label>
-                          <SettingHint label={t('card.imageCompression.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                        </div>
-                      </div>
-                      {imageCompressionChecked
-                        ? (
-                          <div className={css.nestedToggles}>
-                            <div className={css.field}>
-                              <div className={css.labelRow}>
-                                <label className={css.fieldLabel} htmlFor="token-usage-card-image-compression-preset">
-                                  {t('card.imageCompression.preset.label')}
-                                </label>
-                                <SettingHint label={t('card.imageCompression.preset.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                              </div>
-                              <MenuSelect
-                                id="token-usage-card-image-compression-preset"
-                                ariaLabel={t('card.imageCompression.preset.label')}
-                                value={imageCompressionPreset}
-                                disabled={lockHealthInput}
-                                fullWidth
-                                options={[
-                                  { value: 'compact', label: t('card.imageCompression.preset.compact') },
-                                  { value: 'balanced', label: t('card.imageCompression.preset.balanced') },
-                                  { value: 'quality', label: t('card.imageCompression.preset.quality') },
-                                ]}
-                                onChange={next => {
-                                  props.editImageCompressionPreset(next as ImageCompressionPreset)
-                                }}
-                              />
-                            </div>
-                          </div>
-                        )
-                        : null}
-                    </div>
-                  </>
-                )
-                : (
-                  <p className={css.note} role="status">{t('card.contextHealthSection.subcomponentDisabled')}</p>
-                )}
-            </div>
-            <div className={css.field}>
-              <div className={css.checkFieldRow}>
-                <label className={css.pinRow} htmlFor="token-usage-card-agent-tool">
-                  <input
-                    id="token-usage-card-agent-tool"
-                    type="checkbox"
-                    className={css.pinCheck}
-                    checked={state.agentToolDraft ?? state.agentToolEnabled}
-                    disabled={lockInput}
-                    onChange={event => { props.editAgentTool(event.target.checked) }}
+                <span className={css.toggleControl}>
+                  <Switch
+                    label={t('card.activeCompaction.enabled.label')}
+                    disabled={lockActiveCompaction}
+                    checked={activeCompactionChecked}
+                    onChange={next => { props.editActiveCompaction(next) }}
                   />
-                  <span className={css.fieldLabel}>{t('card.agentToolEnabled.label')}</span>
-                  <span className={css.codeTag}>token_usage_stats</span>
-                </label>
-                <SettingHint label={t('card.agentToolEnabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                </span>
               </div>
             </div>
-            <div className={css.field}>
-              <div className={css.labelRow}>
-                <label className={css.fieldLabel} htmlFor="token-usage-card-pool-limit">{t('card.requestPoolLimit.label')}</label>
-                <SettingHint
-                  label={t('card.requestPoolLimit.hint', {
-                    default: String(REQUEST_POOL_LIMIT),
-                    min: String(REQUEST_POOL_LIMIT_MIN),
-                    max: String(REQUEST_POOL_LIMIT_MAX),
-                  })}
-                  ariaLabel={t('card.hintBadgeAria')}
-                />
-                {state.requestPoolLimitOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
-              </div>
-              <input
-                id="token-usage-card-pool-limit"
-                className={css.input}
-                type="number"
-                min={REQUEST_POOL_LIMIT_MIN}
-                max={REQUEST_POOL_LIMIT_MAX}
-                step={1}
-                placeholder={String(REQUEST_POOL_LIMIT)}
-                value={state.requestPoolLimitText}
-                disabled={lockInput}
-                aria-invalid={state.requestPoolLimitInvalid || undefined}
-                onChange={event => { props.editRequestPoolLimit(event.target.value) }}
-              />
-            </div>
-            {state.requestPoolLimitInvalid
-              ? (
-                <p className={css.failed} role="alert">
-                  {t('card.requestPoolLimit.invalid', {
-                    min: String(REQUEST_POOL_LIMIT_MIN),
-                    max: String(REQUEST_POOL_LIMIT_MAX),
-                  })}
-                </p>
-              )
-              : null}
-            <div className={css.budgetSection} data-budget-section="true">
-              <div className={css.budgetHead}>
-                <span className={css.titleWithHint}>
-                  <span className={css.budgetTitle}>{t('card.budget.title')}</span>
-                  <SettingHint label={t(budgetCurrency === 'USD' ? 'card.budget.currencyUsd' : 'card.budget.currencyCny')} ariaLabel={t('card.hintBadgeAria')} />
-                </span>
-              </div>
-              <div className={css.excludedSummaryRow} data-provider-budgets-summary="true">
-                <span className={css.excludedSummaryText}>
-                  {(() => {
-                    const g = state.budget.globalLimits
-                    const dailyCap = g.daily?.[budgetCurrencyKey]
-                    const monthlyCap = g.monthly?.[budgetCurrencyKey]
-                    const hasDaily = typeof dailyCap === 'number' && Number.isFinite(dailyCap) && dailyCap > 0
-                    const hasMonthly = typeof monthlyCap === 'number' && Number.isFinite(monthlyCap) && monthlyCap > 0
-                    const warnPct = typeof g.warnRatio === 'number' && Number.isFinite(g.warnRatio)
-                      ? Math.round(g.warnRatio * 100)
-                      : undefined
-                    const hasCustomWarn = warnPct !== undefined && warnPct !== warnPctDefault
-                    const hasHardBlock = g.hardBlock === true
-                    const providerCount = Object.keys(state.budget.providerBudgets).length
-                    if (!hasDaily && !hasMonthly && !hasCustomWarn && !hasHardBlock && providerCount === 0) {
-                      return t('card.budget.summaryNone')
-                    }
-                    const parts: string[] = []
-                    if (hasDaily) parts.push(t('card.budget.summaryDaily', { limit: `${budgetSymbol}${String(dailyCap)}` }))
-                    if (hasMonthly) parts.push(t('card.budget.summaryMonthly', { limit: `${budgetSymbol}${String(monthlyCap)}` }))
-                    if (!hasDaily && !hasMonthly) parts.push(t('card.budget.summaryGlobalUnlimited'))
-                    if (hasCustomWarn) parts.push(t('card.budget.summaryWarn', { pct: String(warnPct) }))
-                    if (hasHardBlock) parts.push(t('card.budget.summaryHardBlock'))
-                    if (providerCount > 0) parts.push(t('card.budget.summaryProviders', { count: String(providerCount) }))
-                    return parts.join(' · ')
-                  })()}
-                </span>
-                <button
-                  type="button"
-                  className={css.browse}
-                  aria-haspopup="dialog"
-                  data-provider-budgets-manage
-                  onClick={() => { setProviderBudgetDialogOpen(true) }}
-                >
-                  {t('card.budget.manage')}
-                </button>
-              </div>
-            </div>
-            {providerBudgetDialogOpen
-              ? (
-                <ProviderBudgetDialog
-                  currency={budgetCurrency}
-                  globalLimits={state.budget.globalLimits}
-                  providerBudgets={state.budget.providerBudgets}
-                  excludedCostProviders={state.excludedCostProviders}
-                  locked={lockInput}
-                  readOnly={!state.writable}
-                  regionDraftPending={regionDraftPending}
-                  onSaveBudget={nextBudget => props.saveBudget?.(nextBudget) ?? Promise.resolve(false)}
-                  onClose={() => { setProviderBudgetDialogOpen(false) }}
-                  t={t}
-                />
-              )
-              : null}
-            <div className={css.budgetSection} data-excluded-providers-section="true">
-              <div className={css.budgetHead}>
-                <span className={css.titleWithHint}>
-                  <span className={css.budgetTitle}>{t('card.excludedProviders.title')}</span>
-                  <SettingHint label={t('card.excludedProviders.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                </span>
-              </div>
-              <div className={css.excludedSummaryRow}>
-                <span className={css.excludedSummaryText}>
-                  {formatProviderCostSummary(state.excludedCostProviders, state.providerCostMultipliers, t)}
-                </span>
-                <button
-                  type="button"
-                  className={css.browse}
-                  aria-haspopup="dialog"
-                  onClick={() => { setProvidersDialogOpen(true) }}
-                >
-                  {t('card.excludedProviders.manage')}
-                </button>
-              </div>
-            </div>
-            {providersDialogOpen
-              ? (
-                <ExcludedProvidersDialog
-                  excludedCostProviders={state.excludedCostProviders}
-                  providerCostMultipliers={state.providerCostMultipliers}
-                  locked={lockInput}
-                  readOnly={!state.writable}
-                  onSave={nextList => props.saveExcludedCostProviders?.(nextList) ?? Promise.resolve(false)}
-                  onSaveAll={(nextExcluded, nextMultipliers) => (
-                    props.saveProviderCostSettings?.(nextExcluded, nextMultipliers)
-                      ?? props.saveExcludedCostProviders?.(nextExcluded)
-                      ?? Promise.resolve(false)
-                  )}
-                  onClose={() => { setProvidersDialogOpen(false) }}
-                  t={t}
-                />
-              )
-              : null}
-            <div className={css.budgetSection} data-custom-quota-section="true">
-              <div className={css.budgetHead}>
-                <span className={css.titleWithHint}>
-                  <span className={css.budgetTitle}>{t('card.customQuota.title')}</span>
-                  <SettingHint label={t('card.customQuota.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                </span>
-              </div>
-              <div className={css.excludedSummaryRow} data-custom-quota-summary="true">
-                <span className={css.excludedSummaryText}>
-                  {formatCustomQuotaSummary(customQuotaSummary, t)}
-                </span>
-                <button
-                  type="button"
-                  className={css.browse}
-                  aria-haspopup="dialog"
-                  data-custom-quota-manage
-                  onClick={() => { setCustomQuotaDialogOpen(true) }}
-                >
-                  {t('card.customQuota.manage')}
-                </button>
-              </div>
-            </div>
-            {customQuotaDialogOpen
-              ? (
-                <CustomQuotaDialog
-                  onConfigChanged={next => { setCustomQuotaSummary(next) }}
-                  onClose={() => { setCustomQuotaDialogOpen(false) }}
-                  t={t}
-                />
-              )
-              : null}
-            <div className={css.budgetSection} data-peak-rules-section="true">
-              <div className={css.budgetHead}>
-                <span className={css.titleWithHint}>
-                  <span className={css.budgetTitle}>{t('card.peakRules.title')}</span>
-                  <SettingHint label={t('card.peakRules.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                  {state.peakRulesOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
-                </span>
-              </div>
-              <div className={css.excludedSummaryRow} data-peak-rules-summary="true">
-                <span className={css.excludedSummaryText}>
-                  {summarizePeakRules(state.peakRules ?? [], t)}
-                </span>
-                <button
-                  type="button"
-                  className={css.browse}
-                  aria-haspopup="dialog"
-                  data-peak-rules-manage
-                  onClick={() => { setPeakRulesDialogOpen(true) }}
-                >
-                  {t('card.peakRules.manage')}
-                </button>
-              </div>
-            </div>
-            {peakRulesDialogOpen
-              ? (
-                <PeakRulesDialog
-                  peakRules={state.peakRules ?? []}
-                  locked={lockInput}
-                  readOnly={!state.writable}
-                  onSave={nextRules => props.savePeakRules?.(nextRules) ?? Promise.resolve(false)}
-                  onClose={() => { setPeakRulesDialogOpen(false) }}
-                  t={t}
-                />
-              )
-              : null}
-            <div className={css.budgetSection} data-alerts-section="true">
-              <div className={css.budgetHead}>
-                <span className={css.titleWithHint}>
-                  <span className={css.budgetTitle}>{t('card.alerts.title')}</span>
-                  <SettingHint label={t('card.alerts.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                  {state.alertsOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
-                </span>
-              </div>
-              <div className={css.excludedSummaryRow} data-alerts-summary="true">
-                <span className={css.excludedSummaryText}>
-                  {summarizeAlerts(state.alerts, t)}
-                </span>
-                <button
-                  type="button"
-                  className={css.browse}
-                  aria-haspopup="dialog"
-                  data-alerts-manage
-                  onClick={() => { setAlertsDialogOpen(true) }}
-                >
-                  {t('card.alerts.manage')}
-                </button>
-              </div>
-            </div>
-            {alertsDialogOpen
-              ? (
-                <ProactiveAlertsDialog
-                  alerts={state.alerts}
-                  locked={lockInput}
-                  readOnly={!state.writable}
-                  onSave={nextAlerts => props.saveAlerts?.(nextAlerts) ?? Promise.resolve(false)}
-                  onClose={() => { setAlertsDialogOpen(false) }}
-                  t={t}
-                />
-              )
-              : null}
-            {state.migration !== undefined
-              ? (
-                <div className={css.migration} role="status">
-                  <span className={css.migrationLabel}>
-                    {t(state.migration.phase === 'copying' ? 'card.migratingCopy' : 'card.migratingClean')
-                      .replace('{done}', String(state.migration.done))
-                      .replace('{total}', String(state.migration.total))}
+            <div className={css.independentSubBlock}>
+              <div className={css.toggleRow}>
+                <span className={css.toggleText}>
+                  <span className={css.labelRow}>
+                    <span className={css.toggleLabel}>{t('card.imageCompression.enabled.label')}</span>
+                    <SettingHint label={t('card.imageCompression.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
                   </span>
-                  <span className={css.migrationBar}>
-                    <span
-                      className={css.migrationFill}
-                      style={{ width: `${String(Math.round((state.migration.done / Math.max(state.migration.total, 1)) * 100))}%` }}
-                    />
-                  </span>
-                </div>
-              )
-              : null}
-            <div className={css.fullSync}>
-              <div className={css.fullSyncHeader}>
-                <span className={css.fullSyncTitle}>{t('card.fullSync.title')}</span>
-                <SettingHint label={t('card.fullSync.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                </span>
+                <span className={css.toggleControl}>
+                  <Switch
+                    label={t('card.imageCompression.enabled.label')}
+                    disabled={lockHealthInput}
+                    checked={imageCompressionChecked}
+                    onChange={next => { props.editImageCompressionEnabled(next) }}
+                  />
+                </span>
               </div>
-              <button
-                type="button"
-                className={css.fullSyncButton}
-                disabled={fullSyncRunning}
-                onClick={() => { void startFullSync() }}
-              >
-                {t(fullSyncRunning ? 'card.fullSync.running' : 'card.fullSync.button')}
-              </button>
-              {fullSync.status === 'running'
+              {imageCompressionChecked
                 ? (
-                  <div className={css.fullSyncProgress} role="status">
-                    <span className={css.fullSyncProgressLabel}>
-                      {t('card.fullSync.progress', {
-                        processed: String(fullSync.processed),
-                        total: String(fullSync.total),
-                        added: String(fullSync.added),
-                        skipped: String(fullSync.skipped),
-                        removed: String(fullSync.removed),
-                      })}
-                      {fullSync.contextHealthScanned !== undefined && fullSync.contextHealthScanned > 0
-                        ? t('card.fullSync.contextHealthNote', { count: String(fullSync.contextHealthScanned) })
-                        : ''}
-                      {fullSync.failedSessions > 0
-                        ? t('card.fullSync.failuresNote', { count: String(fullSync.failedSessions) })
-                        : ''}
-                      {fullSync.ignoredImported !== undefined
-                        ? t('card.fullSync.importedNote', { count: String(fullSync.ignoredImported) })
-                        : ''}
-                    </span>
-                    <span className={css.fullSyncBar}>
-                      <span
-                        className={css.fullSyncFill}
-                        style={{ width: `${String(Math.round((fullSync.processed / Math.max(fullSync.total, 1)) * 100))}%` }}
+                  <div className={css.nestedToggles}>
+                    <div className={css.field}>
+                      <div className={css.labelRow}>
+                        <label className={css.fieldLabel} htmlFor="token-usage-card-image-compression-preset">
+                          {t('card.imageCompression.preset.label')}
+                        </label>
+                        <SettingHint label={t('card.imageCompression.preset.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                      </div>
+                      <MenuSelect
+                        id="token-usage-card-image-compression-preset"
+                        ariaLabel={t('card.imageCompression.preset.label')}
+                        value={imageCompressionPreset}
+                        disabled={lockHealthInput}
+                        fullWidth
+                        options={[
+                          { value: 'compact', label: t('card.imageCompression.preset.compact') },
+                          { value: 'balanced', label: t('card.imageCompression.preset.balanced') },
+                          { value: 'quality', label: t('card.imageCompression.preset.quality') },
+                        ]}
+                        onChange={next => {
+                          props.editImageCompressionPreset(next as ImageCompressionPreset)
+                        }}
                       />
-                    </span>
+                    </div>
                   </div>
                 )
                 : null}
-              {fullSync.status === 'done'
-                ? (
-                  <p className={css.fullSyncResult} role="status">
-                    {t('card.fullSync.done', {
-                      added: String(fullSync.added),
-                      skipped: String(fullSync.skipped),
-                      removed: String(fullSync.removed),
-                    })}
-                    {fullSync.contextHealthScanned !== undefined && fullSync.contextHealthScanned > 0
-                      ? t('card.fullSync.contextHealthNote', { count: String(fullSync.contextHealthScanned) })
-                      : ''}
-                    {fullSync.failedSessions > 0
-                      ? t('card.fullSync.failuresNote', { count: String(fullSync.failedSessions) })
-                      : ''}
-                    {fullSync.ignoredImported !== undefined
-                      ? t('card.fullSync.importedNote', { count: String(fullSync.ignoredImported) })
-                      : ''}
-                  </p>
-                )
-                : null}
-              {fullSync.status === 'failed'
-                ? (
-                  <p className={css.fullSyncError} role="status">
-                    {t('card.fullSync.failed', { error: fullSync.error })}
-                  </p>
-                )
-                : null}
-            </div>
-            {/*
-             * 布局约定（强制）：「更新通道」必须始终保持为设置卡片的最后一个设置项。
-             * 后续新增任何设置项时，请务必插入到此区块之前，不要放到此项之后。
-             */}
-            <div className={css.budgetSection} data-update-channel-section="true">
-              <div className={css.labelRow}>
-                <label className={css.fieldLabel} htmlFor="token-usage-card-update-channel">
-                  {t('card.updateChannel.label')}
-                </label>
-                <SettingHint label={t('card.updateChannel.hint')} ariaLabel={t('card.hintBadgeAria')} />
-                {state.overridden.updateChannel ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
-              </div>
-              <MenuSelect
-                id="token-usage-card-update-channel"
-                ariaLabel={t('card.updateChannel.label')}
-                value={state.fields.updateChannel === 'auto' ? '' : state.fields.updateChannel}
-                disabled={lockInput}
-                fullWidth
-                options={[
-                  { value: '', label: t('card.updateChannel.auto') },
-                  { value: 'latest', label: t('card.updateChannel.latest') },
-                  { value: 'alpha', label: t('card.updateChannel.alpha') },
-                ]}
-                onChange={next => { props.editField('updateChannel', next) }}
-              />
-            </div>
-            <div className={css.footer}>
-              {state.failed
-                ? (
-                  <p className={css.failed} role="status">
-                    {state.refusal !== undefined
-                      ? t('card.saveBlockedSessions').replace('{count}', String(state.refusal.interactingSessions))
-                      : t('card.saveFailed')}
-                  </p>
-                )
-                : null}
-              <button
-                type="button"
-                className={css.discard}
-                disabled={lockDiscard}
-                onClick={props.discard}
-              >
-                {t('card.discard')}
-              </button>
-              <button
-                type="button"
-                className={css.save}
-                disabled={lockSave}
-                onClick={props.save}
-              >
-                {t(state.saving ? 'card.saving' : 'card.save')}
-              </button>
             </div>
           </div>
         )
+        : (
+          <p className={css.note} role="status">{t('card.contextHealthSection.subcomponentDisabled')}</p>
+        )}
+
+      <div className={css.sectionTitle}>{t('card.section.features')}</div>
+      <div className={css.toggleRow}>
+        <span className={css.toggleText}>
+          <span className={css.labelRow}>
+            <span className={css.toggleLabel}>{t('card.agentToolEnabled.label')}</span>
+            <span className={css.codeTag}>token_usage_stats</span>
+            <SettingHint label={t('card.agentToolEnabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+          </span>
+        </span>
+        <span className={css.toggleControl}>
+          <Switch
+            label={t('card.agentToolEnabled.label')}
+            disabled={lockInput}
+            checked={state.agentToolDraft ?? state.agentToolEnabled}
+            onChange={next => { props.editAgentTool(next) }}
+          />
+        </span>
+      </div>
+      <div className={css.field}>
+        <div className={css.labelRow}>
+          <label className={css.fieldLabel} htmlFor="token-usage-card-pool-limit">{t('card.requestPoolLimit.label')}</label>
+          <SettingHint
+            label={t('card.requestPoolLimit.hint', {
+              default: String(REQUEST_POOL_LIMIT),
+              min: String(REQUEST_POOL_LIMIT_MIN),
+              max: String(REQUEST_POOL_LIMIT_MAX),
+            })}
+            ariaLabel={t('card.hintBadgeAria')}
+          />
+          {state.requestPoolLimitOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+        </div>
+        <input
+          id="token-usage-card-pool-limit"
+          className={`${css.input} ${css.compactNumberInput}`}
+          type="number"
+          min={REQUEST_POOL_LIMIT_MIN}
+          max={REQUEST_POOL_LIMIT_MAX}
+          step={1}
+          placeholder={String(REQUEST_POOL_LIMIT)}
+          value={state.requestPoolLimitText}
+          disabled={lockInput}
+          aria-invalid={state.requestPoolLimitInvalid || undefined}
+          onChange={event => { props.editRequestPoolLimit(event.target.value) }}
+        />
+      </div>
+      {state.requestPoolLimitInvalid
+        ? (
+          <p className={css.failed} role="alert">
+            {t('card.requestPoolLimit.invalid', {
+              min: String(REQUEST_POOL_LIMIT_MIN),
+              max: String(REQUEST_POOL_LIMIT_MAX),
+            })}
+          </p>
+        )
         : null}
-    </li>
+
+      <div className={css.actionRow} data-budget-section="true">
+        <div className={css.actionRowText}>
+          <span className={css.titleWithHint}>
+            <span className={css.toggleLabel}>{t('card.budget.title')}</span>
+            <SettingHint label={t(budgetCurrency === 'USD' ? 'card.budget.currencyUsd' : 'card.budget.currencyCny')} ariaLabel={t('card.hintBadgeAria')} />
+          </span>
+          <span className={css.rowSummary} data-provider-budgets-summary="true">
+            {(() => {
+              const g = state.budget.globalLimits
+              const dailyCap = g.daily?.[budgetCurrencyKey]
+              const monthlyCap = g.monthly?.[budgetCurrencyKey]
+              const hasDaily = typeof dailyCap === 'number' && Number.isFinite(dailyCap) && dailyCap > 0
+              const hasMonthly = typeof monthlyCap === 'number' && Number.isFinite(monthlyCap) && monthlyCap > 0
+              const warnPct = typeof g.warnRatio === 'number' && Number.isFinite(g.warnRatio)
+                ? Math.round(g.warnRatio * 100)
+                : undefined
+              const hasCustomWarn = warnPct !== undefined && warnPct !== warnPctDefault
+              const hasHardBlock = g.hardBlock === true
+              const providerCount = Object.keys(state.budget.providerBudgets).length
+              if (!hasDaily && !hasMonthly && !hasCustomWarn && !hasHardBlock && providerCount === 0) {
+                return t('card.budget.summaryNone')
+              }
+              const parts: string[] = []
+              if (hasDaily) parts.push(t('card.budget.summaryDaily', { limit: `${budgetSymbol}${String(dailyCap)}` }))
+              if (hasMonthly) parts.push(t('card.budget.summaryMonthly', { limit: `${budgetSymbol}${String(monthlyCap)}` }))
+              if (!hasDaily && !hasMonthly) parts.push(t('card.budget.summaryGlobalUnlimited'))
+              if (hasCustomWarn) parts.push(t('card.budget.summaryWarn', { pct: String(warnPct) }))
+              if (hasHardBlock) parts.push(t('card.budget.summaryHardBlock'))
+              if (providerCount > 0) parts.push(t('card.budget.summaryProviders', { count: String(providerCount) }))
+              return parts.join(' · ')
+            })()}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={css.actionButton}
+          aria-haspopup="dialog"
+          data-provider-budgets-manage
+          onClick={() => { setProviderBudgetDialogOpen(true) }}
+        >
+          {t('card.budget.manage')}
+        </button>
+      </div>
+      {providerBudgetDialogOpen
+        ? (
+          <ProviderBudgetDialog
+            currency={budgetCurrency}
+            globalLimits={state.budget.globalLimits}
+            providerBudgets={state.budget.providerBudgets}
+            excludedCostProviders={state.excludedCostProviders}
+            locked={lockInput}
+            readOnly={!state.writable}
+            regionDraftPending={regionDraftPending}
+            onSaveBudget={nextBudget => props.saveBudget?.(nextBudget) ?? Promise.resolve(false)}
+            onClose={() => { setProviderBudgetDialogOpen(false) }}
+            t={t}
+          />
+        )
+        : null}
+
+      <div className={css.actionRow} data-excluded-providers-section="true">
+        <div className={css.actionRowText}>
+          <span className={css.titleWithHint}>
+            <span className={css.toggleLabel}>{t('card.excludedProviders.title')}</span>
+            <SettingHint label={t('card.excludedProviders.hint')} ariaLabel={t('card.hintBadgeAria')} />
+          </span>
+          <span className={css.rowSummary}>
+            {formatProviderCostSummary(state.excludedCostProviders, state.providerCostMultipliers, t)}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={css.actionButton}
+          aria-haspopup="dialog"
+          onClick={() => { setProvidersDialogOpen(true) }}
+        >
+          {t('card.excludedProviders.manage')}
+        </button>
+      </div>
+      {providersDialogOpen
+        ? (
+          <ExcludedProvidersDialog
+            excludedCostProviders={state.excludedCostProviders}
+            providerCostMultipliers={state.providerCostMultipliers}
+            locked={lockInput}
+            readOnly={!state.writable}
+            onSave={nextList => props.saveExcludedCostProviders?.(nextList) ?? Promise.resolve(false)}
+            onSaveAll={(nextExcluded, nextMultipliers) => (
+              props.saveProviderCostSettings?.(nextExcluded, nextMultipliers)
+                ?? props.saveExcludedCostProviders?.(nextExcluded)
+                ?? Promise.resolve(false)
+            )}
+            onClose={() => { setProvidersDialogOpen(false) }}
+            t={t}
+          />
+        )
+        : null}
+
+      <div className={css.actionRow} data-custom-quota-section="true">
+        <div className={css.actionRowText}>
+          <span className={css.titleWithHint}>
+            <span className={css.toggleLabel}>{t('card.customQuota.title')}</span>
+            <SettingHint label={t('card.customQuota.hint')} ariaLabel={t('card.hintBadgeAria')} />
+          </span>
+          <span className={css.rowSummary} data-custom-quota-summary="true">
+            {formatCustomQuotaSummary(customQuotaSummary, t)}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={css.actionButton}
+          aria-haspopup="dialog"
+          data-custom-quota-manage
+          onClick={() => { setCustomQuotaDialogOpen(true) }}
+        >
+          {t('card.customQuota.manage')}
+        </button>
+      </div>
+      {customQuotaDialogOpen
+        ? (
+          <CustomQuotaDialog
+            onConfigChanged={next => { setCustomQuotaSummary(next) }}
+            onClose={() => { setCustomQuotaDialogOpen(false) }}
+            t={t}
+          />
+        )
+        : null}
+
+      <div className={css.actionRow} data-peak-rules-section="true">
+        <div className={css.actionRowText}>
+          <span className={css.titleWithHint}>
+            <span className={css.toggleLabel}>{t('card.peakRules.title')}</span>
+            <SettingHint label={t('card.peakRules.hint')} ariaLabel={t('card.hintBadgeAria')} />
+            {state.peakRulesOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+          </span>
+          <span className={css.rowSummary} data-peak-rules-summary="true">
+            {summarizePeakRules(state.peakRules ?? [], t)}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={css.actionButton}
+          aria-haspopup="dialog"
+          data-peak-rules-manage
+          onClick={() => { setPeakRulesDialogOpen(true) }}
+        >
+          {t('card.peakRules.manage')}
+        </button>
+      </div>
+      {peakRulesDialogOpen
+        ? (
+          <PeakRulesDialog
+            peakRules={state.peakRules ?? []}
+            locked={lockInput}
+            readOnly={!state.writable}
+            onSave={nextRules => props.savePeakRules?.(nextRules) ?? Promise.resolve(false)}
+            onClose={() => { setPeakRulesDialogOpen(false) }}
+            t={t}
+          />
+        )
+        : null}
+
+      <div className={css.actionRow} data-alerts-section="true">
+        <div className={css.actionRowText}>
+          <span className={css.titleWithHint}>
+            <span className={css.toggleLabel}>{t('card.alerts.title')}</span>
+            <SettingHint label={t('card.alerts.hint')} ariaLabel={t('card.hintBadgeAria')} />
+            {state.alertsOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+          </span>
+          <span className={css.rowSummary} data-alerts-summary="true">
+            {summarizeAlerts(state.alerts, t)}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={css.actionButton}
+          aria-haspopup="dialog"
+          data-alerts-manage
+          onClick={() => { setAlertsDialogOpen(true) }}
+        >
+          {t('card.alerts.manage')}
+        </button>
+      </div>
+      {alertsDialogOpen
+        ? (
+          <ProactiveAlertsDialog
+            alerts={state.alerts}
+            locked={lockInput}
+            readOnly={!state.writable}
+            onSave={nextAlerts => props.saveAlerts?.(nextAlerts) ?? Promise.resolve(false)}
+            onClose={() => { setAlertsDialogOpen(false) }}
+            t={t}
+          />
+        )
+        : null}
+
+      {state.migration !== undefined
+        ? (
+          <div className={css.progressBlock} role="status">
+            <span className={css.progressLabel}>
+              {t(state.migration.phase === 'copying' ? 'card.migratingCopy' : 'card.migratingClean')
+                .replace('{done}', String(state.migration.done))
+                .replace('{total}', String(state.migration.total))}
+            </span>
+            <span className={css.progressBar}>
+              <span
+                className={css.progressFill}
+                style={{ width: `${String(Math.round((state.migration.done / Math.max(state.migration.total, 1)) * 100))}%` }}
+              />
+            </span>
+          </div>
+        )
+        : null}
+
+      <div className={css.fullSyncRow}>
+        <div className={css.actionRow}>
+          <div className={css.actionRowText}>
+            <span className={css.titleWithHint}>
+              <span className={css.toggleLabel}>{t('card.fullSync.title')}</span>
+              <SettingHint label={t('card.fullSync.hint')} ariaLabel={t('card.hintBadgeAria')} />
+            </span>
+          </div>
+          <button
+            type="button"
+            className={css.actionButton}
+            disabled={fullSyncRunning}
+            onClick={() => { void startFullSync() }}
+          >
+            {t(fullSyncRunning ? 'card.fullSync.running' : 'card.fullSync.button')}
+          </button>
+        </div>
+        {fullSync.status === 'running'
+          ? (
+            <div className={css.progressBlock} role="status">
+              <span className={css.progressLabel}>
+                {t('card.fullSync.progress', {
+                  processed: String(fullSync.processed),
+                  total: String(fullSync.total),
+                  added: String(fullSync.added),
+                  skipped: String(fullSync.skipped),
+                  removed: String(fullSync.removed),
+                })}
+                {fullSync.contextHealthScanned !== undefined && fullSync.contextHealthScanned > 0
+                  ? t('card.fullSync.contextHealthNote', { count: String(fullSync.contextHealthScanned) })
+                  : ''}
+                {fullSync.failedSessions > 0
+                  ? t('card.fullSync.failuresNote', { count: String(fullSync.failedSessions) })
+                  : ''}
+                {fullSync.ignoredImported !== undefined
+                  ? t('card.fullSync.importedNote', { count: String(fullSync.ignoredImported) })
+                  : ''}
+              </span>
+              <span className={css.progressBar}>
+                <span
+                  className={css.progressFill}
+                  style={{ width: `${String(Math.round((fullSync.processed / Math.max(fullSync.total, 1)) * 100))}%` }}
+                />
+              </span>
+            </div>
+          )
+          : null}
+        {fullSync.status === 'done'
+          ? (
+            <p className={css.fullSyncResult} role="status">
+              {t('card.fullSync.done', {
+                added: String(fullSync.added),
+                skipped: String(fullSync.skipped),
+                removed: String(fullSync.removed),
+              })}
+              {fullSync.contextHealthScanned !== undefined && fullSync.contextHealthScanned > 0
+                ? t('card.fullSync.contextHealthNote', { count: String(fullSync.contextHealthScanned) })
+                : ''}
+              {fullSync.failedSessions > 0
+                ? t('card.fullSync.failuresNote', { count: String(fullSync.failedSessions) })
+                : ''}
+              {fullSync.ignoredImported !== undefined
+                ? t('card.fullSync.importedNote', { count: String(fullSync.ignoredImported) })
+                : ''}
+            </p>
+          )
+          : null}
+        {fullSync.status === 'failed'
+          ? (
+            <p className={css.failed} role="status">
+              {t('card.fullSync.failed', { error: fullSync.error })}
+            </p>
+          )
+          : null}
+      </div>
+
+      {/*
+       * 布局约定（强制）：「更新通道」必须始终保持为设置页面的最后一个设置项。
+       * 后续新增任何设置项时，请务必插入到此区块之前，不要放到此项之后。
+       */}
+      <div className={css.field} data-update-channel-section="true">
+        <div className={css.labelRow}>
+          <label className={css.fieldLabel} htmlFor="token-usage-card-update-channel">
+            {t('card.updateChannel.label')}
+          </label>
+          <SettingHint label={t('card.updateChannel.hint')} ariaLabel={t('card.hintBadgeAria')} />
+          {state.overridden.updateChannel ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
+        </div>
+        <MenuSelect
+          id="token-usage-card-update-channel"
+          ariaLabel={t('card.updateChannel.label')}
+          value={state.fields.updateChannel === 'auto' ? '' : state.fields.updateChannel}
+          disabled={lockInput}
+          fullWidth
+          options={[
+            { value: '', label: t('card.updateChannel.auto') },
+            { value: 'latest', label: t('card.updateChannel.latest') },
+            { value: 'alpha', label: t('card.updateChannel.alpha') },
+          ]}
+          onChange={next => { props.editField('updateChannel', next) }}
+        />
+      </div>
+
+      <div className={css.footer}>
+        <div className={css.footerStatus}>
+          {state.failed
+            ? (
+              <p className={css.failed} role="status">
+                {state.refusal !== undefined
+                  ? t('card.saveBlockedSessions').replace('{count}', String(state.refusal.interactingSessions))
+                  : t('card.saveFailed')}
+              </p>
+            )
+            : state.dirty
+              ? <span className={css.pending}>{t('card.unsaved')}</span>
+              : null}
+        </div>
+        <button
+          type="button"
+          className={css.discard}
+          disabled={lockDiscard}
+          onClick={props.discard}
+        >
+          {t('card.discard')}
+        </button>
+        <button
+          type="button"
+          className={css.save}
+          disabled={lockSave}
+          onClick={props.save}
+        >
+          {t(state.saving ? 'card.saving' : 'card.save')}
+        </button>
+      </div>
+    </div>
   )
 }
 
@@ -926,7 +913,7 @@ function PricingSyncButton({ disabled, dirty, t }: {
   }
 
   return <>
-    <button type="button" className={css.browse} disabled={disabled || dirty || status === 'running'}
+    <button type="button" className={css.actionButton} disabled={disabled || dirty || status === 'running'}
       onClick={() => { void sync() }}>{t(status === 'running' ? 'card.pricingSync.running' : 'card.pricingSync.button')}</button>
     {dirty ? <p className={`${css.hint} ${css.syncFeedback}`}>{t('card.pricingSync.unsaved')}</p>
       : status === 'done' && result !== null ? <p className={`${css.note} ${css.syncFeedback}`} role="status">

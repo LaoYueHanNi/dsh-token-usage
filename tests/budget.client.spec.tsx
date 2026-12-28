@@ -36,6 +36,21 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
   return {
     IconChevronDownOutlineMedium: (props: { className?: string }) => <span className={props.className} />,
     IconWarningOutlineRegular: () => <span data-testid="icon-warning" />,
+    Switch: ({ checked, onChange, label, disabled }: {
+      checked: boolean
+      onChange: (next: boolean) => void
+      label: string
+      disabled?: boolean
+    }) => (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => { onChange(!checked) }}
+      />
+    ),
     Toast: ({ text, onDone }: { text: string; onDone?: () => void }) => (
       <div role="alert" onClick={onDone}>{text}</div>
     ),
