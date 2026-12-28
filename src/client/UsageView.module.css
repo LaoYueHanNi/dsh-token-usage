@@ -1766,6 +1766,58 @@
   text-align: left;
 }
 
+/* Date separators in the history table: a neutral, full-width divider row
+ * with the older day's label above its group (left-aligned, hairline fading
+ * right). The row is structural, so it never takes the hover tint. */
+.poolTable tbody tr.poolDayRow:hover {
+  background-color: transparent;
+}
+
+.poolTable .poolDayRow > td {
+  padding: 0;
+  border-bottom: 0;
+  overflow: visible;
+  text-align: left;
+  text-overflow: clip;
+}
+
+.poolDaySep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px 6px 5px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.poolDaySep::after {
+  content: '';
+  flex: 1;
+  min-width: 24px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--dsw-alias-border-l2), transparent);
+}
+
+.poolDayText {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.poolDayText::before {
+  content: '';
+  width: 2px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--dsw-alias-label-tertiary);
+}
+
 .poolTable tbody tr:hover {
   background-color: var(--dsw-interactive-bg-hover);
 }
@@ -1867,6 +1919,17 @@
     padding: 9px 0;
     border-bottom: 1px solid var(--dsw-alias-border-l1);
   }
+
+  /* The date divider stays a plain block line spanning the card column. */
+  .poolTable tbody tr.poolDayRow {
+    display: block;
+    padding: 10px 0 0;
+    border-bottom: 0;
+  }
+
+  .poolTable .poolDayRow > td { display: block; }
+  .poolTable .poolDayRow > td::before { content: none; }
+  .poolTable .poolDayRow .poolDaySep { padding: 2px 0 4px; }
 
   .poolTable td {
     border-bottom: none;

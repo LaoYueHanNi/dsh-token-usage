@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCost, formatCostAxisTick, formatCostExact, formatRate, formatRateWithSymbol, isSubCentCost, overheadTooltip, providerLabel } from '../src/client/format.ts'
+import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCost, formatCostAxisTick, formatCostExact, formatRate, formatRateWithSymbol, formatRequestDay, isSubCentCost, overheadTooltip, providerLabel, requestDayKey } from '../src/client/format.ts'
 import { en, zh } from '../src/client/locales.ts'
 
 const t = ((key: string): string => (zh as Record<string, string>)[key] ?? key) as TranslateNS<'token-usage'>
@@ -257,5 +257,49 @@ describe('budget formatting', () => {
     expect(formatBudgetPair(0.003, 200, 'CNY')).toBe('<0.01 / 200￥')
     expect(formatBudgetPair(0.003, 200, 'CNY', true)).toBe('<0.01/200￥')
     expect(formatBudgetPair(0.002, 0.005, 'CNY')).toBe('<0.01 / 0.005￥')
+  })
+})
+
+describe('request day divider formatting', () => {
+  const at = (year: number, month: number, day: number, hour = 12, minute = 0): number =>
+    new Date(year, month - 1, day, hour, minute).getTime()
+  const translate = (dict: Record<string, string>): TranslateNS<'token-usage'> =>
+    ((key: string, params?: Record<string, unknown>): string =>
+      (dict[key] ?? key).replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))) as TranslateNS<'token-usage'>
+  const zhT = translate(zh as Record<string, string>)
+  const enT = translate(en as Record<string, string>)
+  const now = at(2026, 12, 28)
+
+  it('groups by local calendar day', () => {
+    expect(requestDayKey(at(2026, 12, 28, 0, 1))).toBe('2026-12-28')
+    expect(requestDayKey(at(2026, 12, 27, 23, 59))).toBe('2026-12-27')
+    expect(requestDayKey(at(2025, 12, 31, 23, 59))).toBe('2025-12-31')
+  })
+
+  it('labels older days with 昨天/前天 and the weekday, keeping today plain', () => {
+    expect(formatRequestDay(at(2026, 12, 28, 0, 5), now, zhT)).toBe('12月28日 周一')
+    expect(formatRequestDay(at(2026, 12, 27, 23, 59), now, zhT)).toBe('昨天 · 12月27日 周日')
+    expect(formatRequestDay(at(2026, 12, 26, 10), now, zhT)).toBe('前天 · 12月26日 周六')
+    expect(formatRequestDay(at(2026, 12, 24, 10), now, zhT)).toBe('12月24日 周四')
+  })
+
+  it('uses calendar-day boundaries rather than 24-hour spans', () => {
+    expect(formatRequestDay(at(2026, 12, 27, 23, 59), at(2026, 12, 28, 0, 1), zhT))
+      .toBe('昨天 · 12月27日 周日')
+    expect(formatRequestDay(at(2026, 12, 27, 0, 1), at(2026, 12, 28, 23, 59), zhT))
+      .toBe('昨天 · 12月27日 周日')
+  })
+
+  it('adds the year when it differs from the reference year and drops relative wording', () => {
+    expect(formatRequestDay(at(2025, 12, 27, 10), now, zhT)).toBe('2025年12月27日 周六')
+    expect(formatRequestDay(at(2025, 12, 31, 23, 59), at(2026, 1, 2), zhT))
+      .toBe('前天 · 2025年12月31日 周三')
+  })
+
+  it('localizes the label for English', () => {
+    expect(formatRequestDay(at(2026, 12, 28, 0, 5), now, enT)).toBe('Mon, Dec 28')
+    expect(formatRequestDay(at(2026, 12, 27, 23, 59), now, enT)).toBe('Yesterday · Sun, Dec 27')
+    expect(formatRequestDay(at(2026, 12, 26, 10), now, enT)).toBe('2 days ago · Sat, Dec 26')
+    expect(formatRequestDay(at(2025, 12, 27, 10), now, enT)).toBe('Sat, Dec 27, 2025')
   })
 })

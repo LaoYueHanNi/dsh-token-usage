@@ -28,7 +28,7 @@ import { ExcludedCostValue } from './ExcludedCostText.tsx'
 import type { CurrencyView } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
 import { FailureHint } from './StatCard.tsx'
-import { bandOf, failureCodeLabel, formatCost, formatCostExact, formatRequestRate, formatRequestRateExact, formatTimeOfDay, formatTokens, formatTtft, isSubCentCost } from './format.ts'
+import { bandOf, failureCodeLabel, formatCost, formatCostExact, formatRequestDay, formatRequestRate, formatRequestRateExact, formatTimeOfDay, formatTokens, formatTtft, isSubCentCost, requestDayKey } from './format.ts'
 import { bandClassOf } from './HitRateText.tsx'
 import type { CompactionAttributionItem, CompactionRoiRecord, RequestAdvisoryView, RequestDetailCache, RequestDetailView, SessionRequestDetails } from '../wire.ts'
 import type { ConversationStatus } from '../wire.ts'
@@ -484,6 +484,13 @@ function originLabelKeyOf(
   return 'pool.origin.child'
 }
 
+/** Display-time anchor shared by the row's time cell and the day grouping. */
+function requestTimeOf(detail: RequestDetailView): number {
+  return detail.orderBasis === 'record'
+    ? detail.recordTime ?? detail.orderAt
+    : detail.startedAt ?? detail.orderAt
+}
+
 function PoolRow({
   detail, focusId, sideSessionIds, view, showCacheWrite, fresh, colCount, roi, roiCurrency, t,
 }: {
@@ -499,9 +506,7 @@ function PoolRow({
   t: TranslateNS<'token-usage'>
 }): ReactNode {
   const originKey = originLabelKeyOf(detail.sessionId, focusId, sideSessionIds)
-  const time = detail.orderBasis === 'record'
-    ? detail.recordTime ?? detail.orderAt
-    : detail.startedAt ?? detail.orderAt
+  const time = requestTimeOf(detail)
   const outputEstimated = isOutputEstimated(detail)
   const speedEstimated = isSpeedEstimated(detail)
   const speedText = speedTextOf(detail)
@@ -598,6 +603,31 @@ function isLowCacheHistoryRow(detail: RequestDetailView): boolean {
 }
 
 /**
+ * Full-width date separator above a group of older requests in the history
+ * table: the row itself carries the calendar day (with 昨天/前天 wording when
+ * applicable) and a hairline that runs to the right edge. It always belongs
+ * to the group below it, so reading downward moves further into the past.
+ */
+function DayDividerRow({ time, now, colCount, t }: {
+  time: number
+  now: number
+  colCount: number
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  return (
+    <tr className={styles['poolDayRow']} data-day-divider={requestDayKey(time)}>
+      <td colSpan={colCount}>
+        <div className={styles['poolDaySep']}>
+          <time className={styles['poolDayText']} dateTime={new Date(time).toISOString()}>
+            {formatRequestDay(time, now, t)}
+          </time>
+        </div>
+      </td>
+    </tr>
+  )
+}
+
+/**
  * Both request-pool sections: the latest panel and the history table. The
  * panel renders even for an empty pool (the empty prompt) — a session with
  * zero completed requests but one waiting must still show the area, with
@@ -625,6 +655,12 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
     : effectiveFilter === 'low-cache'
       ? history.filter(isLowCacheHistoryRow)
       : history
+  // Day separators: only when the pool (including the latest card above the
+  // table) spans multiple local calendar days. Today's group carries no date
+  // row; each older day gets one above its first visible history request.
+  const renderNow = Date.now()
+  const todayKey = requestDayKey(renderNow)
+  const crossesDay = new Set(items.map(item => requestDayKey(requestTimeOf(item)))).size > 1
   const showCacheWrite = items.some(item => item.cacheWriteTokens !== undefined)
   const colFloors = showCacheWrite ? [...POOL_COL_FLOORS, POOL_COL_FLOOR_CACHE_WRITE] : POOL_COL_FLOORS
   const roiByAttempt = new Map<string, CompactionRoiRecord>()
@@ -703,9 +739,7 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
             (() => {
               const inFlight = latest.state === 'waiting' || latest.state === 'streaming'
               const originKey = originLabelKeyOf(latest.sessionId, focusId, sideSessionIds)
-              const time = latest.orderBasis === 'record'
-                ? latest.recordTime ?? latest.orderAt
-                : latest.startedAt ?? latest.orderAt
+              const time = requestTimeOf(latest)
               const notice = noticeOf(latest, details.conversation, t)
               // The note's colour follows its tone: failed reads as an error,
               // a settled note as quiet text, an in-flight / awaiting-tool note
@@ -896,21 +930,33 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredHistory.map(detail => (
-                    <PoolRow
-                      key={detail.id}
-                      detail={detail}
-                      focusId={focusId}
-                      {...(sideSessionIds !== undefined ? { sideSessionIds } : {})}
-                      view={view}
-                      showCacheWrite={showCacheWrite}
-                      fresh={freshIds.has(detail.id)}
-                      colCount={colFloors.length}
-                      roi={roiOf(detail)}
-                      roiCurrency={compactionCurrency}
-                      t={t}
-                    />
-                  ))}
+                  {filteredHistory.map((detail, index) => {
+                    const time = requestTimeOf(detail)
+                    const dayKey = requestDayKey(time)
+                    const previousKey = index > 0
+                      ? requestDayKey(requestTimeOf(filteredHistory[index - 1]!))
+                      : undefined
+                    const showDayDivider = crossesDay && dayKey !== todayKey && dayKey !== previousKey
+                    return (
+                      <Fragment key={detail.id}>
+                        {showDayDivider && (
+                          <DayDividerRow time={time} now={renderNow} colCount={colFloors.length} t={t} />
+                        )}
+                        <PoolRow
+                          detail={detail}
+                          focusId={focusId}
+                          {...(sideSessionIds !== undefined ? { sideSessionIds } : {})}
+                          view={view}
+                          showCacheWrite={showCacheWrite}
+                          fresh={freshIds.has(detail.id)}
+                          colCount={colFloors.length}
+                          roi={roiOf(detail)}
+                          roiCurrency={compactionCurrency}
+                          t={t}
+                        />
+                      </Fragment>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

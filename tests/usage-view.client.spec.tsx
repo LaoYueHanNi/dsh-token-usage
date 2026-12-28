@@ -2095,6 +2095,124 @@ describe('UsageView request pool', () => {
     expect(within(slot).getByRole('button', { name: '峰 100%' })).toBeTruthy()
     expect(slot.querySelector('[data-kpi-label-icon="true"]')).not.toBeNull()
   })
+
+  /** A completed history row moved to an explicit local display time. */
+  function poolRowAt(id: string, time: number) {
+    return {
+      ...LOSS_ROW,
+      id,
+      durableRequestId: id,
+      startedAt: time,
+      settledAt: time + 1_000,
+      recordTime: time,
+      orderAt: time,
+      orderBasis: 'record' as const,
+    }
+  }
+
+  /** Local wall-clock time on a day offset from today. */
+  function localTimeAt(daysFromToday: number, hour: number): number {
+    const now = new Date()
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysFromToday, hour, 0, 0).getTime()
+  }
+
+  /** Independent expectation for a divider label in Chinese. */
+  function expectedDayLabel(time: number, relative?: '昨天' | '前天'): string {
+    const now = new Date()
+    const date = new Date(time)
+    const year = date.getFullYear() === now.getFullYear() ? '' : `${String(date.getFullYear())}年`
+    const label = `${year}${String(date.getMonth() + 1)}月${String(date.getDate())}日 周${'日一二三四五六'.charAt(date.getDay())}`
+    return relative === undefined ? label : `${relative} · ${label}`
+  }
+
+  it('separates older request days with a neutral full-width divider and keeps today unlabeled', () => {
+    const props = { focusId: 'root', view: { symbol: '￥' as const, rate: 1 }, t }
+    const todayLatest = poolRowAt('today-latest', localTimeAt(0, 11))
+    const todayEarlier = poolRowAt('today-earlier', localTimeAt(0, 10))
+    const yesterdayFirst = poolRowAt('yesterday-first', localTimeAt(-1, 23))
+    const yesterdaySecond = poolRowAt('yesterday-second', localTimeAt(-1, 22))
+    const dayBefore = poolRowAt('day-before', localTimeAt(-2, 15))
+    const lastYearTime = new Date(new Date().getFullYear() - 1, 11, 15, 20, 0, 0).getTime()
+    const lastYear = poolRowAt('last-year', lastYearTime)
+    const view = render(
+      <RequestPoolSections
+        {...props}
+        details={summaryWithRequestDetails([todayLatest, todayEarlier, yesterdayFirst, yesterdaySecond, dayBefore, lastYear]).requestDetails!}
+      />,
+    )
+    const table = screen.getByRole('table', { name: '实时请求' })
+    const rows = Array.from(table.querySelectorAll('tbody tr'))
+    expect(rows).toHaveLength(8)
+    // The latest card holds today's newest row; today's history row carries no date row.
+    // Each older group gets one divider above it.
+    const dividerIndexes = rows.flatMap((row, index) => row.hasAttribute('data-day-divider') ? [index] : [])
+    expect(dividerIndexes).toEqual([1, 4, 6])
+    expect(rows[1]!.textContent).toBe(expectedDayLabel(yesterdayFirst.recordTime, '昨天'))
+    expect(rows[4]!.textContent).toBe(expectedDayLabel(dayBefore.recordTime, '前天'))
+    expect(rows[6]!.textContent).toBe(expectedDayLabel(lastYearTime))
+    expect(rows[1]!.querySelector('td')!.getAttribute('colspan')).toBe('13')
+    const dataTimes = rows
+      .filter(row => !row.hasAttribute('data-day-divider'))
+      .map(row => row.querySelector('time')!.textContent)
+    expect(dataTimes).toEqual(['10:00:00', '23:00:00', '22:00:00', '15:00:00', '20:00:00'])
+
+    // A pool contained in a single day stays unlabeled, whether that day is today or not.
+    view.rerender(<RequestPoolSections {...props} details={summaryWithRequestDetails([todayLatest, todayEarlier]).requestDetails!} />)
+    expect(screen.getByRole('table', { name: '实时请求' }).querySelectorAll('[data-day-divider]')).toHaveLength(0)
+    view.rerender(<RequestPoolSections {...props} details={summaryWithRequestDetails([yesterdayFirst, yesterdaySecond]).requestDetails!} />)
+    expect(screen.getByRole('table', { name: '实时请求' }).querySelectorAll('[data-day-divider]')).toHaveLength(0)
+  })
+
+  it('includes the latest card in the cross-day check and labels an older history group under it', () => {
+    const props = { focusId: 'root', view: { symbol: '￥' as const, rate: 1 }, t }
+    const latestToday = poolRowAt('latest-today', localTimeAt(0, 14))
+    const yesterdayFirst = poolRowAt('yesterday-first', localTimeAt(-1, 23))
+    const yesterdaySecond = poolRowAt('yesterday-second', localTimeAt(-1, 22))
+    const dayBefore = poolRowAt('day-before', localTimeAt(-2, 21))
+    const view = render(
+      <RequestPoolSections {...props} details={summaryWithRequestDetails([latestToday, yesterdayFirst, yesterdaySecond]).requestDetails!} />,
+    )
+    let rows = Array.from(screen.getByRole('table', { name: '实时请求' }).querySelectorAll('tbody tr'))
+    expect(rows).toHaveLength(3)
+    expect(rows[0]!.hasAttribute('data-day-divider')).toBe(true)
+    expect(rows[0]!.textContent).toBe(expectedDayLabel(yesterdayFirst.recordTime, '昨天'))
+    expect(rows[1]!.hasAttribute('data-day-divider')).toBe(false)
+    expect(rows[2]!.hasAttribute('data-day-divider')).toBe(false)
+
+    // With no request today, each day still gets its own label once the history crosses days.
+    view.rerender(<RequestPoolSections {...props} details={summaryWithRequestDetails([yesterdayFirst, yesterdaySecond, dayBefore]).requestDetails!} />)
+    rows = Array.from(screen.getByRole('table', { name: '实时请求' }).querySelectorAll('tbody tr'))
+    expect(rows.flatMap((row, index) => row.hasAttribute('data-day-divider') ? [index] : [])).toEqual([0, 2])
+    expect(rows[0]!.textContent).toBe(expectedDayLabel(yesterdaySecond.recordTime, '昨天'))
+    expect(rows[2]!.textContent).toBe(expectedDayLabel(dayBefore.recordTime, '前天'))
+  })
+
+  it('keeps the day label on a filtered history subset that still sits on an older day', () => {
+    const props = { focusId: 'root', view: { symbol: '￥' as const, rate: 1 }, t }
+    const latestToday = poolRowAt('latest-today', localTimeAt(0, 12))
+    const yesterdayLoss = {
+      ...poolRowAt('yesterday-loss', localTimeAt(-1, 23)),
+      inputTokens: 5_000,
+      cacheReadTokens: 1_000,
+      cache: { rate: 0.1, eligibility: 'eligible' as const, band: 'loss' as const },
+    }
+    const dayBeforePlain = poolRowAt('day-before-plain', localTimeAt(-2, 20))
+    render(
+      <RequestPoolSections
+        {...props}
+        details={summaryWithRequestDetails([latestToday, yesterdayLoss, dayBeforePlain]).requestDetails!}
+      />,
+    )
+    const table = screen.getByRole('table', { name: '实时请求' })
+    expect(table.querySelectorAll('[data-day-divider]')).toHaveLength(2)
+    const filter = screen.getByRole('group', { name: '筛选历史请求' })
+    fireEvent.click(within(filter).getByRole('button', { name: /低缓存/ }))
+    const rows = Array.from(table.querySelectorAll('tbody tr'))
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.hasAttribute('data-day-divider')).toBe(true)
+    expect(rows[0]!.textContent).toBe(expectedDayLabel(localTimeAt(-1, 23), '昨天'))
+    expect(rows[1]!.hasAttribute('data-day-divider')).toBe(false)
+  })
 })
 
 describe('UsageView first-paint placeholder & session snapshot cache', () => {

@@ -406,6 +406,74 @@ export function formatTimeOfDay(ms: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
+/** Local calendar weekdays, Monday-first, aligned with `pricing.weekday.*`. */
+const REQUEST_DAY_WEEKDAY_KEYS = [
+  'pricing.weekday.1',
+  'pricing.weekday.2',
+  'pricing.weekday.3',
+  'pricing.weekday.4',
+  'pricing.weekday.5',
+  'pricing.weekday.6',
+  'pricing.weekday.7',
+] as const
+
+/** Local calendar months, aligned with `chart.heatmap.month.*`. */
+const REQUEST_DAY_MONTH_KEYS = [
+  'chart.heatmap.month.1',
+  'chart.heatmap.month.2',
+  'chart.heatmap.month.3',
+  'chart.heatmap.month.4',
+  'chart.heatmap.month.5',
+  'chart.heatmap.month.6',
+  'chart.heatmap.month.7',
+  'chart.heatmap.month.8',
+  'chart.heatmap.month.9',
+  'chart.heatmap.month.10',
+  'chart.heatmap.month.11',
+  'chart.heatmap.month.12',
+] as const
+
+/** UTC-midnight encoding of a local calendar date, for whole-day arithmetic. */
+function localDayNumber(ms: number): number {
+  const date = new Date(ms)
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
+}
+
+/**
+ * Local calendar-day key for grouping request rows by day. Uses the browser's
+ * local timezone, matching the `formatTimeOfDay` column beside it.
+ * @param ms - epoch milliseconds.
+ */
+export function requestDayKey(ms: number): string {
+  const date = new Date(ms)
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
+}
+
+/**
+ * Date-divider label for the request-pool history table: e.g.
+ * `12月27日 周日` / `2025年12月27日 周六`, prefixed with `昨天 · ` or `前天 · `
+ * when the local calendar day sits 1 or 2 days before `now`. The year appears
+ * only when it differs from `now`'s year; a request from today carries the
+ * plain date (today groups never render a divider).
+ * @param ms - the first request's display time in the group, epoch ms.
+ * @param now - reference "today" epoch ms (the render time).
+ * @param t - locale lookup for the weekday and month names.
+ */
+export function formatRequestDay(ms: number, now: number, t: TranslateNS<'token-usage'>): string {
+  const date = new Date(ms)
+  const month = t(REQUEST_DAY_MONTH_KEYS[date.getMonth()]!)
+  const weekday = t(REQUEST_DAY_WEEKDAY_KEYS[(date.getDay() + 6) % 7]!)
+  const day = String(date.getDate())
+  const year = date.getFullYear()
+  const dateText = year === new Date(now).getFullYear()
+    ? t('pool.dayDivider.date', { month, day, weekday })
+    : t('pool.dayDivider.dateWithYear', { year: String(year), month, day, weekday })
+  const daysAgo = Math.round((localDayNumber(now) - localDayNumber(ms)) / 86_400_000)
+  if (daysAgo === 1) return t('pool.dayDivider.yesterday', { date: dateText })
+  if (daysAgo === 2) return t('pool.dayDivider.dayBeforeYesterday', { date: dateText })
+  return dateText
+}
+
 /**
  * The failure pill's hover tooltip text: one `label ×count` line per failure
  * class, largest count first (code name ascending breaks ties), newline-joined —
