@@ -4,6 +4,6 @@
 
 发版升号时须同步在根目录 CHANGELOG.md 中补充对应版本的更新说明（供 publish.yml 自动同步为 GitHub Release）。
 
-发版打 tag 推送前须在本地先跑全量检查（`pnpm run typecheck && pnpm test`），确认全部通过后再推送，避免直推提交漏测导致 CI / publish 流水线失败。
+每次推送前（包括普通 `git push` 与发版打 tag）均须在本地先跑通 CI 检查：`pnpm run ci:local`（会先执行基线 `typecheck && test`，再复用 `~/.cache/dsh-token-usage/ci-compat/<version>` 持久化环境执行 `.github/workflows/ci.yml` 中的下限兼容矩阵，并自动清理已不在矩阵中的过期版本缓存）；仅改纯文档或无需测试的静态文件时可免跑，局部快速自查可用 `pnpm run ci:local -- --base`。缓存状态与手动清理分别使用 `pnpm run ci:local -- --status` / `--clean`。
 
 新增或调整设置/弹窗 UI 时保持紧凑克制：避免堆砌常驻说明小字，解释性文案统一收敛到标题或标签右侧的 `?` 图标并复用插件共有的 `HoverHint`（阻断告警与操作结果仍常驻）；容器与弹窗尺寸按内容密度自然适配，不盲目拉宽或硬设大最小高度。

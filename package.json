@@ -142,6 +142,7 @@
     "watch:client": "tsdown --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "ci:local": "node scripts/ci-local.mjs",
     "update-pricing": "node scripts/update-bundled-pricing.mjs",
     "prepublishOnly": "pnpm run typecheck && pnpm test && pnpm run build:all"
   },
