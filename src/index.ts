@@ -69,6 +69,9 @@ import { createBillShareRoute } from './bill-share-route.ts'
 import { createUpdateChecker } from './update-check.ts'
 import { createUpdateCheckRoute } from './update-check-route.ts'
 import { createTokenUsageStatsTool } from './agent-tool.ts'
+import { consoleLogger, type LoggerLike } from './log.ts'
+import { mountDshGo } from './dsh-go/mount.ts'
+import type { DshGoBridge } from './dsh-go/types.ts'
 import { connectionAdmissionOf } from './route-admission.ts'
 import { patchRollupContextHealth } from './rollup.ts'
 import type { SessionEventLike } from './context-health-service.ts'
@@ -668,7 +671,43 @@ export function apply(ctx: Context, config: Config = {}) {
   validateConfig(config)
   // The plugin's named logger: every diagnostic joins the framework's log
   // pipeline instead of raw console output (the Cordis logging service).
-  const logger = ctx.logger('token-usage')
+  // Also tolerates object-shaped loggers supplied by offline verification hosts
+  // such as `dsh-go`'s `sdk/plugin-kit/bin/check.mjs --load`.
+  const rawLogger = (ctx as unknown as { logger?: unknown }).logger
+  const logger: LoggerLike = typeof rawLogger === 'function'
+    ? (rawLogger as (scope: string) => LoggerLike)('token-usage')
+    : (rawLogger !== undefined && rawLogger !== null ? rawLogger as LoggerLike : consoleLogger)
+  const currentConfig = (): Config => (ctx.fiber?.config as Config | undefined) ?? config
+
+  // Offline verification host (`check.mjs --load`) does not populate Cordis's
+  // `sessions` / `sessionPersistence` services because it skips static `inject`.
+  // Mount only the read-only `dshGo` native surfaces in empty mode and return
+  // without touching disk or scheduling background work.
+  if (ctx.sessions === undefined || ctx.sessionPersistence === undefined) {
+    ctx.inject(['dshGo'], (dshGoCtx) => {
+      const bridge = (dshGoCtx as unknown as { dshGo?: DshGoBridge }).dshGo
+      if (bridge === undefined) return
+      const mount = () => mountDshGo(bridge, {
+        isOfflineCheck: true,
+        dir: () => resolveDataDir(sectionOf(currentConfig()).path),
+        currency: () => currencyOfRegion(sectionOf(currentConfig()).pricingRegion),
+        excludedCostProviders: () => new Set(),
+        providerCostMultipliers: () => new Map(),
+        peakRules: () => [],
+        readQuotaOverview: () => Promise.resolve({ status: 'disabled', intervalSec: 60 }),
+        onUsageRecorded: () => () => {},
+        onInvalidated: () => () => {},
+        logger,
+      })
+      if (typeof dshGoCtx.effect === 'function') {
+        dshGoCtx.effect(mount, 'token-usage: dsh-go native surface (offline check)')
+      } else {
+        mount()
+      }
+    })
+    return
+  }
+
   const updateChecker = createUpdateChecker({
     logger,
     updateChannel: () => readVolatile(currentConfig().updateChannel) ?? 'auto',
@@ -716,13 +755,21 @@ export function apply(ctx: Context, config: Config = {}) {
     }
     return openTurns.size
   }
-  // The live entry config: volatile commits swap the snapshot inside
-  // ctx.fiber.config in place (no reload), so every read goes through the
-  // fiber first and falls back to the apply argument only off-fiber.
-  const currentConfig = (): Config => (ctx.fiber?.config as Config | undefined) ?? config
+  // The live entry config (`currentConfig`) is declared above so offline checks
+  // and full runtime share the same reader.
   let contextHealthProvider: ContextHealthProvider | undefined
   let quotaProvider: QuotaSnapshotProvider | undefined
   const invalidationListeners = new Set<() => void>()
+  const usageRecordedListeners = new Set<(sessionId?: string) => void>()
+  const notifyUsageRecorded = (sessionId?: string): void => {
+    for (const listener of [...usageRecordedListeners]) {
+      try {
+        listener(sessionId)
+      } catch (error: unknown) {
+        logger.warn('[token-usage] usage-recorded listener failed:', error)
+      }
+    }
+  }
   const notifyInvalidated = (): void => {
     contextHealthProvider?.clear()
     for (const listener of [...invalidationListeners]) {
@@ -1401,7 +1448,10 @@ export function apply(ctx: Context, config: Config = {}) {
   )
   const recordAndRefreshBudget = (log: UsageLog, row: import('./usage-record.ts').UsageRecord): Promise<boolean> =>
     log.record(row).then((appended) => {
-      if (appended) refreshBudgetGuardIfNeeded()
+      if (appended) {
+        refreshBudgetGuardIfNeeded()
+        notifyUsageRecorded(row.sessionId !== '' ? row.sessionId : undefined)
+      }
       return appended
     })
 
@@ -2106,6 +2156,82 @@ export function apply(ctx: Context, config: Config = {}) {
       disposeAgentTool = undefined
       dispose?.()
     }, 'token-usage: agent tool')
+  })
+
+  // Optional `dsh-go` native UI surfaces (`composer.docks`, `overview.cards`,
+  // and `usage-panel`). Only activates on hosts that ship `dsh-go-bridge`;
+  // standard DSH Web / CLI hosts never enter this callback.
+  const readLiveSessionForDshGo = (sessionId: string) => {
+    const snap = requestObserver.snapshot([sessionId])
+    const mainAttempts = snap.attempts.filter(a => a.auxKind === undefined)
+    const active = mainAttempts.filter(a => a.state === 'streaming' || a.state === 'waiting')
+    if (active.length > 0) {
+      let inFlightOutputTokens = 0
+      let liveSpeed: number | undefined
+      for (const a of active) {
+        if (typeof a.estimatedOutputTokens === 'number' && Number.isFinite(a.estimatedOutputTokens)) {
+          inFlightOutputTokens += a.estimatedOutputTokens
+        }
+        if (typeof a.liveSpeed === 'number' && Number.isFinite(a.liveSpeed) && a.liveSpeed > 0) {
+          liveSpeed = a.liveSpeed
+        }
+      }
+      return {
+        streaming: true,
+        inFlightOutputTokens,
+        ...(liveSpeed !== undefined ? { tokensPerSec: liveSpeed } : {}),
+      }
+    }
+    for (let i = mainAttempts.length - 1; i >= 0; i -= 1) {
+      const a = mainAttempts[i]!
+      if (
+        a.state === 'completed'
+        && a.usage !== undefined
+        && a.usage.outputTokens > 0
+        && a.firstTokenAt !== undefined
+        && a.settledAt !== undefined
+        && a.settledAt > a.firstTokenAt
+      ) {
+        const secs = (a.settledAt - a.firstTokenAt) / 1000
+        if (secs > 0) {
+          return {
+            streaming: false,
+            inFlightOutputTokens: 0,
+            tokensPerSec: a.usage.outputTokens / secs,
+          }
+        }
+      }
+    }
+    return undefined
+  }
+
+  ctx.inject(['dshGo'], (dshGoCtx) => {
+    const bridge = (dshGoCtx as unknown as { dshGo?: DshGoBridge }).dshGo
+    if (bridge === undefined) return
+    dshGoCtx.effect(() => mountDshGo(bridge, {
+      dir: currentDir,
+      currency: () => currencyOfRegion(effectiveInput().pricingRegion),
+      excludedCostProviders: effectiveExcludedCostProviders,
+      providerCostMultipliers: effectiveProviderCostMultipliers,
+      peakRules: effectivePeakRules,
+      ensurePricingReady,
+      contextHealthEnabled: isContextHealthEnabled,
+      readContextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),
+      getSessionLiveRecords,
+      readLiveSession: readLiveSessionForDshGo,
+      readQuotaOverview: options => quotaProvider !== undefined
+        ? quotaProvider.getOverview(options)
+        : Promise.resolve({ status: 'disabled', intervalSec: 60 }),
+      onUsageRecorded: (listener) => {
+        usageRecordedListeners.add(listener)
+        return () => { usageRecordedListeners.delete(listener) }
+      },
+      onInvalidated: (listener) => {
+        invalidationListeners.add(listener)
+        return () => { invalidationListeners.delete(listener) }
+      },
+      logger,
+    }), 'token-usage: dsh-go native surface')
   })
 
   // First startup launches the pricing sync immediately (0ms) because the

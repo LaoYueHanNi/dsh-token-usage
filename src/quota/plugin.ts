@@ -703,10 +703,23 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       syncDataDir()
       const disposeInvalidated = coreCtx.tokenUsageCore.onInvalidated(syncDataDir)
       const disposeQuotaProvider = coreCtx.tokenUsageCore.registerQuotaProvider({
-        getOverview: options => quotaService.snapshotAll({
-          forceRefresh: false,
-          ...(options?.provider !== undefined ? { provider: options.provider } : {}),
-        }),
+        getOverview: async (options) => {
+          if (options?.signal?.aborted) {
+            throw options.signal.reason instanceof Error
+              ? options.signal.reason
+              : new Error('quota overview aborted')
+          }
+          const result = await quotaService.snapshotAll({
+            forceRefresh: options?.forceRefresh === true,
+            ...(options?.provider !== undefined ? { provider: options.provider } : {}),
+          })
+          if (options?.signal?.aborted) {
+            throw options.signal.reason instanceof Error
+              ? options.signal.reason
+              : new Error('quota overview aborted')
+          }
+          return result
+        },
       })
       return () => {
         disposeInvalidated()

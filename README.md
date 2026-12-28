@@ -265,6 +265,20 @@ From December 1 through January 10 each year, a **Year in Review** button appear
 
 ---
 
+## dsh-go Native Surfaces
+
+When connected through a `dsh-go` client on a host with `dsh-go-bridge`, the same `@laoyuehanni/dsh-token-usage` package automatically activates native UI surfaces (zero overhead on standard DSH Web / CLI hosts):
+
+- **Composer capsule (`open-usage`)**: a single compact `Usage` pill above the composer (no full-width strip and no duplicate generic "Plugins" button). Tapping opens the focused **Chat usage** sheet inside a conversation, or the global dashboard from the new-chat screen.
+- **Session overview card (`session-overview`)**: compact `overview.cards` summary mounted inside Session Details → Overview (cost, tokens, cache hit, top model, calls, output speed) with one-tap jump to the chat detail sheet.
+- **Scoped native panel (`usage-panel`)**:
+  - **Inside a chat** (from dock, overview card, or session tab): focused **Chat usage** sheet with session KPIs, dynamic sparkline, optional context-health callout, per-model spend, collapsible token breakdown (with live/last speed), and summary copy — without global range switchers or provider quota clutter.
+  - **From All features** (global scope): two-tab dashboard switching in-place between **Usage** (`Today` / `7d` / `30d` segmented selector with range-matched sparklines, Top 6 models, collapsible breakdown) and **Quotas** (read-only in-process provider rings, balance/reset details, `emptyState` fallback, and deferred async force-refresh).
+
+> Scope note: token usage statistics cover DSH sessions only; provider quotas query your configured provider accounts directly and reflect account-level remaining allowance.
+
+---
+
 ## Configuration
 
 All options can be edited on the plugin's **configuration card** in the host **Plugins** page (takes effect immediately, no restart) or in `cordis.yml`:

@@ -173,7 +173,11 @@ export interface ContextHealthProvider {
  */
 export interface QuotaSnapshotProvider {
   /** Read aggregated quota overview across configured providers (optionally scoped to one route). */
-  getOverview(options?: { provider?: string }): Promise<QuotaOverviewPayload>
+  getOverview(options?: {
+    provider?: string
+    forceRefresh?: boolean
+    signal?: AbortSignal
+  }): Promise<QuotaOverviewPayload>
 }
 
 /** Legacy main-entry context-health configuration bridged for seamless upgrades. */
