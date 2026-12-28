@@ -186,6 +186,18 @@ describe('association concurrency and failure', () => {
     await expect(syncing).rejects.toMatchObject({ code: 'directory-conflict' })
     expect(await readFile(join(dir, 'pricing.ccsa.json'), 'utf8')).toBe(old)
   })
+  it('late feed downloads resolving while migration is still paused report directory-conflict', async () => {
+    const download = Promise.withResolvers<Response>()
+    const migration = Promise.withResolvers<void>()
+    vi.stubGlobal('fetch', vi.fn(() => download.promise))
+    const syncing = syncCloudPricing(dir, 'https://example.test/feed')
+    const moving = withPricingDirectoryMigration(dir, `${dir}-target`, () => migration.promise)
+    expect(associationWritesPaused(dir)).toBe(true)
+    download.resolve(new Response(JSON.stringify(feed)))
+    await expect(syncing).rejects.toMatchObject({ code: 'directory-conflict' })
+    migration.resolve()
+    await moving
+  })
 })
 
 describe('association HTTP contract', () => {

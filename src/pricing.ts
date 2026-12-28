@@ -1358,6 +1358,11 @@ export async function syncCloudPricing(
     }
   }
   if (fetched === undefined) throw lastError instanceof Error ? lastError : new Error(String(lastError))
+  // Check epoch/source before entering the write queue so a fetch that started
+  // prior to a directory migration deterministically reports directory-conflict
+  // rather than racing with paused => migration-in-progress.
+  if (pricingDirectoryEpoch(dir) !== epoch) throw new AssociationError('directory-conflict')
+  if (!isCurrent()) throw new AssociationError('pricing-source-changed')
   const { text, feed } = fetched
   const target = join(dir, PRICING_CCSA_FILE)
   const tmp = join(dir, `${PRICING_CCSA_FILE}.tmp`)
