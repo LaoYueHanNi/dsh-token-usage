@@ -151,8 +151,8 @@ describe('dsh-go i18n and formatting', () => {
     expect(formatCompactTokens(980)).toBe('980')
     expect(formatCompactTokens(12_400)).toBe('12.4K')
     expect(formatCompactTokens(2_310_000)).toBe('2.31M')
-    expect(formatTokenSpeed(109.4)).toBe('109 t/s')
-    expect(formatTokenSpeed(4.26)).toBe('4.3 t/s')
+    expect(formatTokenSpeed(109.4)).toBe('109 tok/s')
+    expect(formatTokenSpeed(4.26)).toBe('4.3 tok/s')
     expect(formatTokenSpeed(0)).toBe('—')
   })
 
@@ -289,7 +289,7 @@ describe('dsh-go session-focused vs global usage-panel view and dynamic trend', 
     expect(data.models).toHaveLength(6)
     expect(data.models[0]?.title).toBe('model-12')
     expect(data.health).toEqual({ text: '上下文占用 72% · 偏高', tone: 'warn' })
-    expect(data.breakdown.some(row => row.label === '实时速率' && row.value === '112 t/s')).toBe(true)
+    expect(data.breakdown.some(row => row.label === '实时速率' && row.value === '112 tok/s')).toBe(true)
 
     const copy = buildUsageCopySummary({
       range: 'today',
@@ -320,12 +320,23 @@ describe('dsh-go overview.cards builder', () => {
     })
     expect(data.cost).toBe('¥1.25')
     expect(data.meta.some(item => item.value === 'deepseek-reasoner')).toBe(true)
-    expect(data.meta.some(item => item.value === '95 t/s')).toBe(true)
+    expect(data.meta.some(item => item.value === '95 tok/s')).toBe(true)
   })
 })
 
 describe('dsh-go quota tab view, rings, signature, and caps', () => {
-  it('renders emptyState with refresh action and falls back on legacy apps', () => {
+  it('distinguishes loading (undefined) from disabled and falls back on legacy apps', () => {
+    const loadingView = buildQuotaPanelView(undefined, { locale: 'zh-CN' })
+    if (loadingView.type === 'stack') {
+      const es = loadingView.children.find(n => n.type === 'emptyState')
+      expect(es?.type).toBe('emptyState')
+      if (es?.type === 'emptyState') {
+        expect(es.title).toBe('正在加载供应商额度')
+        expect(es.action?.action).toBe('refresh')
+      }
+    }
+    expect(quotaViewSignature(undefined)).not.toBe(quotaViewSignature({ status: 'disabled', intervalSec: 60 }))
+
     const emptyOkView = buildQuotaPanelView({ status: 'ok', intervalSec: 60, fetchedAt: 0, items: [] }, { locale: 'zh-CN' })
     if (emptyOkView.type === 'stack') {
       const es = emptyOkView.children.find(n => n.type === 'emptyState')
@@ -481,6 +492,48 @@ describe('dsh-go mount lifecycle, overviewCard registration, and deferred refres
     expect(failedEffect).toEqual({ type: 'toast', text: 'Failed to refresh quotas' })
 
     if (typeof stopUsage === 'function') await stopUsage()
+    dispose()
+  })
+
+  it('preloads quota overview before rendering first global view and recovers from transient disabled', async () => {
+    const { bridge, panels } = makeBridgeMock(true)
+    let calls = 0
+    const dispose = mountDshGo(bridge, {
+      isOfflineCheck: false,
+      dir: () => '/tmp/dsh-go-preload-test',
+      currency: () => 'CNY',
+      excludedCostProviders: () => new Set(),
+      providerCostMultipliers: () => new Map(),
+      peakRules: () => [],
+      readQuotaOverview: async () => {
+        calls += 1
+        if (calls === 1) return { status: 'disabled', intervalSec: 60 }
+        return {
+          status: 'ok',
+          intervalSec: 60,
+          fetchedAt: Date.UTC(2026, 11, 28, 15, 0, 0),
+          items: [{
+            status: 'error',
+            intervalSec: 60,
+            provider: 'magpie',
+            providerName: 'Magpie',
+            adapterId: 'custom',
+            fetchedAt: Date.UTC(2026, 11, 28, 15, 0, 0),
+            error: { kind: 'parse', message: 'bad payload' },
+          }],
+        }
+      },
+      onUsageRecorded: () => () => {},
+      onInvalidated: () => () => {},
+    })
+
+    const usagePanel = panels.get(USAGE_PANEL_ID)!
+    const firstView = typeof usagePanel.view === 'function' ? await usagePanel.view({}, { locale: 'zh-CN' }) : usagePanel.view
+    expect(JSON.stringify(firstView)).toContain('供应商额度未启用')
+
+    const secondView = typeof usagePanel.view === 'function' ? await usagePanel.view({}, { locale: 'zh-CN' }) : usagePanel.view
+    expect(JSON.stringify(secondView)).toContain('data.quota.providers[0].name')
+    expect(JSON.stringify(secondView)).not.toContain('供应商额度未启用')
     dispose()
   })
 

@@ -78,6 +78,8 @@ export interface DshGoStrings {
 
   quotaEmptyTitle: string
   quotaEmptyMessage: string
+  quotaLoadingTitle: string
+  quotaLoadingMessage: string
   quotaDisabledTitle: string
   quotaDisabledMessage: string
   quotaNoWindows: string
@@ -159,6 +161,8 @@ const ZH_STRINGS: DshGoStrings = {
 
   quotaEmptyTitle: '暂无可展示的供应商额度',
   quotaEmptyMessage: '尚未配置支持额度查询的供应商凭据，可在 DSH 设置中配置。',
+  quotaLoadingTitle: '正在加载供应商额度',
+  quotaLoadingMessage: '正在读取已配置供应商的额度信息，请稍候或点击刷新。',
   quotaDisabledTitle: '供应商额度未启用',
   quotaDisabledMessage: '未启用 token-usage-quota 子组件，仅提供 Token 用量统计。',
   quotaNoWindows: '该供应商暂未返回额度窗口',
@@ -240,6 +244,8 @@ const EN_STRINGS: DshGoStrings = {
 
   quotaEmptyTitle: 'No provider quotas yet',
   quotaEmptyMessage: 'No supported provider credentials are configured yet.',
+  quotaLoadingTitle: 'Loading provider quotas',
+  quotaLoadingMessage: 'Fetching quota snapshots from configured providers.',
   quotaDisabledTitle: 'Provider quota disabled',
   quotaDisabledMessage: 'Enable token-usage-quota to inspect provider quotas here.',
   quotaNoWindows: 'No quota windows reported',
@@ -341,11 +347,11 @@ export function formatCompactTokens(tokens: number): string {
   return String(Math.round(tokens))
 }
 
-/** Format output throughput (`109 t/s`, `4.2 t/s`). */
+/** Format output throughput (`109 tok/s`, `4.2 tok/s`). */
 export function formatTokenSpeed(tokensPerSec: number): string {
   if (!Number.isFinite(tokensPerSec) || tokensPerSec <= 0) return '—'
-  if (tokensPerSec >= 10) return `${String(Math.round(tokensPerSec))} t/s`
-  return `${tokensPerSec.toFixed(1).replace(/\.0$/, '')} t/s`
+  if (tokensPerSec >= 10) return `${String(Math.round(tokensPerSec))} tok/s`
+  return `${tokensPerSec.toFixed(1).replace(/\.0$/, '')} tok/s`
 }
 
 /** Format a 0..1 ratio as an integer percentage (`74%`). */

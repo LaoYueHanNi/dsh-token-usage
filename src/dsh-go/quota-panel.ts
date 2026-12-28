@@ -132,7 +132,10 @@ export function quotaViewSignature(
 ): string {
   const emptyCap = supportsEmptyState(caps) ? 'es1' : 'es0'
   const badgeCap = supportsBadge(caps) ? 'b1' : 'b0'
-  if (overview === undefined || overview.status === 'disabled') {
+  if (overview === undefined) {
+    return `loading:${emptyCap}:${badgeCap}`
+  }
+  if (overview.status === 'disabled') {
     return `disabled:${emptyCap}:${badgeCap}`
   }
   const { items, omitted } = visibleItemsOf(overview)
@@ -154,12 +157,21 @@ export function buildQuotaTabChildren(
   caps: DshGoCaps = {},
 ): DshGoViewNode[] {
   const s = getDshGoStrings(caps.locale)
-  const isDisabled = overview === undefined || overview.status === 'disabled'
+  const isLoading = overview === undefined
+  const isDisabled = overview?.status === 'disabled'
   const { items, omitted } = visibleItemsOf(overview)
 
-  if (isDisabled || items.length === 0) {
-    const title = isDisabled ? s.quotaDisabledTitle : s.quotaEmptyTitle
-    const message = isDisabled ? s.quotaDisabledMessage : s.quotaEmptyMessage
+  if (isLoading || isDisabled || items.length === 0) {
+    const title = isLoading
+      ? s.quotaLoadingTitle
+      : isDisabled
+        ? s.quotaDisabledTitle
+        : s.quotaEmptyTitle
+    const message = isLoading
+      ? s.quotaLoadingMessage
+      : isDisabled
+        ? s.quotaDisabledMessage
+        : s.quotaEmptyMessage
     if (supportsEmptyState(caps)) {
       return [
         {

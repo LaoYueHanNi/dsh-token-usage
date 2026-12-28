@@ -62,6 +62,7 @@ export const SESSION_OVERVIEW_ID = 'session-overview'
 
 const DEFAULT_DEBOUNCE_MS = 500
 const DEFERRED_REFRESH_TIMEOUT_MS = 20_000
+const VIEW_QUOTA_PRELOAD_WAIT_MS = 800
 const MAX_TRACKED_SCOPES = 64
 
 export interface DshGoMountDeps {
@@ -180,9 +181,63 @@ export function mountDshGo(bridge: DshGoBridge, deps: DshGoMountDeps): () => voi
 
   let cachedQuotaOverview: QuotaOverviewPayload | undefined
   let lastQuotaViewSig: string | undefined
+  let inFlightQuotaRead: Promise<QuotaOverviewPayload | undefined> | undefined
 
   const activePanelSubs = new Set<ActivePanelSub>()
   const activeOverviewSubs = new Set<ActiveOverviewSub>()
+
+  const readCachedQuotaOverview = (): Promise<QuotaOverviewPayload | undefined> => {
+    if (inFlightQuotaRead !== undefined) return inFlightQuotaRead
+    const task = deps.readQuotaOverview({ forceRefresh: false })
+      .then((next) => {
+        if (disposed) return undefined
+        const changed = cachedQuotaOverview === undefined
+          || cachedQuotaOverview.status !== next.status
+          || (cachedQuotaOverview.status === 'ok' && next.status === 'ok' && cachedQuotaOverview.fetchedAt !== next.fetchedAt)
+        cachedQuotaOverview = next
+        if (changed) {
+          let needRefresh = false
+          for (const sub of activePanelSubs) {
+            if (hasSessionScope(sub.scope)) continue
+            if (lastQuotaViewSig !== undefined && lastQuotaViewSig !== quotaViewSignature(next, sub.caps)) {
+              needRefresh = true
+            }
+          }
+          if (needRefresh) {
+            bridge.refresh(USAGE_PANEL_ID)
+          }
+          for (const sub of activePanelSubs) {
+            if (hasSessionScope(sub.scope)) continue
+            if (sub.lastUsage !== undefined) {
+              emitPanelToSub(sub, sub.lastUsage)
+            }
+          }
+        }
+        return next
+      })
+      .catch(() => cachedQuotaOverview)
+      .finally(() => {
+        if (inFlightQuotaRead === task) {
+          inFlightQuotaRead = undefined
+        }
+      })
+    inFlightQuotaRead = task
+    return task
+  }
+
+  const preloadQuotaForView = async (): Promise<void> => {
+    if (deps.isOfflineCheck === true) return
+    if (cachedQuotaOverview !== undefined && cachedQuotaOverview.status !== 'disabled') return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      readCachedQuotaOverview(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, VIEW_QUOTA_PRELOAD_WAIT_MS)
+        timer.unref?.()
+      }),
+    ])
+    if (timer !== undefined) clearTimeout(timer)
+  }
 
   const getSelectedRange = (scope: DshGoScope): UsagePanelRange => {
     if (hasSessionScope(scope)) return 'session'
@@ -297,8 +352,8 @@ export function mountDshGo(bridge: DshGoBridge, deps: DshGoMountDeps): () => voi
           ? Promise.resolve(undefined)
           : deps.isOfflineCheck === true
             ? Promise.resolve<QuotaOverviewPayload>({ status: 'disabled', intervalSec: 60 })
-            : fetchQuotaIfMissing || cachedQuotaOverview === undefined
-              ? deps.readQuotaOverview({ forceRefresh: false }).catch(() => cachedQuotaOverview)
+            : fetchQuotaIfMissing || cachedQuotaOverview === undefined || cachedQuotaOverview.status === 'disabled'
+              ? readCachedQuotaOverview()
               : Promise.resolve(cachedQuotaOverview),
       ])
       if (disposed || !activePanelSubs.has(sub)) return
@@ -307,17 +362,20 @@ export function mountDshGo(bridge: DshGoBridge, deps: DshGoMountDeps): () => voi
       const hasHealth = input.contextHealth !== undefined
       const prevHealth = healthFlagByScope.get(key)
       setBounded(healthFlagByScope, key, hasHealth, MAX_TRACKED_SCOPES)
-      let needViewRefresh = prevHealth !== undefined && prevHealth !== hasHealth
+      const healthViewChanged = prevHealth !== undefined && prevHealth !== hasHealth
+      let quotaViewChanged = false
 
       if (!isSession && fetchedQuota !== undefined) {
         const nextSig = quotaViewSignature(fetchedQuota, sub.caps)
         cachedQuotaOverview = fetchedQuota
         if (lastQuotaViewSig !== undefined && lastQuotaViewSig !== nextSig) {
-          needViewRefresh = true
+          quotaViewChanged = true
         }
       }
 
-      if (needViewRefresh) {
+      if (quotaViewChanged) {
+        bridge.refresh(USAGE_PANEL_ID)
+      } else if (healthViewChanged) {
         bridge.refresh(USAGE_PANEL_ID, sub.scope)
       }
       emitPanelToSub(sub, buildUsagePanelData(input))
@@ -400,10 +458,11 @@ export function mountDshGo(bridge: DshGoBridge, deps: DshGoMountDeps): () => voi
 
   // 1. Register `usage-panel` (focused chat detail in session; global tabs in features)
   const disposeUsagePanel = bridge.panel(USAGE_PANEL_ID, {
-    view: (scope, caps) => {
+    view: async (scope, caps) => {
       const key = scopeKeyOf(scope)
       const includeHealth = healthFlagByScope.get(key) === true
       if (!hasSessionScope(scope)) {
+        await preloadQuotaForView()
         lastQuotaViewSig = quotaViewSignature(cachedQuotaOverview, caps)
       }
       return buildUsagePanelView(scope, caps, {
