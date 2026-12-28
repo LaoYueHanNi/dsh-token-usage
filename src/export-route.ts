@@ -68,6 +68,8 @@ export interface ExportRouteOptions {
   providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Reads the active user peak-pricing overrides. */
   peakRules?: () => readonly PeakRuleOverride[]
+  /** Reads runtime routeKey → canonicalProviderId aliases inferred from provider base URLs. */
+  providerPricingAliases?: () => Readonly<Record<string, string>>
   /** Diagnostic sink; defaults to console. */
   logger?: LoggerLike
 }
@@ -149,6 +151,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
         const excludedCostProviders = options.excludedCostProviders?.()
         const providerCostMultipliers = options.providerCostMultipliers?.()
         const peakRules = options.peakRules?.()
+        const providerPricingAliases = options.providerPricingAliases?.()
         const loaded = await loadCostedStats({
           dataDir,
           isCurrentDir: () => dir() === dataDir,
@@ -162,6 +165,7 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
           ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
           ...(peakRules !== undefined ? { peakRules } : {}),
+          ...(providerPricingAliases !== undefined ? { providerPricingAliases } : {}),
           includeHeatmap: false,
           includeComparison: false,
           logger,

@@ -51,6 +51,9 @@ import type {
   PricingUnavailableReason,
   PricingAssociationStatus,
   PricingSyncResult,
+  ProviderModelRates,
+  ProviderPricingKind,
+  ProviderPricingMeta,
   RateKey,
   TimeRule,
   UsageTotals,
@@ -189,6 +192,21 @@ interface CloudSlot {
   cacheCreationCostPerMillion?: number
 }
 
+/** One raw provider metadata entry in the top-level `providers` registry. */
+export interface CloudProviderMeta {
+  label: string
+  kind?: ProviderPricingKind
+  aliases?: string[]
+  url?: string
+}
+
+/** One raw per-provider pricing override inside a model row. */
+export interface CloudProviderPricing extends CloudRates {
+  providerId: string
+  contextTiers?: CloudTier[]
+  timeRules?: CloudTimeRule[]
+}
+
 /** One raw model row of the cloud feed. */
 export interface CloudPricingModel extends CloudRates {
   modelId: string
@@ -198,6 +216,8 @@ export interface CloudPricingModel extends CloudRates {
   contextTiers?: CloudTier[]
   timeRules?: CloudTimeRule[]
   aliasPatterns?: string[]
+  providerOnly?: boolean
+  providers?: CloudProviderPricing[]
 }
 
 /** The cloud feed envelope. */
@@ -210,6 +230,8 @@ export interface CloudPricingData {
   usdExchangeRate?: number
   /** Optional named holiday/exception calendars referenced by `dailySlots[].calendar`. */
   calendars?: Record<string, CloudCalendar>
+  /** Optional canonical provider/channel/subscription registry. */
+  providers?: Record<string, CloudProviderMeta>
   models: CloudPricingModel[]
 }
 
@@ -219,6 +241,8 @@ function isExchangeRate(value: unknown): value is number {
 }
 
 const CALENDAR_KEY_RE = /^[a-z0-9-]+$/
+const PROVIDER_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
+const PROVIDER_KINDS = new Set<ProviderPricingKind>(['official', 'gateway', 'host', 'subscription'])
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /** True when `value` is a real Gregorian `YYYY-MM-DD` calendar date string. */
@@ -265,6 +289,44 @@ function coerceCalendars(value: unknown): Record<string, CloudCalendar> | null {
       ...(typeof entry.timeZone === 'string' ? { timeZone: entry.timeZone } : {}),
       ...(offDays.length > 0 ? { offDays } : {}),
       ...(workDays.length > 0 ? { workDays } : {}),
+    }
+  }
+  return out
+}
+
+/** Validate top-level `providers`: valid keys, labels, optional kind/url, globally unique aliases. */
+function coerceProviders(value: unknown): Record<string, CloudProviderMeta> | null {
+  if (value === undefined) return {}
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const out: Record<string, CloudProviderMeta> = {}
+  const owners = new Map<string, string>()
+  for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!PROVIDER_KEY_RE.test(id)) return null
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+    const entry = raw as Record<string, unknown>
+    if (typeof entry.label !== 'string' || entry.label === '') return null
+    if (entry.kind !== undefined && (typeof entry.kind !== 'string' || !PROVIDER_KINDS.has(entry.kind as ProviderPricingKind))) return null
+    if (entry.url !== undefined && (typeof entry.url !== 'string' || !entry.url.startsWith('https://'))) return null
+    const foldedId = modelKey(id)
+    if (owners.has(foldedId)) return null
+    owners.set(foldedId, id)
+    let aliases: string[] | undefined
+    if (entry.aliases !== undefined) {
+      if (!Array.isArray(entry.aliases)) return null
+      aliases = []
+      for (const alias of entry.aliases as unknown[]) {
+        if (typeof alias !== 'string' || alias === '' || /[\/\s]/.test(alias)) return null
+        const foldedAlias = modelKey(alias)
+        if (owners.has(foldedAlias)) return null
+        owners.set(foldedAlias, id)
+        aliases.push(alias)
+      }
+    }
+    out[id] = {
+      label: entry.label,
+      ...(typeof entry.kind === 'string' ? { kind: entry.kind as ProviderPricingKind } : {}),
+      ...(aliases !== undefined && aliases.length > 0 ? { aliases } : {}),
+      ...(typeof entry.url === 'string' ? { url: entry.url } : {}),
     }
   }
   return out
@@ -382,6 +444,8 @@ export function coerceCloudPricing(value: unknown): CloudPricingData | null {
   if (typeof feed.currency !== 'string' || feed.currency !== 'RMB') return null
   const calendars = coerceCalendars(feed.calendars)
   if (calendars === null) return null
+  const providers = coerceProviders(feed.providers)
+  if (providers === null) return null
   const models: CloudPricingModel[] = []
   const identities: CanonicalModelRef[] = []
   for (const raw of feed.models as unknown[]) {
@@ -391,28 +455,65 @@ export function coerceCloudPricing(value: unknown): CloudPricingData | null {
     // Upstream retains deprecated aliases; only aliasPatterns owns alias identity here.
     if (row.aliasPatterns !== undefined && (!Array.isArray(row.aliasPatterns)
       || !row.aliasPatterns.every(pattern => typeof pattern === 'string' && pattern !== ''))) return null
+    if (row.providerOnly !== undefined && typeof row.providerOnly !== 'boolean') return null
+    let modelProviders: CloudProviderPricing[] | undefined
+    if (row.providers !== undefined) {
+      if (!Array.isArray(row.providers)) return null
+      const seenProviders = new Set<string>()
+      modelProviders = []
+      for (const rawProvider of row.providers as unknown[]) {
+        if (typeof rawProvider !== 'object' || rawProvider === null || Array.isArray(rawProvider)) return null
+        if (!validateNodeCalendarRefs(rawProvider, calendars)) return null
+        const pRow = rawProvider as Record<string, unknown>
+        if (typeof pRow.providerId !== 'string' || !Object.hasOwn(providers, pRow.providerId)) return null
+        if (seenProviders.has(pRow.providerId)) return null
+        seenProviders.add(pRow.providerId)
+        const pRates = coerceRates(rawProvider)
+        if (pRates === null) return null
+        modelProviders.push({
+          ...pRates,
+          providerId: pRow.providerId,
+          ...(Array.isArray(pRow.contextTiers)
+            ? {
+              contextTiers: (pRow.contextTiers as unknown[]).map(coerceTier)
+                .filter((tier): tier is CloudTier => tier !== null),
+            }
+            : {}),
+          ...(Array.isArray(pRow.timeRules)
+            ? {
+              timeRules: (pRow.timeRules as unknown[]).map(coerceTimeRule)
+                .filter((rule): rule is CloudTimeRule => rule !== null),
+            }
+            : {}),
+        })
+      }
+    }
     if (typeof row.modelId === 'string' && row.modelId !== '') {
       identities.push({ modelId: row.modelId, ...(Array.isArray(row.aliasPatterns) ? { aliasPatterns: row.aliasPatterns as string[] } : {}) })
     } else if (row.aliasPatterns !== undefined) return null
     const rates = coerceRates(raw)
     if (rates === null || typeof row.modelId !== 'string' || row.modelId === '') continue
+    const contextTiers = Array.isArray(row.contextTiers)
+      ? (row.contextTiers as unknown[]).map(coerceTier).filter((tier): tier is CloudTier => tier !== null)
+      : undefined
+    const timeRules = Array.isArray(row.timeRules)
+      ? (row.timeRules as unknown[]).map(coerceTimeRule).filter((rule): rule is CloudTimeRule => rule !== null)
+      : undefined
+    if (row.providerOnly === true) {
+      if (modelProviders === undefined || modelProviders.length === 0) return null
+      if (rates.inputCostPerMillion !== 0 || rates.outputCostPerMillion !== 0
+        || (rates.cacheReadCostPerMillion ?? 0) !== 0 || (rates.cacheCreationCostPerMillion ?? 0) !== 0) return null
+      if ((rates.dailySlots?.length ?? 0) > 0 || (contextTiers?.length ?? 0) > 0 || (timeRules?.length ?? 0) > 0) return null
+    }
     models.push({
       ...rates,
       modelId: row.modelId,
       ...(typeof row.family === 'string' && row.family !== '' ? { family: row.family } : {}),
-      ...(Array.isArray(row.contextTiers)
-        ? {
-          contextTiers: (row.contextTiers as unknown[]).map(coerceTier)
-            .filter((tier): tier is CloudTier => tier !== null),
-        }
-        : {}),
-      ...(Array.isArray(row.timeRules)
-        ? {
-          timeRules: (row.timeRules as unknown[]).map(coerceTimeRule)
-            .filter((rule): rule is CloudTimeRule => rule !== null),
-        }
-        : {}),
+      ...(contextTiers !== undefined ? { contextTiers } : {}),
+      ...(timeRules !== undefined ? { timeRules } : {}),
       ...(Array.isArray(row.aliasPatterns) ? { aliasPatterns: row.aliasPatterns as string[] } : {}),
+      ...(row.providerOnly === true ? { providerOnly: true } : {}),
+      ...(modelProviders !== undefined && modelProviders.length > 0 ? { providers: modelProviders } : {}),
     })
   }
   try { validateModelIdentities(identities) } catch { return null }
@@ -422,6 +523,7 @@ export function coerceCloudPricing(value: unknown): CloudPricingData | null {
     currency: feed.currency,
     ...(isExchangeRate(feed.usdExchangeRate) ? { usdExchangeRate: feed.usdExchangeRate } : {}),
     ...(Object.keys(calendars).length > 0 ? { calendars } : {}),
+    ...(Object.keys(providers).length > 0 ? { providers } : {}),
     models,
   }
 }
@@ -483,9 +585,9 @@ function toTimeRules(
   })) ?? []
 }
 
-/** The full rule set of one raw cloud model row. */
+/** The full rule set of one raw cloud model or provider pricing row. */
 function cloudModelRates(
-  model: CloudPricingModel,
+  model: CloudRates & { contextTiers?: CloudTier[]; timeRules?: CloudTimeRule[] },
   calendars?: Readonly<Record<string, CloudCalendar>>,
 ): ModelRates {
   return {
@@ -503,20 +605,41 @@ function cloudModelRates(
  * @returns a table keyed by model IDs and successfully looked-up names.
  */
 export function cloudToTable(feed: CloudPricingData): PricingTable {
-  const identify = createModelResolver(feed.models)
-  const table = resolvedTable(name => identify(name).modelId)
-  for (const model of feed.models) table[model.modelId] = cloudModelRates(model, feed.calendars)
-  return table
+  const identify = createModelResolver(feed.models, feed.providers)
+  const providerRates = new Map<string, Map<string, ModelRates>>()
+  const entries: PricingTable = Object.create(null)
+  for (const model of feed.models) {
+    if (model.providerOnly !== true) {
+      entries[model.modelId] = cloudModelRates(model, feed.calendars)
+    }
+    if (model.providers !== undefined && model.providers.length > 0) {
+      const map = new Map<string, ModelRates>()
+      for (const entry of model.providers) {
+        map.set(entry.providerId, cloudModelRates(entry, feed.calendars))
+      }
+      providerRates.set(model.modelId, map)
+    }
+  }
+  return new Proxy(entries, {
+    get(target, key: string | symbol): unknown {
+      if (typeof key !== 'string' || Object.hasOwn(target, key)) return Reflect.get(target, key)
+      const res = identify(key)
+      if (res.status !== 'matched' || res.modelId === undefined) return undefined
+      const rules = res.providerId !== undefined
+        ? providerRates.get(res.modelId)?.get(res.providerId)
+        : target[res.modelId]
+      if (rules !== undefined) target[key] = rules
+      return rules
+    },
+  })
 }
 
-function resolvedTable(identify: (name: string) => string | undefined): PricingTable {
+function resolvedTable(lookup: (name: string) => ModelRates | undefined): PricingTable {
   const entries: PricingTable = Object.create(null)
   return new Proxy(entries, {
     get(target, key: string | symbol): unknown {
       if (typeof key !== 'string' || Object.hasOwn(target, key)) return Reflect.get(target, key)
-      const id = identify(key)
-      if (id === undefined) return undefined
-      const rules = target[id]
+      const rules = lookup(key)
       if (rules !== undefined) target[key] = rules
       return rules
     },
@@ -726,13 +849,26 @@ export interface PricingContext {
   available: boolean
   fingerprint: string
   usdExchangeRate: number
+  /** Canonical provider/subscription metadata from the cloud feed (empty when absent). */
+  providers: Readonly<Record<string, ProviderPricingMeta>>
   models: PricingOverviewModel[]
   /** Active normalized user peak-pricing overrides (empty when using cloud defaults). */
   peakRules: readonly PeakRuleOverride[]
-  resolveModel(name: string): ModelResolution
-  resolveAutomatic(name: string): ModelResolution
+  resolveModel(name: string, provider?: string): ModelResolution
+  resolveAutomatic(name: string, provider?: string): ModelResolution
   /** Resolve effective rate rules for `(name, provider?)`, applying the highest-precedence peak override if any. */
   ratesForModel(name: string, provider?: string): ModelRates | undefined
+}
+
+/** Normalize optional runtime provider alias mappings (`routeKey -> canonicalProviderId`). */
+function normalizeRuntimeProviderAliases(
+  aliases?: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  if (aliases === undefined) return {}
+  const entries = Object.entries(aliases)
+    .filter(([route, target]) => route !== '' && target !== '')
+    .sort(([a], [b]) => a.localeCompare(b))
+  return Object.fromEntries(entries)
 }
 
 /** Convert one local custom price entry into RMB flat ModelRates using the active exchange rate. */
@@ -756,36 +892,53 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
   associations: AssociationSnapshot = { state: 'ready', source: null, file: { version: 1, revision: 0, associations: [] } },
   peakRules?: readonly PeakRuleOverride[],
   customPricing: CustomPricingSnapshot = { state: 'ready', source: null, file: { version: 1, revision: 0, prices: [] } },
+  runtimeProviderAliases?: Readonly<Record<string, string>>,
 ): PricingContext {
   const normalizedPeakRules = normalizePeakRulesConfig(peakRules)
+  const normalizedRuntimeAliases = normalizeRuntimeProviderAliases(runtimeProviderAliases)
   const usdExchangeRate = feed?.usdExchangeRate ?? DEFAULT_USD_EXCHANGE_RATE
-  const identify = createModelResolver(feed?.models ?? [])
-  const table = resolvedTable(name => resolveModel(name).modelId)
+  const providers: Readonly<Record<string, ProviderPricingMeta>> = feed?.providers ?? {}
+  const identify = createModelResolver(feed?.models ?? [], providers, normalizedRuntimeAliases)
   const rates = new Map<string, ModelRates>()
-  const models = (feed?.models ?? []).map(model => {
+  const providerRates = new Map<string, Map<string, ModelRates>>()
+  const models: PricingOverviewModel[] = (feed?.models ?? []).map(model => {
     const rules = cloudModelRates(model, feed?.calendars)
-    rates.set(model.modelId, rules)
-    table[model.modelId] = rules
+    const providerList: ProviderModelRates[] = (model.providers ?? []).map(entry => ({
+      providerId: entry.providerId,
+      rules: cloudModelRates(entry, feed?.calendars),
+    }))
+    if (model.providerOnly !== true) {
+      rates.set(model.modelId, rules)
+    }
+    if (providerList.length > 0) {
+      const map = new Map<string, ModelRates>()
+      for (const entry of providerList) map.set(entry.providerId, entry.rules)
+      providerRates.set(model.modelId, map)
+    }
     return {
       modelId: model.modelId,
       aliasPatterns: [...model.aliasPatterns ?? []],
       ...(model.family !== undefined ? { family: model.family } : {}),
+      ...(model.providerOnly === true ? { providerOnly: true as const } : {}),
+      ...(providerList.length > 0 ? { providers: providerList } : {}),
       rules,
     }
   })
-  const ids = new Map(models.map(model => [modelKey(model.modelId), model.modelId]))
+  const defaultTargetIds = new Map(
+    models.filter(model => model.providerOnly !== true).map(model => [modelKey(model.modelId), model.modelId]),
+  )
   const associationStatuses: PricingAssociationStatus[] = (associations.state === 'ready' ? associations.file.associations : []).map(saved => {
     const automatic = identify(saved.sourceModel)
-    const target = ids.get(modelKey(saved.targetModelId))
+    const target = defaultTargetIds.get(modelKey(saved.targetModelId))
     const common = { ...saved, ...(target !== undefined ? { resolvedTargetModelId: target } : {}) }
-    if (automatic.modelId !== undefined) return { ...common, state: 'automatic-takeover', automaticModelId: automatic.modelId,
+    if (automatic.status === 'matched' && automatic.modelId !== undefined) return { ...common, state: 'automatic-takeover', automaticModelId: automatic.modelId,
       targetDiffers: modelKey(automatic.modelId) !== modelKey(saved.targetModelId) }
     return { ...common, state: feed === null ? 'pricing-unavailable' : target === undefined ? 'target-missing' : 'active' }
   })
   const savedByName = new Map(associationStatuses.map(saved => [modelKey(saved.sourceModel), saved]))
   const customPriceStatuses: CustomModelPriceStatus[] = (customPricing.state === 'ready' ? customPricing.file.prices : []).map(saved => {
     const automatic = identify(saved.modelId)
-    if (automatic.modelId !== undefined) {
+    if (automatic.status === 'matched' && automatic.modelId !== undefined) {
       return { ...saved, state: 'cloud-available', cloudModelId: automatic.modelId }
     }
     if (savedByName.get(modelKey(saved.modelId))?.state === 'active') {
@@ -799,15 +952,33 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
     if (saved.state === 'active') {
       const rules = customModelRates(saved, usdExchangeRate)
       customRatesByName.set(modelKey(saved.modelId), rules)
-      table[saved.modelId] = rules
     }
   }
+  const baseRulesOfResolution = (resolution: ModelResolution): ModelRates | undefined => {
+    if (resolution.status !== 'matched' || resolution.modelId === undefined) return undefined
+    if (resolution.method === 'custom') return customRatesByName.get(modelKey(resolution.modelId))
+    if (resolution.providerId !== undefined) {
+      return providerRates.get(resolution.modelId)?.get(resolution.providerId)
+    }
+    return rates.get(resolution.modelId)
+  }
   const resolutions = new Map<string, ModelResolution>()
-  const resolveModel = (name: string): ModelResolution => {
-    const cached = resolutions.get(name)
+  const table = resolvedTable(name => baseRulesOfResolution(resolveModel(name)))
+  for (const model of models) {
+    if (model.providerOnly !== true) table[model.modelId] = model.rules
+  }
+  for (const saved of customPriceStatuses) {
+    if (saved.state === 'active') {
+      const rules = customRatesByName.get(modelKey(saved.modelId))
+      if (rules !== undefined) table[saved.modelId] = rules
+    }
+  }
+  const resolveModel = (name: string, provider?: string): ModelResolution => {
+    const cacheKey = provider === undefined || provider === '' ? name : `${name}\0${provider}`
+    const cached = resolutions.get(cacheKey)
     if (cached !== undefined) return cached
     const key = modelKey(name)
-    const automatic = identify(name)
+    const automatic = identify(name, provider)
     const association = savedByName.get(key)
     const customPrice = customByName.get(key)
     let result: ModelResolution
@@ -848,27 +1019,23 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
         ...(customPrice !== undefined ? { customPrice } : {}),
       }
     }
-    if (result.modelId !== undefined) {
-      const resolvedRates = result.method === 'custom'
-        ? customRatesByName.get(modelKey(result.modelId))
-        : rates.get(result.modelId)
+    if (provider === undefined || provider === '') {
+      const resolvedRates = baseRulesOfResolution(result)
       if (resolvedRates !== undefined) table[name] = resolvedRates
     }
-    resolutions.set(name, result)
+    resolutions.set(cacheKey, result)
     return result
   }
   const overriddenRatesCache = new Map<string, ModelRates>()
   const ratesForModel = (name: string, provider?: string): ModelRates | undefined => {
-    const resolution = resolveModel(name)
+    const resolution = resolveModel(name, provider)
     const id = resolution.modelId
-    if (id === undefined) return undefined
-    const baseRules = resolution.method === 'custom'
-      ? customRatesByName.get(modelKey(id))
-      : rates.get(id)
-    if (baseRules === undefined || normalizedPeakRules.length === 0) return baseRules
+    const baseRules = baseRulesOfResolution(resolution)
+    if (id === undefined || baseRules === undefined) return undefined
+    if (normalizedPeakRules.length === 0) return baseRules
     const matched = resolvePeakRuleFor(normalizedPeakRules, provider, id, name)
     if (matched === undefined) return baseRules
-    const cacheKey = `${matched.id}\0${resolution.method ?? ''}\0${id}`
+    const cacheKey = `${matched.id}\0${resolution.method ?? ''}\0${resolution.providerId ?? ''}\0${id}`
     let derived = overriddenRatesCache.get(cacheKey)
     if (derived === undefined) {
       derived = applyPeakRuleToModelRates(baseRules, matched)
@@ -891,9 +1058,22 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
   // change RateKey. Slot order is retained because RateKey uses slot indexes.
   const semantic = models.map(model => ({
     modelId: modelKey(model.modelId),
-    aliasPatterns: [...model.aliasPatterns ?? []].sort(),
+    aliasPatterns: [...model.aliasPatterns ?? []],
+    ...(model.providerOnly === true ? { providerOnly: true } : {}),
+    ...(model.providers !== undefined && model.providers.length > 0
+      ? {
+        providers: [...model.providers]
+          .map(entry => ({ providerId: entry.providerId, rules: entry.rules }))
+          .sort((a, b) => a.providerId.localeCompare(b.providerId)),
+      }
+      : {}),
     rules: model.rules,
   })).sort((a, b) => a.modelId.localeCompare(b.modelId))
+  const providerIdentityKey = Object.entries(providers)
+    .map(([id, meta]) => [id, [...(meta.aliases ?? [])].map(modelKey).sort()] as const)
+    .sort((a, b) => a[0].localeCompare(b[0]))
+  const runtimeAliasesKey = Object.entries(normalizedRuntimeAliases)
+    .filter(([, target]) => Object.hasOwn(providers, target))
   const associationsKey = associations.state === 'ready'
     ? associations.file.associations.map(saved => [modelKey(saved.sourceModel), modelKey(saved.targetModelId)]).sort((a, b) => a[0]!.localeCompare(b[0]!))
     : null
@@ -905,9 +1085,11 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
     : null
   const activePeakRulesFp = peakRulesFingerprintInput(normalizedPeakRules)
   const fingerprintPayload = {
-    algorithm: 5,
+    algorithm: 6,
     available: feed !== null,
     models: semantic,
+    ...(providerIdentityKey.length > 0 ? { providers: providerIdentityKey } : {}),
+    ...(runtimeAliasesKey.length > 0 ? { runtimeProviderAliases: runtimeAliasesKey } : {}),
     associations: associationsKey,
     ...(activePeakRulesFp.length > 0 ? { peakRules: activePeakRulesFp } : {}),
     ...(customPricingKey === null || customPricingKey.length > 0 ? { customPricing: customPricingKey } : {}),
@@ -918,7 +1100,7 @@ export function pricingContextOf(feed: CloudPricingData | null, unavailableReaso
     ...(feed !== null ? { feedVersion: feed.version } : {}),
     ...(feed === null ? { unavailableReason } : {}),
     table, canonical, available: feed !== null, fingerprint,
-    usdExchangeRate,
+    usdExchangeRate, providers,
     associations, associationStatuses, customPricing, customPriceStatuses, models, peakRules: normalizedPeakRules,
     resolveModel, resolveAutomatic: identify,
     ratesForModel,
@@ -931,6 +1113,7 @@ const contextCache = new Map<string, {
   associationKey: string
   customPricingKey: string
   peakRulesKey: string
+  runtimeAliasesKey: string
   context: PricingContext
 }>()
 
@@ -938,8 +1121,9 @@ export async function readPricingContext(
   dir: string,
   logger: LoggerLike = consoleLogger,
   peakRules?: readonly PeakRuleOverride[],
+  runtimeProviderAliases?: Readonly<Record<string, string>>,
 ): Promise<PricingContext> {
-  return withPricingDirectoryRead(dir, () => readPricingContextLocked(dir, logger, peakRules))
+  return withPricingDirectoryRead(dir, () => readPricingContextLocked(dir, logger, peakRules, runtimeProviderAliases))
 }
 
 /** Internal seam for association/custom-pricing mutations that already hold the directory queue. */
@@ -947,6 +1131,7 @@ export async function readPricingContextLocked(
   dir: string,
   logger: LoggerLike = consoleLogger,
   peakRules?: readonly PeakRuleOverride[],
+  runtimeProviderAliases?: Readonly<Record<string, string>>,
 ): Promise<PricingContext> {
   let reason: PricingUnavailableReason = 'invalid-feed'
   const [source, associations, customPricing] = await Promise.all([readFile(join(dir, PRICING_CCSA_FILE), 'utf8').catch((error: unknown) => {
@@ -958,17 +1143,20 @@ export async function readPricingContextLocked(
   const customPricingKey = JSON.stringify([customPricing.source, customPricing.state === 'unavailable' ? customPricing.error : null])
   const normalizedPeakRules = normalizePeakRulesConfig(peakRules)
   const peakRulesKey = JSON.stringify(peakRulesFingerprintInput(normalizedPeakRules))
+  const normalizedRuntimeAliases = normalizeRuntimeProviderAliases(runtimeProviderAliases)
+  const runtimeAliasesKey = JSON.stringify(normalizedRuntimeAliases)
   const cached = contextCache.get(dir)
   if (cached !== undefined && cached.source === source && cached.associationKey === associationKey
     && cached.customPricingKey === customPricingKey
     && cached.peakRulesKey === peakRulesKey
+    && cached.runtimeAliasesKey === runtimeAliasesKey
     && (source !== null || cached.reason === reason)) return cached.context
   let value: unknown = null
   if (source !== null) {
     try { value = JSON.parse(source) } catch { reason = 'invalid-json'; logger.error('[token-usage] pricing mirror is not valid JSON') }
   }
-  const context = pricingContextOf(coerceCloudPricing(value), reason, associations, normalizedPeakRules, customPricing)
-  contextCache.set(dir, { source, reason, associationKey, customPricingKey, peakRulesKey, context })
+  const context = pricingContextOf(coerceCloudPricing(value), reason, associations, normalizedPeakRules, customPricing, normalizedRuntimeAliases)
+  contextCache.set(dir, { source, reason, associationKey, customPricingKey, peakRulesKey, runtimeAliasesKey, context })
   return context
 }
 

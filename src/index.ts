@@ -46,6 +46,7 @@ import { ProviderNameStore } from './provider-names.ts'
 import { FIELD_COMPLETERS } from './field-completion.ts'
 import { cleanSource, copyData, isSameDirectory, type MigrationProgress } from './migrate.ts'
 import { PRICING_CCSA_FILE, readPricingContext, resolvePricingUrls, seedBundledPricingIfMissing, syncCloudPricing, usesDefaultPricingSource, type CloudSyncResult, type PricingSourceInput } from './pricing.ts'
+import { inferProviderPricingAliases } from './provider-pricing-aliases.ts'
 import { PricingAssociationService } from './pricing-association-service.ts'
 import { createPricingAssociationsRoute } from './pricing-associations-route.ts'
 import { CustomPricingService } from './custom-pricing-service.ts'
@@ -1120,7 +1121,7 @@ export function apply(ctx: Context, config: Config = {}) {
   const buildHistoricalHealthEvaluator = async (dir: string) => {
     const provider = contextHealthProvider
     if (provider === undefined || !provider.isEnabled()) return undefined
-    const pricing = await readPricingContext(dir, logger, effectivePeakRules())
+    const pricing = await readPricingContext(dir, logger, effectivePeakRules(), effectiveProviderPricingAliases())
     const currency = currencyOfRegion(effectiveInput().pricingRegion)
     const costState: CostState = pricing.available ? 'ready' : 'pricing-unavailable'
     return ({ sessionId, events, records, agentPreset }: {
@@ -1311,11 +1312,20 @@ export function apply(ctx: Context, config: Config = {}) {
   const effectivePeakRules = (): readonly PeakRuleOverride[] => normalizePeakRulesConfig(readPeakRules())
   let lastPeakRules = normalizePeakRulesConfig(readPeakRules())
 
+  let readPiAiSettings: () => unknown = () => undefined
+  const effectiveProviderPricingAliases = (): Readonly<Record<string, string>> => {
+    refreshNamedProviders()
+    return inferProviderPricingAliases({
+      piAiSettings: readPiAiSettings(),
+      configurableProviders: namedProviders as ReadonlyArray<{ id?: string; defaultBaseURL?: unknown; baseUrl?: unknown }>,
+    })
+  }
+
   new TokenUsageCoreHostService(ctx, {
     getDataDir: currentDir,
     getCurrency: () => currencyOfRegion(effectiveInput().pricingRegion),
     getSessionMetaStore: () => current?.meta,
-    getPricingContext: () => readPricingContext(currentDir(), logger, effectivePeakRules()),
+    getPricingContext: () => readPricingContext(currentDir(), logger, effectivePeakRules(), effectiveProviderPricingAliases()),
     getSessionLiveRecords,
     isSessionStreaming,
     persistSessionContextHealth: async (sessionId, summary) => {
@@ -1367,6 +1377,7 @@ export function apply(ctx: Context, config: Config = {}) {
     excludedCostProviders: effectiveExcludedCostProviders,
     providerCostMultipliers: effectiveProviderCostMultipliers,
     peakRules: effectivePeakRules,
+    providerPricingAliases: effectiveProviderPricingAliases,
     providerNames: () => current?.names.read() ?? Promise.resolve({}),
     logger,
   })
@@ -1980,6 +1991,7 @@ export function apply(ctx: Context, config: Config = {}) {
           excludedCostProviders: effectiveExcludedCostProviders,
           providerCostMultipliers: effectiveProviderCostMultipliers,
           peakRules: effectivePeakRules,
+          providerPricingAliases: effectiveProviderPricingAliases,
           ensurePricingReady,
         }),
       ), 'token-usage: stats route')
@@ -2025,6 +2037,7 @@ export function apply(ctx: Context, config: Config = {}) {
           excludedCostProviders: effectiveExcludedCostProviders,
           providerCostMultipliers: effectiveProviderCostMultipliers,
           peakRules: effectivePeakRules,
+          providerPricingAliases: effectiveProviderPricingAliases,
           logger,
         }),
       ), 'token-usage: export route')
@@ -2105,7 +2118,20 @@ export function apply(ctx: Context, config: Config = {}) {
   // declares that this plugin renders its own card (the browser half's
   // `plugins.bundle.config` entry) rather than a schema-generated page.
   ctx.inject(['settings'], (settingsCtx) => {
-    settingsCtx.effect(() => settingsCtx.settings?.configure?.({ auto: false }, ctx.fiber), 'token-usage: settings presentation policy')
+    settingsCtx.effect(() => {
+      readPiAiSettings = () => {
+        try {
+          return settingsCtx.settings.describe().find(entry => entry.ns === 'llm-pi-ai')?.value
+        } catch {
+          return undefined
+        }
+      }
+      const disposePolicy = settingsCtx.settings?.configure?.({ auto: false }, ctx.fiber)
+      return () => {
+        readPiAiSettings = () => undefined
+        disposePolicy?.()
+      }
+    }, 'token-usage: settings presentation policy')
   })
 
   // The loader resolves the composition entry's config (composition layer

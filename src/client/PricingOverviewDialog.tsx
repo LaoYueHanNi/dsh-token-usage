@@ -36,7 +36,7 @@ import { CustomPricingManagerButton, PricingAssociationDialog, PricingAssociatio
 import { CustomPricingDialog } from './CustomPricing.tsx'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import type { CurrencyView } from './format.ts'
-import { formatCost, formatRate, formatTokens } from './format.ts'
+import { formatCost, formatRate, formatRateWithSymbol, formatTokens } from './format.ts'
 import { billedRates, hasHolidayCalendarSlots, PricingDialog, slotCondition } from './PricingDialog.tsx'
 import shared from './PricingDialog.module.css'
 import styles from './PricingOverviewDialog.module.css'
@@ -307,6 +307,7 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
   // The one model whose special-rate rows are expanded under its main row.
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
+  const pricingProviders = state.status === 'ready' ? state.value.providers : undefined
   const sorted = useMemo(
     () => sortPricingModels(state.status === 'ready' ? state.value.models : []),
     [state],
@@ -335,35 +336,101 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
   const query = search.trim()
   const rows = useMemo(() => {
     const withCost = sorted.map(model => {
+      const providerEntries = model.providers ?? []
+      if (model.providerOnly === true && providerEntries.length > 0) {
+        const providerNodes = providerEntries.map(entry => {
+          const entryNode = hitNodeOf(entry.rules, ctxTokens, nowMs)
+          return {
+            providerId: entry.providerId,
+            label: pricingProviders?.[entry.providerId]?.label ?? entry.providerId,
+            node: entryNode,
+            cost: simCostOf(scenario, entryNode.activeRates),
+          }
+        })
+        const minCost = Math.min(...providerNodes.map(item => item.cost))
+        const maxCost = Math.max(...providerNodes.map(item => item.cost))
+        const rateOf = (rates: ModelPricing, field: 'inputPerMillion' | 'outputPerMillion' | 'cacheReadPerMillion' | 'cacheWritePerMillion'): number => {
+          if (field === 'cacheReadPerMillion') return rates.cacheReadPerMillion ?? rates.inputPerMillion
+          if (field === 'cacheWritePerMillion') return rates.cacheWritePerMillion ?? rates.inputPerMillion
+          return rates[field]
+        }
+        const rangeOf = (field: 'inputPerMillion' | 'outputPerMillion' | 'cacheReadPerMillion' | 'cacheWritePerMillion'): [number, number] => {
+          const values = providerNodes.map(item => rateOf(item.node.activeRates, field))
+          return [Math.min(...values), Math.max(...values)]
+        }
+        const activePeak = providerNodes.find(item => item.node.activeSlotIndex >= 0)
+        const anySlot = providerNodes.some(item => item.node.slots.length > 0)
+        return {
+          model,
+          node: providerNodes[0]!.node,
+          cost: minCost,
+          maxCost,
+          providerCount: providerEntries.length,
+          providerRanges: {
+            input: rangeOf('inputPerMillion'),
+            output: rangeOf('outputPerMillion'),
+            cacheRead: rangeOf('cacheReadPerMillion'),
+            cacheWrite: rangeOf('cacheWritePerMillion'),
+          },
+          activeSlotOverride: activePeak !== undefined ? activePeak.node.slots[activePeak.node.activeSlotIndex] : undefined,
+          hasAnySlotOverride: anySlot,
+          specials: providerNodes.map(item => ({
+            kind: 'provider' as const,
+            providerLabel: item.label,
+            providerPeak: item.node.activeSlotIndex >= 0,
+            tier: undefined as ContextTier | undefined,
+            slot: undefined as DailySlot | undefined,
+            rates: item.node.activeRates,
+            cost: item.cost,
+          })),
+        }
+      }
       const node = hitNodeOf(model.rules, ctxTokens, nowMs)
       const isPeakNow = node.activeSlotIndex >= 0
       return {
         model,
         node,
         cost: simCostOf(scenario, node.activeRates),
+        maxCost: undefined as number | undefined,
+        providerCount: providerEntries.length,
+        providerRanges: undefined,
+        activeSlotOverride: undefined as DailySlot | undefined,
+        hasAnySlotOverride: false,
         specials: [
           ...(node.tier !== undefined
-            ? [{ kind: 'tier' as const, tier: node.tier, slot: undefined as DailySlot | undefined, rates: node.tier.rates, cost: simCostOf(scenario, node.tier.rates) }]
+            ? [{ kind: 'tier' as const, providerLabel: undefined as string | undefined, providerPeak: false, tier: node.tier, slot: undefined as DailySlot | undefined, rates: node.tier.rates, cost: simCostOf(scenario, node.tier.rates) }]
             : []),
           ...(isPeakNow
-            ? [{ kind: 'off-peak' as const, tier: undefined as ContextTier | undefined, slot: undefined as DailySlot | undefined, rates: node.baseRates, cost: simCostOf(scenario, node.baseRates) }]
+            ? [{ kind: 'off-peak' as const, providerLabel: undefined as string | undefined, providerPeak: false, tier: undefined as ContextTier | undefined, slot: undefined as DailySlot | undefined, rates: node.baseRates, cost: simCostOf(scenario, node.baseRates) }]
             : []),
           ...node.slots
             .filter((_, slotIndex) => slotIndex !== node.activeSlotIndex)
-            .map(slot => ({ kind: 'slot' as const, tier: undefined as ContextTier | undefined, slot, rates: slot.rates, cost: simCostOf(scenario, slot.rates) })),
+            .map(slot => ({ kind: 'slot' as const, providerLabel: undefined as string | undefined, providerPeak: false, tier: undefined as ContextTier | undefined, slot, rates: slot.rates, cost: simCostOf(scenario, slot.rates) })),
+          ...providerEntries.map(entry => {
+            const entryNode = hitNodeOf(entry.rules, ctxTokens, nowMs)
+            return {
+              kind: 'provider' as const,
+              providerLabel: pricingProviders?.[entry.providerId]?.label ?? entry.providerId,
+              providerPeak: entryNode.activeSlotIndex >= 0,
+              tier: undefined as ContextTier | undefined,
+              slot: undefined as DailySlot | undefined,
+              rates: entryNode.activeRates,
+              cost: simCostOf(scenario, entryNode.activeRates),
+            }
+          }),
         ],
       }
     })
-      .filter(({ model }) => query === '' || matchesPricingSearch(model, query))
+      .filter(({ model }) => query === '' || matchesPricingSearch(model, query, pricingProviders))
     if (sortMode === 'family') return withCost
     return [...withCost].sort((a, b) => (sortMode === 'cost-desc' ? b.cost - a.cost : a.cost - b.cost))
-  }, [sorted, scenario, query, sortMode, ctxTokens, nowMs])
+  }, [sorted, scenario, query, sortMode, ctxTokens, nowMs, pricingProviders])
   const anyDailySlots = useMemo(
-    () => rows.some(({ model }) => hasDailySlots(model.rules)),
+    () => rows.some(({ model }) => hasDailySlots(model.rules) || (model.providers?.some(entry => hasDailySlots(entry.rules)) ?? false)),
     [rows],
   )
   const anyHolidaySlots = useMemo(
-    () => rows.some(({ model }) => hasHolidayCalendarSlots(model.rules)),
+    () => rows.some(({ model }) => hasHolidayCalendarSlots(model.rules) || (model.providers?.some(entry => hasHolidayCalendarSlots(entry.rules)) ?? false)),
     [rows],
   )
 
@@ -583,10 +650,25 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map(({ model, node, cost, specials }) => {
-                    const billed = billedRates(node.activeRates, view)
+                  {rows.map(({ model, node, cost, maxCost, providerCount, providerRanges, activeSlotOverride, hasAnySlotOverride, specials }) => {
+                    const fmtRange = ([min, max]: [number, number]): string =>
+                      min === max
+                        ? formatRateWithSymbol(min, view)
+                        : `${formatRateWithSymbol(min, view)}–${formatRateWithSymbol(max, view)}`
+                    const billed = providerRanges !== undefined
+                      ? {
+                        input: fmtRange(providerRanges.input),
+                        output: fmtRange(providerRanges.output),
+                        cacheRead: fmtRange(providerRanges.cacheRead),
+                        cacheWrite: fmtRange(providerRanges.cacheWrite),
+                      }
+                      : billedRates(node.activeRates, view)
+                    const costText = maxCost !== undefined && maxCost !== cost
+                      ? `${formatCost(cost, view)}–${formatCost(maxCost, view)}`
+                      : formatCost(cost, view)
                     const expanded = expandedId === model.modelId
-                    const activeSlot = node.activeSlotIndex >= 0 ? node.slots[node.activeSlotIndex] : undefined
+                    const activeSlot = activeSlotOverride ?? (node.activeSlotIndex >= 0 ? node.slots[node.activeSlotIndex] : undefined)
+                    const hasAnySlots = hasAnySlotOverride || node.slots.length > 0
                     return (
                       <Fragment key={model.modelId}>
                         <tr
@@ -621,6 +703,13 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
                                 )
                                 : <span className={styles['arrowGap']} aria-hidden />}
                               <span className={styles['modelName']}>{model.modelId}</span>
+                              {providerCount > 0
+                                ? (
+                                  <span className={styles['providerTag']}>
+                                    {t('pricing.providerCount', { count: String(providerCount) })}
+                                  </span>
+                                )
+                                : null}
                               {activeSlot !== undefined
                                 ? (
                                   <span
@@ -630,7 +719,7 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
                                     {t('pricing.peak')}
                                   </span>
                                 )
-                                : node.slots.length > 0
+                                : hasAnySlots
                                   ? (
                                     <span
                                       className={styles['offPeakTag']}
@@ -649,7 +738,7 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
                           <td>{billed.output}</td>
                           <td>{billed.cacheRead}</td>
                           <td>{billed.cacheWrite}</td>
-                          <td>{formatCost(cost, view)}</td>
+                          <td>{costText}</td>
                         </tr>
                         {expanded
                           ? (
@@ -658,11 +747,13 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
                                 <div className={styles['specialRows']}>
                                   {specials.map((special, index) => {
                                     const specialBilled = billedRates(special.rates, view)
-                                    const label = special.kind === 'tier'
-                                      ? t('pricing.tier', { threshold: formatTokens(special.tier!.threshold) })
-                                      : special.kind === 'off-peak'
-                                        ? t('pricing.offPeak')
-                                        : slotCondition(special.slot!, t)
+                                    const label = special.kind === 'provider'
+                                      ? `${special.providerLabel!}${special.providerPeak ? ` · ${t('pricing.peak')}` : ''}`
+                                      : special.kind === 'tier'
+                                        ? t('pricing.tier', { threshold: formatTokens(special.tier!.threshold) })
+                                        : special.kind === 'off-peak'
+                                          ? t('pricing.offPeak')
+                                          : slotCondition(special.slot!, t)
                                     return (
                                       <div key={index} className={styles['specialRow']}>
                                         <span className={styles['specialLabel']}>{label}</span>
@@ -699,6 +790,9 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
           <PricingDialog
             model={detail.modelId}
             rules={detail.rules}
+            providerOnly={detail.providerOnly}
+            providerEntries={detail.providers}
+            providers={pricingProviders}
             view={view}
             onClose={() => setDetail(null)}
             t={t}

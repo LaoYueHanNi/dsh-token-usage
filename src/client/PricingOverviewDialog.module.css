@@ -470,6 +470,7 @@ th.modelHead {
 }
 
 /* Live peak / off-peak status badge beside models that carry dailySlots. */
+.providerTag,
 .peakTag,
 .offPeakTag {
   flex: none;
@@ -479,6 +480,12 @@ th.modelHead {
   line-height: 15px;
   border-radius: 8px;
   white-space: nowrap;
+}
+
+.providerTag {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
 }
 
 .peakTag {

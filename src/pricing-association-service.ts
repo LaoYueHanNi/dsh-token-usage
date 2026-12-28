@@ -80,7 +80,7 @@ export class PricingAssociationService {
         if (!context.available) throw new AssociationError('pricing-unavailable')
         if (context.resolveAutomatic(input.sourceModel).status === 'matched') throw new AssociationError('source-automatically-priced')
         const requested = (input as SavePricingAssociation).targetModelId
-        target = context.models.find(model => modelKey(model.modelId) === modelKey(requested))?.modelId
+        target = context.models.find(model => model.providerOnly !== true && modelKey(model.modelId) === modelKey(requested))?.modelId
         if (target === undefined) throw new AssociationError('target-unavailable')
       }
       if ((operation === 'delete' && current === undefined)

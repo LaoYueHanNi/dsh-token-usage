@@ -44,6 +44,8 @@ export interface BudgetGuardDeps {
   providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Reads the active user peak-pricing overrides. */
   peakRules?: () => readonly PeakRuleOverride[]
+  /** Reads runtime routeKey → canonicalProviderId aliases inferred from provider base URLs. */
+  providerPricingAliases?: () => Readonly<Record<string, string>>
   /** Reads the route key → display name mapping for friendly block messages. */
   providerNames?: () => Promise<Readonly<Record<string, string>>>
   /** Diagnostic sink; defaults to console. */
@@ -177,8 +179,9 @@ export class BudgetGuard {
     const excludedCostProviders = this.deps.excludedCostProviders?.()
     const providerCostMultipliers = this.deps.providerCostMultipliers?.()
     const peakRules = this.deps.peakRules?.()
+    const providerPricingAliases = this.deps.providerPricingAliases?.()
     const [context, providerNames] = await Promise.all([
-      readPricingContext(dataDir, this.logger, peakRules),
+      readPricingContext(dataDir, this.logger, peakRules, providerPricingAliases),
       this.deps.providerNames !== undefined
         ? this.deps.providerNames().catch(() => undefined)
         : Promise.resolve(undefined),
@@ -188,7 +191,7 @@ export class BudgetGuard {
       fingerprint: context.fingerprint,
       isCurrent: async () =>
         this.deps.dir() === dataDir
-        && (await readPricingContext(dataDir, this.logger, this.deps.peakRules?.())).fingerprint === context.fingerprint,
+        && (await readPricingContext(dataDir, this.logger, this.deps.peakRules?.(), this.deps.providerPricingAliases?.())).fingerprint === context.fingerprint,
     })
     return evaluateGlobalBudget(whole, context, config, currency, nowMs, excludedCostProviders, providerNames, providerCostMultipliers)
   }

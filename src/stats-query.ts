@@ -201,6 +201,8 @@ export interface LoadCostedStatsOptions {
   excludedCostProviders?: ReadonlySet<string>
   providerCostMultipliers?: ReadonlyMap<string, number>
   peakRules?: readonly PeakRuleOverride[]
+  /** Runtime routeKey → canonicalProviderId aliases inferred from provider base URLs. */
+  providerPricingAliases?: Readonly<Record<string, string>>
   /** Whether to compute multi-week `heatmapDays` for whole-scope views (default `true`). */
   includeHeatmap?: boolean
   /** Whether to compute `periodComparison` for bounded whole-scope ranges (default `true`). */
@@ -277,7 +279,7 @@ export async function loadAlertsStatsBase(options: LoadCostedStatsOptions): Prom
     childGroups = resolved.childGroups
   }
 
-  const context = await readPricingContext(dataDir, logger, options.peakRules)
+  const context = await readPricingContext(dataDir, logger, options.peakRules, options.providerPricingAliases)
   throwIfAborted(signal)
   const resolve = createPricingRateResolver(context)
 
@@ -300,7 +302,7 @@ export async function loadAlertsStatsBase(options: LoadCostedStatsOptions): Prom
   const whole = await buildSummary(dataDir, now, resolve, logger, {
     fingerprint: context.fingerprint,
     isCurrent: async () => options.isCurrentDir()
-      && (await readPricingContext(dataDir, logger, options.peakRules)).fingerprint === context.fingerprint,
+      && (await readPricingContext(dataDir, logger, options.peakRules, options.providerPricingAliases)).fingerprint === context.fingerprint,
   })
   throwIfAborted(signal)
 

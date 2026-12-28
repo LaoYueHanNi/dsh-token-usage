@@ -1575,16 +1575,34 @@ export interface DeletePricingAssociation {
   directoryToken: string
 }
 
+export type ProviderPricingKind = 'official' | 'gateway' | 'host' | 'subscription'
+
+export interface ProviderPricingMeta {
+  label: string
+  kind?: ProviderPricingKind
+  aliases?: readonly string[]
+  url?: string
+}
+
+export interface ProviderModelRates {
+  providerId: string
+  rules: ModelRates
+}
+
 export interface ModelResolution {
   rawName: string
-  status: 'matched' | 'unmatched' | 'ambiguous'
+  status: 'matched' | 'provider-required' | 'unmatched' | 'ambiguous'
   modelId?: string
+  /** Canonical provider ID selected from the model's `providers[]` list when provider-specific pricing matched. */
+  providerId?: string
+  /** Available canonical provider IDs when `status === 'provider-required'`. */
+  availableProviders?: readonly string[]
   method?: 'id' | 'normalized-id' | 'pattern' | 'manual' | 'custom'
   strippedPrefix: boolean
   candidates: string[]
   association?: PricingAssociationStatus
   customPrice?: CustomModelPriceStatus
-  /** Preserves the unmatched/ambiguous reason when a manual choice is active. */
+  /** Preserves the unmatched/ambiguous/provider-required reason when a manual choice is active. */
   automatic?: ModelResolution
 }
 
@@ -1599,6 +1617,10 @@ export interface PricingOverviewModel {
   aliasPatterns: readonly string[]
   /** The feed's upstream family grouping; absent rows group under `other`. */
   family?: string
+  /** True when the model has no official root pricing and only prices through `providers`. */
+  providerOnly?: true
+  /** Optional per-provider / subscription pricing overrides. */
+  providers?: readonly ProviderModelRates[]
   rules: ModelRates
 }
 
@@ -1609,6 +1631,8 @@ export interface PricingOverviewPayload {
   feedVersion?: number
   pricingUnavailableReason?: PricingUnavailableReason
   costState?: CostState
+  /** Optional canonical provider/subscription metadata from the cloud feed. */
+  providers?: Readonly<Record<string, ProviderPricingMeta>>
   models: readonly PricingOverviewModel[]
   /** The display currency the page converts rate figures into. Amounts on
    * the wire (rules rates) remain RMB. */

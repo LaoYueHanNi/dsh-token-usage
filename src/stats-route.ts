@@ -285,6 +285,8 @@ export interface StatsRouteOptions {
   providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Reads the active user peak-pricing overrides per request. */
   peakRules?: () => readonly PeakRuleOverride[]
+  /** Reads runtime routeKey → canonicalProviderId aliases inferred from provider base URLs. */
+  providerPricingAliases?: () => Readonly<Record<string, string>>
   /** Optional hook awaited before reading pricing so a first-launch sync can land (or seed) cleanly. */
   ensurePricingReady?: (dataDir: string) => Promise<void>
 }
@@ -441,9 +443,10 @@ export function createPricingRoute(dir: () => string, options: PricingRouteOptio
           await options.ensurePricingReady(dataDir).catch(() => {})
         }
         const context = await readPricingContext(dataDir, logger)
-        const { models, usdExchangeRate } = context
+        const { models, providers, usdExchangeRate } = context
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
         res.end(JSON.stringify({
+          ...(Object.keys(providers).length > 0 ? { providers } : {}),
           models,
           ...(context.feedVersion !== undefined ? { feedVersion: context.feedVersion } : {}),
           costState: context.available ? 'ready' : 'pricing-unavailable',
@@ -744,6 +747,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const excludedCostProviders = options.excludedCostProviders?.()
         const providerCostMultipliers = options.providerCostMultipliers?.()
         const peakRules = options.peakRules?.()
+        const providerPricingAliases = options.providerPricingAliases?.()
         const serializedMultipliers = serializeProviderCostMultipliers(providerCostMultipliers)
         const isProvidersOnly = filter.fields === 'providers'
         const isAlertsOnly = filter.fields === 'alerts'
@@ -761,6 +765,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             needAllRecords: false,
             ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
             ...(peakRules !== undefined ? { peakRules } : {}),
+            ...(providerPricingAliases !== undefined ? { providerPricingAliases } : {}),
             nowMs: asOf,
             logger,
           })
@@ -912,6 +917,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             needAllRecords: true,
             ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
             ...(peakRules !== undefined ? { peakRules } : {}),
+            ...(providerPricingAliases !== undefined ? { providerPricingAliases } : {}),
             nowMs: asOf,
             logger,
           })
@@ -1049,6 +1055,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
           ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
           ...(peakRules !== undefined ? { peakRules } : {}),
+          ...(providerPricingAliases !== undefined ? { providerPricingAliases } : {}),
           nowMs: asOf,
           logger,
         })

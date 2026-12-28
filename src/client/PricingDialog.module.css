@@ -29,6 +29,29 @@
   margin-bottom: 8px;
 }
 
+.dialogTitleWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.helpBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  cursor: help;
+}
+
 .dialogTitle {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -36,6 +59,36 @@
   font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.providerTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.providerTab {
+  padding: 2px 9px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.providerTab:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-interactive-bg-hover);
+}
+
+.providerTab[aria-selected='true'] {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent);
 }
 
 .dialogClose {

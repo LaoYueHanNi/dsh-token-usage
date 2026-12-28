@@ -11,14 +11,15 @@
  * @module token-usage/client/PricingDialog
  */
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ContextTier, DailySlot, ModelPricing, ModelRates, RateWindow } from '../wire.ts'
+import type { ContextTier, DailySlot, ModelPricing, ModelRates, ProviderModelRates, ProviderPricingMeta, RateWindow } from '../wire.ts'
 import { formatUtcOffset, hasDailySlots, SLOT_TZ_OFFSET_HOURS } from '../wire.ts'
 import { dayKeyOf } from './day.ts'
 import { formatRate, formatRateWithSymbol, formatTokens } from './format.ts'
 import type { CurrencyView } from './format.ts'
+import { HoverHint } from './HoverHint.tsx'
 import styles from './PricingDialog.module.css'
 
 /** The four base rates of one model as display text (symbol included,
@@ -281,14 +282,22 @@ export function ModelPriceTable({ rules, view, t }: {
  * every close path funnels through the dialog's `close` event, which clears
  * the selection and unmounts it.
  */
-export function PricingDialog({ model, rules, view, onClose, t }: {
+export function PricingDialog({ model, rules, view, onClose, t, providerOnly, providerEntries, providers }: {
   model: string
   rules: ModelRates
   view: CurrencyView
   onClose: () => void
   t: TranslateNS<'token-usage'>
+  providerOnly?: boolean | undefined
+  providerEntries?: readonly ProviderModelRates[] | undefined
+  providers?: Readonly<Record<string, ProviderPricingMeta>> | undefined
 }): ReactNode {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const [selectedProviderId, setSelectedProviderId] = useState<string>(() =>
+    providerOnly === true && providerEntries !== undefined && providerEntries.length > 0
+      ? providerEntries[0]!.providerId
+      : '',
+  )
   // The backdrop-close press guard: a text-selection drag released outside
   // the dialog lands its click on the dialog element (the click fires on
   // the press/release targets' common ancestor, and outside a top-layer
@@ -300,6 +309,18 @@ export function PricingDialog({ model, rules, view, onClose, t }: {
     const dialog = dialogRef.current
     if (dialog !== null && !dialog.open) dialog.showModal()
   }, [])
+  useEffect(() => {
+    setSelectedProviderId(
+      providerOnly === true && providerEntries !== undefined && providerEntries.length > 0
+        ? providerEntries[0]!.providerId
+        : '',
+    )
+  }, [model, providerOnly, providerEntries])
+  const hasProviders = providerEntries !== undefined && providerEntries.length > 0
+  const activeEntry = hasProviders && selectedProviderId !== ''
+    ? providerEntries.find(entry => entry.providerId === selectedProviderId)
+    : undefined
+  const activeRules = activeEntry !== undefined ? activeEntry.rules : rules
   return (
     <dialog
       ref={dialogRef}
@@ -317,7 +338,16 @@ export function PricingDialog({ model, rules, view, onClose, t }: {
       onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
     >
       <div className={styles['dialogHead']}>
-        <span className={styles['dialogTitle']}>{model}</span>
+        <span className={styles['dialogTitleWrap']}>
+          <span className={styles['dialogTitle']}>{model}</span>
+          {providerOnly === true
+            ? (
+              <HoverHint label={t('pricing.providerOnlyHint')} side="bottom" align="start" maxWidth={320}>
+                <span className={styles['helpBadge']} tabIndex={0} role="note" aria-label={t('card.hintBadgeAria')}>?</span>
+              </HoverHint>
+            )
+            : null}
+        </span>
         <button
           type="button"
           className={styles['dialogClose']}
@@ -327,7 +357,38 @@ export function PricingDialog({ model, rules, view, onClose, t }: {
           ✕
         </button>
       </div>
-      <ModelPriceTable rules={rules} view={view} t={t} />
+      {hasProviders
+        ? (
+          <div className={styles['providerTabs']} role="tablist">
+            {providerOnly !== true
+              ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedProviderId === ''}
+                  className={styles['providerTab']}
+                  onClick={() => setSelectedProviderId('')}
+                >
+                  {t('pricing.providerOfficial')}
+                </button>
+              )
+              : null}
+            {providerEntries.map(entry => (
+              <button
+                key={entry.providerId}
+                type="button"
+                role="tab"
+                aria-selected={selectedProviderId === entry.providerId}
+                className={styles['providerTab']}
+                onClick={() => setSelectedProviderId(entry.providerId)}
+              >
+                {providers?.[entry.providerId]?.label ?? entry.providerId}
+              </button>
+            ))}
+          </div>
+        )
+        : null}
+      <ModelPriceTable rules={activeRules} view={view} t={t} />
     </dialog>
   )
 }

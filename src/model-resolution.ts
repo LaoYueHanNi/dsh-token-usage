@@ -1,8 +1,10 @@
-import type { ModelResolution } from './wire.ts'
+import type { ModelResolution, ProviderPricingMeta } from './wire.ts'
 
 export interface ModelIdentity {
   modelId: string
   aliasPatterns?: readonly string[]
+  providerOnly?: boolean
+  providers?: readonly { providerId: string }[]
 }
 
 /** Full-name comparison only: spelling remains intact in records and displays. */
@@ -11,6 +13,45 @@ export const modelKey = (name: string): string => name.toLowerCase()
 export function providerSuffix(name: string): string | undefined {
   const parts = name.split('/')
   return parts.length > 1 && parts.every(part => part !== '') ? parts.at(-1) : undefined
+}
+
+/** Split a non-empty slash-delimited route into segments; rejects empty segments. */
+function routeSegments(name: string): string[] | undefined {
+  if (!name.includes('/')) return undefined
+  const parts = name.split('/')
+  return parts.length > 1 && parts.every(part => part !== '') ? parts : undefined
+}
+
+/** Build ASCII case-folded lookup mapping every canonical provider ID and alias to its canonical ID. */
+export function buildProviderIndex(
+  providers?: Readonly<Record<string, Pick<ProviderPricingMeta, 'aliases'>>>,
+): Map<string, string> {
+  const index = new Map<string, string>()
+  if (providers === undefined) return index
+  for (const [id, meta] of Object.entries(providers)) {
+    index.set(modelKey(id), id)
+    for (const alias of meta.aliases ?? []) {
+      index.set(modelKey(alias), id)
+    }
+  }
+  return index
+}
+
+/** Normalize a raw provider key against the cloud registry and optional runtime URL-inferred aliases. */
+export function normalizeProviderKey(
+  providerIndex: ReadonlyMap<string, string>,
+  rawProvider?: string,
+  runtimeProviderAliases?: Readonly<Record<string, string>>,
+): string | undefined {
+  if (rawProvider === undefined || rawProvider === '') return undefined
+  const folded = modelKey(rawProvider)
+  const direct = providerIndex.get(folded)
+  if (direct !== undefined) return direct
+  if (runtimeProviderAliases !== undefined) {
+    const mapped = runtimeProviderAliases[rawProvider] ?? runtimeProviderAliases[folded]
+    if (mapped !== undefined) return providerIndex.get(modelKey(mapped))
+  }
+  return undefined
 }
 
 /** Parse the upstream portable subset rather than accepting arbitrary JS regex. */
@@ -65,10 +106,16 @@ export function validateModelIdentities(models: readonly ModelIdentity[]): void 
   }
 }
 
-export function createModelResolver(models: readonly ModelIdentity[]): (name: string) => ModelResolution {
+export function createModelResolver(
+  models: readonly ModelIdentity[],
+  providers?: Readonly<Record<string, Pick<ProviderPricingMeta, 'aliases'>>>,
+  runtimeProviderAliases?: Readonly<Record<string, string>>,
+): (name: string, provider?: string) => ModelResolution {
   validateModelIdentities(models)
+  const providerIndex = buildProviderIndex(providers)
   const ids = new Map<string, Set<string>>()
   const patterns: Array<{ modelId: string; regex: RegExp }> = []
+  const metaById = new Map<string, { providerOnly: boolean; providerIds: readonly string[]; providerSet: ReadonlySet<string> }>()
   const add = (index: Map<string, Set<string>>, name: string, id: string): void => {
     const key = modelKey(name)
     const hits = index.get(key) ?? new Set<string>()
@@ -78,39 +125,95 @@ export function createModelResolver(models: readonly ModelIdentity[]): (name: st
   for (const model of models) {
     add(ids, model.modelId, model.modelId)
     for (const pattern of model.aliasPatterns ?? []) patterns.push({ modelId: model.modelId, regex: compileAliasPattern(pattern) })
+    const providerIds = (model.providers ?? []).map(entry => entry.providerId)
+    metaById.set(model.modelId, {
+      providerOnly: model.providerOnly === true,
+      providerIds,
+      providerSet: new Set(providerIds),
+    })
   }
   const cache = new Map<string, ModelResolution>()
-  return (rawName): ModelResolution => {
-    const cached = cache.get(rawName)
+  return (rawName, rawProvider): ModelResolution => {
+    const cacheKey = rawProvider === undefined || rawProvider === '' ? rawName : `${rawName}\0${rawProvider}`
+    const cached = cache.get(cacheKey)
     if (cached !== undefined) return cached
-    const suffix = providerSuffix(rawName)
-    const resultOf = (hits: Set<string>, method: NonNullable<ModelResolution['method']>, strippedPrefix: boolean): ModelResolution => {
-      const candidates = [...hits].sort()
-      return candidates.length === 1
-        ? { rawName, status: 'matched', modelId: candidates[0]!, method, strippedPrefix, candidates: [] }
-        : { rawName, status: 'ambiguous', method, strippedPrefix, candidates }
+
+    const explicitProvider = normalizeProviderKey(providerIndex, rawProvider, runtimeProviderAliases)
+    const segments = routeSegments(rawName)
+    const suffix = segments !== undefined ? segments.at(-1) : undefined
+    const leadingProvider = segments !== undefined ? providerIndex.get(modelKey(segments[0]!)) : undefined
+    const restAfterProvider = leadingProvider !== undefined && segments !== undefined
+      ? segments.slice(1).join('/')
+      : undefined
+
+    const idCandidates: Array<[string, boolean]> = [[rawName, false]]
+    if (restAfterProvider !== undefined && restAfterProvider !== rawName && restAfterProvider !== suffix) {
+      idCandidates.push([restAfterProvider, true])
     }
+    if (suffix !== undefined) idCandidates.push([suffix, true])
+
+    const patternCandidates = idCandidates.map(([candidate]) => candidate)
+
+    const finalize = (
+      hits: Set<string>,
+      method: NonNullable<ModelResolution['method']>,
+      strippedPrefix: boolean,
+    ): ModelResolution => {
+      const candidates = [...hits].sort()
+      if (candidates.length !== 1) {
+        return { rawName, status: 'ambiguous', method, strippedPrefix, candidates }
+      }
+      const modelId = candidates[0]!
+      const meta = metaById.get(modelId)
+      const effectiveProvider = explicitProvider ?? (strippedPrefix ? leadingProvider : undefined)
+      if (effectiveProvider !== undefined && meta?.providerSet.has(effectiveProvider)) {
+        return {
+          rawName,
+          status: 'matched',
+          modelId,
+          providerId: effectiveProvider,
+          method,
+          strippedPrefix,
+          candidates: [],
+        }
+      }
+      if (meta?.providerOnly) {
+        return {
+          rawName,
+          status: 'provider-required',
+          modelId,
+          availableProviders: meta.providerIds,
+          method,
+          strippedPrefix,
+          candidates: [],
+        }
+      }
+      return { rawName, status: 'matched', modelId, method, strippedPrefix, candidates: [] }
+    }
+
     let result: ModelResolution | undefined
-    for (const [candidate, normalized] of [[rawName, false], ...(suffix === undefined ? [] : [[suffix, true]])] as Array<[string, boolean]>) {
+    for (const [candidate, normalized] of idCandidates) {
       const idHits = ids.get(modelKey(candidate))
-      if (idHits !== undefined) result = resultOf(idHits, normalized ? 'normalized-id' : 'id', normalized)
-      if (result !== undefined) break
+      if (idHits !== undefined) {
+        result = finalize(idHits, normalized ? 'normalized-id' : 'id', normalized)
+        break
+      }
     }
     if (result === undefined && rawName !== '') {
       const hits = new Set<string>()
       let strippedPrefix = false
       for (const { modelId, regex } of patterns) {
-        for (const candidate of suffix === undefined ? [rawName] : [rawName, suffix]) {
+        for (const candidate of patternCandidates) {
           if (matchesAliasPattern(regex, candidate)) {
             hits.add(modelId)
             if (candidate !== rawName) strippedPrefix = true
           }
         }
       }
-      if (hits.size > 0) result = resultOf(hits, 'pattern', strippedPrefix)
+      if (hits.size > 0) result = finalize(hits, 'pattern', strippedPrefix)
     }
     result ??= { rawName, status: 'unmatched', strippedPrefix: false, candidates: [] }
-    cache.set(rawName, result)
+    cache.set(cacheKey, result)
     return result
   }
 }

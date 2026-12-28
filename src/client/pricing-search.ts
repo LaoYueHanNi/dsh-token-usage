@@ -1,5 +1,5 @@
-import type { PricingOverviewModel } from '../wire.ts'
-import { compileAliasPattern, matchesAliasPattern } from '../model-resolution.ts'
+import type { PricingOverviewModel, ProviderPricingMeta } from '../wire.ts'
+import { compileAliasPattern, matchesAliasPattern, providerSuffix } from '../model-resolution.ts'
 
 const patternCache = new WeakMap<PricingOverviewModel, RegExp[]>()
 
@@ -21,9 +21,27 @@ export function sortPricingModels(models: readonly PricingOverviewModel[]): Pric
 }
 
 /** Substrings are a search aid only; server resolution determines identity. */
-export function matchesPricingSearch(model: PricingOverviewModel, query: string): boolean {
+export function matchesPricingSearch(
+  model: PricingOverviewModel,
+  query: string,
+  providers?: Readonly<Record<string, ProviderPricingMeta>>,
+): boolean {
   if (query === '') return true
   const needle = query.toLowerCase()
-  return model.modelId.toLowerCase().includes(needle) || (model.family ?? 'other').toLowerCase().includes(needle)
-    || patternsOf(model).some(regex => matchesAliasPattern(regex, query))
+  const suffix = providerSuffix(query)
+  if (model.modelId.toLowerCase().includes(needle) || (model.family ?? 'other').toLowerCase().includes(needle)) {
+    return true
+  }
+  if (suffix !== undefined && model.modelId.toLowerCase() === suffix.toLowerCase()) return true
+  if (patternsOf(model).some(regex => matchesAliasPattern(regex, query) || (suffix !== undefined && matchesAliasPattern(regex, suffix)))) {
+    return true
+  }
+  if (model.providers !== undefined && model.providers.length > 0) {
+    return model.providers.some(entry => {
+      const meta = providers?.[entry.providerId]
+      const names = [entry.providerId, meta?.label ?? '', ...(meta?.aliases ?? [])]
+      return names.some(name => name !== '' && name.toLowerCase().includes(needle))
+    })
+  }
+  return false
 }

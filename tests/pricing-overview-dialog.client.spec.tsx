@@ -607,4 +607,76 @@ describe('PricingOverviewDialog', () => {
     expect(within(dialog).getByText(/周一至周五（节假日除外）/)).toBeTruthy()
     expect(within(dialog).getByText(t('pricing.tzHolidayNote'))).toBeTruthy()
   })
+
+  it('displays provider rate ranges, expandable provider rows, and provider tabs for providerOnly models', async () => {
+    const providerModel: PricingOverviewModel = {
+      modelId: 'deepseek-v4.1-flash-fast',
+      family: 'deepseek',
+      aliasPatterns: ['^deepseek-v4(\\.|-)?1-flash-1214-fast$'],
+      providerOnly: true,
+      rules: {
+        base: { inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0, cacheWritePerMillion: 0 },
+        contextTiers: [],
+        dailySlots: [],
+        timeRules: [],
+      },
+      providers: [
+        {
+          providerId: 'commandcode',
+          rules: {
+            base: { inputPerMillion: 1.12, outputPerMillion: 4.06, cacheReadPerMillion: 0.112, cacheWritePerMillion: 0 },
+            contextTiers: [],
+            dailySlots: [],
+            timeRules: [],
+          },
+        },
+        {
+          providerId: 'opencode-go',
+          rules: {
+            base: { inputPerMillion: 2.1, outputPerMillion: 8.4, cacheReadPerMillion: 0.042, cacheWritePerMillion: 0 },
+            contextTiers: [],
+            dailySlots: [],
+            timeRules: [],
+          },
+        },
+      ],
+    }
+    const payload: PricingOverviewPayload = {
+      ...OVERVIEW,
+      providers: {
+        commandcode: { label: 'Command Code', kind: 'gateway', aliases: ['command-code'] },
+        'opencode-go': { label: 'OpenCode Go', kind: 'subscription' },
+      },
+      models: [providerModel],
+    }
+    stubFetch(async () => ({ ok: true, json: async () => payload }))
+    render(
+      <PricingOverviewDialog
+        usedModels={USED}
+        view={{ symbol: '￥', rate: 1 }}
+        onClose={() => {}}
+        nowMs={Date.UTC(2026, 9, 8, 4, 30)}
+        t={t}
+      />,
+    )
+    const dialog = await screen.findByRole('dialog', { name: '定价表' })
+    expect(await within(dialog).findByText('deepseek-v4.1-flash-fast')).toBeTruthy()
+    expect(within(dialog).getByText('2 渠道')).toBeTruthy()
+    // Shows rate range rather than placeholder ¥0
+    expect(within(dialog).getByText('￥1.12–￥2.10')).toBeTruthy()
+    // Expanding lists each provider row
+    fireEvent.click(within(dialog).getByRole('button', { name: '展开定价条件' }))
+    expect(within(dialog).getByText('Command Code')).toBeTruthy()
+    expect(within(dialog).getByText('OpenCode Go')).toBeTruthy()
+    // Clicking the model row opens the detail dialog with provider tabs
+    fireEvent.click(within(dialog).getByRole('button', { name: '查看 deepseek-v4.1-flash-fast 定价' }))
+    const detail = await screen.findByRole('dialog', { name: '模型定价' })
+    const ccTab = within(detail).getByRole('tab', { name: 'Command Code' })
+    const goTab = within(detail).getByRole('tab', { name: 'OpenCode Go' })
+    expect(ccTab.getAttribute('aria-selected')).toBe('true')
+    expect(within(detail).getByText('￥1.12')).toBeTruthy()
+    fireEvent.click(goTab)
+    expect(goTab.getAttribute('aria-selected')).toBe('true')
+    expect(within(detail).getByText('￥2.10')).toBeTruthy()
+  })
 })

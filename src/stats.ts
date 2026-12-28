@@ -1209,6 +1209,8 @@ export function attachCosts(
   const modelExcludedCosts = new Map<string, number>()
   const pricedExcludedModelKeys = new Set<string>()
   const billedModelKeys = new Set<string>()
+  const unpricedModelKeys = new Set<string>()
+  const pricedModelProvider = new Map<string, string>()
   const excludedModelKeys = new Set<string>()
   const dayCosts = new Map<string, number>()
   const dayBucketCosts = new Map<string, BucketCosts>()
@@ -1259,7 +1261,13 @@ export function attachCosts(
       continue
     }
     if (canonicalModelKey !== '') billedModelKeys.add(canonicalModelKey)
-    if (rules === undefined) continue
+    if (rules === undefined) {
+      if (canonicalModelKey !== '') unpricedModelKeys.add(canonicalModelKey)
+      continue
+    }
+    if (canonicalModelKey !== '' && row.provider !== undefined && row.provider !== '' && !pricedModelProvider.has(canonicalModelKey)) {
+      pricedModelProvider.set(canonicalModelKey, row.provider)
+    }
     const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
     const rowBuckets = scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier)
     const cost = totalBucketCost(rowBuckets)
@@ -1443,6 +1451,8 @@ export function attachCosts(
     : byModel
       .filter(row => {
         if (row.allCostExcluded === true) return false
+        const key = modelKey(row.model)
+        if (billedModelKeys.has(key)) return unpricedModelKeys.has(key)
         return context !== undefined ? context.resolveModel(row.model).status !== 'matched' : pricing[row.model] === undefined
       })
       .map(row => row.model)
@@ -1525,7 +1535,14 @@ export function attachCosts(
       return covered.length > 0 ? { cloudCoveredCustomPrices: covered } : {}
     })(),
     ...(context?.unavailableReason !== undefined ? { pricingUnavailableReason: context.unavailableReason } : {}),
-    modelResolutions: context === undefined ? [] : summary.byModel.map(row => context.resolveModel(row.model)),
+    modelResolutions: context === undefined ? [] : summary.byModel.map(row => {
+      const key = modelKey(row.model)
+      if (!unpricedModelKeys.has(key)) {
+        const provider = pricedModelProvider.get(key)
+        if (provider !== undefined) return context.resolveModel(row.model, provider)
+      }
+      return context.resolveModel(row.model)
+    }),
     unpricedModels,
     pricing,
     byDay,

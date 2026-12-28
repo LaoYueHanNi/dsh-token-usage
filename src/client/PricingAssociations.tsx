@@ -259,7 +259,7 @@ export function PricingAssociationDialog({ initialSource, view, t, onClose, retu
   const canSave = writable && snapshot?.pricingAvailable && ready && state.value.pricing !== null && state.value.pricing.costState !== 'pricing-unavailable'
     && automatic !== undefined && automatic.status !== 'matched' && selected !== undefined && source !== null
   const searchModelId = modelKey(query.trim())
-  const candidates = searchModelId === '' ? [] : models.filter(model => modelKey(model.modelId).includes(searchModelId))
+  const candidates = searchModelId === '' ? [] : models.filter(model => model.providerOnly !== true && modelKey(model.modelId).includes(searchModelId))
 
   const reload = (): void => { setOverride(null); setError(null); retry() }
 
