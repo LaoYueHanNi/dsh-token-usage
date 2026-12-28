@@ -175,7 +175,7 @@
 /* Hover/focus popover portaled to document.body and positioned via useFloatingOverlay. */
 .tooltip {
   position: fixed;
-  z-index: 60;
+  z-index: 1100;
   pointer-events: none;
   max-width: min(280px, calc(100vw - 24px));
   padding: 6px 8px;
