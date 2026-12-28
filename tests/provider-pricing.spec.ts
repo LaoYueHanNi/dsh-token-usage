@@ -284,12 +284,19 @@ describe('two-dimensional provider pricing resolution', () => {
     expect(costed.unpricedModels).toEqual([])
     expect(costed.modelResolutions.find(r => r.modelId === 'deepseek-v4.1-flash-fast')?.status).toBe('matched')
 
+    const fastModelRow = costed.byModel.find(r => r.model === 'deepseek-v4.1-flash-fast')
+    expect(fastModelRow?.byProvider?.map(p => ({ provider: p.provider, cost: Number(p.cost.toFixed(4)), unpriced: p.unpriced }))).toEqual([
+      { provider: 'commandcode', cost: Number(expectedCc.toFixed(4)), unpriced: undefined },
+      { provider: 'opencode-go', cost: Number(expectedOg.toFixed(4)), unpriced: undefined },
+    ])
+
     // Verify peak resolution directly for Command Code on National Day
     const ccRules = context.ratesForModel('deepseek/deepseek-v4.1-flash-fast', 'commandcode')!
     expect(resolveRate(ccRules, oct1PeakMs, 0).prices.inputPerMillion).toBe(2.24)
     expect(resolveRate(ccRules, oct8OffMs, 0).prices.inputPerMillion).toBe(1.12)
 
     // When an unconfigured custom proxy runs the same providerOnly model, it surfaces in unpricedModels
+    // and only the unpriced route subrow is flagged `unpriced: true` while matched routes keep their costs.
     const mixed = attachCosts(
       {
         dataDir: '/tmp',
@@ -311,6 +318,41 @@ describe('two-dimensional provider pricing resolution', () => {
     )
     expect(mixed.unpricedModels).toEqual(['deepseek-v4.1-flash-fast'])
     expect(mixed.totalCost).toBeCloseTo(expectedCc + expectedOg, 6)
+    const mixedFastRow = mixed.byModel.find(r => r.model === 'deepseek-v4.1-flash-fast')
+    expect(mixedFastRow?.cost).toBeCloseTo(expectedCc + expectedOg, 6)
+    expect(mixedFastRow?.byProvider?.find(p => p.provider === 'unlisted-proxy')?.unpriced).toBe(true)
+    expect(mixedFastRow?.byProvider?.find(p => p.provider === 'commandcode')?.unpriced).toBeUndefined()
+  })
+
+  it('marks normalized providerOnly variant rawNames as matched when all routes are priced', () => {
+    const offMs = Date.parse('2026-12-28T21:40:00+08:00')
+    const resolver = createPricingRateResolver(context)
+    const records: UsageRecord[] = [
+      {
+        requestId: 'v1',
+        time: offMs,
+        sessionId: 's1',
+        model: 'deepseek-v4.1-flash-1214-fast',
+        provider: 'commandcode',
+        usage: { inputTokens: 100_000, outputTokens: 10_000, cacheReadTokens: 50_000 },
+      },
+      {
+        requestId: 'v2',
+        time: offMs + 1000,
+        sessionId: 's1',
+        model: 'deepseek-v4-1-flash-1214-fast',
+        provider: 'opencode-go',
+        usage: { inputTokens: 100_000, outputTokens: 10_000, cacheReadTokens: 50_000 },
+      },
+    ]
+    const costed = attachCosts(
+      { dataDir: '/tmp', ...summarizeRecords(records, resolver) },
+      context.table,
+      context.canonical,
+      context,
+    )
+    expect(costed.unpricedModels).toEqual([])
+    expect(costed.modelResolutions.every(r => r.status === 'matched')).toBe(true)
   })
 
   it('ships a valid v170 bundled offline pricing seed with DeepSeek V4.1 Flash Fast', async () => {

@@ -587,6 +587,11 @@
   font-weight: 500;
 }
 
+.perfSubRow .rowNums,
+.perfSubRow .rowCost {
+  font-size: 11px;
+}
+
 /* Session rows: two lines (title + figures, then directory · activity);
  * the bar track does not render. The figures and cost cells are the same
  * compact grammar every list reads — the user pinned the three lists to

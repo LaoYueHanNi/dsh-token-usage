@@ -43,6 +43,7 @@ import type {
   GlobalModelTrailSegment,
   ModelSwitchSegment,
   ModelProviderPerf,
+  ModelProviderUsage,
   StatsScope,
   ModelPerf,
   ModelRates,
@@ -1235,21 +1236,51 @@ export function attachCosts(
   // source — summarize, merge, filter and session refolds). Only successful
   // requests contribute a cell: a failure-only route has no performance
   // figure to show and would just add an empty subrow.
-  const modelProviderTotals = new Map<string, { model: string, provider: string, totals: UsageTotals }>()
+  const modelProviderTotals = new Map<string, {
+    model: string
+    provider: string
+    totals: UsageTotals
+    cost: number
+    excludedCost: number
+    unpriced: boolean
+    costExcluded: boolean
+    pricedExcluded: boolean
+  }>()
   for (const row of summary.rateRows) {
     const provider = row.provider ?? ''
     const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
     const rules = rulesOf(row.model, row.provider)
     const canonicalModelKey = row.model !== '' ? modelKey(canonicalName(row.model, canonical)) : ''
+    const rawModelKey = row.model !== '' ? modelKey(row.model) : ''
+    let splitCell: {
+      model: string
+      provider: string
+      totals: UsageTotals
+      cost: number
+      excludedCost: number
+      unpriced: boolean
+      costExcluded: boolean
+      pricedExcluded: boolean
+    } | undefined
     if (canonicalModelKey !== '' && row.totals.requests > 0) {
       const splitKey = `${canonicalModelKey}\n${provider}`
-      const cell = modelProviderTotals.get(splitKey) ?? { model: canonicalModelKey, provider, totals: emptyTotals() }
-      addTotals(cell.totals, row.totals)
-      modelProviderTotals.set(splitKey, cell)
+      splitCell = modelProviderTotals.get(splitKey) ?? {
+        model: canonicalModelKey,
+        provider,
+        totals: emptyTotals(),
+        cost: 0,
+        excludedCost: 0,
+        unpriced: false,
+        costExcluded: false,
+        pricedExcluded: false,
+      }
+      addTotals(splitCell.totals, row.totals)
+      modelProviderTotals.set(splitKey, splitCell)
     }
     if (excluded) {
       excludedProvidersInWindow.add(provider)
       if (canonicalModelKey !== '') excludedModelKeys.add(canonicalModelKey)
+      if (splitCell !== undefined) splitCell.costExcluded = true
       if (rules === undefined) continue
       const rowBuckets = costBucketsOf(row.totals, ratesForKey(rules, row.rate))
       const refCost = totalBucketCost(rowBuckets)
@@ -1258,19 +1289,31 @@ export function attachCosts(
       pricedExcludedProviders.add(provider)
       modelExcludedCosts.set(row.model, (modelExcludedCosts.get(row.model) ?? 0) + refCost)
       if (canonicalModelKey !== '') pricedExcludedModelKeys.add(canonicalModelKey)
+      if (splitCell !== undefined) {
+        splitCell.excludedCost += refCost
+        splitCell.pricedExcluded = true
+      }
       continue
     }
     if (canonicalModelKey !== '') billedModelKeys.add(canonicalModelKey)
     if (rules === undefined) {
       if (canonicalModelKey !== '') unpricedModelKeys.add(canonicalModelKey)
+      if (rawModelKey !== '' && rawModelKey !== canonicalModelKey) unpricedModelKeys.add(rawModelKey)
+      if (splitCell !== undefined) splitCell.unpriced = true
       continue
     }
-    if (canonicalModelKey !== '' && row.provider !== undefined && row.provider !== '' && !pricedModelProvider.has(canonicalModelKey)) {
-      pricedModelProvider.set(canonicalModelKey, row.provider)
+    if (row.provider !== undefined && row.provider !== '') {
+      if (canonicalModelKey !== '' && !pricedModelProvider.has(canonicalModelKey)) {
+        pricedModelProvider.set(canonicalModelKey, row.provider)
+      }
+      if (rawModelKey !== '' && rawModelKey !== canonicalModelKey && !pricedModelProvider.has(rawModelKey)) {
+        pricedModelProvider.set(rawModelKey, row.provider)
+      }
     }
     const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
     const rowBuckets = scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier)
     const cost = totalBucketCost(rowBuckets)
+    if (splitCell !== undefined) splitCell.cost += cost
     addBucketCosts(bucketCosts, rowBuckets)
     costs.set(row.model, (costs.get(row.model) ?? 0) + cost)
     dayCosts.set(row.day, (dayCosts.get(row.day) ?? 0) + cost)
@@ -1407,17 +1450,38 @@ export function attachCosts(
   // untimed requests has no performance figure to show, so it is omitted
   // rather than rendered as an empty subrow.
   const providerPerf = new Map<string, ModelProviderPerf[]>()
+  const providerUsage = new Map<string, ModelProviderUsage[]>()
   for (const cell of modelProviderTotals.values()) {
-    const perf = perfOf(cell.totals)
-    if (perf === undefined) continue
     const key = modelKey(cell.model)
-    const list = providerPerf.get(key) ?? []
-    list.push({ provider: cell.provider, perf })
-    providerPerf.set(key, list)
+    const perf = perfOf(cell.totals)
+    if (perf !== undefined) {
+      const list = providerPerf.get(key) ?? []
+      list.push({ provider: cell.provider, perf })
+      providerPerf.set(key, list)
+    }
+    const usageList = providerUsage.get(key) ?? []
+    const isExcludedOnly = cell.costExcluded && !cell.unpriced && cell.cost === 0
+    const hasExcludedRefCost = cell.excludedCost > 0 || (isExcludedOnly && costState === 'ready' && cell.pricedExcluded)
+    usageList.push({
+      provider: cell.provider,
+      totals: cell.totals,
+      cost: cell.cost,
+      ...(cell.unpriced && costState === 'ready' ? { unpriced: true as const } : {}),
+      ...(hasExcludedRefCost ? { excludedCost: cell.excludedCost } : {}),
+      ...(isExcludedOnly ? { costExcluded: true as const } : {}),
+    })
+    providerUsage.set(key, usageList)
   }
   for (const list of providerPerf.values()) {
     list.sort((left, right) =>
       (left.provider === '' ? 1 : 0) - (right.provider === '' ? 1 : 0)
+      || (left.provider < right.provider ? -1 : left.provider > right.provider ? 1 : 0))
+  }
+  for (const list of providerUsage.values()) {
+    list.sort((left, right) =>
+      (left.provider === '' ? 1 : 0) - (right.provider === '' ? 1 : 0)
+      || right.cost - left.cost
+      || right.totals.requests - left.totals.requests
       || (left.provider < right.provider ? -1 : left.provider > right.provider ? 1 : 0))
   }
   // The performance means derive once per folded model row, after every
@@ -1430,6 +1494,12 @@ export function attachCosts(
     const key = modelKey(row.model)
     const providers = providerPerf.get(key)
     const perfByProvider = providers !== undefined && providers.length > 1 ? providers : undefined
+    const usageRoutes = providerUsage.get(key)
+    const isProviderScoped = context !== undefined && context.resolveModel(row.model).status === 'provider-required'
+    const hasPartialUnpriced = usageRoutes !== undefined && usageRoutes.some(r => r.unpriced === true) && usageRoutes.some(r => !r.unpriced)
+    const byProviderSplit = usageRoutes !== undefined && (usageRoutes.length > 1 || isProviderScoped || hasPartialUnpriced)
+      ? usageRoutes
+      : undefined
     const hasExcluded = excludedModelKeys.has(key)
     const allCostExcluded = hasExcluded && !billedModelKeys.has(key)
     const hasExcludedRefCost = row.excludedCost > 0
@@ -1440,6 +1510,7 @@ export function attachCosts(
       cost: row.cost,
       ...(perf !== undefined ? { perf } : {}),
       ...(perfByProvider !== undefined ? { perfByProvider } : {}),
+      ...(byProviderSplit !== undefined ? { byProvider: byProviderSplit } : {}),
       ...(hasExcludedRefCost ? { excludedCost: row.excludedCost } : {}),
       ...(allCostExcluded ? { allCostExcluded: true as const } : {}),
     }
@@ -1536,9 +1607,10 @@ export function attachCosts(
     })(),
     ...(context?.unavailableReason !== undefined ? { pricingUnavailableReason: context.unavailableReason } : {}),
     modelResolutions: context === undefined ? [] : summary.byModel.map(row => {
-      const key = modelKey(row.model)
-      if (!unpricedModelKeys.has(key)) {
-        const provider = pricedModelProvider.get(key)
+      const rawKey = modelKey(row.model)
+      const canonicalKey = modelKey(canonicalName(row.model, canonical))
+      if (!unpricedModelKeys.has(rawKey) && !unpricedModelKeys.has(canonicalKey)) {
+        const provider = pricedModelProvider.get(rawKey) ?? pricedModelProvider.get(canonicalKey)
         if (provider !== undefined) return context.resolveModel(row.model, provider)
       }
       return context.resolveModel(row.model)

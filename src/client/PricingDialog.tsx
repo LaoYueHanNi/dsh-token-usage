@@ -352,6 +352,7 @@ export function PricingDialog({ model, rules, view, onClose, t, providerOnly, pr
           type="button"
           className={styles['dialogClose']}
           aria-label={t('pricing.close')}
+          autoFocus
           onClick={() => dialogRef.current?.close()}
         >
           ✕

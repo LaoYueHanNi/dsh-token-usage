@@ -1047,7 +1047,7 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
                       <span className={styles['modelCost']}>
                         {canPlotCost && row.allCostExcluded === true
                           ? <ExcludedCostValue excludedCost={row.excludedCost} view={view} t={t} compact />
-                          : canPlotCost && !summary.unpricedModels.includes(row.model)
+                          : canPlotCost && (!summary.unpricedModels.includes(row.model) || row.cost > 0)
                             ? formatCost(row.cost, view)
                             : '—'}
                       </span>
@@ -1142,7 +1142,7 @@ const SessionTrendPanel = memo(function SessionTrendPanel({
                             <span className={styles['modelCost']}>
                               {canPlotCost && row.allCostExcluded === true
                                 ? <ExcludedCostValue excludedCost={row.excludedCost} view={view} t={t} compact />
-                                : canPlotCost && !summary.unpricedModels.includes(row.model)
+                                : canPlotCost && (!summary.unpricedModels.includes(row.model) || row.cost > 0)
                                   ? formatCost(row.cost, view)
                                   : '—'}
                             </span>

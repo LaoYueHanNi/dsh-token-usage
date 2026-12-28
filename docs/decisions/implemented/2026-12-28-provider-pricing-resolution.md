@@ -19,8 +19,9 @@ Status: implemented
    - `pricingContextOf` 将顶层 `providers`、模型 `providerOnly`/`providers` 及有效 `runtimeProviderAliases` 纳入 `pricingFingerprint`（`algorithm: 6`），使已汇总的历史 rollup 自动重建重算；手动定价关联禁止选 `providerOnly: true` 的无根价模型作目标，且 `provider-required` 不触发 `automatic-takeover` / `cloud-available` 屏蔽。
 2. **运行时自定义路由 URL 归并（[provider-pricing-aliases.ts](../../../src/provider-pricing-aliases.ts) / [index.ts](../../../src/index.ts)）**：
    - 复用既有配额适配器的 `isCommandCodeUrl`、`isOpenCodeGoUrl` 并补充 OpenCode Console / Vercel AI Gateway 判定，从宿主 `llm-pi-ai` 设置与可配置提供商目录只读提取 `routeKey → canonicalProviderId`，透传给 `stats-route`、`export-route`、`budget-guard` 与 `TokenUsageCoreHostService`。即使用户为 Command Code 或 OpenCode Go 起了任意自定义路由名，仍可自动命中对应渠道费率。
-3. **未定价统计精准判定（[stats.ts](../../../src/stats.ts)）**：
-   - `attachCosts` 在遍历 `rateRows` 时按真实 `(model, provider)` 计费结果记录 `unpricedModelKeys` 与已计价路由；当 `providerOnly` 模型在所有未排除请求中均已按渠道精准计费时，不再因无参 `resolveModel(row.model)` 返回 `provider-required` 而误报入 `unpricedModels`；若存在未匹配渠道的计费行，则准确保留在 `unpricedModels` 中。
+3. **未定价统计精准判定与模型渠道明细（[stats.ts](../../../src/stats.ts) / [wire.ts](../../../src/wire.ts) / [UsageRows.tsx](../../../src/client/UsageRows.tsx) / [UsageView.tsx](../../../src/client/UsageView.tsx)）**：
+   - `attachCosts` 在遍历 `rateRows` 时按真实 `(model, provider)` 计费结果记录 `unpricedModelKeys` 与已计价路由（同时索引原始与规范 `modelKey`，确保正则/前缀归一化变体在全匹配时 `modelResolutions` 均返回 `matched`）；当 `providerOnly` 模型在所有未排除请求中均已按渠道精准计费时，不再因无参 `resolveModel(row.model)` 返回 `provider-required` 而误报入 `unpricedModels`；若存在未匹配渠道的计费行，则准确保留在 `unpricedModels` 中。
+   - `CostedModelRow` 新增可选 `byProvider?: ModelProviderUsage[]`（仅在多渠道路由、`providerOnly` 无根价模型或部分渠道未定价时输出）。前端「模型」卡片复用性能视图的 `perfGroup` + `perfSubRow` 视觉模式，主行展示聚合总量/总费用并支持点击打开 `PricingDialog`，不再因平表 `pricing[model]` 缺失将 `providerOnly` 模型费用误渲染为 `—`；缩进子行按渠道展示各自用量、费用与精准的 `未定价` 徽章（仅打在未匹配渠道子行，不掩盖已匹配渠道总价）。
 4. **内置定价表弹窗紧凑适配（[PricingOverviewDialog.tsx](../../../src/client/PricingOverviewDialog.tsx) / [PricingDialog.tsx](../../../src/client/PricingDialog.tsx) / [pricing-search.ts](../../../src/client/pricing-search.ts)）**：
    - `/token-usage/pricing` 下发 `providers` 元数据及每个模型的 `providerOnly` / `providers[]`；搜索支持直接输入带渠道前缀全称或渠道名。
    - 概览表中 `providerOnly` 模型展示各渠道当前最低–最高单价与模拟费用区间、紧凑的 `{count} 渠道` 徽章，展开行直接列出各渠道实时单价与模拟费用；详情弹窗 `PricingDialog` 在存在渠道覆盖时提供紧凑的渠道页签切换，`providerOnly` 说明收敛到标题旁 `?` 提示（复用 `HoverHint`）。

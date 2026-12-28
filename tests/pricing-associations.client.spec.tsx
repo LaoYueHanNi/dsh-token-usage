@@ -389,10 +389,16 @@ describe('saved association management', () => {
     fireEvent.mouseLeave(icon)
     expect(screen.queryByRole('tooltip')).toBeNull()
     expect(icon.hasAttribute('aria-describedby')).toBe(false)
-    fireEvent.focus(icon)
-    expect(screen.getByRole('tooltip').textContent).toBe(label)
-    fireEvent.blur(icon)
-    expect(screen.queryByRole('tooltip')).toBeNull()
+    const origMatches = icon.matches.bind(icon)
+    const matchesSpy = vi.spyOn(icon, 'matches').mockImplementation((sel: string) => (sel === ':focus-visible' ? true : origMatches(sel)))
+    try {
+      fireEvent.focus(icon)
+      expect(screen.getByRole('tooltip').textContent).toBe(label)
+      fireEvent.blur(icon)
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    } finally {
+      matchesSpy.mockRestore()
+    }
     expect(icon.closest('details')).toBeNull()
     expect(screen.queryByText('含手动关联')).toBeNull()
     expect(screen.queryByRole('button', { name: t('association.details') })).toBeNull()

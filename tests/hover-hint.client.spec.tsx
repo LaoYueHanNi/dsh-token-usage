@@ -14,6 +14,11 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+function mockFocusVisible(el: HTMLElement, visible = true): { mockRestore(): void } {
+  const orig = el.matches.bind(el)
+  return vi.spyOn(el, 'matches').mockImplementation((sel: string) => (sel === ':focus-visible' ? visible : orig(sel)))
+}
+
 function mockRect(el: HTMLElement, rect: { left: number; top: number; width: number; height: number }): void {
   const { left, top, width, height } = rect
   vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
@@ -39,9 +44,17 @@ describe('HoverHint', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
     expect(trigger.hasAttribute('aria-describedby')).toBe(false)
 
+    mockFocusVisible(trigger)
     fireEvent.focus(trigger)
     expect(screen.getByRole('tooltip').textContent).toBe('第一行\n  1. 第二行')
     fireEvent.blur(trigger)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('ignores programmatic focus without :focus-visible', () => {
+    render(<HoverHint label="提示"><button type="button">触发</button></HoverHint>)
+    const trigger = screen.getByRole('button', { name: '触发' })
+    fireEvent.focus(trigger)
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
@@ -49,6 +62,7 @@ describe('HoverHint', () => {
     render(<HoverHint label="提示"><button type="button">按钮</button></HoverHint>)
     const trigger = screen.getByRole('button', { name: '按钮' })
 
+    mockFocusVisible(trigger)
     fireEvent.focus(trigger)
     expect(screen.getByRole('tooltip')).toBeTruthy()
     fireEvent.keyDown(document, { key: 'Escape' })
@@ -83,6 +97,7 @@ describe('HoverHint', () => {
   it('stays open while hovered and focus overlap, closing only when both leave', () => {
     render(<HoverHint label="提示"><span>触发</span></HoverHint>)
     const trigger = screen.getByText('触发')
+    mockFocusVisible(trigger)
     fireEvent.mouseEnter(trigger)
     fireEvent.focus(trigger)
     fireEvent.mouseLeave(trigger)

@@ -1869,6 +1869,22 @@ export interface TokenSummary {
   recent: UsageRecord[]
 }
 
+/** Per-provider cost and usage split beneath a {@link CostedModelRow}. */
+export interface ModelProviderUsage {
+  /** Provider route key (`''` for unattributed legacy rows). */
+  provider: string
+  /** Request and token totals for this `(model, provider)` pair. */
+  totals: UsageTotals
+  /** Billed cost (¥) for this `(model, provider)` pair; 0 when unpriced or excluded. */
+  cost: number
+  /** True when at least one non-excluded request on this route lacked pricing rules. */
+  unpriced?: true
+  /** Reference catalog cost (¥) when this provider is excluded from billing. */
+  excludedCost?: number
+  /** True when this provider matches the active excluded-cost provider set. */
+  costExcluded?: true
+}
+
 /** A per-model row carrying its billed cost (¥); 0 when the model is unpriced or excluded. */
 export type CostedModelRow = UsageModelRow & {
   cost: number
@@ -1882,6 +1898,10 @@ export type CostedModelRow = UsageModelRow & {
    * has timing data. Route-key ordered with the unattributed group (`''`)
    * last. */
   perfByProvider?: ModelProviderPerf[]
+  /** Per-provider usage and cost breakdown for multi-route or provider-scoped
+   * models. Present when the model has at least two provider routes, or when
+   * it resolves as a provider-scoped (`providerOnly`) model without root pricing. */
+  byProvider?: ModelProviderUsage[]
   /** Reference catalog cost (¥) from excluded-cost providers on this model, when present. */
   excludedCost?: number
   /** True when every request on this model came from excluded-cost providers. */

@@ -44,6 +44,8 @@ export interface HoverHintProps {
   nowrap?: boolean | undefined
   /** Allow hovering/clicking inside the popover with a short bridge delay across the gap. */
   interactive?: boolean | undefined
+  /** Only open when the trigger element is horizontally truncated (`scrollWidth > clientWidth`). */
+  onlyWhenTruncated?: boolean | undefined
   /** Suppress the card (e.g. while an adjacent dialog is open). */
   disabled?: boolean | undefined
 }
@@ -53,6 +55,16 @@ const INTERACTIVE_CLOSE_DELAY_MS = 150
 function invokeHandler(handler: unknown, event: unknown): void {
   if (typeof handler === 'function') {
     (handler as (event: unknown) => void)(event)
+  }
+}
+
+/** True when the element received visible keyboard focus (`:focus-visible`).
+ * Falls back to `true` in environments where the selector is unsupported. */
+function isFocusVisible(el: HTMLElement): boolean {
+  try {
+    return el.matches(':focus-visible')
+  } catch {
+    return true
   }
 }
 
@@ -74,6 +86,7 @@ export function HoverHint({
   matchAnchorWidth = false,
   nowrap = false,
   interactive = false,
+  onlyWhenTruncated = false,
   disabled = false,
 }: HoverHintProps): ReactNode {
   const anchorRef = useRef<HTMLElement | null>(null)
@@ -188,6 +201,7 @@ export function HoverHint({
     onMouseEnter: (event: MouseEvent<HTMLElement>) => {
       invokeHandler(childProps['onMouseEnter'], event)
       if (disabled || !hasBody) return
+      if (onlyWhenTruncated && event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return
       cancelClose()
       hovered.current = true
       setOpen(true)
@@ -204,6 +218,9 @@ export function HoverHint({
     onFocus: (event: FocusEvent<HTMLElement>) => {
       invokeHandler(childProps['onFocus'], event)
       if (disabled || !hasBody) return
+      // Avoid auto-opening tooltips on programmatic or modal-initial focus.
+      if (!isFocusVisible(event.currentTarget)) return
+      if (onlyWhenTruncated && event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return
       cancelClose()
       focused.current = true
       setOpen(true)

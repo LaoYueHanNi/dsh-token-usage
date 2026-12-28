@@ -828,7 +828,16 @@ export function UsageRows({
             if (kind === 'model') {
               const model = row as CostedModelRow
               const rules = pricing?.[model.model]
-              const isUnpriced = costsAvailable(costState) && (unpricedSet !== undefined ? unpricedSet.has(model.model) : rules === undefined)
+              const usageRoutes = !perfMode ? model.byProvider : undefined
+              const hasUsageRoutes = usageRoutes !== undefined && usageRoutes.length > 0
+              const hasPricedRoute = hasUsageRoutes && usageRoutes.some(r => r.unpriced !== true && r.costExcluded !== true)
+              const hasBilledCost = costsAvailable(costState) && (rules !== undefined || hasPricedRoute || model.cost > 0)
+              const rawIsUnpriced = costsAvailable(costState) && (unpricedSet !== undefined ? unpricedSet.has(model.model) : !hasBilledCost)
+              // When provider subrows are shown and at least one route billed cleanly,
+              // attach the unpriced badge only to the specific unpriced subrow(s)
+              // rather than flagging the entire model aggregate row.
+              const isUnpriced = hasPricedRoute ? false : rawIsUnpriced
+              const canOpenPricing = rules !== undefined || (model.byProvider !== undefined && model.byProvider.length > 0)
               const filterJump = ctrlHeld && onToggleModel !== undefined
               // Under the performance view a row that cannot rank honestly
               // (too few streaming samples, or no timing) drops its bar and
@@ -836,30 +845,40 @@ export function UsageRows({
               const modelRanked = perfRanked(model.perf)
               const providerRows = perfMode ? perfProviderRowsOf(model, perfSpeedMode) : undefined
               const header = (
-                <div className={styles['row']} role={providerRows === undefined ? 'listitem' : undefined}>
+                <div className={styles['row']} role={providerRows === undefined && !hasUsageRoutes ? 'listitem' : undefined}>
                   <span className={perfMode && !modelRanked ? `${styles['rowName']} ${styles['nameGrow']}` : styles['rowName']}>
                     <span className={styles['nameLine']}>
-                      {rules !== undefined
+                      {canOpenPricing
                         ? (
                           // Same affordance as the per-model table: the
                           // name opens the price dialog — unless Ctrl is
                           // held, when it toggles the model filter instead.
-                          <button
-                            type="button"
-                            className={filterJump ? `${styles['nameText']} ${styles['jumpable']}` : styles['nameText']}
-                            title={filterJump ? t('model.ctrlHint') : undefined}
-                            aria-label={filterJump ? t('model.ctrlHint') : t('pricing.view', { model: model.model })}
-                            onClick={filterJump
-                              ? event => {
-                                event.preventDefault()
-                                onToggleModel?.(model.model)
-                              }
-                              : () => onModelName?.(model.model)}
+                          <HoverHint
+                            label={filterJump ? `${model.model}\n${t('model.ctrlHint')}` : model.model}
+                            side="top"
+                            align="start"
+                            onlyWhenTruncated={!filterJump}
                           >
-                            {model.model}
-                          </button>
+                            <button
+                              type="button"
+                              className={filterJump ? `${styles['nameText']} ${styles['jumpable']}` : styles['nameText']}
+                              aria-label={filterJump ? t('model.ctrlHint') : t('pricing.view', { model: model.model })}
+                              onClick={filterJump
+                                ? event => {
+                                  event.preventDefault()
+                                  onToggleModel?.(model.model)
+                                }
+                                : () => onModelName?.(model.model)}
+                            >
+                              {model.model}
+                            </button>
+                          </HoverHint>
                         )
-                        : <span className={styles['nameText']}>{model.model}</span>}
+                        : (
+                          <HoverHint label={model.model} side="top" align="start" onlyWhenTruncated>
+                            <span className={styles['nameText']}>{model.model}</span>
+                          </HoverHint>
+                        )}
                       {isUnpriced ? <UnpricedModelTag model={model.model} t={t} /> : null}
                       <ModelAssociationBadge model={model.model} t={t} />
                     </span>
@@ -904,9 +923,75 @@ export function UsageRows({
                           <ExcludedCostValue excludedCost={model.excludedCost} view={view} t={t} compact />
                         </span>
                       )
-                      : <span className={styles['rowCost']}>{rules !== undefined ? costText(model.cost) : '—'}</span>}
+                      : <span className={styles['rowCost']}>{hasBilledCost && !(isUnpriced && model.cost === 0) ? costText(model.cost) : '—'}</span>}
                 </div>
               )
+              if (hasUsageRoutes) {
+                return (
+                  <div className={styles['perfGroup']} role="listitem" key={model.model}>
+                    {header}
+                    {usageRoutes.map(route => {
+                      const unattributed = route.provider === ''
+                      const displayName = unattributed
+                        ? t('byProvider.unattributed')
+                        : localizedProviderLabel(route.provider, providerNames?.[route.provider], t)
+                      const routeBarVal = active === 'cost' ? route.cost : totalTokens(route.totals)
+                      return (
+                        <div
+                          className={`${styles['row']} ${styles['perfSubRow']}`}
+                          key={unattributed ? '\u0000' : route.provider}
+                          data-provider-subrow={unattributed ? '\u0000' : route.provider}
+                        >
+                          <span className={styles['rowName']}>
+                            <span className={styles['nameLine']}>
+                              {unattributed
+                                ? (
+                                  <span className={styles['hintWrap']}>
+                                    <HoverHint label={unattributedTooltip(t)} side="bottom">
+                                      <span className={styles['nameText']} tabIndex={0} aria-label={displayName}>
+                                        {displayName}
+                                        <span className={styles['nameHint']} aria-hidden={true}>?</span>
+                                      </span>
+                                    </HoverHint>
+                                  </span>
+                                )
+                                : (
+                                  <HoverHint
+                                    label={displayName === route.provider ? route.provider : `${displayName}\n${route.provider}`}
+                                    side="top"
+                                    align="start"
+                                    onlyWhenTruncated
+                                  >
+                                    <span className={styles['nameText']}>{displayName}</span>
+                                  </HoverHint>
+                                )}
+                              {route.unpriced === true ? <UnpricedModelTag model={model.model} t={t} /> : null}
+                            </span>
+                          </span>
+                          <span className={styles['track']}>
+                            {barMax > 0 && routeBarVal > 0
+                              ? (
+                                <span
+                                  className={styles['fill']}
+                                  style={{ width: `${Math.min(100, (routeBarVal / barMax) * 100)}%` }}
+                                />
+                              )
+                              : null}
+                          </span>
+                          {numsCell(route.totals)}
+                          {costsAvailable(costState) && route.costExcluded === true
+                            ? (
+                              <span className={`${styles['rowCost']} ${styles['rowCostExcluded']}`}>
+                                <ExcludedCostValue excludedCost={route.excludedCost} view={view} t={t} compact />
+                              </span>
+                            )
+                            : <span className={styles['rowCost']}>{route.unpriced === true ? '—' : costText(route.cost)}</span>}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              }
               if (providerRows === undefined) {
                 return <Fragment key={model.model}>{header}</Fragment>
               }

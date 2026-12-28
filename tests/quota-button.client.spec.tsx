@@ -141,17 +141,23 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** Focus the trigger, assert the body-portaled hint copy/ARIA link, then blur. */
+/** Focus the trigger (as keyboard focus-visible), assert the body-portaled hint copy/ARIA link, then blur. */
 function expectTriggerTip(trigger: HTMLElement, expected: string, tone?: string): void {
-  fireEvent.focus(trigger)
-  const tip = screen.getByRole('tooltip')
-  expect(tip.textContent).toBe(expected)
-  expect(tip.parentElement).toBe(document.body)
-  expect(trigger.getAttribute('aria-describedby')).toBe(tip.id)
-  if (tone !== undefined) expect(tip.dataset.tone).toBe(tone)
-  fireEvent.blur(trigger)
-  expect(screen.queryByRole('tooltip')).toBeNull()
-  expect(trigger.hasAttribute('aria-describedby')).toBe(false)
+  const origMatches = trigger.matches.bind(trigger)
+  const matchesSpy = vi.spyOn(trigger, 'matches').mockImplementation((sel: string) => (sel === ':focus-visible' ? true : origMatches(sel)))
+  try {
+    fireEvent.focus(trigger)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toBe(expected)
+    expect(tip.parentElement).toBe(document.body)
+    expect(trigger.getAttribute('aria-describedby')).toBe(tip.id)
+    if (tone !== undefined) expect(tip.dataset.tone).toBe(tone)
+    fireEvent.blur(trigger)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(trigger.hasAttribute('aria-describedby')).toBe(false)
+  } finally {
+    matchesSpy.mockRestore()
+  }
 }
 
 describe('QuotaButton', () => {
