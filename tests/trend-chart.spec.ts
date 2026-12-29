@@ -6,11 +6,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_BAR_WIDTH_PX, MAX_BUCKETS, MAX_SEQUENCE_POINTS, MIN_BAR_WIDTH_PX, MIN_SEQUENCE_BARS,
-  MIN_SEQUENCE_SLOT_PX, activeCostOf, activeTokensOf, areaPath, barLayout, bucketSeries, bucketWidth,
-  buildChartPoints, cumulateSeries, effectiveAverage, gapAfter, gapPatchedPoints, hasCostBreakdown,
-  labelIndices, maxSequenceBars, monotoneSplinePath, roundedBarPath, scaleSeries, scaleToSpan,
-  sequenceSeries, seriesPath, smoothSeriesPath, smoothStackedBandPath, stackedBarSegments,
-  stackedSplineBandPath,
+  MIN_SEGMENT_HEIGHT_PX, MIN_SEQUENCE_SLOT_PX, STACK_GAP_PX, TOP_BAR_RADIUS_PX, TOP_SEGMENT_LIFT_PX,
+  TOP_SEGMENT_MIN_HEIGHT_PX, activeCostOf, activeTokensOf, areaPath, barColumnOutlinePath, barLayout,
+  bucketSeries, bucketWidth, buildChartPoints, cumulateSeries, effectiveAverage, gapAfter,
+  gapPatchedPoints, hasCostBreakdown, labelIndices, maxSequenceBars, monotoneSplinePath, roundedBarPath,
+  scaleSeries, scaleToSpan, sequenceSeries, seriesPath, smoothSeriesPath, smoothStackedBandPath,
+  stackedBarSegments, stackedSplineBandPath,
 } from '../src/client/TrendChart.tsx'
 import { pointsOfBuckets } from '../src/trend-bucket.ts'
 
@@ -478,6 +479,76 @@ describe('Plan A bar geometry & sequence helpers', () => {
     expect(roundedBarPath(0, 0, 10, 20, 3, 1)).toMatch(/^M.*Z$/)
   })
 
+  it('lifts a thin top cap by one pixel underneath the whole-column rounded outline without changing bar height', () => {
+    const thinCap = {
+      key: 'd1',
+      label: '03-01',
+      full: '2026-03-01',
+      tokens: 102050,
+      inputTokens: 1000,
+      outputTokens: 50,
+      cacheReadTokens: 101000,
+      cacheWriteTokens: 0,
+    }
+    const geometry = { metric: 'tokens' as const, x: 100, width: 20, yZero: 150, innerHeight: 120, top: 120000 }
+    const segs = stackedBarSegments({ point: thinCap, ...geometry })
+    expect(segs.map(seg => seg.key)).toEqual(['cacheReadTokens', 'inputTokens', 'outputTokens'])
+    const top = segs[segs.length - 1]!
+    expect(TOP_SEGMENT_LIFT_PX).toBe(1)
+    expect(TOP_SEGMENT_MIN_HEIGHT_PX).toBe(MIN_SEGMENT_HEIGHT_PX + TOP_SEGMENT_LIFT_PX)
+    expect(top.height).toBeCloseTo(TOP_SEGMENT_MIN_HEIGHT_PX, 6)
+
+    // Raw 101 + 1.8 + 1.8 px plus two 1.2px gaps = 107px; the lift only redistributes
+    // pixels from the lower segments, so the column keeps its original total height.
+    const total = segs.reduce((sum, seg) => sum + seg.height, 0) + STACK_GAP_PX * (segs.length - 1)
+    expect(total).toBeCloseTo(107, 6)
+    expect(top.y).toBeCloseTo(150 - 107, 6)
+    expect(segs[0]!.y + segs[0]!.height).toBeCloseTo(150, 6)
+    expect(segs[1]!.height).toBeGreaterThanOrEqual(1.2)
+
+    // Only thin caps are touched: tall and mid-height caps stay at their scaled height.
+    const tallCap = stackedBarSegments({ point: { ...thinCap, outputTokens: 10000 }, ...geometry })
+    expect(tallCap[tallCap.length - 1]!.height).toBeCloseTo(10, 6)
+    const midCap = stackedBarSegments({ point: { ...thinCap, outputTokens: 2200 }, ...geometry })
+    expect(midCap[midCap.length - 1]!.height).toBeCloseTo(TOP_SEGMENT_MIN_HEIGHT_PX, 6)
+
+    // Hiding the top bucket hands the lifted cap to the next visible segment.
+    const hidden = stackedBarSegments({
+      point: thinCap,
+      ...geometry,
+      hiddenBuckets: new Set(['outputTokens']),
+    })
+    expect(hidden.map(seg => seg.key)).toEqual(['cacheReadTokens', 'inputTokens'])
+    expect(hidden[hidden.length - 1]!.height).toBeCloseTo(TOP_SEGMENT_MIN_HEIGHT_PX, 6)
+  })
+
+  it('caps every column with a 3px whole-column top corner that ignores thin top segments', () => {
+    const point = {
+      key: 'd1',
+      label: '03-01',
+      full: '2026-03-01',
+      tokens: 102050,
+      inputTokens: 1000,
+      outputTokens: 50,
+      cacheReadTokens: 101000,
+      cacheWriteTokens: 0,
+    }
+    const segs = stackedBarSegments({ point, metric: 'tokens', x: 100, width: 20, yZero: 150, innerHeight: 120, top: 120000 })
+    const top = segs[segs.length - 1]!
+    expect(top.height).toBeLessThan(TOP_BAR_RADIUS_PX * 2)
+
+    const outline = barColumnOutlinePath({ segments: segs, x: 100, width: 20, yZero: 150 })
+    expect(TOP_BAR_RADIUS_PX).toBe(3)
+    expect(outline).toBe(roundedBarPath(100, top.y, 20, 150 - top.y, TOP_BAR_RADIUS_PX, 1))
+    expect(outline).toContain(`M103.0,${top.y.toFixed(1)} H117.0`)
+    expect(outline).toContain(`Q120.0,${top.y.toFixed(1)} 120.0,${(top.y + 3).toFixed(1)}`)
+
+    // Narrow bars clamp the radius to half the bar width; empty input yields no outline.
+    const narrow = barColumnOutlinePath({ segments: segs, x: 100, width: 5, yZero: 150 })
+    expect(narrow).toContain(`M102.5,${top.y.toFixed(1)} H102.5`)
+    expect(barColumnOutlinePath({ segments: [], x: 100, width: 20, yZero: 150 })).toBe('')
+  })
+
   it('computes effectiveAverage over positive intervals only and folds long request sequences to MAX_SEQUENCE_POINTS', () => {
     expect(effectiveAverage([0, 100, 0, 300])).toBe(200)
     expect(effectiveAverage([0, 100, 0])).toBeNull()
@@ -672,5 +743,4 @@ describe('Plan A bar geometry & sequence helpers', () => {
     expect(peakSegs.map(s => s.key)).toEqual(['costOffPeak', 'costPeak'])
   })
 })
-
 

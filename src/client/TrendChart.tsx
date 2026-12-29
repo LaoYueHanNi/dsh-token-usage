@@ -19,7 +19,7 @@ import type { CurrencyView } from './format.ts'
 import { formatCost, formatCostAxisTick, formatTokens } from './format.ts'
 import { formatCompactBytes } from './ImageCompressedViews.tsx'
 import { tickValues } from './trend-chart/axis.ts'
-import { barLayout, maxSequenceBars, stackedBarSegments } from './trend-chart/bars.ts'
+import { barColumnOutlinePath, barLayout, maxSequenceBars, stackedBarSegments } from './trend-chart/bars.ts'
 import { areaPath, gapAfter, smoothSeriesPath, smoothStackedBandPath } from './trend-chart/path.ts'
 import type { BucketKey, ChartPoint, ChartSeries } from './trend-chart/points.ts'
 import {
@@ -34,7 +34,8 @@ import styles from './TrendChart.module.css'
 export {
   COST_BUCKET_BY_TOKEN, MAX_BAR_WIDTH_PX, MAX_BUCKETS, MAX_SEQUENCE_POINTS, MIN_BAR_WIDTH_PX,
   MIN_SEGMENT_HEIGHT_PX, MIN_SEQUENCE_BARS, MIN_SEQUENCE_SLOT_PX, STACK_BUCKET_ORDER, STACK_GAP_PX,
-  activeCostOf, activeTokensOf, areaPath, barLayout, bucketSeries, bucketWidth, buildChartPoints,
+  TOP_BAR_RADIUS_PX, TOP_SEGMENT_LIFT_PX, TOP_SEGMENT_MIN_HEIGHT_PX,
+  activeCostOf, activeTokensOf, areaPath, barColumnOutlinePath, barLayout, bucketSeries, bucketWidth, buildChartPoints,
   cumulateSeries, dotRadius, effectiveAverage, gapAfter, gapPatchedPoints, hasBucketBreakdown,
   hasCostBreakdown, labelIndices, maxSequenceBars, monotoneSplinePath, niceStep, roundedBarPath,
   scaleSeries, scaleToSpan, sequenceSeries, seriesPath, smoothSeriesPath, smoothStackedBandPath,
@@ -998,6 +999,31 @@ function TrendChartInner({
           )
           : null}
 
+        {/* Interval bars: clip each column to a whole-column top-rounded outline
+            so the cap radius depends on the bar width, not the top bucket height. */}
+        {mode === 'interval' && barSegments !== null
+          ? (
+            <defs data-bar-clips="true">
+              {barSegments.map((segs, index) => {
+                if (segs.length === 0) return null
+                const outline = barColumnOutlinePath({
+                  segments: segs,
+                  x: xs[index]! - bars.barWidth / 2,
+                  width: bars.barWidth,
+                  yZero,
+                })
+                return outline === ''
+                  ? null
+                  : (
+                    <clipPath key={index} id={`${gradientId}-bar-${index}`}>
+                      <path d={outline} />
+                    </clipPath>
+                  )
+              })}
+            </defs>
+          )
+          : null}
+
         {/* Peak-hour backdrop bands (rendered beneath grid lines and bars) */}
         {peakBands.length > 0
           ? (
@@ -1086,6 +1112,7 @@ function TrendChartInner({
                     data-bar-index={index}
                     data-aux-bar={isAuxBar ? 'true' : undefined}
                     data-model-muted={modelMuted ? 'true' : undefined}
+                    clipPath={`url(#${gradientId}-bar-${index})`}
                   >
                     {segs.map(seg => (
                       <path

@@ -75,6 +75,53 @@ describe('TrendChart Plan A Rendering & Theme Adaptations', () => {
     expect(container.querySelectorAll('[data-marker="compaction"]')).toHaveLength(1)
   })
 
+  it('clips every interval bar group to a whole-column rounded outline, even when the top bucket is thin', () => {
+    document.documentElement.style.colorScheme = 'dark'
+    const thinCapRows: UsageDayRow[] = [
+      {
+        day: '2026-06-01',
+        totals: {
+          requests: 1,
+          inputTokens: 1000,
+          outputTokens: 50,
+          cacheReadTokens: 101000,
+          cacheWriteTokens: 0,
+          failures: 0,
+          compactions: 0,
+        },
+      },
+      {
+        day: '2026-06-02',
+        totals: {
+          requests: 1,
+          inputTokens: 1200,
+          outputTokens: 30,
+          cacheReadTokens: 120000,
+          cacheWriteTokens: 0,
+          failures: 0,
+          compactions: 0,
+        },
+      },
+    ]
+    const { container } = render(<TrendChart rows={thinCapRows} t={t} />)
+    const groups = Array.from(container.querySelectorAll('[data-bars="true"] > g[data-bar-index]'))
+    expect(groups).toHaveLength(2)
+
+    const clips = Array.from(container.querySelectorAll('defs[data-bar-clips="true"] clipPath'))
+    expect(clips).toHaveLength(2)
+    for (const [index, group] of groups.entries()) {
+      const id = clips[index]!.getAttribute('id')
+      expect(id).toBeTruthy()
+      expect(group.getAttribute('clip-path')).toBe(`url(#${id})`)
+      const outline = clips[index]!.querySelector('path')?.getAttribute('d') ?? ''
+      expect(outline).toMatch(/^M.*H.*Q.*V.*Z$/)
+      const arc = /^M[\d.]+,([\d.]+) H[\d.]+ Q[\d.]+,([\d.]+) [\d.]+,([\d.]+) /.exec(outline)
+      expect(arc).not.toBeNull()
+      // The top corner arc spans a full 3px vertically even though the top bucket is thin.
+      expect(Number(arc![3]) - Number(arc![1])).toBeCloseTo(3, 1)
+    }
+  })
+
   it('renders cumulative mode with adaptive dark/light monotone spline gradients', async () => {
     document.documentElement.style.colorScheme = 'dark'
     const { container } = render(<TrendChart rows={SAMPLE_ROWS} mode="cumulative" t={t} />)

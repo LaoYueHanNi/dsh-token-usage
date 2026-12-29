@@ -1,7 +1,8 @@
 /**
  * Pure geometry helpers for Plan A interval stacked bars: bar center layout,
- * bar width sizing, rounded-segment SVG paths, and four-bucket vertical
- * stacking with breathing gaps. Pure functions, no React, no I/O.
+ * bar width sizing, rounded-segment SVG paths, whole-column top-cap outlines,
+ * and four-bucket vertical stacking with breathing gaps. Pure functions, no
+ * React, no I/O.
  *
  * @module token-usage/client/trend-chart/bars
  */
@@ -16,6 +17,20 @@ export const STACK_GAP_PX = 1.2
 /** Floor height for any non-zero stacked segment so small buckets (such as
  * output tokens under heavy cache read) remain visibly readable. */
 export const MIN_SEGMENT_HEIGHT_PX = 1.8
+
+/** Extra drawn pixels granted to the topmost visible segment below
+ * {@link MIN_SEGMENT_HEIGHT_PX}, so its colour cap stays visible under the
+ * whole-column rounded top. */
+export const TOP_SEGMENT_LIFT_PX = 1
+
+/** Minimum drawn height of the topmost visible segment. */
+export const TOP_SEGMENT_MIN_HEIGHT_PX = MIN_SEGMENT_HEIGHT_PX + TOP_SEGMENT_LIFT_PX
+
+/** Whole-column top-corner radius; clamped to half the bar width when drawn. */
+export const TOP_BAR_RADIUS_PX = 3
+
+/** Hard floor for any segment after vertical scaling. */
+const MIN_DRAWN_SEGMENT_HEIGHT_PX = 1.2
 
 /** Minimum bar width for comfortable rounded stacked-bar readability. */
 export const MIN_BAR_WIDTH_PX = 6
@@ -57,6 +72,10 @@ export interface StackedSegment {
   path: string
   /** Numeric value represented by this segment. */
   value: number
+  /** SVG y coordinate of this segment's top edge. */
+  y: number
+  /** Drawn height of this segment in SVG pixels. */
+  height: number
 }
 
 /**
@@ -151,6 +170,69 @@ export function roundedBarPath(
   ].join(' ')
 }
 
+/**
+ * Raise the topmost drawn segment to at least {@link TOP_SEGMENT_MIN_HEIGHT_PX}
+ * by shaving the same number of pixels off the segments below it, proportional
+ * to their slack above the draw floor, so the column keeps its total height.
+ */
+function liftTopSegment(drawHeights: number[]): void {
+  const topIndex = drawHeights.length - 1
+  if (topIndex <= 0) return
+  const topHeight = drawHeights[topIndex]!
+  const deficit = TOP_SEGMENT_MIN_HEIGHT_PX - topHeight
+  if (deficit <= 0) return
+  const slack = drawHeights
+    .slice(0, topIndex)
+    .map(h => Math.max(0, h - MIN_DRAWN_SEGMENT_HEIGHT_PX))
+  const totalSlack = slack.reduce((sum, h) => sum + h, 0)
+  if (totalSlack <= 0) return
+  const take = Math.min(deficit, totalSlack)
+  for (let i = 0; i < topIndex; i += 1) {
+    drawHeights[i] = drawHeights[i]! - take * (slack[i]! / totalSlack)
+  }
+  drawHeights[topIndex] = topHeight + take
+}
+
+/** Stack pre-filtered non-zero buckets bottom-to-top with shared vertical geometry. */
+function stackActiveSegments(input: {
+  active: readonly { key: StackedSegment['key']; value: number }[]
+  x: number
+  width: number
+  yZero: number
+  innerHeight: number
+  top: number
+}): StackedSegment[] {
+  const { active, x, width, yZero, innerHeight, top } = input
+  if (active.length === 0) return []
+
+  const topRadius = Math.min(width / 2, TOP_BAR_RADIUS_PX)
+  const gapTotal = STACK_GAP_PX * (active.length - 1)
+  const rawHeights = active.map(seg => Math.max((seg.value / top) * innerHeight, MIN_SEGMENT_HEIGHT_PX))
+  const totalRaw = rawHeights.reduce((sum, h) => sum + h, 0)
+  const available = Math.max(1, innerHeight - gapTotal)
+  const scale = totalRaw > available ? available / totalRaw : 1
+  const drawHeights = rawHeights.map(h => Math.max(MIN_DRAWN_SEGMENT_HEIGHT_PX, h * scale))
+  liftTopSegment(drawHeights)
+
+  const out: StackedSegment[] = []
+  let cursorY = yZero
+  for (let i = 0; i < active.length; i += 1) {
+    const seg = active[i]!
+    const drawH = drawHeights[i]!
+    const segY = cursorY - drawH
+    const isTop = i === active.length - 1
+    out.push({
+      key: seg.key,
+      value: seg.value,
+      y: segY,
+      height: drawH,
+      path: roundedBarPath(x, segY, width, drawH, isTop ? topRadius : 1, 1),
+    })
+    cursorY = segY - STACK_GAP_PX
+  }
+  return out
+}
+
 /** Stack visible non-zero buckets bottom-to-top using a shared vertical geometry. */
 function buildBucketStackedSegments(input: {
   x: number
@@ -158,40 +240,24 @@ function buildBucketStackedSegments(input: {
   yZero: number
   innerHeight: number
   top: number
-  topRadius: number
   hiddenBuckets?: ReadonlySet<BucketKey> | undefined
   valueOf: (key: BucketKey) => number
 }): StackedSegment[] {
-  const { x, width, yZero, innerHeight, top, topRadius, hiddenBuckets, valueOf } = input
+  const { hiddenBuckets, valueOf } = input
   const active: { key: BucketKey; value: number }[] = []
   for (const key of STACK_BUCKET_ORDER) {
     if (hiddenBuckets?.has(key) === true) continue
     const value = valueOf(key)
     if (value > 0) active.push({ key, value })
   }
-  if (active.length === 0) return []
-
-  const gapTotal = STACK_GAP_PX * (active.length - 1)
-  const rawHeights = active.map(seg => Math.max((seg.value / top) * innerHeight, MIN_SEGMENT_HEIGHT_PX))
-  const totalRaw = rawHeights.reduce((sum, h) => sum + h, 0)
-  const available = Math.max(1, innerHeight - gapTotal)
-  const scale = totalRaw > available ? available / totalRaw : 1
-
-  const out: StackedSegment[] = []
-  let cursorY = yZero
-  for (let i = 0; i < active.length; i += 1) {
-    const seg = active[i]!
-    const drawH = Math.max(1.2, rawHeights[i]! * scale)
-    const segY = cursorY - drawH
-    const isTop = i === active.length - 1
-    out.push({
-      key: seg.key,
-      value: seg.value,
-      path: roundedBarPath(x, segY, width, drawH, isTop ? topRadius : 1, 1),
-    })
-    cursorY = segY - STACK_GAP_PX
-  }
-  return out
+  return stackActiveSegments({
+    active,
+    x: input.x,
+    width: input.width,
+    yZero: input.yZero,
+    innerHeight: input.innerHeight,
+    top: input.top,
+  })
 }
 
 /**
@@ -216,7 +282,7 @@ export function stackedBarSegments(input: {
 }): StackedSegment[] {
   const { point, metric, x, width, yZero, innerHeight, top, hiddenBuckets, splitPeakCost } = input
   if (top <= 0 || innerHeight <= 0 || width <= 0) return []
-  const topRadius = Math.min(width / 2, 3.5)
+  const topRadius = Math.min(width / 2, TOP_BAR_RADIUS_PX)
 
   if (metric === 'cost') {
     if (hasCostBreakdown(point)) {
@@ -226,7 +292,6 @@ export function stackedBarSegments(input: {
         yZero,
         innerHeight,
         top,
-        topRadius,
         hiddenBuckets,
         valueOf: key => point[COST_BUCKET_BY_TOKEN[key]] ?? 0,
       })
@@ -247,30 +312,13 @@ export function stackedBarSegments(input: {
         return [{
           key: only.key,
           value: only.value,
+          y: yZero - height,
+          height,
           path: roundedBarPath(x, yZero - height, width, height, topRadius, 1),
         }]
       }
       if (slices.length === 2) {
-        const gapTotal = STACK_GAP_PX
-        const rawHeights = slices.map(seg => Math.max((seg.value / top) * innerHeight, MIN_SEGMENT_HEIGHT_PX))
-        const totalRaw = rawHeights[0]! + rawHeights[1]!
-        const available = Math.max(1, innerHeight - gapTotal)
-        const scale = totalRaw > available ? available / totalRaw : 1
-        const out: StackedSegment[] = []
-        let cursorY = yZero
-        for (let i = 0; i < slices.length; i += 1) {
-          const seg = slices[i]!
-          const drawH = Math.max(1.2, rawHeights[i]! * scale)
-          const segY = cursorY - drawH
-          const isTop = i === slices.length - 1
-          out.push({
-            key: seg.key,
-            value: seg.value,
-            path: roundedBarPath(x, segY, width, drawH, isTop ? topRadius : 1, 1),
-          })
-          cursorY = segY - STACK_GAP_PX
-        }
-        return out
+        return stackActiveSegments({ active: slices, x, width, yZero, innerHeight, top })
       }
     }
     const rawH = (value / top) * innerHeight
@@ -278,6 +326,8 @@ export function stackedBarSegments(input: {
     return [{
       key: 'total',
       value,
+      y: yZero - height,
+      height,
       path: roundedBarPath(x, yZero - height, width, height, topRadius, 1),
     }]
   }
@@ -290,6 +340,8 @@ export function stackedBarSegments(input: {
     return [{
       key: 'total',
       value,
+      y: yZero - height,
+      height,
       path: roundedBarPath(x, yZero - height, width, height, topRadius, 1),
     }]
   }
@@ -300,8 +352,28 @@ export function stackedBarSegments(input: {
     yZero,
     innerHeight,
     top,
-    topRadius,
     hiddenBuckets,
     valueOf: key => point[key] ?? 0,
   })
+}
+
+/**
+ * Build the full-column outline path used to clip the rounded top cap.
+ *
+ * The corner radius depends only on the bar width (clamped to half of it),
+ * never on the topmost segment's height, so the arc extends downward across
+ * thin top segments instead of collapsing into square corners.
+ */
+export function barColumnOutlinePath(input: {
+  segments: readonly StackedSegment[]
+  x: number
+  width: number
+  yZero: number
+}): string {
+  const { segments, x, width, yZero } = input
+  const top = segments[segments.length - 1]
+  if (top === undefined) return ''
+  const height = yZero - top.y
+  if (height <= 0) return ''
+  return roundedBarPath(x, top.y, width, height, TOP_BAR_RADIUS_PX, 1)
 }
