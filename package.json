@@ -1,16 +1,28 @@
 {
   "name": "@laoyuehanni/dsh-token-usage",
   "version": "0.5.14",
-  "description": "dsh local plugin: persist per-request model token usage (live hook + first-run history backfill + web settings stats page)",
+  "description": "All-in-one DeepSeek Harness (dsh) plugin for token usage analytics, DeepSeek peak/off-peak billing, 19+ provider quotas & balances, budgets, context health, bill share cards, and dsh-go native UI.",
   "icon": "./icon.svg",
   "keywords": [
     "dsh",
+    "dsh-plugin",
+    "dsh-market",
+    "dsh-go",
     "deepseek",
+    "deepseek-harness",
     "cordis",
     "plugin",
     "token-usage",
     "tokens",
-    "statistics"
+    "statistics",
+    "quota",
+    "balance",
+    "billing",
+    "cost",
+    "pricing",
+    "peak-pricing",
+    "budget",
+    "context-health"
   ],
   "homepage": "https://github.com/LaoYueHanNi/dsh-token-usage#readme",
   "bugs": {

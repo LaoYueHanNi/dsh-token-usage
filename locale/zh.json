@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Token 用量",
-    "description": "记录每次 LLM 请求的 token、速度与费用，提供多维大屏、峰谷计费、单会话请求池、消费预算、主动提醒与 19 家配额查询。主组件不读取 API 密钥，配额查询位于独立子组件可单独关闭。",
+    "description": "面向 DeepSeek Harness 的一站式 Token 用量与计费插件：提供多维大屏、DeepSeek 峰谷与节假日计费、19+ 厂商配额与余额、预算熔断、缓存丢失预警、上下文体检与压图、账单分享图及 dsh-go 原生界面。主组件不读取 API 密钥，配额查询位于独立子组件可单独关闭。",
     "detail": "docs/DETAIL.zh.md"
   }
 }
