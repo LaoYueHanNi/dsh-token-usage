@@ -261,6 +261,30 @@
 }
 
 .itemMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 11px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.itemCompare {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background-color 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.itemCompare:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-interactive-bg-hover);
+  border-color: var(--dsw-alias-label-dimmed);
 }

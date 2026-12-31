@@ -21,6 +21,7 @@ import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 import type { SessionImageCompressionSummaryItem } from '../wire.ts'
 import type { ImageCompressionPreset } from './card-form.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
+import { ImageCompressionCompareDialog } from './ImageCompressionCompareDialog.tsx'
 import css from './ImageCompressedViews.module.css'
 
 /** Session event type and chat-node kind for plugin request-image compression notices. */
@@ -327,6 +328,7 @@ function ImageIcon(): ReactNode {
 export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNode {
   const { sessionId, t, getSessionEvents } = props
   const [open, setOpen] = useState(false)
+  const [comparing, setComparing] = useState<ImageCompressedRecord | undefined>(undefined)
   const [compact, setCompact] = useState(false)
   const wrapRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -396,6 +398,12 @@ export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNod
   }, [windowSnapshot, ledgerItems])
 
   const hasItems = items.length > 0
+
+  // Dropping the last item (session reset / ledger cleared) also dismisses an
+  // open comparison dialog so it never floats over an empty pill.
+  useEffect(() => {
+    if (!hasItems) setComparing(undefined)
+  }, [hasItems])
 
   // Observe the composer column container (parent of `[data-composer-dock]`,
   // since `.dock` itself shrink-wraps its children) and collapse to an
@@ -526,12 +534,35 @@ export function ImageCompressionPill(props: ImageCompressionPillProps): ReactNod
                       <span>
                         {`${formatCompactBytes(item.originalBytes)} → ${formatCompactBytes(item.compressedBytes)}`}
                       </span>
+                      <button
+                        type="button"
+                        className={css.itemCompare}
+                        aria-label={t('imageComp.popover.compareAria', { title })}
+                        data-token-usage-image-compare={`${item.attachmentId}:${item.variantId}`}
+                        onClick={() => {
+                          setOpen(false)
+                          setComparing(item)
+                        }}
+                      >
+                        {t('imageComp.popover.compare')}
+                      </button>
                     </div>
                   </div>
                 )
               })}
             </div>
           </div>,
+          document.body,
+        )
+        : null}
+      {comparing !== undefined
+        ? createPortal(
+          <ImageCompressionCompareDialog
+            record={comparing}
+            sessionId={sessionId}
+            t={t}
+            onClose={() => { setComparing(undefined) }}
+          />,
           document.body,
         )
         : null}

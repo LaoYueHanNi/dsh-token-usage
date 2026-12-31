@@ -260,6 +260,13 @@ export function formatCostMultiplier(value: number): string {
 /** The stats endpoint path, served by the host half's webServer route. */
 export const STATS_PATH = '/token-usage/stats'
 
+/**
+ * The request-image compression preview endpoint path: an admission-guarded
+ * `GET ?sessionId=&variantId=&kind=original|compressed` serving one recorded
+ * side of a compressed image for the comparison dialog.
+ */
+export const IMAGE_PREVIEW_PATH = '/token-usage/image-preview'
+
 /** The CSV export endpoint path, served by the host half's webServer route. */
 export const EXPORT_PATH = '/token-usage/export'
 

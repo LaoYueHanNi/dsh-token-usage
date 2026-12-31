@@ -55,6 +55,8 @@ export interface ImageCompressionLogRecord {
   readonly compressedBytes: number
   readonly savedBytes: number
   readonly mediaType: string
+  /** Media type of the durable original attachment before request encoding (newer rows only). */
+  readonly originalMediaType?: string
   readonly name?: string
   readonly kind: ImageCompressionEventKind
 }
@@ -109,6 +111,9 @@ function parseLine(raw: string): ImageCompressionLogRecord | undefined {
     compressedBytes: r['compressedBytes'],
     savedBytes,
     mediaType: typeof r['mediaType'] === 'string' ? r['mediaType'] : 'image/jpeg',
+    ...(typeof r['originalMediaType'] === 'string' && r['originalMediaType'] !== ''
+      ? { originalMediaType: r['originalMediaType'] }
+      : {}),
     ...(typeof r['name'] === 'string' && r['name'] !== '' ? { name: r['name'] } : {}),
     kind: r['kind'] === 'reused' ? 'reused' : 'compressed',
   }

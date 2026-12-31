@@ -435,6 +435,8 @@ export interface RequestImageCompressionOptions {
   readonly isEnabled: () => boolean
   readonly getPolicy: () => ResolvedImageCompressionPolicy
   readonly compressionLog?: ImageCompressionLog
+  /** Persist the compressed request bytes for the comparison preview (best-effort). */
+  readonly saveImagePreview?: (variantId: string, data: Uint8Array) => Promise<void>
   readonly logger?: LoggerLike
 }
 
@@ -534,7 +536,7 @@ function fallbackCacheKey(
 }
 
 export function mountRequestImageCompression(options: RequestImageCompressionOptions): void {
-  const { ctx, isEnabled, getPolicy, compressionLog, logger } = options
+  const { ctx, isEnabled, getPolicy, compressionLog, saveImagePreview, logger } = options
   const streamContext = new AsyncLocalStorage<ActiveStreamContext>()
   const recordedBySession = new Map<string, Set<string>>()
   const fallbackToOriginalCache = new Set<string>()
@@ -702,10 +704,23 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
         compressedBytes,
         savedBytes: originalBytes - compressedBytes,
         mediaType,
+        ...(typeof ref.mediaType === 'string' && ref.mediaType !== '' ? { originalMediaType: ref.mediaType } : {}),
         ...(name !== undefined ? { name } : {}),
         kind: isFirstInSession ? 'compressed' : 'reused',
       }
       void compressionLog.append(logRecord)
+      if (isFirstInSession && saveImagePreview !== undefined) {
+        const previewBytes = result?.data
+        if (previewBytes !== undefined && previewBytes.byteLength > 0) {
+          try {
+            await saveImagePreview(variantId, previewBytes)
+          } catch (err) {
+            logger?.warn?.(
+              `[token-usage-context-health] failed to store compressed image preview: ${err instanceof Error ? err.message : String(err)}`,
+            )
+          }
+        }
+      }
     }
   }
 

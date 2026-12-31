@@ -64,6 +64,8 @@ import { clearCacheSurvivalStore } from './cache-survival-store.ts'
 import { invalidateSummary } from './stats.ts'
 import { createDirectoryGuardRoute, createFullSyncRoute, createMigrationRoute, createPricingRoute, createPricingSyncRoute, createStatsRoute, type FullSyncTrigger } from './stats-route.ts'
 import { createExportRoute } from './export-route.ts'
+import { createImageCompressionPreviewRoute } from './image-compression-preview-route.ts'
+import type { PreviewAttachmentStoreLike } from './context-health/image-compression-preview.ts'
 import { createAnnualReportRoute } from './annual-report-route.ts'
 import { createBillShareRoute } from './bill-share-route.ts'
 import { createUpdateChecker } from './update-check.ts'
@@ -2113,6 +2115,19 @@ export function apply(ctx: Context, config: Config = {}) {
       webCtx.effect(() => webCtx.webServer.register(
         createUpdateCheckRoute(updateChecker, { admission, logger }),
       ), 'token-usage: update check route')
+      // Before/after comparison previews for the composer pill's detail popover:
+      // serves one recorded side of a compressed request image. The ledger gates
+      // access by (sessionId, variantId) and the host attachment store supplies
+      // the original bytes, so the route never exposes arbitrary files.
+      webCtx.effect(() => webCtx.webServer.register(
+        createImageCompressionPreviewRoute({
+          admission,
+          dataDir: currentDir,
+          attachments: () => ctx.get?.('attachments') as PreviewAttachmentStoreLike | undefined,
+          records: sessionIds => contextHealthProvider?.getSessionImageCompressions?.(sessionIds) ?? Promise.resolve([]),
+          logger,
+        }),
+      ), 'token-usage: image compression preview route')
     })
 
     logger.info(`[token-usage] plugin loaded (data dir: ${dir})`)

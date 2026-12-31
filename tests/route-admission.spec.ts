@@ -17,6 +17,7 @@ import {
   createPricingRoute, createPricingSyncRoute, createStatsRoute, routeRejection,
 } from '../src/stats-route.ts'
 import { createExportRoute } from '../src/export-route.ts'
+import { createImageCompressionPreviewRoute } from '../src/image-compression-preview-route.ts'
 import { createUpdateCheckRoute } from '../src/update-check-route.ts'
 import { createCustomQuotaConfigRoute, createCustomQuotaTestRoute, createGlmAutoRedeemConfigRoute, createQuotaRoute } from '../src/quota/quota-route.ts'
 import { createPricingAssociationsRoute } from '../src/pricing-associations-route.ts'
@@ -26,7 +27,7 @@ import * as plugin from '../src/index.ts'
 import * as quotaPlugin from '../src/quota/plugin.ts'
 import {
   ANNUAL_REPORT_PATH, ASSOCIATIONS_PATH, BILL_SHARE_PATH, CUSTOM_PRICING_PATH, DIR_GUARD_PATH, EXPORT_PATH,
-  FULL_SYNC_PATH, MIGRATION_PATH, PRICING_PATH, PRICING_SYNC_PATH, STATS_PATH, UPDATE_CHECK_PATH,
+  FULL_SYNC_PATH, IMAGE_PREVIEW_PATH, MIGRATION_PATH, PRICING_PATH, PRICING_SYNC_PATH, STATS_PATH, UPDATE_CHECK_PATH,
 } from '../src/wire.ts'
 import { QUOTA_CUSTOM_CONFIG_PATH, QUOTA_CUSTOM_TEST_PATH, QUOTA_GLM_AUTO_REDEEM_PATH, QUOTA_PATH, QUOTAS_PATH } from '../src/quota/quota-route.ts'
 import { MockConnection, OWNER_PEER_VERDICT } from './helpers.ts'
@@ -68,7 +69,7 @@ const admitting: RouteAdmission = () => undefined
 const ALL_PATHS = [
   STATS_PATH, EXPORT_PATH, ANNUAL_REPORT_PATH, BILL_SHARE_PATH, MIGRATION_PATH, DIR_GUARD_PATH, FULL_SYNC_PATH,
   PRICING_PATH, PRICING_SYNC_PATH, ASSOCIATIONS_PATH, CUSTOM_PRICING_PATH, UPDATE_CHECK_PATH, QUOTA_PATH, QUOTAS_PATH,
-  QUOTA_CUSTOM_CONFIG_PATH, QUOTA_CUSTOM_TEST_PATH, QUOTA_GLM_AUTO_REDEEM_PATH,
+  QUOTA_CUSTOM_CONFIG_PATH, QUOTA_CUSTOM_TEST_PATH, QUOTA_GLM_AUTO_REDEEM_PATH, IMAGE_PREVIEW_PATH,
 ]
 
 describe('peerStatusOf', () => {
@@ -198,6 +199,19 @@ describe('routes refuse a request the host rejects', () => {
     await createExportRoute(dir, { admission: refusing(status) }).handler(fakeRequest(), res)
     expect(captured.status).toBe(status)
     expect(dir).not.toHaveBeenCalled()
+  })
+
+  it.each([401, 403, 503])('image preview route answers %i without reading the ledger', async status => {
+    const records = vi.fn(async () => [])
+    const { res, captured } = fakeResponse()
+    await createImageCompressionPreviewRoute({
+      admission: refusing(status),
+      dataDir: () => { throw new Error('the data directory must not be read') },
+      records,
+    }).handler(fakeRequest({ url: `${IMAGE_PREVIEW_PATH}?sessionId=s&variantId=v&kind=original` }), res)
+    expect(captured.status).toBe(status)
+    expect(captured.headers['cache-control']).toBe('no-store')
+    expect(records).not.toHaveBeenCalled()
   })
 
   it.each([401, 403, 503])('quota route answers %i without snapshotting', async status => {

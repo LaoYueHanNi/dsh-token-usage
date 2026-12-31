@@ -28,6 +28,7 @@ import {
 } from './contract.ts'
 import { ActiveCompactionCoordinator } from './coordinator.ts'
 import { buildGlobalImageCompressionOverview, ImageCompressionLog } from './image-compression-log.ts'
+import { writeImageCompressedPreview } from './image-compression-preview.ts'
 import {
   IMAGE_COMPRESSION_PRESETS,
   isImageCompressionPreset,
@@ -395,6 +396,7 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
     isEnabled: isImageCompressionEnabled,
     getPolicy: effectiveImageCompressionPolicy,
     compressionLog: imageCompressionLog,
+    saveImagePreview: (variantId, data) => writeImageCompressedPreview(core.getDataDir(), variantId, data),
     logger,
   })
 

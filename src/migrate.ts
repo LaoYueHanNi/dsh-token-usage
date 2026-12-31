@@ -28,6 +28,7 @@ import { BACKUPS_DIR, isBackupSnapshotName } from './backup.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { ASSOCIATIONS_FILE } from './pricing-associations.ts'
 import { CUSTOM_PRICING_FILE } from './custom-pricing.ts'
+import { IMAGE_PREVIEWS_DIR, IMAGE_PREVIEW_FILE_PATTERN } from './context-health/image-compression-preview.ts'
 
 const BACKUP_DAY_FILE = /^usage-\d{4}-\d{2}-\d{2}\.jsonl$/u
 
@@ -117,6 +118,15 @@ async function listBackupFiles(dir: string): Promise<string[]> {
   return files
 }
 
+/** List plugin-owned compressed preview files inside `image-previews/` as relative paths. */
+async function listPreviewFiles(dir: string): Promise<string[]> {
+  const items = await readdir(join(dir, IMAGE_PREVIEWS_DIR), { withFileTypes: true }).catch(() => [])
+  return items
+    .filter(item => item.isFile() && IMAGE_PREVIEW_FILE_PATTERN.test(item.name))
+    .map(item => join(IMAGE_PREVIEWS_DIR, item.name))
+    .sort()
+}
+
 /**
  * Whether two directory strings refer to the same physical directory.
  * Protects migration from self-deleting owned files when a path differs only
@@ -183,7 +193,8 @@ export async function copyData(
   await unlink(join(newDir, ROLLUP_FILE)).catch(() => undefined)
   const names = await ownedFiles(oldDir)
   const backupRelPaths = await listBackupFiles(oldDir)
-  const total = names.length + backupRelPaths.length
+  const previewRelPaths = await listPreviewFiles(oldDir)
+  const total = names.length + backupRelPaths.length + previewRelPaths.length
   const copied: string[] = []
   for (const name of names) {
     const destination = join(newDir, name)
@@ -231,6 +242,22 @@ export async function copyData(
     copied.push(relPath)
     onProgress?.({ done: copied.length, total, phase: 'copying' })
   }
+  for (const relPath of previewRelPaths) {
+    const destination = join(newDir, relPath)
+    if (await exists(destination)) {
+      copied.push(relPath)
+      onProgress?.({ done: copied.length, total, phase: 'copying' })
+      continue
+    }
+    await mkdir(dirname(destination), { recursive: true })
+    await copyFile(join(oldDir, relPath), destination)
+    const [source, target] = await Promise.all([stat(join(oldDir, relPath)), stat(destination)])
+    if (source.size !== target.size) {
+      throw new Error(`size mismatch after copying ${relPath}: ${String(source.size)} -> ${String(target.size)}`)
+    }
+    copied.push(relPath)
+    onProgress?.({ done: copied.length, total, phase: 'copying' })
+  }
   return copied
 }
 
@@ -254,6 +281,7 @@ export async function cleanSource(
   if (await isSameDirectory(oldDir, newDir)) return { copied: 0, cleaned: 0 }
   const names = await ownedFiles(oldDir)
   const backupRelPaths = await listBackupFiles(oldDir)
+  const previewRelPaths = await listPreviewFiles(oldDir)
   const removable: string[] = []
   for (const name of names) {
     if (name === ASSOCIATIONS_FILE || name === CUSTOM_PRICING_FILE) {
@@ -273,7 +301,14 @@ export async function cleanSource(
         === await stat(join(newDir, relPath)).then(s => s.size, () => -2)
     if (landed) removableBackups.push(relPath)
   }
-  const totalRemovable = removable.length + removableBackups.length
+  const removablePreviews: string[] = []
+  for (const relPath of previewRelPaths) {
+    const landed = await access(join(newDir, relPath)).then(() => true, () => false)
+      && await stat(join(oldDir, relPath)).then(s => s.size, () => -1)
+        === await stat(join(newDir, relPath)).then(s => s.size, () => -2)
+    if (landed) removablePreviews.push(relPath)
+  }
+  const totalRemovable = removable.length + removableBackups.length + removablePreviews.length
   let cleaned = 0
   for (const name of removable) {
     await unlink(join(oldDir, name)).catch((error: unknown) => {
@@ -283,6 +318,13 @@ export async function cleanSource(
     onProgress?.({ done: cleaned, total: totalRemovable, phase: 'cleaning' })
   }
   for (const relPath of removableBackups) {
+    await unlink(join(oldDir, relPath)).catch((error: unknown) => {
+      logger.error(`[token-usage] cannot remove ${relPath}:`, error)
+    })
+    cleaned += 1
+    onProgress?.({ done: cleaned, total: totalRemovable, phase: 'cleaning' })
+  }
+  for (const relPath of removablePreviews) {
     await unlink(join(oldDir, relPath)).catch((error: unknown) => {
       logger.error(`[token-usage] cannot remove ${relPath}:`, error)
     })
@@ -316,9 +358,14 @@ export async function cleanSource(
   if ((await readdir(backupsRoot).catch(() => null))?.length === 0) {
     await rmdir(backupsRoot).catch(() => undefined)
   }
+  // The preview directory leaves with the source when every owned preview
+  // landed; unknown files the user placed inside keep it in place.
+  if ((await readdir(join(oldDir, IMAGE_PREVIEWS_DIR)).catch(() => null))?.length === 0) {
+    await rmdir(join(oldDir, IMAGE_PREVIEWS_DIR)).catch(() => undefined)
+  }
   // The directory itself goes only when nothing owned or unknown remains.
   if ((await readdir(oldDir).catch(() => null))?.length === 0) {
     await rmdir(oldDir).catch(() => undefined)
   }
-  return { copied: names.length + backupRelPaths.length, cleaned }
+  return { copied: names.length + backupRelPaths.length + previewRelPaths.length, cleaned }
 }

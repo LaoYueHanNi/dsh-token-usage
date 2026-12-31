@@ -31,6 +31,7 @@ Status: implemented
    - **禁止向宿主 `Session` 日志写入自定义事件**：由于 DSH 宿主 `dsh-session-store` 的 `snapshotAppend()` 会静默丢弃 `opts.ignorable`（且未开放第三方插件写入 `ignorable: true` 持久化事件的公共 API），落盘的未知事件会在重开会话时触发 `dsh-session-persistence` 拒载整份历史日志。因此插件彻底停止调用 `session.append('token-usage/image-compressed', ...)`。
    - **前端零额外轮询驱动**：`fields=chip` 响应按主会话自身读取台账并按 `attachmentId` 去重保留最新一条，附带在可选字段 `imageCompressions` 上（无压图时省略字段）；`CostPill` 收到 `fields=chip` 响应时通过 `publishSessionImageCompressions()` 写入轻量模块级缓存，驱动 `ImageCompressionPill` 与明细浮层；同时保留 `ImageCompressedNodeView` 与事件流订阅仅用于只读兼容历史上已修复的 `ignorable: true` 事件。
    - **历史坏会话精准自愈**：新增 [session-log-repair.ts](../../../src/context-health/session-log-repair.ts) 在 `token-usage-context-health` 启动时幂等执行——仅依据 `image-compressions.jsonl` 中的 `sessionId` 集合定位候选会话（台账为空时零磁盘访问），仅对缺失 `ignorable: true` 的 `token-usage/image-compressed` JSONL 行补齐标记并保持其他行逐字符不变，修改前备份一次 `.pre-ignorable-repair.bak`，并通过同目录临时文件 + `rename` 原子替换（支持 `.zstd` 与纯文本 `.jsonl`）。
+   - **压缩前后对比预览（2027-01-01 增补）**：首次压缩的压缩字节会额外落盘到 `<dataDir>/image-previews/`，台账新增可选 `originalMediaType` 字段，并由受准入保护的预览路由按 `(sessionId, variantId)` 提供原图/压缩图对照；旧记录仍可从 DSH 缓存回退。详见 [DR: 请求图片压缩明细增加压缩前后对比预览](2027-01-01-image-compression-comparison-preview.md)。
 
 ## Alternatives considered
 
