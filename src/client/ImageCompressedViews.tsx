@@ -22,6 +22,7 @@ import type { SessionImageCompressionSummaryItem } from '../wire.ts'
 import type { ImageCompressionPreset } from './card-form.ts'
 import { useComposerPortalPanel } from './use-composer-portal-panel.ts'
 import { ImageCompressionCompareDialog } from './ImageCompressionCompareDialog.tsx'
+import { formatCompactBytes } from './format.ts'
 import css from './ImageCompressedViews.module.css'
 
 /** Session event type and chat-node kind for plugin request-image compression notices. */
@@ -61,15 +62,6 @@ export interface SessionEventSourceLike {
     }[]
   }
   subscribe(listener: () => void): () => void
-}
-
-/** Format raw bytes compactly as `71 KB` or `1.55 MB`. */
-export function formatCompactBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  if (bytes < 1024) return `${Math.round(bytes)} B`
-  const kb = bytes / 1024
-  if (kb < 1024) return `${Math.round(kb)} KB`
-  return `${(kb / 1024).toFixed(2)} MB`
 }
 
 /** Compute integer percentage reduction clamped to `[0, 99]`. */

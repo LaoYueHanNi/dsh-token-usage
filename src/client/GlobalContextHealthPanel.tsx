@@ -27,7 +27,7 @@ import type {
 } from '../wire.ts'
 import { formatTimeOfDay, formatTokens } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
-import { formatCompactBytes } from './ImageCompressedViews.tsx'
+import { formatCompactBytes } from './format.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import { ToolAttributionPanel } from './ToolAttributionPanel.tsx'
 import shared from './PricingDialog.module.css'

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCost, formatCostAxisTick, formatCostExact, formatDuration, formatRate, formatRateWithSymbol, formatRequestDay, isSubCentCost, overheadTooltip, providerLabel, requestDayKey } from '../src/client/format.ts'
+import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCompactBytes, formatCost, formatCostAxisTick, formatCostExact, formatDuration, formatRate, formatRateWithSymbol, formatRequestDay, isSubCentCost, overheadTooltip, providerLabel, requestDayKey } from '../src/client/format.ts'
 import { en, zh } from '../src/client/locales.ts'
 
 const t = ((key: string): string => (zh as Record<string, string>)[key] ?? key) as TranslateNS<'token-usage'>
@@ -322,5 +322,47 @@ describe('formatDuration', () => {
     expect(formatDuration(3_599_600)).toBe('1h')
     expect(formatDuration(3_600_000)).toBe('1h')
     expect(formatDuration(4_320_000)).toBe('1h12m')
+  })
+})
+
+describe('formatCompactBytes', () => {
+  const KB = 1024
+  const MB = 1024 ** 2
+  const GB = 1024 ** 3
+  const TB = 1024 ** 4
+
+  it('returns 0 B for non-positive and non-finite input', () => {
+    expect(formatCompactBytes(Number.NaN)).toBe('0 B')
+    expect(formatCompactBytes(Number.POSITIVE_INFINITY)).toBe('0 B')
+    expect(formatCompactBytes(-1)).toBe('0 B')
+    expect(formatCompactBytes(0)).toBe('0 B')
+  })
+
+  it('formats bytes and integer KB below one MB', () => {
+    expect(formatCompactBytes(512)).toBe('512 B')
+    expect(formatCompactBytes(1024)).toBe('1 KB')
+    expect(formatCompactBytes(71 * KB)).toBe('71 KB')
+    expect(formatCompactBytes(1023.4 * KB)).toBe('1023 KB')
+  })
+
+  it('formats MB with two decimals', () => {
+    expect(formatCompactBytes(1023.4 * KB)).toBe('1023 KB')
+    expect(formatCompactBytes(1.55 * MB)).toBe('1.55 MB')
+    expect(formatCompactBytes(4.24 * MB)).toBe('4.24 MB')
+    expect(formatCompactBytes(1023.99 * MB)).toBe('1023.99 MB')
+  })
+
+  it('carries into GB once the rounded MB value reaches 1024', () => {
+    expect(formatCompactBytes(1024 * MB - 1)).toBe('1.00 GB')
+    expect(formatCompactBytes(1024 * MB)).toBe('1.00 GB')
+    expect(formatCompactBytes(1818.06 * MB)).toBe('1.78 GB')
+    expect(formatCompactBytes(1536 * MB)).toBe('1.50 GB')
+  })
+
+  it('carries KB rounding into MB and GB rounding into TB', () => {
+    expect(formatCompactBytes(1023.6 * KB)).toBe('1.00 MB')
+    expect(formatCompactBytes(1023.999 * GB)).toBe('1.00 TB')
+    expect(formatCompactBytes(1024 * GB)).toBe('1.00 TB')
+    expect(formatCompactBytes(2.5 * TB)).toBe('2.50 TB')
   })
 })

@@ -18,6 +18,7 @@ import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { IMAGE_PREVIEW_PATH } from '../wire.ts'
 import type { ImageCompressedRecord } from './ImageCompressedViews.tsx'
+import { formatCompactBytes } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
 import shared from './PricingDialog.module.css'
 import css from './ImageCompressionCompareDialog.module.css'
@@ -33,14 +34,6 @@ export function imageCompressionPreviewUrl(
 ): string {
   const params = new URLSearchParams({ sessionId, variantId, kind: side })
   return `${IMAGE_PREVIEW_PATH}?${params.toString()}`
-}
-
-function formatCompactBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  if (bytes < 1024) return `${String(Math.round(bytes))} B`
-  const kb = bytes / 1024
-  if (kb < 1024) return `${String(Math.round(kb))} KB`
-  return `${(kb / 1024).toFixed(2)} MB`
 }
 
 function presetLabel(t: TranslateNS<'token-usage'>, preset: ImageCompressedRecord['preset']): string {

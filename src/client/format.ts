@@ -95,6 +95,30 @@ export function formatTokens(count: number): string {
   return scale(count / 1_000_000_000) + 'B'
 }
 
+const BYTE_UNITS = ['MB', 'GB', 'TB', 'PB'] as const
+
+/**
+ * Format raw bytes compactly with binary (1024-based) units: `71 KB`,
+ * `1.55 MB`, `1.78 GB`. KB stays an integer; MB and above keep two decimals.
+ * Once the rounded display value reaches 1024 the figure steps up a unit, so
+ * large totals never print as `1024.00 MB`.
+ * @param bytes - a non-negative byte count.
+ * @returns the compact display string, or `0 B` for non-positive/non-finite input.
+ */
+export function formatCompactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  const kb = bytes / 1024
+  if (Math.round(kb) < 1024) return `${Math.round(kb)} KB`
+  let value = kb / 1024
+  let unit = 0
+  while (unit < BYTE_UNITS.length - 1 && Number(value.toFixed(2)) >= 1024) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value.toFixed(2)} ${BYTE_UNITS[unit]}`
+}
+
 /** Always one decimal (stripped when `.0`), unlike {@link scale}: percentages keep their precision. */
 function percent(value: number): string {
   const oneDecimal = value.toFixed(1)

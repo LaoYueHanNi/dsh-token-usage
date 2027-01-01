@@ -17,7 +17,7 @@ import type { AuxKind, BucketCosts, DailySlot, RequestAuxDetail, RequestPoint, U
 import { peakWindowsInEpochSpan, peakWindowsOnLocalDay } from '../wire.ts'
 import type { CurrencyView } from './format.ts'
 import { formatCost, formatCostAxisTick, formatTokens } from './format.ts'
-import { formatCompactBytes } from './ImageCompressedViews.tsx'
+import { formatCompactBytes } from './format.ts'
 import { tickValues } from './trend-chart/axis.ts'
 import { barColumnOutlinePath, barLayout, maxSequenceBars, stackedBarSegments } from './trend-chart/bars.ts'
 import { areaPath, gapAfter, smoothSeriesPath, smoothStackedBandPath } from './trend-chart/path.ts'
