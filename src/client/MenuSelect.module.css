@@ -66,6 +66,15 @@
   max-width: 220px;
 }
 
+/* Compact variant: matches the surrounding small filter chips (11px). */
+.triggerCompact {
+  padding: 2px 20px 2px 8px;
+  font-size: 11px;
+  line-height: 17px;
+  background-position: right 5px center;
+  background-size: 10px 10px;
+}
+
 /* Menu popover below the trigger — the same plate as the date-range
  * picker's calendar (menu background, inverted border, shadow, z-index). */
 .panel {

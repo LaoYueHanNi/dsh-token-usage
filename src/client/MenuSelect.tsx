@@ -47,6 +47,8 @@ export interface MenuSelectProps {
   onChange: (next: string) => void
   /** Stretch variant: shrinkable, capped, ellipsized (the model menu). */
   grow?: boolean
+  /** Compact trigger matching the small filter chips (11px text, chip height). */
+  compact?: boolean
   /** Full-width form variant: fills its parent row and aligns trigger text left. */
   fullWidth?: boolean
   /** Disable opening and interaction while preserving the current selection display. */
@@ -80,6 +82,7 @@ export function MenuSelect({
   ariaLabel,
   onChange,
   grow = false,
+  compact = false,
   fullWidth = false,
   disabled = false,
   portal = false,
@@ -312,6 +315,7 @@ export function MenuSelect({
   const triggerClass = [
     styles['trigger'],
     grow === true ? styles['grow'] : '',
+    compact ? styles['triggerCompact'] : '',
     fullWidth ? styles['triggerFullWidth'] : '',
   ].join(' ').trim()
   const panelClass = [

@@ -23,6 +23,8 @@ import {
   ABNORMAL_REVIEW_PAGE_SIZE,
   GlobalAdvisorySection,
   GlobalContextHealthPanel,
+  groupAbnormalRowsByProject,
+  paginateAdvisoryGroups,
 } from '../src/client/GlobalContextHealthPanel.tsx'
 import { zh } from '../src/client/locales.ts'
 import type { GlobalContextHealthOverview, SessionUsageRow, UsageSummary } from '../src/wire.ts'
@@ -634,6 +636,57 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
     expect(screen.getAllByText('第 1–10 / 共 12 个').length).toBeGreaterThan(0)
   })
 
+  it('filters the abnormal list by project via the in-list dropdown, defaulting to all projects', () => {
+    const { container } = render(
+      <GlobalContextHealthPanel overview={makeOverview(0)} fullPage t={t} />,
+    )
+    const visible = (): (string | null)[] =>
+      Array.from(container.querySelectorAll('[data-abnormal-session]'))
+        .map(el => el.getAttribute('data-abnormal-session'))
+
+    // Default: all projects, flat list in the current sort order (no project grouping wrappers).
+    expect(visible()).toEqual(['sess-crit-priced', 'sess-crit-unpriced'])
+    expect(container.querySelector('[data-abnormal-project]')).toBeNull()
+    const trigger = screen.getByRole('button', { name: '按项目筛选' })
+    expect(trigger.textContent).toContain('全部项目')
+
+    // Options come from the projects present in the current result set.
+    fireEvent.click(trigger)
+    expect(screen.getByRole('option', { name: 'dsh-token-usage' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'local-eval' })).toBeTruthy()
+    // Default counts cover all projects: both abnormal rows are critical.
+    expect(screen.getByRole('button', { name: '全部异常 (2)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '异常 (2)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '预警 (0)' })).toBeTruthy()
+    // The dropdown is searchable: typing narrows the option list.
+    const search = screen.getByPlaceholderText('搜索项目…')
+    fireEvent.change(search, { target: { value: 'local' } })
+    expect(screen.getByRole('option', { name: 'local-eval' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'dsh-token-usage' })).toBeNull()
+    fireEvent.change(search, { target: { value: 'zzz' } })
+    expect(screen.queryByRole('option')).toBeNull()
+    expect(screen.getByText('无匹配项目')).toBeTruthy()
+    fireEvent.change(search, { target: { value: 'local' } })
+    fireEvent.click(screen.getByRole('option', { name: 'local-eval' }))
+    expect(visible()).toEqual(['sess-crit-unpriced'])
+    expect(screen.getByRole('button', { name: '按项目筛选' }).textContent).toContain('local-eval')
+    // Severity counts follow the selected project instead of staying at the global totals.
+    expect(screen.getByRole('button', { name: '全部异常 (1)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '异常 (1)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '预警 (0)' })).toBeTruthy()
+
+    // Sorting remains active while a project is selected.
+    fireEvent.click(screen.getByRole('button', { name: '最近活跃' }))
+    expect(visible()).toEqual(['sess-crit-unpriced'])
+
+    // Back to all projects restores the full flat list.
+    fireEvent.click(screen.getByRole('button', { name: '按项目筛选' }))
+    fireEvent.click(screen.getByRole('option', { name: '全部项目' }))
+    expect(screen.getByRole('button', { name: '按项目筛选' }).textContent).toContain('全部项目')
+    expect(visible()).toHaveLength(2)
+    expect(screen.getByRole('button', { name: '全部异常 (2)' })).toBeTruthy()
+  })
+
   it('shows latest canonical model +x trigger for fallback/4-hop sessions and keeps single-model plain text with hover source', async () => {
     const overview: GlobalContextHealthOverview = {
       totalSessions: 2,
@@ -887,7 +940,18 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
     expect(groups[0]?.getAttribute('data-advisory-session-group')).toBe('sess-alpha')
     expect(groups[0]?.textContent).toContain('插件市场下载统计突增')
     expect(groups[0]?.textContent).toContain('2 条')
+    // Groups start collapsed and head shows the per-outcome tally.
+    expect(groups[0]?.querySelector('[data-advisory-group-tally]')?.textContent).toContain('已同意 1')
+    expect(groups[0]?.querySelector('[data-advisory-group-tally]')?.textContent).toContain('已否决 1')
+    expect(groups[0]?.querySelector('[data-advisory-group-tally]')?.textContent).toContain('严重 1')
+    expect(groups[0]?.querySelector('[data-advisory-group-tally]')?.textContent).toContain('警告 1')
+    expect(groups[1]?.querySelector('[data-advisory-group-tally]')?.textContent).toContain('纯提醒 1')
     expect(groups[1]?.getAttribute('data-advisory-session-group')).toBe('sess-beta')
+    const alphaToggle = groups[0]?.querySelector('button[aria-expanded]') as HTMLElement
+    expect(alphaToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-advisory-row="adv-a-1"]')).toBeNull()
+    fireEvent.click(alphaToggle)
+    expect(alphaToggle.getAttribute('aria-expanded')).toBe('true')
 
     // Summary row shows only severity level, model decision, and time (no detailed reason/result inline).
     const firstRow = container.querySelector('[data-advisory-row="adv-a-1"]') as HTMLElement
@@ -929,8 +993,6 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
     expect(document.querySelector('[data-advisory-detail-dialog]')).toBeNull()
 
     // Collapsing a session group hides its rows; expanding restores them.
-    const alphaToggle = groups[0]?.querySelector('button[aria-expanded]') as HTMLElement
-    expect(alphaToggle.getAttribute('aria-expanded')).toBe('true')
     fireEvent.click(alphaToggle)
     expect(alphaToggle.getAttribute('aria-expanded')).toBe('false')
     expect(container.querySelector('[data-advisory-row="adv-a-1"]')).toBeNull()
@@ -991,6 +1053,9 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
       />,
     )
     expect(container.querySelector('[data-global-advisory-section]')).not.toBeNull()
+    expect(container.querySelector('[data-advisory-row="adv-hook-1"]')).toBeNull()
+    const hookGroupToggle = container.querySelector('[data-global-advisory-section] button[aria-expanded]') as HTMLElement
+    fireEvent.click(hookGroupToggle)
     expect(container.querySelector('[data-advisory-row="adv-hook-1"]')).not.toBeNull()
 
     rerender(
@@ -1007,5 +1072,53 @@ describe('Step 2A Global Context Health — Client UI (T6)', () => {
       args.some(arg => typeof arg === 'string' && /hook/i.test(arg)),
     )
     expect(hookErrors).toHaveLength(0)
+  })
+})
+
+describe('paginateAdvisoryGroups', () => {
+  const group = (sessionId: string, rowCount: number) => ({
+    sessionId,
+    sessionTitle: sessionId,
+    latestTs: 0,
+    rows: Array.from({ length: rowCount }, () => ({} as never)),
+  })
+
+  it('caps each page at nine session groups and never splits a group', () => {
+    const groups = Array.from({ length: 14 }, (_, i) => group(`s${i}`, (i % 3) + 1))
+    const pages = paginateAdvisoryGroups(groups)
+    expect(pages.map(page => page.length)).toEqual([9, 5])
+    expect(pages[0]?.map(g => g.sessionId)).toEqual(['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'])
+    expect(pages[1]?.map(g => g.sessionId)).toEqual(['s9', 's10', 's11', 's12', 's13'])
+  })
+
+  it('returns no pages for an empty list', () => {
+    expect(paginateAdvisoryGroups([])).toEqual([])
+  })
+})
+
+describe('groupAbnormalRowsByProject', () => {
+  const row = (sessionId: string, cwd?: string) =>
+    ({ sessionId, ...(cwd === undefined ? {} : { cwd }) }) as never
+
+  it('clusters rows by project in first-seen order while keeping row order inside each group', () => {
+    const groups = groupAbnormalRowsByProject([
+      row('s1', '/code/alpha'),
+      row('s2', '/code/beta'),
+      row('s3', '/code/alpha'),
+      row('s4'),
+      row('s5', '/repo/.dsh/gitworktree/feat'),
+      row('s6', '/repo'),
+      row('s7', '/other/alpha'),
+    ])
+    expect(groups.map(g => [g.label, g.rows.map(r => r.sessionId)])).toEqual([
+      ['alpha', ['s1', 's3', 's7']],
+      ['beta', ['s2']],
+      [undefined, ['s4']],
+      ['repo', ['s5', 's6']],
+    ])
+    expect(groups[0]?.title).toBe('/code/alpha')
+    expect(groups[3]?.title).toBe('/repo')
+    // Rows without cwd get a non-empty key distinct from the "all projects" value.
+    expect(groups[2]?.key).not.toBe('')
   })
 })

@@ -47,6 +47,34 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* Full-page view: the equal-height row never exceeds one viewport. Groups are
+ * collapsed by default, so nothing scrolls until the user expands a group;
+ * the expanded group list then scrolls inside its card. */
+.detailGridFullPage .listSection,
+.detailGridFullPage .advisorySection {
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+}
+
+.detailGridFullPage .rowsExpanded {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+
+.detailGridFullPage .advGroups {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Never shrink groups inside the scroll area: flex-shrink + overflow:hidden
+ * would clip rows inside every group. */
+.detailGridFullPage .advGroup {
+  flex: 0 0 auto;
+}
+
 .header {
   display: flex;
   align-items: center;
@@ -946,7 +974,9 @@
   min-width: 0;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  row-gap: 4px;
   padding: 2px 0;
   border: none;
   background: transparent;
@@ -985,6 +1015,48 @@
   font-weight: 500;
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
+}
+
+.advGroupTally {
+  display: inline-flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.advGroupTallyItem {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  line-height: 16px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  white-space: nowrap;
+}
+
+.advGroupTallyAccepted {
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+}
+
+.advGroupTallyDeclined {
+  color: light-dark(#7c3aed, #c084fc);
+}
+
+.advGroupTallyCritical {
+  color: var(--dsw-alias-state-error-primary, #dc2626);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 36%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 12%, transparent);
+}
+
+.advGroupTallyWarn {
+  color: light-dark(#b45309, #fbbf24);
+  border-color: color-mix(in srgb, light-dark(#d97706, #f59e0b) 38%, transparent);
+  background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 12%, transparent);
 }
 
 .advGroupRows {

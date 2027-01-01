@@ -16,6 +16,7 @@ import { createPortal } from 'react-dom'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { useFloatingOverlay } from './use-floating-overlay.ts'
 import type {
+  ContextAdvisoryLevel,
   ContextAdvisoryOutcome,
   ContextHealthTriggerReason,
   DisplayCurrency,
@@ -27,6 +28,7 @@ import type {
 } from '../wire.ts'
 import { formatTimeOfDay, formatTokens } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
+import { MenuSelect } from './MenuSelect.tsx'
 import { formatCompactBytes } from './format.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import { ToolAttributionPanel } from './ToolAttributionPanel.tsx'
@@ -80,7 +82,24 @@ function advisoryResultText(row: GlobalAdvisoryRow, t: TranslateNS<'token-usage'
   return { text: t('advisory.outcome.pending'), tone: 'muted' }
 }
 
-const ADVISORY_GROUP_PAGE_SIZE = 6
+/** Max session groups on one advisory page: collapsed group headers line up with
+ * the 10-row abnormal-session page so the equal-height row stays filled. */
+const ADVISORY_GROUP_PAGE_SIZE = 9
+/** Fixed display order for the per-group outcome tally badges. */
+const ADVISORY_OUTCOME_TALLY_ORDER: readonly ContextAdvisoryOutcome[] = [
+  'accepted',
+  'declined',
+  'ignored',
+  'turn-ended',
+  'advisory-only',
+  'pending',
+]
+const ADVISORY_LEVEL_TALLY_ORDER: readonly ContextAdvisoryLevel[] = ['critical', 'warn']
+const ADVISORY_OUTCOME_TALLY_SET = new Set<ContextAdvisoryOutcome>(ADVISORY_OUTCOME_TALLY_ORDER)
+const ADVISORY_LEVEL_TALLY_SET = new Set<ContextAdvisoryLevel>(ADVISORY_LEVEL_TALLY_ORDER)
+type AdvisoryGroupTallyItem =
+  | { readonly kind: 'level'; readonly level: ContextAdvisoryLevel; readonly count: number }
+  | { readonly kind: 'outcome'; readonly outcome: ContextAdvisoryOutcome; readonly count: number }
 
 interface AdvisorySessionGroup {
   readonly sessionId: string
@@ -122,6 +141,54 @@ function groupAdvisoriesBySession(rows: readonly GlobalAdvisoryRow[]): readonly 
       rows: group.rows.sort((a, b) => b.ts - a.ts),
     }))
     .sort((a, b) => b.latestTs - a.latestTs)
+}
+
+/** Split grouped advisories into pages without splitting a session group across pages. */
+export function paginateAdvisoryGroups(
+  groups: readonly AdvisorySessionGroup[],
+): readonly (readonly AdvisorySessionGroup[])[] {
+  const pages: AdvisorySessionGroup[][] = []
+  for (let start = 0; start < groups.length; start += ADVISORY_GROUP_PAGE_SIZE) {
+    pages.push(groups.slice(start, start + ADVISORY_GROUP_PAGE_SIZE))
+  }
+  return pages
+}
+
+/** Count each non-zero severity level and outcome inside one session group, in fixed display order. */
+function tallyAdvisoryGroup(
+  rows: readonly GlobalAdvisoryRow[],
+): readonly AdvisoryGroupTallyItem[] {
+  const levelCounts = new Map<ContextAdvisoryLevel, number>()
+  const outcomeCounts = new Map<ContextAdvisoryOutcome, number>()
+  for (const row of rows) {
+    if (ADVISORY_LEVEL_TALLY_SET.has(row.level)) {
+      levelCounts.set(row.level, (levelCounts.get(row.level) ?? 0) + 1)
+    }
+    if (ADVISORY_OUTCOME_TALLY_SET.has(row.outcome)) {
+      outcomeCounts.set(row.outcome, (outcomeCounts.get(row.outcome) ?? 0) + 1)
+    }
+  }
+  return [
+    ...ADVISORY_LEVEL_TALLY_ORDER.flatMap(level => {
+      const count = levelCounts.get(level) ?? 0
+      return count > 0 ? [{ kind: 'level' as const, level, count }] : []
+    }),
+    ...ADVISORY_OUTCOME_TALLY_ORDER.flatMap(outcome => {
+      const count = outcomeCounts.get(outcome) ?? 0
+      return count > 0 ? [{ kind: 'outcome' as const, outcome, count }] : []
+    }),
+  ]
+}
+
+function tallyToneClass(item: AdvisoryGroupTallyItem): string {
+  if (item.kind === 'level') {
+    return item.level === 'critical'
+      ? styles['advGroupTallyCritical'] ?? ''
+      : styles['advGroupTallyWarn'] ?? ''
+  }
+  if (item.outcome === 'accepted') return styles['advGroupTallyAccepted'] ?? ''
+  if (item.outcome === 'declined') return styles['advGroupTallyDeclined'] ?? ''
+  return ''
 }
 
 function GlobalImageCompressionSection({
@@ -393,7 +460,7 @@ export function GlobalAdvisorySection({
 }): ReactNode {
   const [filter, setFilter] = useState<AdvisoryOutcomeFilter>('all')
   const [page, setPage] = useState(1)
-  const [collapsedSessions, setCollapsedSessions] = useState<ReadonlySet<string>>(() => new Set())
+  const [expandedSessions, setExpandedSessions] = useState<ReadonlySet<string>>(() => new Set())
   const [detailState, setDetailState] = useState<{ row: GlobalAdvisoryRow; anchorEl: HTMLElement } | null>(null)
 
   useEffect(() => {
@@ -401,32 +468,37 @@ export function GlobalAdvisorySection({
     setDetailState(null)
   }, [filter, advisories.total])
 
+  useEffect(() => {
+    setExpandedSessions(new Set())
+  }, [filter])
+
   const filtered = useMemo(() => {
     if (filter === 'all') return advisories.rows
     return advisories.rows.filter(row => row.outcome === filter)
   }, [advisories.rows, filter])
 
   const groups = useMemo(() => groupAdvisoriesBySession(filtered), [filtered])
+  const pages = useMemo(() => paginateAdvisoryGroups(groups), [groups])
 
   if (compact && advisories.total === 0) return null
-  const totalPages = Math.max(1, Math.ceil(groups.length / ADVISORY_GROUP_PAGE_SIZE))
+  const totalPages = Math.max(1, pages.length)
   const currentPage = Math.min(page, totalPages)
-  const visibleGroups = groups.slice(
-    (currentPage - 1) * ADVISORY_GROUP_PAGE_SIZE,
-    currentPage * ADVISORY_GROUP_PAGE_SIZE,
-  )
+  const visibleGroups = pages[currentPage - 1] ?? []
+  const groupsBeforePage = pages
+    .slice(0, currentPage - 1)
+    .reduce((sum, p) => sum + p.length, 0)
   const acceptPctText = advisories.acceptanceRate !== null
     ? `${String(Math.round(advisories.acceptanceRate * 100))}%`
     : '—'
 
   const toggleGroup = (sessionId: string): void => {
-    setCollapsedSessions(prev => {
+    setExpandedSessions(prev => {
       const next = new Set(prev)
       if (next.has(sessionId)) {
         next.delete(sessionId)
+        setDetailState(curr => (curr?.row.sessionId === sessionId ? null : curr))
       } else {
         next.add(sessionId)
-        setDetailState(curr => (curr?.row.sessionId === sessionId ? null : curr))
       }
       return next
     })
@@ -531,7 +603,8 @@ export function GlobalAdvisorySection({
             <div className={styles['advGroups']} role="list" aria-label={t('globalContext.advisories.title')}>
               {visibleGroups.map(group => {
                 const openable = canOpen(group.sessionId)
-                const collapsed = collapsedSessions.has(group.sessionId)
+                const expanded = expandedSessions.has(group.sessionId)
+                const groupTally = tallyAdvisoryGroup(group.rows)
                 return (
                   <div
                     key={group.sessionId}
@@ -543,13 +616,25 @@ export function GlobalAdvisorySection({
                       <button
                         type="button"
                         className={styles['advGroupToggle']}
-                        aria-expanded={!collapsed}
+                        aria-expanded={expanded}
                         onClick={() => toggleGroup(group.sessionId)}
                       >
-                        <span className={styles['advGroupArrow']} aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+                        <span className={styles['advGroupArrow']} aria-hidden="true">{expanded ? '▾' : '▸'}</span>
                         <span className={styles['advGroupTitle']} title={group.sessionTitle}>{group.sessionTitle}</span>
                         <span className={styles['advGroupCount']}>
                           {t('globalContext.advisories.groupCount', { count: String(group.rows.length) })}
+                        </span>
+                        <span className={styles['advGroupTally']} data-advisory-group-tally>
+                          {groupTally.map(item => (
+                            <span
+                              key={item.kind === 'level' ? `level-${item.level}` : `outcome-${item.outcome}`}
+                              className={`${styles['advGroupTallyItem']} ${tallyToneClass(item)}`}
+                            >
+                              {item.kind === 'level'
+                                ? `${t(item.level === 'critical' ? 'advisory.level.critical' : 'advisory.level.warn')} ${item.count}`
+                                : `${t(`advisory.outcome.${item.outcome}`)} ${item.count}`}
+                            </span>
+                          ))}
                         </span>
                       </button>
                       {openable && (
@@ -562,7 +647,7 @@ export function GlobalAdvisorySection({
                         </button>
                       )}
                     </div>
-                    {!collapsed && (
+                    {expanded && (
                       <div className={styles['advGroupRows']}>
                         {group.rows.map(row => {
                           const levelBadgeTone = row.level === 'critical'
@@ -607,8 +692,8 @@ export function GlobalAdvisorySection({
               <div className={styles['pagination']}>
                 <span className={styles['paginationInfo']}>
                   {t('globalContext.advisories.groupSummary', {
-                    from: String((currentPage - 1) * ADVISORY_GROUP_PAGE_SIZE + 1),
-                    to: String((currentPage - 1) * ADVISORY_GROUP_PAGE_SIZE + visibleGroups.length),
+                    from: String(groupsBeforePage + 1),
+                    to: String(groupsBeforePage + visibleGroups.length),
                     total: String(groups.length),
                   })}
                 </span>
@@ -617,10 +702,11 @@ export function GlobalAdvisorySection({
                     type="button"
                     className={styles['pageBtn']}
                     disabled={currentPage <= 1}
-                    onClick={() => {
-                      setDetailState(null)
-                      setPage(p => Math.max(1, p - 1))
-                    }}
+                  onClick={() => {
+                    setDetailState(null)
+                    setExpandedSessions(new Set())
+                    setPage(p => Math.max(1, p - 1))
+                  }}
                   >
                     {t('globalContext.list.prevPage')}
                   </button>
@@ -628,10 +714,11 @@ export function GlobalAdvisorySection({
                     type="button"
                     className={styles['pageBtn']}
                     disabled={currentPage >= totalPages}
-                    onClick={() => {
-                      setDetailState(null)
-                      setPage(p => Math.min(totalPages, p + 1))
-                    }}
+                  onClick={() => {
+                    setDetailState(null)
+                    setExpandedSessions(new Set())
+                    setPage(p => Math.min(totalPages, p + 1))
+                  }}
                   >
                     {t('globalContext.list.nextPage')}
                   </button>
@@ -669,6 +756,42 @@ export type ContextReviewSort = 'loss' | 'pressure' | 'rot' | 'recent'
 
 /** Page size for the abnormal sessions triage list. */
 export const ABNORMAL_REVIEW_PAGE_SIZE = 10
+/** Select value for rows without a cwd; distinct from the empty "all projects" value. */
+const UNASSIGNED_PROJECT_KEY = '\u0000untitled'
+
+export interface AbnormalProjectGroup {
+  readonly key: string
+  readonly label: string | undefined
+  readonly title: string | undefined
+  readonly rows: readonly GlobalAbnormalSessionRow[]
+}
+
+/** Project bucket of one abnormal row: directory tail after worktree folding. */
+function abnormalProjectKeyOf(row: GlobalAbnormalSessionRow): string {
+  return row.cwd === undefined ? UNASSIGNED_PROJECT_KEY : dirTailOf(belongedCwdOf(row.cwd))
+}
+
+/** Group abnormal sessions by project, preserving each group's first-seen order
+ * and the row order (sort order) inside it. Worktree checkouts fold onto their
+ * repository and paths sharing a directory tail merge, matching the dashboard's
+ * project dimension. Rows without a cwd share the untitled bucket. */
+export function groupAbnormalRowsByProject(
+  rows: readonly GlobalAbnormalSessionRow[],
+): readonly AbnormalProjectGroup[] {
+  const groups = new Map<string, { key: string; label: string | undefined; title: string | undefined; rows: GlobalAbnormalSessionRow[] }>()
+  for (const row of rows) {
+    const owned = row.cwd === undefined ? undefined : belongedCwdOf(row.cwd)
+    const label = owned === undefined ? undefined : dirTailOf(owned)
+    const key = abnormalProjectKeyOf(row)
+    let group = groups.get(key)
+    if (group === undefined) {
+      group = { key, label, title: owned, rows: [] }
+      groups.set(key, group)
+    }
+    group.rows.push(row)
+  }
+  return Array.from(groups.values())
+}
 
 const REVIEW_SORTS: readonly ContextReviewSort[] = ['loss', 'pressure', 'rot', 'recent']
 
@@ -1020,13 +1143,14 @@ export function GlobalContextHealthPanel({
 }: GlobalContextHealthPanelProps): ReactNode {
   const [severityFilter, setSeverityFilter] = useState<AbnormalFilter>('all')
   const [reviewSort, setReviewSort] = useState<ContextReviewSort>('loss')
+  const [projectFilter, setProjectFilter] = useState('')
   const [page, setPage] = useState(1)
   const [switchDialogRow, setSwitchDialogRow] = useState<GlobalAbnormalSessionRow | null>(null)
   const listSectionRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     setPage(1)
-  }, [overview, reasonFilter, severityFilter, reviewSort])
+  }, [overview, reasonFilter, severityFilter, reviewSort, projectFilter])
 
   const total = overview?.totalSessions ?? 0
   const scanned = overview?.scannedSessions ?? 0
@@ -1050,10 +1174,28 @@ export function GlobalContextHealthPanel({
     return abnormalRows.filter(row => row.triggerReason === reasonFilter)
   }, [abnormalRows, reasonFilter])
 
+  const projectOptions = useMemo(() => {
+    const groups = groupAbnormalRowsByProject(reasonMatchedRows)
+    return groups
+      .map(group => ({ value: group.key, label: group.label ?? t('session.untitledDir') }))
+      .sort((a, b) => a.label.localeCompare(b.label))
+  }, [reasonMatchedRows, t])
+
+  useEffect(() => {
+    if (projectFilter !== '' && !projectOptions.some(option => option.value === projectFilter)) {
+      setProjectFilter('')
+    }
+  }, [projectFilter, projectOptions])
+
+  const projectMatchedRows = useMemo<readonly GlobalAbnormalSessionRow[]>(() => {
+    if (projectFilter === '') return reasonMatchedRows
+    return reasonMatchedRows.filter(row => abnormalProjectKeyOf(row) === projectFilter)
+  }, [reasonMatchedRows, projectFilter])
+
   const filteredRows = useMemo<readonly GlobalAbnormalSessionRow[]>(() => {
     const base = severityFilter === 'all'
-      ? reasonMatchedRows
-      : reasonMatchedRows.filter(row => row.healthLevel === severityFilter)
+      ? projectMatchedRows
+      : projectMatchedRows.filter(row => row.healthLevel === severityFilter)
     if (reviewSort === 'loss') return base
     const copy = [...base]
     if (reviewSort === 'pressure') {
@@ -1063,7 +1205,7 @@ export function GlobalContextHealthPanel({
       return copy.sort((a, b) => (b.oldToolRatio ?? -1) - (a.oldToolRatio ?? -1) || b.lastTime - a.lastTime)
     }
     return copy.sort((a, b) => b.lastTime - a.lastTime)
-  }, [reasonMatchedRows, severityFilter, reviewSort])
+  }, [projectMatchedRows, severityFilter, reviewSort])
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / ABNORMAL_REVIEW_PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
@@ -1302,7 +1444,7 @@ export function GlobalContextHealthPanel({
       </section>
 
       <div
-        className={showAdvisories ? styles['detailGrid'] : `${styles['detailGrid']} ${styles['detailGridSingle']}`}
+        className={`${showAdvisories ? styles['detailGrid'] : `${styles['detailGrid']} ${styles['detailGridSingle']}`}${fullPage ? ` ${styles['detailGridFullPage'] ?? ''}` : ''}`}
         data-context-health-detail-grid
       >
       {/* Heavy / action-advised sessions list */}
@@ -1326,6 +1468,17 @@ export function GlobalContextHealthPanel({
           </div>
           {abnormalTotal > 0 && (
             <div className={styles['listControls']}>
+              <MenuSelect
+                ariaLabel={t('globalContext.list.projectFilter')}
+                grow
+                compact
+                searchable
+                searchPlaceholder={t('globalContext.list.projectSearch')}
+                emptyText={t('globalContext.list.projectSearchEmpty')}
+                value={projectFilter}
+                options={[{ value: '', label: t('filter.allProjects') }, ...projectOptions]}
+                onChange={setProjectFilter}
+              />
               <div className={styles['filterGroup']} role="group" aria-label={t('globalContext.list.title')}>
                 <button
                   type="button"
@@ -1333,7 +1486,7 @@ export function GlobalContextHealthPanel({
                   aria-pressed={severityFilter === 'all'}
                   onClick={() => setSeverityFilter('all')}
                 >
-                  {t('globalContext.list.filterAll', { count: String(reasonMatchedRows.length) })}
+                  {t('globalContext.list.filterAll', { count: String(projectMatchedRows.length) })}
                 </button>
                 <button
                   type="button"
@@ -1342,7 +1495,7 @@ export function GlobalContextHealthPanel({
                   onClick={() => setSeverityFilter('critical')}
                 >
                   {t('globalContext.list.filterCritical', {
-                    count: String(reasonMatchedRows.filter(r => r.healthLevel === 'critical').length),
+                    count: String(projectMatchedRows.filter(r => r.healthLevel === 'critical').length),
                   })}
                 </button>
                 <button
@@ -1352,7 +1505,7 @@ export function GlobalContextHealthPanel({
                   onClick={() => setSeverityFilter('warn')}
                 >
                   {t('globalContext.list.filterWarn', {
-                    count: String(reasonMatchedRows.filter(r => r.healthLevel === 'warn').length),
+                    count: String(projectMatchedRows.filter(r => r.healthLevel === 'warn').length),
                   })}
                 </button>
               </div>

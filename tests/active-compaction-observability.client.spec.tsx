@@ -497,6 +497,14 @@ describe('transparent UI components for active compaction collaboration', () => 
     )
 
     expect(screen.getByText('主动压缩协同记录')).toBeTruthy()
+    // The single session group starts collapsed with its outcome tally; expand it first.
+    const groupToggle = container.querySelector('[data-advisory-session-group] button[aria-expanded]') as HTMLElement
+    expect(groupToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-advisory-group-tally]')?.textContent).toContain('已同意 1')
+    expect(container.querySelector('[data-advisory-group-tally]')?.textContent).toContain('已否决 1')
+    expect(container.querySelector('[data-advisory-group-tally]')?.textContent).toContain('严重 1')
+    expect(container.querySelector('[data-advisory-group-tally]')?.textContent).toContain('警告 1')
+    fireEvent.click(groupToggle)
     const row2 = container.querySelector('[data-advisory-row="adv_2"]') as HTMLElement
     const row1 = container.querySelector('[data-advisory-row="adv_1"]') as HTMLElement
     expect(row2).not.toBeNull()
@@ -510,6 +518,15 @@ describe('transparent UI components for active compaction collaboration', () => 
     // Filter to declined only
     fireEvent.click(screen.getByRole('button', { name: /已否决 \(1\)/ }))
     expect(container.querySelector('[data-advisory-row="adv_2"]')).toBeNull()
+    // A filter change returns groups to the collapsed default; expand again.
+    expect(container.querySelector('[data-advisory-row="adv_1"]')).toBeNull()
+    const filteredToggle = container.querySelector('[data-advisory-session-group] button[aria-expanded]') as HTMLElement
+    expect(filteredToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-advisory-group-tally]')?.textContent).toContain('已否决 1')
+    expect(container.querySelector('[data-advisory-group-tally]')?.textContent).not.toContain('已同意')
+    expect(container.querySelector('[data-advisory-group-tally]')?.textContent).toContain('警告 1')
+    expect(container.querySelector('[data-advisory-group-tally]')?.textContent).not.toContain('严重')
+    fireEvent.click(filteredToggle)
     const filteredRow1 = container.querySelector('[data-advisory-row="adv_1"]') as HTMLElement
     expect(filteredRow1).not.toBeNull()
     fireEvent.click(filteredRow1)
