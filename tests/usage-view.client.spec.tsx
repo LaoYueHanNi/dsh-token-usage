@@ -2266,7 +2266,9 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
     // First-viewport placeholders are in place with locked 172px chart stage.
     const kpiPlaceholder = document.querySelector('[data-kpi-placeholder="true"]')!
     expect(kpiPlaceholder).not.toBeNull()
-    expect(kpiPlaceholder.querySelectorAll('[class*="cards"] > div')).toHaveLength(6)
+    const placeholderCards = kpiPlaceholder.querySelectorAll('[class*="cards"] > div')
+    expect(placeholderCards).toHaveLength(7)
+    expect(placeholderCards[6]?.className).toContain('durationCardSpan')
     expect(kpiPlaceholder.querySelector('[class*="skelMixCard"]')).not.toBeNull()
     const stagePlaceholder = document.querySelector<HTMLElement>('[data-trend-stage-placeholder="true"]')!
     expect(stagePlaceholder).not.toBeNull()
@@ -3231,5 +3233,145 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
     expect(within(table).getByText('healthy-model')).toBeTruthy()
     expect(within(table).getByText('failed-model')).toBeTruthy()
     expect(within(table).getByText('low-cache-model')).toBeTruthy()
+  })
+
+  it('renders a two-column elapsed-duration card with inline stage bar, hover breakdown with turns, tree split, and drill-down isolation', async () => {
+    const rootWithExec: UsageSummary = {
+      ...ROOT_SUMMARY,
+      executionTiming: {
+        llmMs: 12_000,
+        toolMs: 8_000,
+        ttftMs: 2_000,
+        decodeMs: 9_000,
+        turns: 3,
+        steps: 7,
+        wallMs: 15_000,
+        activeTurnCount: 0,
+        contributingSessions: 1,
+      },
+    }
+    const treeWithExec: UsageSummary = {
+      ...TREE_SUMMARY,
+      executionTiming: {
+        llmMs: 20_000,
+        toolMs: 14_000,
+        ttftMs: 3_000,
+        decodeMs: 17_000,
+        turns: 8,
+        steps: 16,
+        selfTurns: 3,
+        wallMs: 22_000,
+        activeTurnCount: 0,
+        contributingSessions: 2,
+      },
+    }
+    // Child intentionally omits executionTiming to prove parent liveStats never leaks onto a drilled child.
+    const childWithoutExec: UsageSummary = { ...CHILD_SUMMARY }
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const parsed = new URL(url, 'http://localhost')
+      const root = parsed.searchParams.get('root')
+      const scope = parsed.searchParams.get('scope')
+      const payload = root === 'child'
+        ? childWithoutExec
+        : scope === 'subtree'
+          ? treeWithExec
+          : rootWithExec
+      return { ok: true, status: 200, json: async () => payload }
+    }))
+
+    renderView({ liveStats: LIVE_STATS })
+    await waitFor(() => expect(document.querySelector('[data-kpi-card="duration"]')).not.toBeNull())
+
+    const durationCard = document.querySelector('[data-kpi-card="duration"]') as HTMLElement
+    expect(document.querySelector('[data-kpi-card="turns"]')).toBeNull()
+    expect(durationCard.className).toContain('durationCardSpan')
+    expect(durationCard.textContent).toContain('实际用时')
+    expect(durationCard.querySelector('[data-duration-primary="true"]')?.textContent).toBe('15s')
+    expect(durationCard.querySelector('[data-duration-cumulative="true"]')?.textContent).toBe('累计 20s')
+    expect(durationCard.querySelector('[data-duration-inline-bar="true"]')).not.toBeNull()
+    expect(durationCard.textContent).toContain('模型 12s · 工具 8s')
+    expect(durationCard.textContent).toContain('重叠 5s')
+
+    // Hover duration card: 4 stages (including non-zero otherLlm=1s), elapsed 15s, parallel overlap 5s, and 3 turns · 6 steps.
+    fireEvent.mouseEnter(durationCard)
+    const durationPopover = document.querySelector('[data-duration-popover="true"]') as HTMLElement
+    expect(durationPopover).not.toBeNull()
+    expect(durationPopover.querySelector('[data-duration-stage="ttft"]')?.textContent).toContain('2s')
+    expect(durationPopover.querySelector('[data-duration-stage="decode"]')?.textContent).toContain('9s')
+    expect(durationPopover.querySelector('[data-duration-stage="otherLlm"]')?.textContent).toContain('1s')
+    expect(durationPopover.querySelector('[data-duration-stage="tool"]')?.textContent).toContain('8s')
+    expect(durationPopover.querySelector('[data-duration-wall-value="true"]')?.textContent).toBe('15s')
+    expect(durationPopover.querySelector('[data-duration-wall-diff="overlap"]')?.textContent).toContain('并行重叠 5s')
+    expect(durationPopover.querySelector('[data-duration-turns="true"]')?.textContent).toContain('3 轮 · 7 步')
+    fireEvent.mouseLeave(durationCard)
+
+    // Switch to tree scope: primary shows merged 22s, otherLlm=0 row omitted, popover splits self vs children turns.
+    fireEvent.click(screen.getByRole('button', { name: '含子会话' }))
+    await waitFor(() => expect(document.querySelector('[data-duration-primary="true"]')?.textContent).toBe('22s'))
+    const treeDurationCard = document.querySelector('[data-kpi-card="duration"]') as HTMLElement
+    expect(treeDurationCard.querySelector('[data-duration-cumulative="true"]')?.textContent).toBe('累计 34s')
+
+    fireEvent.mouseEnter(treeDurationCard)
+    const treePopover = document.querySelector('[data-duration-popover="true"]') as HTMLElement
+    expect(treePopover.querySelector('[data-duration-stage="otherLlm"]')).toBeNull()
+    expect(treePopover.textContent).toContain('含子会话叠加')
+    expect(treePopover.querySelector('[data-duration-turns="true"]')?.textContent).toContain('8 轮 · 16 步')
+    expect(treePopover.querySelector('[data-duration-turns="true"]')?.textContent).toContain('本会话 3 · 子会话 5')
+    fireEvent.mouseLeave(treeDurationCard)
+
+    // Drill into child without executionTiming: must display em-dash, never parent LIVE_STATS.
+    fireEvent.click(screen.getByRole('button', { name: 'Child Agent' }))
+    await waitFor(() => expect(document.querySelector('[data-duration-primary="true"]')?.textContent).toBe('—'))
+    expect(document.querySelector('[data-duration-inline-bar="true"]')).toBeNull()
+  })
+
+  it('ticks wall clock once per second only while the duration popover is open for an active turn', async () => {
+    vi.useFakeTimers()
+    let nowMs = 1_000
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs)
+    const activeSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      executionTiming: {
+        llmMs: 4_000,
+        toolMs: 0,
+        ttftMs: 1_000,
+        decodeMs: 3_000,
+        turns: 1,
+        steps: 1,
+        wallMs: 10_000,
+        activeTurnCount: 1,
+        contributingSessions: 1,
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => activeSummary,
+    })))
+
+    try {
+      renderView({ liveStats: LIVE_STATS })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      const durationCard = document.querySelector('[data-kpi-card="duration"]') as HTMLElement
+      expect(durationCard).not.toBeNull()
+
+      fireEvent.mouseEnter(durationCard)
+      const wallVal = (): string | null =>
+        document.querySelector('[data-duration-wall-value="true"]')?.textContent ?? null
+      expect(document.querySelector('[data-duration-wall-live="true"]')).not.toBeNull()
+      expect(wallVal()).toBe('10s')
+
+      nowMs = 4_000
+      act(() => { vi.advanceTimersByTime(3_000) })
+      expect(wallVal()).toBe('13s')
+      expect(document.querySelector('[data-duration-wall-diff="gap"]')?.textContent).toContain('9s')
+
+      fireEvent.mouseLeave(durationCard)
+      expect(document.querySelector('[data-duration-popover="true"]')).toBeNull()
+    } finally {
+      perfSpy.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

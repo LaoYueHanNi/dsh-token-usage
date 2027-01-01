@@ -836,6 +836,38 @@ export interface ChildTiming {
   decodeTokens: number
 }
 
+/**
+ * Host-authoritative execution duration and active-turn summary over a session
+ * or subtree (`self` / `subtree`). Folded from own session events (skipping
+ * fork-inherited prefixes and imported-history events) so every KPI tile in the
+ * session view shares one ownership boundary and one `asOf` snapshot cut.
+ */
+export interface ExecutionTimingSummary {
+  /** Summed model wall time (`step/start` → `assistant/message`) across scoped sessions, ms. */
+  llmMs: number
+  /** Summed matched `tool/call` → `tool/result` wall time across scoped sessions, ms
+   * (includes parallel overlap and approval / user-question wait). */
+  toolMs: number
+  /** Summed first-token latency across steps that emitted a first token, ms. */
+  ttftMs: number
+  /** Summed decode wall time (`firstToken` → `assistant/message`) across steps reporting output tokens, ms. */
+  decodeMs: number
+  /** Distinct turns with at least one closed non-imported `step/end` across scoped sessions. */
+  turns: number
+  /** Closed non-imported `step/end` count across scoped sessions. */
+  steps: number
+  /** Distinct turns belonging to the focused root session alone (emitted on `subtree` scopes with >1 session). */
+  selfTurns?: number
+  /** Merged union wall-clock duration (ms) of all turns across scoped sessions at snapshot time `asOf`. */
+  wallMs: number
+  /** Number of currently open live turns across scoped sessions at snapshot time (`> 0` drives popover ticking). */
+  activeTurnCount: number
+  /** Number of scoped sessions whose logs were readable and folded into this summary. */
+  contributingSessions: number
+  /** Number of scoped sessions whose logs failed to open or validate. */
+  missingSessions?: number
+}
+
 /** One direct child's identity as the usage tab's subagent table renders
  * its name column. Every field but `id` is absent when the session logs
  * never stated it (children created before DSH 0.2.2 have no name). */
@@ -2372,6 +2404,8 @@ export interface SessionDetailStatsPayload extends SessionChipStatsPayload {
   auxSummary?: SessionAuxSummary
   /** Scope-wide timing buckets aggregated over scoped records. */
   timing?: ChildTiming
+  /** Host-authoritative execution stage durations, active turns, and merged wall clock. */
+  executionTiming?: ExecutionTimingSummary
   /** Live + settled request pool (`最新请求` / `实时请求`). */
   requestDetails?: SessionRequestDetails
   /** Direct-child identity block and lineage team-mode selection. */
@@ -2407,6 +2441,8 @@ export type SessionFullStatsPayload = CostedSummaryWire & {
   children?: Readonly<Record<string, ChildUsageSummary>>
   /** Scope-wide timing buckets aggregated over scoped records. */
   timing?: ChildTiming
+  /** Host-authoritative execution stage durations, active turns, and merged wall clock. */
+  executionTiming?: ExecutionTimingSummary
   /** Active model's daily peak/off-peak schedule. */
   peakSchedule?: ActivePeakSchedule
   /** Global spending budget evaluation snapshot. */

@@ -2797,4 +2797,65 @@ describe('createStatsRoute session table', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('serves executionTiming on fields=session and fields=full, skips it on fields=chip, and degrades cleanly on provider failure', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-route-exec-timing-'))
+    try {
+      await writeFile(join(dir, 'usage-2026-01-15.jsonl'), `${JSON.stringify({
+        requestId: 'r-exec-1',
+        sessionId: 'sess-exec',
+        time: Date.UTC(2026, 0, 15, 10, 0),
+        model: 'deepseek-chat',
+        usage: { inputTokens: 100, outputTokens: 50 },
+      })}\n`)
+      const expected = {
+        llmMs: 4_500,
+        toolMs: 2_500,
+        ttftMs: 500,
+        decodeMs: 4_000,
+        turns: 2,
+        steps: 3,
+        wallMs: 6_000,
+        activeTurnCount: 0,
+        contributingSessions: 1,
+      }
+      const provider = vi.fn(async () => expected)
+      const route = createStatsRoute(() => dir, { executionTiming: provider })
+
+      // fields=chip MUST omit executionTiming and avoid invoking the provider.
+      const { res: resChip, captured: capChip } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?root=sess-exec&fields=chip` }), resChip)
+      expect(capChip.status).toBe(200)
+      expect('executionTiming' in (JSON.parse(capChip.body) as Record<string, unknown>)).toBe(false)
+      expect(provider).not.toHaveBeenCalled()
+
+      // fields=session returns executionTiming with rootSessionId and asOf.
+      const { res: resSession, captured: capSession } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?root=sess-exec&fields=session` }), resSession)
+      expect(capSession.status).toBe(200)
+      expect((JSON.parse(capSession.body) as { executionTiming?: unknown }).executionTiming).toEqual(expected)
+      expect(provider).toHaveBeenCalledWith(expect.objectContaining({
+        sessionIds: ['sess-exec'],
+        rootSessionId: 'sess-exec',
+      }))
+
+      // fields=full also carries executionTiming.
+      const { res: resFull, captured: capFull } = fakeResponse()
+      await route.handler(fakeRequest({ url: `${STATS_PATH}?root=sess-exec&fields=full` }), resFull)
+      expect(capFull.status).toBe(200)
+      expect((JSON.parse(capFull.body) as { executionTiming?: unknown }).executionTiming).toEqual(expected)
+
+      // Provider error degrades gracefully without failing the stats response.
+      const failingRoute = createStatsRoute(() => dir, {
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        executionTiming: async () => { throw new Error('boom') },
+      })
+      const { res: resErr, captured: capErr } = fakeResponse()
+      await failingRoute.handler(fakeRequest({ url: `${STATS_PATH}?root=sess-exec&fields=session` }), resErr)
+      expect(capErr.status).toBe(200)
+      expect('executionTiming' in (JSON.parse(capErr.body) as Record<string, unknown>)).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

@@ -365,6 +365,37 @@ export function formatTtft(ms: number): string {
 }
 
 /**
+ * Compact stage / wall-clock duration text for the Usage view's execution KPI
+ * card and hover breakdown:
+ * - `0` → `0s`
+ * - `(0, 100ms)` → `<0.1s` (never hides positive durations behind `0s`)
+ * - `< 60s` → one decimal with `.0` stripped (`0.4s`, `12.3s`, `45s`)
+ * - `< 1h` → whole minutes & seconds (`2m42s`, `3m`)
+ * - `>= 1h` → whole hours & minutes (`1h12m`, `2h`)
+ * @param ms - non-negative duration in milliseconds.
+ * @returns compact formatted duration string.
+ */
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0s'
+  if (ms < 100) return '<0.1s'
+  const secs = ms / 1000
+  if (secs < 59.95) {
+    const rounded = Math.round(secs * 10) / 10
+    return `${String(rounded)}s`
+  }
+  const wholeSecs = Math.round(secs)
+  if (wholeSecs < 3_600) {
+    const mins = Math.floor(wholeSecs / 60)
+    const remSecs = wholeSecs % 60
+    return remSecs === 0 ? `${String(mins)}m` : `${String(mins)}m${String(remSecs)}s`
+  }
+  const wholeMins = Math.round(wholeSecs / 60)
+  const hours = Math.floor(wholeMins / 60)
+  const remMins = wholeMins % 60
+  return remMins === 0 ? `${String(hours)}h` : `${String(hours)}h${String(remMins)}m`
+}
+
+/**
  * Decode-throughput display figure in the shell's shape: whole tokens from
  * ten up, one decimal below (the `tok/s` unit lives in the locale template).
  * @param tokensPerSecond - tokens per second.

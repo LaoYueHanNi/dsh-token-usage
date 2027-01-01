@@ -48,18 +48,20 @@ import { useAsyncResource, useDebouncedValue } from './async-resource.ts'
 import { fetchStats } from './stats-client.ts'
 import type { ContextHealthFeatureSource } from './card-form.ts'
 import { totalTokens } from './day.ts'
-import { currencyViewOf, formatCost, formatSpeed, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
+import { currencyViewOf, formatCost, formatDuration, formatSpeed, formatTimeOfDay, formatTokens, formatTtft } from './format.ts'
 import type { CurrencyView } from './format.ts'
 import { PricingStatus, costsAvailable } from './PricingStatus.tsx'
 import { costCardDisplay, ExcludedCostValue, excludedCostSubline } from './ExcludedCostText.tsx'
 import { ModelAssociationBadge, PricingAssociationProvider, UnpricedModelTag } from './PricingAssociations.tsx'
 import { getPricingRevision, usePricingAssociationRefresh } from './pricing-associations.ts'
 import { HitRateText } from './HitRateText.tsx'
+import { HoverHint } from './HoverHint.tsx'
 import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, ContextHealthPill, type ManualCompactResult } from './ContextHealthCard.tsx'
 import { RequestPoolSections } from './RequestPool.tsx'
-import { aggregateScopedProjections, buildChildIndex, buildSideConversationRows, buildStatsFreshnessKey, buildSubagentRows, derivedParentOf, directSideIds, directSubagentIds, hasScopedRunningSession, resolveHeaderTiming, subagentRowText, subtreeIdsWithSide } from './session-stats.ts'
-import type { SubagentRow } from './session-stats.ts'
+import { aggregateScopedProjections, buildChildIndex, buildSideConversationRows, buildStatsFreshnessKey, buildSubagentRows, derivedParentOf, directSideIds, directSubagentIds, hasScopedRunningSession, resolveHeaderExecutionStats, resolveHeaderTiming, subagentRowText, subtreeIdsWithSide } from './session-stats.ts'
+import type { ExecutionStageBreakdown, HeaderExecutionStats, SubagentRow } from './session-stats.ts'
 import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
+import statStyles from './StatCard.module.css'
 import { BUCKET_DISPLAY_ORDER, COST_BUCKET_BY_TOKEN, TrendChart, activeCostOf, activeTokensOf, auxKindLabel, formatAuxBreakdown, formatMetricValue, hasBucketBreakdown, hasCostBreakdown, hitRatePct, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActivePointState, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { useColorSchemeMirror } from './use-color-scheme.ts'
@@ -623,31 +625,16 @@ const TokenMixCard = memo(function TokenMixCard({
                   onClick={() => handleClick(item.key)}
                   onDoubleClick={() => handleDoubleClick(item.key)}
                 >
-                  {embedded
-                    ? (
-                      <>
-                        <span className={styles['tokenMixItemLeft']}>
-                          <span className={`${styles['tokenMixDot']} ${item.colorClass}`} aria-hidden="true" />
-                          <span className={styles['tokenMixName']}>{item.shortLabel}</span>
-                        </span>
-                        <span className={styles['tokenMixItemRight']}>
-                          <b className={item.value === 0 ? `${styles['tokenMixVal']} ${styles['tokenMixValZero']}` : styles['tokenMixVal']}>
-                            {item.valueText}
-                          </b>
-                          <span className={styles['tokenMixPct']}>{item.shareText}</span>
-                        </span>
-                      </>
-                    )
-                    : (
-                      <>
-                        <span className={`${styles['tokenMixDot']} ${item.colorClass}`} aria-hidden="true" />
-                        <span className={styles['tokenMixName']}>{item.shortLabel}</span>
-                        <b className={item.value === 0 ? `${styles['tokenMixVal']} ${styles['tokenMixValZero']}` : styles['tokenMixVal']}>
-                          {item.valueText}
-                        </b>
-                        <span className={styles['tokenMixPct']}>{item.shareText}</span>
-                      </>
-                    )}
+                  <span className={styles['tokenMixItemLeft']}>
+                    <span className={`${styles['tokenMixDot']} ${item.colorClass}`} aria-hidden="true" />
+                    <span className={styles['tokenMixName']}>{item.shortLabel}</span>
+                  </span>
+                  <span className={styles['tokenMixItemRight']}>
+                    <b className={item.value === 0 ? `${styles['tokenMixVal']} ${styles['tokenMixValZero']}` : styles['tokenMixVal']}>
+                      {item.valueText}
+                    </b>
+                    <span className={styles['tokenMixPct']}>{item.shareText}</span>
+                  </span>
                 </button>
               )
             })}
@@ -675,6 +662,318 @@ const TokenMixCard = memo(function TokenMixCard({
     </div>
   )
 })
+
+function monotonicNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
+/** Minimum difference (ms) between cumulative stage time and wall clock before
+ * rendering a parallel-overlap / gap comparison line inside the hover card. */
+const WALL_DIFF_DISPLAY_FLOOR_MS = 500
+
+/** Minimum visual bar share (%) for non-zero execution stage segments. */
+const MIN_STAGE_SEGMENT_PCT = 4
+
+interface VisibleStageSegment {
+  readonly key: 'ttft' | 'decode' | 'otherLlm' | 'tool'
+  readonly label: string
+  readonly ms: number
+  readonly colorClass: string
+  readonly widthPct: number
+}
+
+function buildStagePresentation(
+  breakdown: ExecutionStageBreakdown,
+  t: TranslateNS<'token-usage'>,
+): {
+  readonly visibleStages: readonly VisibleStageSegment[]
+  readonly barSegments: readonly VisibleStageSegment[]
+} {
+  const all = [
+    { key: 'ttft' as const, label: t('view.duration.popover.ttft'), ms: breakdown.ttftMs, colorClass: styles['stageColorTtft'] ?? '' },
+    { key: 'decode' as const, label: t('view.duration.popover.decode'), ms: breakdown.decodeMs, colorClass: styles['stageColorDecode'] ?? '' },
+    { key: 'otherLlm' as const, label: t('view.duration.popover.otherLlm'), ms: breakdown.otherLlmMs, colorClass: styles['stageColorOther'] ?? '' },
+    { key: 'tool' as const, label: t('view.duration.popover.tool'), ms: breakdown.toolMs, colorClass: styles['stageColorTool'] ?? '' },
+  ]
+  const visibleBase = all.filter(stage => stage.key !== 'otherLlm' || stage.ms > 0)
+  const nonZero = visibleBase.filter(stage => stage.ms > 0)
+  const rawWidths = nonZero.map(stage => Math.max(MIN_STAGE_SEGMENT_PCT, (stage.ms / breakdown.totalMs) * 100))
+  const widthSum = rawWidths.reduce((sum, w) => sum + w, 0)
+  const widthByKey = new Map<string, number>()
+  nonZero.forEach((stage, idx) => {
+    widthByKey.set(stage.key, widthSum > 0 ? (rawWidths[idx]! / widthSum) * 100 : 0)
+  })
+  const visibleStages: VisibleStageSegment[] = visibleBase.map(stage => ({
+    ...stage,
+    widthPct: widthByKey.get(stage.key) ?? 0,
+  }))
+  const barSegments = visibleStages.filter(stage => stage.ms > 0)
+  return { visibleStages, barSegments }
+}
+
+function DurationBreakdownPopover({
+  stats,
+  snapshotReceivedAt,
+  t,
+}: {
+  stats: HeaderExecutionStats
+  snapshotReceivedAt: number
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const { breakdown, wallMs, activeTurnCount, isTreeScope, turns, steps, selfTurns } = stats
+  const isLiveWall = wallMs !== undefined && activeTurnCount > 0
+  const [liveExtraMs, setLiveExtraMs] = useState<number>(() => (
+    isLiveWall ? Math.max(0, monotonicNow() - snapshotReceivedAt) : 0
+  ))
+
+  useEffect(() => {
+    if (!isLiveWall) {
+      setLiveExtraMs(0)
+      return
+    }
+    const update = (): void => {
+      setLiveExtraMs(Math.max(0, monotonicNow() - snapshotReceivedAt))
+    }
+    update()
+    const timer = window.setInterval(update, 1_000)
+    return () => {
+      window.clearInterval(timer)
+    }
+  }, [isLiveWall, snapshotReceivedAt])
+
+  const { visibleStages, barSegments } = buildStagePresentation(breakdown, t)
+  const liveWallMs = wallMs !== undefined ? wallMs + (isLiveWall ? liveExtraMs : 0) : undefined
+  const wallDiffMs = liveWallMs !== undefined && breakdown.totalMs > 0
+    ? breakdown.totalMs - liveWallMs
+    : undefined
+  const showTurns = turns > 0 || steps > 0
+  const childTurns = isTreeScope && selfTurns !== undefined ? Math.max(0, turns - selfTurns) : undefined
+
+  return (
+    <div className={styles['execPop']} data-duration-popover="true">
+      <div className={styles['execPopHead']}>
+        <span className={styles['execPopTitle']}>{t('view.duration.popover.title')}</span>
+        <span className={styles['execPopTotal']}>
+          {breakdown.totalMs > 0
+            ? t('view.duration.cumulativeInline', { duration: formatDuration(breakdown.totalMs) })
+            : '—'}
+        </span>
+      </div>
+
+      {barSegments.length > 0
+        ? (
+          <div className={styles['execPopTrack']} aria-hidden="true">
+            {barSegments.map(stage => (
+              <span
+                key={stage.key}
+                className={`${styles['execPopSeg']} ${stage.colorClass}`}
+                style={{ width: `${stage.widthPct.toFixed(1)}%` }}
+              />
+            ))}
+          </div>
+        )
+        : null}
+
+      <div className={styles['execPopRows']}>
+        {visibleStages.map(stage => (
+          <div key={stage.key} className={styles['execPopRow']} data-duration-stage={stage.key}>
+            <span className={styles['execPopLabel']}>
+              <span className={`${styles['execPopDot']} ${stage.colorClass}`} aria-hidden="true" />
+              <span className={stage.ms === 0 ? styles['execPopNameMuted'] : styles['execPopName']}>
+                {stage.label}
+              </span>
+              {breakdown.totalMs > 0 && stage.ms > 0
+                ? <span className={styles['execPopPct']}>{formatBucketShare(stage.ms, breakdown.totalMs)}</span>
+                : null}
+            </span>
+            <span className={stage.ms === 0 ? styles['execPopValMuted'] : styles['execPopVal']}>
+              {formatDuration(stage.ms)}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {liveWallMs !== undefined
+        ? (
+          <div className={styles['execPopWall']} data-duration-wall="true">
+            <div className={styles['execPopRow']}>
+              <span className={styles['execPopLabel']}>
+                <span className={styles['execPopName']}>{t('view.duration.popover.wall')}</span>
+                {isLiveWall
+                  ? (
+                    <span className={styles['execPopLive']} data-duration-wall-live="true">
+                      <span className={styles['execPopLiveDot']} aria-hidden="true" />
+                      {t('view.duration.popover.live')}
+                    </span>
+                  )
+                  : null}
+              </span>
+              <span className={styles['execPopVal']} data-duration-wall-value="true">
+                {formatDuration(liveWallMs)}
+              </span>
+            </div>
+            {wallDiffMs !== undefined && Math.abs(wallDiffMs) >= WALL_DIFF_DISPLAY_FLOOR_MS
+              ? (
+                <div
+                  className={wallDiffMs > 0 ? styles['execPopDiffOverlap'] : styles['execPopDiffGap']}
+                  data-duration-wall-diff={wallDiffMs > 0 ? 'overlap' : 'gap'}
+                >
+                  {wallDiffMs > 0
+                    ? t('view.duration.popover.overlap', { duration: formatDuration(wallDiffMs) })
+                    : t('view.duration.popover.gap', { duration: formatDuration(-wallDiffMs) })}
+                </div>
+              )
+              : null}
+          </div>
+        )
+        : null}
+
+      {showTurns
+        ? (
+          <div className={styles['execPopWall']} data-duration-turns="true">
+            <div className={styles['execPopRow']}>
+              <span className={styles['execPopNameMuted']}>{t('view.duration.popover.turns')}</span>
+              <span className={styles['execPopVal']}>
+                {t('view.duration.popover.turnsSteps', {
+                  turns: turns.toLocaleString(),
+                  steps: steps.toLocaleString(),
+                })}
+              </span>
+            </div>
+            {childTurns !== undefined && selfTurns !== undefined
+              ? (
+                <div className={styles['execPopTurnsSub']}>
+                  {t('view.duration.popover.turnsSplit', {
+                    self: selfTurns.toLocaleString(),
+                    children: childTurns.toLocaleString(),
+                  })}
+                </div>
+              )
+              : null}
+          </div>
+        )
+        : null}
+
+      <div className={styles['execPopFoot']}>
+        {isTreeScope ? t('view.duration.popover.noteTree') : t('view.duration.popover.noteSession')}
+      </div>
+    </div>
+  )
+}
+
+function ExecutionDurationCard({
+  stats,
+  snapshotReceivedAt,
+  t,
+}: {
+  stats: HeaderExecutionStats | undefined
+  snapshotReceivedAt: number
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const hasHostWall = stats?.wallMs !== undefined
+  const label = stats !== undefined && !hasHostWall
+    ? t('view.duration.cumulativeTitle')
+    : t('view.duration')
+  const primaryMs = stats === undefined
+    ? undefined
+    : hasHostWall
+      ? stats.wallMs
+      : stats.breakdown.totalMs
+  const primaryText = primaryMs !== undefined && (primaryMs > 0 || (stats !== undefined && stats.activeTurnCount > 0))
+    ? formatDuration(primaryMs)
+    : '—'
+  const totalMs = stats?.breakdown.totalMs ?? 0
+  const showCumulativeMeta = hasHostWall && totalMs > 0
+  const stageVisual = stats !== undefined && totalMs > 0
+    ? buildStagePresentation(stats.breakdown, t)
+    : undefined
+  const modelMs = stats !== undefined
+    ? stats.breakdown.ttftMs + stats.breakdown.decodeMs + stats.breakdown.otherLlmMs
+    : 0
+  const toolMs = stats?.breakdown.toolMs ?? 0
+  const inlineSummary = stats === undefined || totalMs === 0
+    ? undefined
+    : toolMs > 0
+      ? `${t('view.duration.modelShort', { duration: formatDuration(modelMs) })} · ${t('view.duration.toolShort', { duration: formatDuration(toolMs) })}`
+      : stats.breakdown.ttftMs > 0 && stats.breakdown.decodeMs > 0
+        ? `${t('view.duration.ttftShort', { duration: formatDuration(stats.breakdown.ttftMs) })} · ${t('view.duration.decodeShort', { duration: formatDuration(stats.breakdown.decodeMs) })}`
+        : t('view.duration.modelShort', { duration: formatDuration(modelMs) })
+  const overlapMs = hasHostWall && stats?.wallMs !== undefined && totalMs > stats.wallMs
+    ? totalMs - stats.wallMs
+    : 0
+  const cardClasses = [
+    surface['surface'],
+    statStyles['card'],
+    styles['durationCardSpan'],
+    stats !== undefined ? statStyles['cardInteractive'] : undefined,
+  ].filter(Boolean).join(' ')
+
+  const cardElement = (
+    <div className={cardClasses} data-kpi-card="duration">
+      <div className={styles['durationCardHead']}>
+        <span className={statStyles['cardLabel']}>
+          <span className={statStyles['cardLabelIcon']} data-kpi-label-icon="true" aria-hidden="true">
+            {KPI_ICONS.duration}
+          </span>
+          {label}
+        </span>
+        {showCumulativeMeta
+          ? (
+            <span className={styles['durationCardMeta']} data-duration-cumulative="true">
+              {t('view.duration.cumulativeInline', { duration: formatDuration(totalMs) })}
+            </span>
+          )
+          : null}
+      </div>
+      <div className={styles['durationCardMain']}>
+        <span className={statStyles['cardValue']} data-duration-primary="true">{primaryText}</span>
+        {stageVisual !== undefined && stageVisual.barSegments.length > 0
+          ? (
+            <div className={styles['durationCardVisual']}>
+              <div className={styles['durationTrack']} data-duration-inline-bar="true" aria-hidden="true">
+                {stageVisual.barSegments.map(stage => (
+                  <span
+                    key={stage.key}
+                    className={`${styles['durationSeg']} ${stage.colorClass}`}
+                    style={{ width: `${stage.widthPct.toFixed(1)}%` }}
+                  />
+                ))}
+              </div>
+              {inlineSummary !== undefined
+                ? (
+                  <div className={styles['durationCardSub']}>
+                    <span className={styles['durationCardSubMain']}>{inlineSummary}</span>
+                    {overlapMs >= WALL_DIFF_DISPLAY_FLOOR_MS
+                      ? (
+                        <span className={styles['durationCardOverlap']}>
+                          {t('view.duration.overlapShort', { duration: formatDuration(overlapMs) })}
+                        </span>
+                      )
+                      : null}
+                  </div>
+                )
+                : null}
+            </div>
+          )
+          : null}
+      </div>
+    </div>
+  )
+
+  if (stats === undefined) return cardElement
+  return (
+    <HoverHint
+      content={<DurationBreakdownPopover stats={stats} snapshotReceivedAt={snapshotReceivedAt} t={t} />}
+      side="bottom"
+      tone="neutral"
+      maxWidth={288}
+    >
+      {cardElement}
+    </HoverHint>
+  )
+}
 
 interface SessionTrendPanelProps {
   summary: SessionDetailStatsPayload
@@ -1849,6 +2148,11 @@ export function UsageView({
     ? { 'data-composer-layout': 'sticky' as const }
     : COMPOSER_OVERLAY
 
+  const executionSnapshotAt = useMemo(
+    () => monotonicNow(),
+    [displaySummary?.executionTiming],
+  )
+
   if (displaySummary === undefined) {
     if (summaryState.status === 'error') {
       return (
@@ -1897,17 +2201,30 @@ export function UsageView({
                 </span>
               </div>
             ))}
-          </div>
-          <div className={`${surface['surface']} ${styles['tokenMixCard']} ${styles['skelMixCard']}`} aria-hidden="true">
-            <div className={styles['tokenMixBarRow']}>
-              <div className={`${styles['skelBar']} ${styles['skelMixBar']}`} />
+            <div className={`${surface['surface']} ${styles['skelCard']} ${styles['durationCardSpan']}`} aria-hidden="true">
+              <span className={styles['skelCardLabel']}>
+                <span className={`${styles['skelBar']} ${styles['skelBarLabel']}`} />
+              </span>
+              <span className={styles['skelDurationMain']}>
+                <span className={`${styles['skelBar']} ${styles['skelDurationVal']}`} />
+                <span className={`${styles['skelBar']} ${styles['skelDurationBar']}`} />
+              </span>
             </div>
-            <div className={styles['tokenMixList']}>
-              {Array.from({ length: 4 }, (_, idx) => (
-                <span key={idx} className={`${styles['skelBar']} ${styles['skelMixChip']}`} />
-              ))}
-            </div>
           </div>
+          {!isNarrowTrend
+            ? (
+              <div className={`${surface['surface']} ${styles['tokenMixCard']} ${styles['skelMixCard']}`} aria-hidden="true">
+                <div className={styles['tokenMixBarRow']}>
+                  <div className={`${styles['skelBar']} ${styles['skelMixBar']}`} />
+                </div>
+                <div className={styles['tokenMixList']}>
+                  {Array.from({ length: 4 }, (_, idx) => (
+                    <span key={idx} className={`${styles['skelBar']} ${styles['skelMixChip']}`} />
+                  ))}
+                </div>
+              </div>
+            )
+            : null}
         </div>
         <section className={`${surface['surface']} ${styles['trendPanel']}`} data-trend-placeholder="true" aria-busy="true">
           <div className={styles['chartHead']}>
@@ -1972,12 +2289,19 @@ export function UsageView({
 
   const summary = displaySummary
   const revealClass = shouldAnimateReveal ? styles['revealFade'] : undefined
+  const isSoloActive = scope === 'session' && focusId === sessionId
   const headerTiming = resolveHeaderTiming({
-    isSoloActive: scope === 'session' && focusId === sessionId,
+    isSoloActive,
     liveStats,
     mirrorAggregate: mirrorStats,
     serverTiming: summary.timing,
     totalPerf: summary.total,
+  })
+  const headerExecution = resolveHeaderExecutionStats({
+    isSoloActive,
+    isTreeScope: scope === 'tree',
+    serverExecution: summary.executionTiming,
+    liveStats,
   })
   const ttftText = headerTiming.ttftMs !== undefined ? formatTtft(headerTiming.ttftMs) : '—'
   const speedText = headerTiming.tokensPerSec !== undefined ? formatSpeed(headerTiming.tokensPerSec) : '—'
@@ -2056,6 +2380,11 @@ export function UsageView({
                 <StatCard label={t('stat.hitRate')} value={<HitRateText totals={total} />} icon={KPI_ICONS.hit} accent="hit" />
                 <StatCard label={t('view.ttft')} value={ttftText} icon={KPI_ICONS.ttft} />
                 <StatCard label={t('view.speed')} value={`${speedText} tok/s`} icon={KPI_ICONS.speed} />
+                <ExecutionDurationCard
+                  stats={headerExecution}
+                  snapshotReceivedAt={executionSnapshotAt}
+                  t={t}
+                />
               </div>
               {!isNarrowTrend
                 ? (

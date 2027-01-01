@@ -55,7 +55,7 @@ import {
 } from './cache-survival.ts'
 import { readRecentCacheSamples } from './cache-survival-store.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, serializeProviderCostMultipliers, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, CacheSurvivalOverviewPayload, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PeriodCompareMode, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, SidebarSummaryPayload, SidebarSummaryProviderItem, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, CacheSurvivalOverviewPayload, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, ExecutionTimingSummary, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PeriodCompareMode, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, SidebarSummaryPayload, SidebarSummaryProviderItem, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -289,6 +289,13 @@ export interface StatsRouteOptions {
   providerPricingAliases?: () => Readonly<Record<string, string>>
   /** Optional hook awaited before reading pricing so a first-launch sync can land (or seed) cleanly. */
   ensurePricingReady?: (dataDir: string) => Promise<void>
+  /** Optional host-authoritative execution duration, active turns, and merged
+   * wall-clock provider (`fields=session` / `fields=full` only; skipped on `fields=chip`). */
+  executionTiming?: (input: {
+    sessionIds: readonly string[]
+    rootSessionId?: string
+    asOf: number
+  }) => Promise<ExecutionTimingSummary | undefined>
 }
 
 /** Live progress of a data-directory relocation; undefined when none runs. */
@@ -372,6 +379,13 @@ export interface PricingRouteOptions {
   admission?: RouteAdmission
   /** Optional hook awaited before reading pricing so a first-launch sync can land (or seed) cleanly. */
   ensurePricingReady?: (dataDir: string) => Promise<void>
+  /** Optional host-authoritative execution duration, active turns, and merged
+   * wall-clock provider (`fields=session` / `fields=full` only; skipped on `fields=chip`). */
+  executionTiming?: (input: {
+    sessionIds: readonly string[]
+    rootSessionId?: string
+    asOf: number
+  }) => Promise<ExecutionTimingSummary | undefined>
 }
 
 /**
@@ -602,6 +616,7 @@ function slimSessionPayload(input: {
   fields: StatsFields
   children: Record<string, ChildUsageSummary> | undefined
   timing: ChildTiming | undefined
+  executionTiming: ExecutionTimingSummary | undefined
   requestDetails: SessionRequestDetails | undefined
   providerNames: Readonly<Record<string, string>> | undefined
   providerCostMultipliers: Readonly<Record<string, number>> | undefined
@@ -615,7 +630,7 @@ function slimSessionPayload(input: {
   chipImageCompressions: readonly SessionImageCompressionSummaryItem[] | undefined
   cacheSurvival: PreSendCacheSnapshot | undefined
 }): SessionChipStatsPayload | SessionDetailStatsPayload | SessionFullStatsPayload {
-  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, requestDetails, providerNames, providerCostMultipliers, subagents, sideConversations, parentSession, contextHealth, peakSchedule, activeProvider, budget, chipImageCompressions, cacheSurvival } = input
+  const { summary, sessionIds, series, mainSeries, auxSummary, currency, usdExchangeRate, fields, children, timing, executionTiming, requestDetails, providerNames, providerCostMultipliers, subagents, sideConversations, parentSession, contextHealth, peakSchedule, activeProvider, budget, chipImageCompressions, cacheSurvival } = input
   // The granular per-session cells stay behind the route: session-scoped
   // consumers read totals / byModel / requestSeries, never the cells.
   const { bySession: _cells, ...summaryRest } = summary
@@ -671,6 +686,7 @@ function slimSessionPayload(input: {
     ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     ...children !== undefined ? { children } : {},
     ...timing !== undefined ? { timing } : {},
+    ...(executionTiming !== undefined ? { executionTiming } : {}),
     ...(peakSchedule !== undefined ? { peakSchedule } : {}),
     ...(activeProvider !== undefined ? { activeProvider } : {}),
     ...(budget !== undefined ? { budget } : {}),
@@ -692,6 +708,7 @@ function slimSessionPayload(input: {
     ...(mainRequestSequence !== undefined ? { mainRequestSequence } : {}),
     ...(hasSplit ? { auxSummary } : {}),
     ...(timing !== undefined ? { timing } : {}),
+    ...(executionTiming !== undefined ? { executionTiming } : {}),
     // The request pool rides ONLY the `session` read: chip stays slim, and
     // the whole-log `full` read never grows runtime-state payloads.
     ...(requestDetails !== undefined ? { requestDetails } : {}),
@@ -1277,6 +1294,19 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
         const timing = scoped !== undefined && filter.fields !== 'chip'
           ? aggregateRequestTiming(scoped)
           : undefined
+        const contextHealthSessionId = filter.root ?? filter.sessionIds[0]
+        const executionTiming = scoped !== undefined
+          && filter.fields !== 'chip'
+          && options.executionTiming !== undefined
+          ? await options.executionTiming({
+            sessionIds: filter.sessionIds,
+            ...(contextHealthSessionId !== undefined ? { rootSessionId: contextHealthSessionId } : {}),
+            asOf,
+          }).catch((error: unknown) => {
+            logger.warn('[token-usage] execution timing computation failed:', error)
+            return undefined
+          })
+          : undefined
         // The subagent table's identity block: direct children's names /
         // labels / modes (external ones included) and the lineage root's
         // team mode, read off the already-loaded metadata index. A scope
@@ -1294,7 +1324,6 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
           : undefined
         // Single-session context health always evaluates the focused main session
         // (subagents own independent context windows and must not be summed).
-        const contextHealthSessionId = filter.root ?? filter.sessionIds[0]
         const contextHealth = healthEnabled
           && scoped !== undefined
           && filter.fields === 'session'
@@ -1587,6 +1616,7 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             fields: filter.fields,
             children,
             timing,
+            executionTiming,
             requestDetails,
             providerNames,
             providerCostMultipliers: serializedMultipliers,

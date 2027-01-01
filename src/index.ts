@@ -54,6 +54,7 @@ import { createCustomPricingRoute } from './custom-pricing-route.ts'
 import { AssociationError, withPricingDirectoryMigration } from './pricing-associations.ts'
 import { extractFirstTokenTimeFromStream, extractUsageFromStream, isBilledFinishedAttempt, modelOfEvent, projectUsage, providerOfEvent, recordOfEvent, responseModelOfReplay, type RequestTiming, type UsageFields } from './usage-record.ts'
 import { RequestObserver } from './request-observe.ts'
+import { SessionTimingStore } from './session-timing.ts'
 import { CompactionAttributionWindow } from './compaction-attribution.ts'
 import { WebCallTracker } from './web-call.ts'
 import { classifyAuxRequest, recordFromAuxRequest } from './aux-request.ts'
@@ -1274,7 +1275,22 @@ export function apply(ctx: Context, config: Config = {}) {
     return { started: true }
   }
 
+  const sessionTimingStore = new SessionTimingStore({
+    sessions: () => ctx.sessions,
+    persistence: () => ctx.sessionPersistence,
+    isLiveSessionOpen: (session) => {
+      const turnBoundaryOf = readTurnBoundaryOf()
+      if (turnBoundaryOf === undefined) return undefined
+      try {
+        return turnBoundaryOf(session as Session).openTurnStartSeq !== null
+      } catch {
+        return undefined
+      }
+    },
+  })
+
   ctx.on('session/event', (session: Session, event: SessionEvent) => {
+    sessionTimingStore.observeEvent(session, event)
     if (!isOwnSessionEvent(session, event)) return
     if (event.type === 'turn/start') {
       openTurns.add(session.id)
@@ -1282,6 +1298,12 @@ export function apply(ctx: Context, config: Config = {}) {
     }
     if (event.type === 'turn/end') {
       openTurns.delete(session.id)
+    }
+  })
+  ;(ctx.on as (event: string, listener: (session: Session) => void) => void)('session/disposed', (session: Session) => {
+    if (typeof session?.id === 'string') {
+      openTurns.delete(session.id)
+      sessionTimingStore.observeDisposed(session.id)
     }
   })
 
@@ -2045,6 +2067,10 @@ export function apply(ctx: Context, config: Config = {}) {
           peakRules: effectivePeakRules,
           providerPricingAliases: effectiveProviderPricingAliases,
           ensurePricingReady,
+          executionTiming: input => sessionTimingStore.summarize(input.sessionIds, {
+            ...(input.rootSessionId !== undefined ? { rootSessionId: input.rootSessionId } : {}),
+            asOf: input.asOf,
+          }),
         }),
       ), 'token-usage: stats route')
       webCtx.effect(() => webCtx.webServer.register(
@@ -2319,6 +2345,7 @@ export function apply(ctx: Context, config: Config = {}) {
   })
   // Drop cached context-health snapshots whenever HMR reloads modules/patches.
   ;(ctx.on as (event: string, listener: () => void) => void)('hmr/reload', () => {
+    sessionTimingStore.invalidate()
     notifyInvalidated()
   })
 }

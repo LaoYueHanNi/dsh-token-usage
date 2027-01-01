@@ -25,6 +25,15 @@
   min-width: 0;
 }
 
+.cardInteractive {
+  cursor: default;
+}
+
+.cardInteractive:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l2);
+  outline-offset: 1px;
+}
+
 /* Subtle top-left ambient wash for headline KPI cards so the six-tile row
  * gains quiet visual hierarchy without breaking the host's muted palette. */
 .cardAccentCost {

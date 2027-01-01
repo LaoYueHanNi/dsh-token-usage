@@ -40,6 +40,7 @@ import {
   type CostedProviderRow,
   type DailySlot,
   type DisplayCurrency,
+  type ExecutionTimingSummary,
   type GlobalContextHealthOverview,
   type GlobalToolAttributionOverview,
   type ModelResolution,
@@ -640,6 +641,50 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
   }
 }
 
+function decodeExecutionTiming(value: unknown): ExecutionTimingSummary | undefined | null {
+  if (value === undefined) return undefined
+  if (!isPlainObject(value)) return null
+  const llmMs = value['llmMs']
+  const toolMs = value['toolMs']
+  const ttftMs = value['ttftMs']
+  const decodeMs = value['decodeMs']
+  const turns = value['turns']
+  const steps = value['steps']
+  const wallMs = value['wallMs']
+  const activeTurnCount = value['activeTurnCount']
+  const contributingSessions = value['contributingSessions']
+  if (
+    !isFiniteNumber(llmMs) || llmMs < 0
+    || !isFiniteNumber(toolMs) || toolMs < 0
+    || !isFiniteNumber(ttftMs) || ttftMs < 0
+    || !isFiniteNumber(decodeMs) || decodeMs < 0
+    || !isFiniteNumber(turns) || turns < 0
+    || !isFiniteNumber(steps) || steps < 0
+    || !isFiniteNumber(wallMs) || wallMs < 0
+    || !isFiniteNumber(activeTurnCount) || activeTurnCount < 0
+    || !isFiniteNumber(contributingSessions) || contributingSessions < 0
+  ) {
+    return null
+  }
+  const selfTurns = value['selfTurns']
+  if (selfTurns !== undefined && (!isFiniteNumber(selfTurns) || selfTurns < 0)) return null
+  const missingSessions = value['missingSessions']
+  if (missingSessions !== undefined && (!isFiniteNumber(missingSessions) || missingSessions < 0)) return null
+  return {
+    llmMs,
+    toolMs,
+    ttftMs,
+    decodeMs,
+    turns,
+    steps,
+    ...(selfTurns !== undefined ? { selfTurns } : {}),
+    wallMs,
+    activeTurnCount,
+    contributingSessions,
+    ...(missingSessions !== undefined ? { missingSessions } : {}),
+  }
+}
+
 /**
  * Decode a `fields=session` session detail payload from `unknown`.
  */
@@ -680,6 +725,8 @@ export function decodeSessionDetailStats(value: unknown): SessionDetailStatsPayl
   if (auxSummary === null) throw invalidResponse('session', 'invalid auxSummary')
   const timing = decodeOptionalObject<ChildTiming>(raw['timing'])
   if (timing === null) throw invalidResponse('session', 'invalid timing')
+  const executionTiming = decodeExecutionTiming(raw['executionTiming'])
+  if (executionTiming === null) throw invalidResponse('session', 'invalid executionTiming')
   const requestDetails = decodeOptionalObject<SessionRequestDetails>(raw['requestDetails'])
   if (requestDetails === null) throw invalidResponse('session', 'invalid requestDetails')
   const subagents = decodeOptionalObject<SubagentRoster>(raw['subagents'])
@@ -750,6 +797,7 @@ export function decodeSessionDetailStats(value: unknown): SessionDetailStatsPayl
     ...(mainRequestSequence !== undefined ? { mainRequestSequence } : {}),
     ...(auxSummary !== undefined ? { auxSummary } : {}),
     ...(timing !== undefined ? { timing } : {}),
+    ...(executionTiming !== undefined ? { executionTiming } : {}),
     ...(requestDetails !== undefined ? { requestDetails } : {}),
     ...(subagents !== undefined ? { subagents } : {}),
     ...(sideConversations !== undefined && sideConversations.length > 0 ? { sideConversations } : {}),

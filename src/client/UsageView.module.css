@@ -233,10 +233,10 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* Band 1: ultra-compact single-row overview band — 6 slim KPI cards on the left
- * paired with a compact four-bucket share & filter tile on the right (~50px tall).
- * The second track avoids content-sized `auto` so switching between token counts
- * and wider currency amounts (e.g. `12.34¥` / `0.00$`) keeps the whole row steady. */
+/* Band 1: compact 4×2 KPI overview grid on the left paired with a two-row
+ * four-bucket share & filter tile on the right (stretches to match the left
+ * two-row stack). The second track avoids content-sized `auto` so switching
+ * between token counts and wider currency amounts keeps the row steady. */
 .kpiBand {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(312px, 28%, 344px);
@@ -248,7 +248,8 @@
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   gap: 6px;
   min-width: 0;
 }
@@ -258,24 +259,24 @@
   display: contents;
 }
 
-/* Drop the decorative coin icon on the cost card in the two tightest 6-column
- * bands while PeakCostPill is rendered so "费用" / "Cost" never ellipsizes
- * beside "峰 100%" / "Peak 100%" (mirrors OverviewBoard's 08e4942 rule). */
-@container usage (min-width: 1061px) and (max-width: 1260px) {
+/* Drop the decorative coin icon on the cost card in the tightest 4-column
+ * and 2-column widths while PeakCostPill is rendered so "费用" / "Cost" never
+ * ellipsizes beside "峰 100%" / "Peak 100%". */
+@container usage (min-width: 541px) and (max-width: 640px) {
   .costCardWithPeak [data-kpi-label-icon] {
     display: none;
   }
 }
 
-@container usage (min-width: 721px) and (max-width: 880px) {
+@container usage (max-width: 320px) {
   .costCardWithPeak [data-kpi-label-icon] {
     display: none;
   }
 }
 
-/* Right-hand compact companion tile: slim stacked share bar over inline
- * four-bucket toggles (matches the ~50px single-row card height on wide panes,
- * and folds into a single slim bar beneath the 6-card row on <= 980px panes). */
+/* Right-hand two-row companion tile: stacked share bar over a 2×2 four-bucket
+ * toggle grid (stretches flush beside the 4×2 KPI cards on > 960px panes, and
+ * folds into a slim single-row bar beneath the 4×2 grid on <= 960px panes). */
 .tokenMixCard {
   --dtu-surface-tint: 3.2%;
   --dtu-surface-fade: 65%;
@@ -286,8 +287,8 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: 10px;
+  padding: 10px 12px;
   border-radius: 8px;
   min-width: 0;
 }
@@ -399,20 +400,20 @@
 }
 
 .tokenMixList {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
   min-width: 0;
 }
 
 .tokenMixItem {
   display: inline-flex;
   align-items: baseline;
-  gap: 4px;
-  padding: 1px 4px;
-  margin: -1px -4px;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 2px 4px;
+  margin: 0;
   border: none;
   border-radius: 5px;
   background: transparent;
@@ -424,6 +425,20 @@
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.tokenMixItemLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.tokenMixItemRight {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  flex: none;
 }
 
 .tokenMixItem:hover:not(:disabled) {
@@ -471,10 +486,10 @@
   opacity: 0.72;
 }
 
-/* Percentages stay hidden in the compact side-by-side seat to keep width tight,
- * and surface automatically once the tile folds into a full-width slim strip. */
+/* Percentages surface in the roomy two-row 2×2 companion tile as well as
+ * full-width and embedded views. */
 .tokenMixPct {
-  display: none;
+  display: inline;
   font-size: 10px;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
 }
@@ -483,6 +498,246 @@
 .mixColorOutput { background: light-dark(#7c3aed, #a78bfa); }
 .mixColorCacheRead { background: var(--dsw-alias-state-success-primary, #16a34a); }
 .mixColorCacheWrite { background: light-dark(#b45309, #d9ac64); }
+
+/* Two-column execution-duration tile (7th KPI card spanning tracks 3–4 on the
+ * second row of the 4×2 grid, and full width at the bottom of the 2-column
+ * narrow grid) plus its HoverHint breakdown popover. Progress-bar geometry and
+ * segment colors mirror ContextHealthCard's `.barTrack` palette verbatim. */
+.durationCardSpan {
+  grid-column: span 2;
+}
+
+.durationCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.durationCardMeta {
+  font-size: 10.5px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  white-space: nowrap;
+  flex: none;
+}
+
+.durationCardMain {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.durationCardVisual {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.durationTrack {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+}
+
+.durationSeg {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+}
+
+.durationCardSub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  font-size: 10.5px;
+  line-height: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.durationCardSubMain {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.durationCardOverlap {
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  white-space: nowrap;
+  flex: none;
+}
+
+@container usage (max-width: 360px) {
+  .durationCardOverlap {
+    display: none;
+  }
+}
+
+.execPop {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 212px;
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.execPopHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.execPopTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.execPopTotal {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.execPopTrack {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+}
+
+.execPopSeg {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+}
+
+.execPopRows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.execPopRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.execPopLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.execPopDot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* Aligned with ContextHealthCard.module.css (.segChat / .segReasoning / .segSystem / .segTools). */
+.stageColorTtft { background: light-dark(#0284c7, #38bdf8); }
+.stageColorDecode { background: light-dark(#7c3aed, #a78bfa); }
+.stageColorOther { background: light-dark(#64748b, #94a3b8); }
+.stageColorTool { background: light-dark(#d97706, #f59e0b); }
+
+.execPopName {
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.execPopNameMuted {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.execPopPct {
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.execPopVal {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.execPopValMuted {
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  white-space: nowrap;
+}
+
+.execPopWall {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 7px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.execPopTurnsSub {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  text-align: right;
+}
+
+.execPopLive {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 12%, transparent);
+}
+
+.execPopLiveDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.execPopDiffOverlap {
+  font-size: 11px;
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+}
+
+.execPopDiffGap {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.execPopFoot {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
 
 /* Band 2: full-width trend panel with embedded bottom model composition band
  * (Plan 1: eliminates the empty half-width model card on single-model sessions
@@ -1985,9 +2240,9 @@
   }
 }
 
-/* Mid-narrow panes (<= 1060px): keep all 6 KPI cards in one tight row (avoiding
- * wide empty 3×2 boxes) and fold TokenMixCard beneath as a slim single-row bar. */
-@container usage (max-width: 1060px) {
+/* Mid-narrow panes (<= 960px): keep all 8 KPI cards in a symmetric 4×2 grid
+ * and fold TokenMixCard beneath as a slim single-row horizontal strip. */
+@container usage (max-width: 960px) {
   .kpiBand {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
@@ -1997,31 +2252,38 @@
     flex-direction: row-reverse;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 16px;
     padding: 5px 10px;
   }
 
   .tokenMixBarRow {
-    flex: 0 1 168px;
+    flex: 1 1 160px;
+    min-width: 112px;
   }
 
-  .tokenMixList {
-    justify-content: flex-start;
+  .tokenMixCard .tokenMixList {
+    display: flex;
     flex-wrap: wrap;
+    flex: 0 1 auto;
+    justify-content: flex-start;
     gap: 4px 14px;
   }
 
-  .tokenMixPct {
-    display: inline;
+  .tokenMixCard .tokenMixItem {
+    width: auto;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 1px 4px;
+    margin: -1px -4px;
   }
 }
 
-/* Narrow panes (<= 720px): 6 single-row cards drop below ~104px each (where
- * "Cost" + "Peak 100%" or "248 tok/s" would cramp), so fold to 3×2 (or 2×3 on
- * phones) while keeping the bottom token mix wrappable. */
-@container usage (max-width: 720px) {
+/* Narrow panes & sidebar rail (<= 540px, aligned with NARROW_TREND_BREAKPOINT):
+ * fold the 7 KPI cards (4×2 tracks) into 2 columns (last span-2 card fills the
+ * bottom row) while TokenMixCard moves beneath TrendChart. */
+@container usage (max-width: 540px) {
   .cards {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .tokenMixCard {
@@ -2032,12 +2294,7 @@
 
   .tokenMixBarRow {
     flex: none;
-  }
-}
-
-@container usage (max-width: 420px) {
-  .cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-width: 0;
   }
 }
 
@@ -2046,9 +2303,9 @@
 }
 
 /* Structural-continuity first-paint placeholder: mirrors the exact first-viewport
- * band geometry (6 single-row KPI cards + TokenMixCard + 172px trend stage +
- * single-row model band) without jumping on data arrival. Visual bars delay
- * 110ms before fading in so fast local responses never flash gray bars. */
+ * band geometry (7 KPI cards filling 4×2 tracks + TokenMixCard + 172px trend
+ * stage + single-row model band) without jumping on data arrival. Visual bars
+ * delay 110ms before fading in so fast local responses never flash gray bars. */
 .skelBar {
   display: inline-block;
   border-radius: 5px;
@@ -2091,6 +2348,25 @@
 .skelBarValue {
   width: 64%;
   height: 13px;
+}
+
+.skelDurationMain {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 20px;
+}
+
+.skelDurationVal {
+  width: 44px;
+  height: 13px;
+  flex: none;
+}
+
+.skelDurationBar {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 999px;
 }
 
 .skelMixCard {

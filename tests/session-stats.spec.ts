@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  aggregateProjections, buildChildIndex, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, resolveHeaderTiming, sessionStatsFingerprint, subagentParentOf, subagentRowText, subtreeIds, tokenUsageFingerprint,
+  aggregateProjections, buildChildIndex, buildExecutionBreakdown, buildStatsFreshnessKey, buildSubagentRows, directSubagentIds, resolveHeaderExecutionStats, resolveHeaderTiming, sessionStatsFingerprint, subagentParentOf, subagentRowText, subtreeIds, tokenUsageFingerprint,
 } from '../src/client/session-stats.ts'
 import type { SessionRows } from '../src/client/session-stats.ts'
 import type { SubagentRoster } from '../src/wire.ts'
@@ -357,5 +357,91 @@ describe('encodeStatsQuery', () => {
       .toEqual({ root: 'alpha', scope: 'self' })
     expect(decodeStatsScope(new URL('http://localhost/stats?sessionId=alpha&childId=child')))
       .toBeUndefined()
+  })
+})
+
+describe('buildExecutionBreakdown & resolveHeaderExecutionStats', () => {
+  it('keeps ttft + decode + otherLlm + tool === totalMs even under clock skew', () => {
+    const normal = buildExecutionBreakdown({ llmMs: 5_000, toolMs: 3_000, ttftMs: 800, decodeMs: 3_200 })
+    expect(normal).toEqual({
+      totalMs: 8_000,
+      ttftMs: 800,
+      decodeMs: 3_200,
+      otherLlmMs: 1_000,
+      toolMs: 3_000,
+    })
+
+    // NTP step-back caused ttftMs + decodeMs > llmMs
+    const skewed = buildExecutionBreakdown({ llmMs: 2_000, toolMs: 500, ttftMs: 1_600, decodeMs: 1_400 })
+    expect(skewed.ttftMs + skewed.decodeMs + skewed.otherLlmMs + skewed.toolMs).toBe(skewed.totalMs)
+    expect(skewed).toEqual({
+      totalMs: 2_500,
+      ttftMs: 1_600,
+      decodeMs: 400,
+      otherLlmMs: 0,
+      toolMs: 500,
+    })
+  })
+
+  it('prefers host executionTiming, falls back to liveStats only on solo active session, and never leaks parent liveStats on drill-down', () => {
+    const live = {
+      turns: 4,
+      steps: 9,
+      llmMs: 10_000,
+      toolMs: 5_000,
+      ttftMs: 2_000,
+      ttftSteps: 4,
+      decodeMs: 7_500,
+      decodeTokens: 1_200,
+    }
+    const host = {
+      llmMs: 4_000,
+      toolMs: 2_000,
+      ttftMs: 500,
+      decodeMs: 3_500,
+      turns: 2,
+      steps: 3,
+      selfTurns: 1,
+      wallMs: 5_000,
+      activeTurnCount: 1,
+      contributingSessions: 2,
+    }
+
+    const fromHost = resolveHeaderExecutionStats({
+      isSoloActive: false,
+      isTreeScope: true,
+      serverExecution: host,
+      liveStats: live,
+    })
+    expect(fromHost).toEqual({
+      breakdown: { totalMs: 6_000, ttftMs: 500, decodeMs: 3_500, otherLlmMs: 0, toolMs: 2_000 },
+      turns: 2,
+      steps: 3,
+      selfTurns: 1,
+      wallMs: 5_000,
+      activeTurnCount: 1,
+      isTreeScope: true,
+      source: 'host',
+    })
+
+    const fallback = resolveHeaderExecutionStats({
+      isSoloActive: true,
+      isTreeScope: false,
+      serverExecution: undefined,
+      liveStats: live,
+    })
+    expect(fallback?.source).toBe('live-fallback')
+    expect(fallback?.breakdown.totalMs).toBe(15_000)
+    expect(fallback?.wallMs).toBeUndefined()
+    expect(fallback?.turns).toBe(4)
+
+    // Drilled child (isSoloActive=false) MUST NOT inherit parent liveStats
+    const drilledMissing = resolveHeaderExecutionStats({
+      isSoloActive: false,
+      isTreeScope: false,
+      serverExecution: undefined,
+      liveStats: live,
+    })
+    expect(drilledMissing).toBeUndefined()
   })
 })

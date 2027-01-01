@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCost, formatCostAxisTick, formatCostExact, formatRate, formatRateWithSymbol, formatRequestDay, isSubCentCost, overheadTooltip, providerLabel, requestDayKey } from '../src/client/format.ts'
+import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCost, formatCostAxisTick, formatCostExact, formatDuration, formatRate, formatRateWithSymbol, formatRequestDay, isSubCentCost, overheadTooltip, providerLabel, requestDayKey } from '../src/client/format.ts'
 import { en, zh } from '../src/client/locales.ts'
 
 const t = ((key: string): string => (zh as Record<string, string>)[key] ?? key) as TranslateNS<'token-usage'>
@@ -301,5 +301,26 @@ describe('request day divider formatting', () => {
     expect(formatRequestDay(at(2026, 12, 27, 23, 59), now, enT)).toBe('Yesterday · Sun, Dec 27')
     expect(formatRequestDay(at(2026, 12, 26, 10), now, enT)).toBe('2 days ago · Sat, Dec 26')
     expect(formatRequestDay(at(2025, 12, 27, 10), now, enT)).toBe('Sat, Dec 27, 2025')
+  })
+})
+
+describe('formatDuration', () => {
+  it('formats zero, sub-100ms, sub-minute, minute, hour, and carry boundaries compactly', () => {
+    expect(formatDuration(Number.NaN)).toBe('0s')
+    expect(formatDuration(-50)).toBe('0s')
+    expect(formatDuration(0)).toBe('0s')
+    expect(formatDuration(1)).toBe('<0.1s')
+    expect(formatDuration(99)).toBe('<0.1s')
+    expect(formatDuration(100)).toBe('0.1s')
+    expect(formatDuration(450)).toBe('0.5s')
+    expect(formatDuration(12_000)).toBe('12s')
+    expect(formatDuration(12_340)).toBe('12.3s')
+    expect(formatDuration(59_940)).toBe('59.9s')
+    expect(formatDuration(59_960)).toBe('1m')
+    expect(formatDuration(60_000)).toBe('1m')
+    expect(formatDuration(162_000)).toBe('2m42s')
+    expect(formatDuration(3_599_600)).toBe('1h')
+    expect(formatDuration(3_600_000)).toBe('1h')
+    expect(formatDuration(4_320_000)).toBe('1h12m')
   })
 })

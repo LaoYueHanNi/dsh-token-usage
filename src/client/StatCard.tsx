@@ -45,6 +45,7 @@ export const KPI_ICONS = {
   hit: <svg {...KPI_ICON_PROPS}><path d="M9 1.8 3.5 9h4.2L7 14.2 12.5 7H8.3L9 1.8Z" /></svg>,
   ttft: <svg {...KPI_ICON_PROPS}><circle cx="8" cy="9" r="5" /><path d="M8 6.5V9l1.8 1.2M6.2 2h3.6" /></svg>,
   speed: <svg {...KPI_ICON_PROPS}><path d="M3 11.5a5.5 5.5 0 1 1 10 0" /><path d="m8 9.5 2.6-2.8" /><circle cx="8" cy="10" r="1" fill="currentColor" stroke="none" /></svg>,
+  duration: <svg {...KPI_ICON_PROPS}><path d="M4.5 2.5h7M4.5 13.5h7M5.5 2.5v2.2c0 1.4 2.5 2.3 2.5 3.3s-2.5 1.9-2.5 3.3v2.2M10.5 2.5v2.2c0 1.4-2.5 2.3-2.5 3.3s2.5 1.9 2.5 3.3v2.2" /></svg>,
 } as const
 
 /** Quiet 5px semantic dots for the four token-bucket cards on the overview board. */
@@ -83,18 +84,25 @@ export interface StatCardProps {
   sublineTooltip?: string | undefined
   /** Dim the main value ink (e.g. when every billed route is excluded from cost). */
   valueMuted?: boolean | undefined
+  /** Optional rich HoverHint popover attached directly to the card root (keeps grid geometry untouched). */
+  tooltipContent?: ReactNode | undefined
+  /** Optional max width (px) for `tooltipContent`. */
+  tooltipMaxWidth?: number | undefined
+  /** Optional `data-kpi-card` test/style marker on the card root. */
+  cardId?: string | undefined
 }
 
 /**
  * Render one stat card. The value uses the standard label-primary color.
  * The label clamps to one line and ellipsizes if the column is squeezed.
  */
-export function StatCard({ label, value, size, labelExtra, icon, accent, subline, sublineTooltip, valueMuted }: StatCardProps): ReactNode {
+export function StatCard({ label, value, size, labelExtra, icon, accent, subline, sublineTooltip, valueMuted, tooltipContent, tooltipMaxWidth, cardId }: StatCardProps): ReactNode {
   const sizeClass = size === 'lg' ? styles['cardLg']
     : size === 'sm' ? styles['cardSm'] : undefined
   const accentClass = accent === 'cost' ? styles['cardAccentCost']
     : accent === 'hit' ? styles['cardAccentHit'] : undefined
-  const card = [surface['surface'], styles['card'], sizeClass, accentClass].filter(Boolean).join(' ')
+  const hasTooltip = tooltipContent !== undefined && tooltipContent !== null && tooltipContent !== false
+  const card = [surface['surface'], styles['card'], sizeClass, accentClass, hasTooltip ? styles['cardInteractive'] : undefined].filter(Boolean).join(' ')
   const valueClass = valueMuted === true ? `${styles['cardValue']} ${styles['cardValueMuted']}` : styles['cardValue']
   const labelNode = (
     <span className={styles['cardLabel']}>
@@ -111,8 +119,8 @@ export function StatCard({ label, value, size, labelExtra, icon, accent, subline
         </HoverHint>
       )
       : <span className={styles['cardSubline']}>{subline}</span>
-  return (
-    <div className={card}>
+  const cardElement = (
+    <div className={card} data-kpi-card={cardId}>
       {labelExtra === undefined
         ? labelNode
         : (
@@ -124,6 +132,17 @@ export function StatCard({ label, value, size, labelExtra, icon, accent, subline
       <span className={valueClass}>{value}</span>
       {sublineNode}
     </div>
+  )
+  if (!hasTooltip) return cardElement
+  return (
+    <HoverHint
+      content={tooltipContent}
+      side="bottom"
+      tone="neutral"
+      {...(tooltipMaxWidth !== undefined ? { maxWidth: tooltipMaxWidth } : {})}
+    >
+      {cardElement}
+    </HoverHint>
   )
 }
 

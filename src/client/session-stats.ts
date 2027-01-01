@@ -10,7 +10,7 @@
  */
 
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
-import type { ChildTiming, ChildUsageSummary, SideConversationIdentity, SubagentMode, SubagentRoster, UsageTotals } from '../wire.ts'
+import type { ChildTiming, ChildUsageSummary, ExecutionTimingSummary, SideConversationIdentity, SubagentMode, SubagentRoster, UsageTotals } from '../wire.ts'
 
 /** Structural mirror of DSH `TokenUsageProjection` (retained on `session.list`
  * summary rows in DSH 0.2.2+, unlike the summary-excluded `sessionStats`). */
@@ -506,4 +506,131 @@ export function resolveHeaderTiming(input: {
     }
   }
   return {}
+}
+
+/**
+ * Guaranteed-additive four-stage execution breakdown (`ttftMs + decodeMs +
+ * otherLlmMs + toolMs === totalMs`). Clamps `ttftMs` and `decodeMs` within
+ * `llmMs` for display safety when clock skew / NTP step-backs cause raw
+ * `ttftMs + decodeMs` to exceed `llmMs` in the underlying projection.
+ */
+export interface ExecutionStageBreakdown {
+  totalMs: number
+  ttftMs: number
+  decodeMs: number
+  otherLlmMs: number
+  toolMs: number
+}
+
+/** Resolved header execution-duration & active-turn metrics for KPI cards #7 and #8. */
+export interface HeaderExecutionStats {
+  breakdown: ExecutionStageBreakdown
+  turns: number
+  steps: number
+  selfTurns?: number
+  wallMs?: number
+  activeTurnCount: number
+  isTreeScope: boolean
+  source: 'host' | 'live-fallback'
+}
+
+function clampNonNegativeMs(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+/**
+ * Partition `(llmMs, toolMs, ttftMs, decodeMs)` into four non-negative stages
+ * whose sum always equals `llmMs + toolMs` even under wall-clock skew.
+ */
+export function buildExecutionBreakdown(input: {
+  llmMs: number
+  toolMs: number
+  ttftMs: number
+  decodeMs: number
+}): ExecutionStageBreakdown {
+  const llmMs = clampNonNegativeMs(input.llmMs)
+  const toolMs = clampNonNegativeMs(input.toolMs)
+  const rawTtft = clampNonNegativeMs(input.ttftMs)
+  const rawDecode = clampNonNegativeMs(input.decodeMs)
+  const ttftMs = Math.min(rawTtft, llmMs)
+  const decodeMs = Math.min(rawDecode, Math.max(0, llmMs - ttftMs))
+  const otherLlmMs = Math.max(0, llmMs - ttftMs - decodeMs)
+  return {
+    totalMs: llmMs + toolMs,
+    ttftMs,
+    decodeMs,
+    otherLlmMs,
+    toolMs,
+  }
+}
+
+/**
+ * Resolve execution duration, stage breakdown, active turns, and merged wall
+ * clock for the Usage view header:
+ * - Prefer host-authoritative `serverExecution` (covers solo, drilled children,
+ *   and `tree` subtrees including side chats, with consistent own-event fork
+ *   filtering and merged turn wall clock).
+ * - Fall back to live `sessionStats` ONLY on solo active sessions (`scope ===
+ *   'session' && focusId === sessionId`) when an older host / test double omits
+ *   `executionTiming`, never leaking parent stats onto a drilled child.
+ */
+export function resolveHeaderExecutionStats(input: {
+  isSoloActive: boolean
+  isTreeScope: boolean
+  serverExecution: ExecutionTimingSummary | undefined
+  liveStats: SessionStatsProjection | undefined
+}): HeaderExecutionStats | undefined {
+  const host = input.serverExecution
+  if (host !== undefined) {
+    const breakdown = buildExecutionBreakdown({
+      llmMs: host.llmMs,
+      toolMs: host.toolMs,
+      ttftMs: host.ttftMs,
+      decodeMs: host.decodeMs,
+    })
+    const turns = Number.isFinite(host.turns) && host.turns > 0 ? Math.floor(host.turns) : 0
+    const steps = Number.isFinite(host.steps) && host.steps > 0 ? Math.floor(host.steps) : 0
+    const wallMs = clampNonNegativeMs(host.wallMs)
+    const activeTurnCount = Number.isFinite(host.activeTurnCount) && host.activeTurnCount > 0
+      ? Math.floor(host.activeTurnCount)
+      : 0
+    if (breakdown.totalMs === 0 && turns === 0 && steps === 0 && wallMs === 0 && activeTurnCount === 0) {
+      return undefined
+    }
+    return {
+      breakdown,
+      turns,
+      steps,
+      ...(typeof host.selfTurns === 'number' && Number.isFinite(host.selfTurns) && host.selfTurns >= 0
+        ? { selfTurns: Math.floor(host.selfTurns) }
+        : {}),
+      wallMs,
+      activeTurnCount,
+      isTreeScope: input.isTreeScope,
+      source: 'host',
+    }
+  }
+
+  if (input.isSoloActive && input.liveStats !== undefined) {
+    const live = input.liveStats
+    const breakdown = buildExecutionBreakdown({
+      llmMs: live.llmMs,
+      toolMs: live.toolMs,
+      ttftMs: live.ttftMs,
+      decodeMs: live.decodeMs,
+    })
+    const turns = Number.isFinite(live.turns) && live.turns > 0 ? Math.floor(live.turns) : 0
+    const steps = Number.isFinite(live.steps) && live.steps > 0 ? Math.floor(live.steps) : 0
+    if (breakdown.totalMs === 0 && turns === 0 && steps === 0) return undefined
+    return {
+      breakdown,
+      turns,
+      steps,
+      activeTurnCount: 0,
+      isTreeScope: false,
+      source: 'live-fallback',
+    }
+  }
+
+  return undefined
 }
