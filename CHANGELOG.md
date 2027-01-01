@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [0.5.14] - 2027-01-01
+
+### 新增功能
+
+- **会话用量页跨两列「实际用时」卡片与 4×2 头部布局**：
+  - 宿主新增有界纯内存 LRU `SessionTimingStore`，按 `own-events` 口径跳过 fork 继承前缀与导入历史，增量追踪阶段耗时、轮次步数与合并去重后的实际用时；冷会话按需只读回填并封口崩溃悬空轮次，仅随 `fields=session` / `full` 下发（`fields=chip` 保持轻量）。
+  - 顶部 KPI 行升级为 4×2 网格（7 张卡片，第 7 卡跨 2 列展示「实际用时」、右上标注累计耗时并内嵌与上下文体检同色的连续进度条及模型/工具/并行重叠摘要），右侧 `TokenMixCard` 自然跨两行并升级为 2×2 网格展示占比；轮次与步数（含子会话拆分）收进 `HoverHint` 浮层且运行中每秒递增；断点收敛至 `960px / 540px`（中屏单行条进度条自适应伸展，窄屏/右栏零缺角）并同步 7 卡骨架屏。
+- **请求图片压缩明细对比预览与放大对比**：
+  - 压缩明细条目新增「对比」入口，支持并排 / 滑动对比弹窗及铺满视口的放大对比（支持 `Esc` 分步退出、加载失败占位与 `?` 说明）；首次压缩时落盘压缩预览到 `image-previews`（纳入数据目录迁移与清理），并通过按 `(sessionId, variantId)` 授权的受保护路由提供原图与压缩图。
+
+### 优化与修复
+
+- **插件设置页原生化平铺改版**：
+  - 移除 `TokenUsageCard` 外层灰色卡片边框、圆角与折叠头，按「基础与定价」「工具与数据」分组平铺展示并对齐原生 `Switch` 开关与单行操作行；优化峰谷规则与主动提醒的悬停提示排版。
+- **修复高缓存趋势柱顶部圆角退化为直角**：
+  - 为 `interval` 模式趋势柱生成统一 3px 顶部圆角轮廓 `clipPath` 并对过薄顶段做 1px 抬高（整柱总高守恒），避免高缓存柱顶部段被钳制为近似直角。
+- **修复目录迁移进行中过期云端定价同步误报 `migration-in-progress`**：
+  - 在 `syncCloudPricing` 进入写入队列前先行校验 directory epoch 与来源标记，确保迁移前发起的过期下载确定性返回 `directory-conflict`。
+- **补充图片压缩对视觉识别影响实测报告**：
+  - 新增 `docs/testing/2027-01-01-image-compression-vision-impact.md` 并在中英文 README 补充入口，纳入 npm 发布清单。
+
 ## [0.5.13] - 2026-12-28
 
 ### 新增功能
@@ -976,7 +997,8 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.12...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.14...HEAD
+[0.5.14]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.13...v0.5.14
 [0.5.13]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.12...v0.5.13
 [0.5.12]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.11...v0.5.12
 [0.5.11]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.10...v0.5.11
