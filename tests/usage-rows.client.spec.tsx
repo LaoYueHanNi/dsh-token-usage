@@ -985,4 +985,49 @@ describe('UsageRows provider filter & inline quick search', () => {
     expect(document.querySelector('[data-multiplier-badge="0.3"]')).toBeNull()
     expect(document.querySelector('[data-multiplier-badge="1"]')).toBeNull()
   })
+
+  it('renders compact merged wall-clock execution timing pill on session rows without clutter', () => {
+    const now = Date.now()
+    const rows: SessionUsageRow[] = [
+      {
+        sessionId: 'sess-timed',
+        title: 'Timed Work',
+        cwd: '/work/demo',
+        childCount: 2,
+        totals: {
+          ...totals(1000, 200),
+          perfStreamCount: 2,
+          perfStreamFirstMsSum: 800,
+        },
+        cost: 2.5,
+        firstTime: now - 120_000,
+        lastTime: now - 10_000,
+        executionTiming: {
+          wallMs: 134_000,
+          llmMs: 90_000,
+          toolMs: 60_000,
+          ttftMs: 1_200,
+          decodeMs: 88_800,
+          turns: 6,
+          steps: 10,
+          activeTurnCount: 0,
+          contributingSessions: 3,
+        },
+      },
+      {
+        sessionId: 'sess-plain',
+        title: 'Untimed Work',
+        cwd: '/work/demo',
+        totals: totals(500, 100),
+        cost: 1.0,
+        firstTime: now - 120_000,
+        lastTime: now - 10_000,
+      },
+    ]
+
+    render(<UsageRows kind="session" sessionRows={rows} costState="ready" view={VIEW} t={t} />)
+    const pills = document.querySelectorAll('[data-session-timing-pill]')
+    expect(pills).toHaveLength(1)
+    expect(pills[0]?.textContent).toContain('6 轮')
+  })
 })

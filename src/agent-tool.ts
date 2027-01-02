@@ -44,7 +44,7 @@ import { consoleLogger, type LoggerLike } from './log.ts'
 import { canonicalName, type PricingContext } from './pricing.ts'
 import { belongedCwdOf, dirTailOf, projectRowsOf } from './project-rows.ts'
 import { providerLabel } from './provider-label.ts'
-import { buildSessionRows } from './stats.ts'
+import { buildSessionRows, collectSessionSubtreeIds } from './stats.ts'
 import {
   createMetaStoreReader,
   isRealCalendarDay,
@@ -61,6 +61,7 @@ import {
   type BudgetPeriodStatus,
   type CostedSummary,
   type DisplayCurrency,
+  type ExecutionTimingSummary,
   type GlmAutoRedeemBefore,
   type GlmResetCardKind,
   type PeakRuleOverride,
@@ -149,6 +150,13 @@ export interface TokenUsageToolOptions {
   quotaOverview?: (options?: { provider?: string }) => Promise<QuotaOverviewPayload>
   /** Optional predictor override for `groupBy: 'cache_survival'` (defaults to weighted PAVA). */
   cacheHitPredictor?: CacheHitPredictor
+  /** Optional host-authoritative execution timing reader (matches SessionTimingStore / UI). */
+  executionTiming?: (input: {
+    sessionIds: readonly string[]
+    rootSessionId?: string
+    asOf: number
+    signal?: AbortSignal
+  }) => Promise<ExecutionTimingSummary | undefined>
   /** Clock seam for preset date-range calculation (defaults to `Date.now`). */
   now?: () => number
   /** Diagnostic sink. */
@@ -247,6 +255,38 @@ interface CompactGroupRow {
   sideConversationCost?: number
   costExcluded?: boolean
   cacheSavedCost?: number
+  wallMs?: number
+  llmMs?: number
+  toolMs?: number
+  turns?: number
+  avgTtftMs?: number
+}
+
+interface CompactExecutionTiming {
+  wallMs: number
+  llmMs: number
+  toolMs: number
+  ttftMs: number
+  avgTtftMs?: number
+  decodeMs: number
+  turns: number
+  steps: number
+  selfTurns?: number
+  activeTurnCount: number
+}
+
+function resolveAvgTtftMs(
+  totals: Pick<UsageTotals, 'perfStreamCount' | 'perfStreamFirstMsSum'> | undefined,
+  executionTiming?: Pick<ExecutionTimingSummary, 'ttftMs' | 'steps'>,
+): number | undefined {
+  const samples = totals?.perfStreamCount ?? 0
+  if (samples > 0 && totals?.perfStreamFirstMsSum !== undefined && Number.isFinite(totals.perfStreamFirstMsSum)) {
+    return Math.round(totals.perfStreamFirstMsSum / samples)
+  }
+  if (executionTiming !== undefined && executionTiming.steps > 0 && Number.isFinite(executionTiming.ttftMs) && executionTiming.ttftMs > 0) {
+    return Math.round(executionTiming.ttftMs / executionTiming.steps)
+  }
+  return undefined
 }
 
 interface CompactComparisonDailyAvg {
@@ -1008,6 +1048,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
               peakCost: { type: 'number' },
               peakCostRatio: { type: 'number' },
               cacheSavedCost: { type: 'number' },
+              avgTtftMs: { type: 'integer' },
             },
           },
           excludedProviders: {
@@ -1108,11 +1149,32 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
                 sideConversationCost: { type: 'number' },
                 costExcluded: { type: 'boolean' },
                 cacheSavedCost: { type: 'number' },
+                wallMs: { type: 'integer' },
+                llmMs: { type: 'integer' },
+                toolMs: { type: 'integer' },
+                turns: { type: 'integer' },
+                avgTtftMs: { type: 'integer' },
               },
             },
           },
           totalGroups: { type: 'integer' },
           truncated: { type: 'boolean' },
+          executionTiming: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              wallMs: { type: 'integer', required: true },
+              llmMs: { type: 'integer', required: true },
+              toolMs: { type: 'integer', required: true },
+              ttftMs: { type: 'integer', required: true },
+              avgTtftMs: { type: 'integer' },
+              decodeMs: { type: 'integer', required: true },
+              turns: { type: 'integer', required: true },
+              steps: { type: 'integer', required: true },
+              selfTurns: { type: 'integer' },
+              activeTurnCount: { type: 'integer', required: true },
+            },
+          },
         },
       },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
@@ -1634,6 +1696,38 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         }
       }
 
+      const rawExecutionTiming = effectiveScope === 'current_session'
+        && targetSessionId !== undefined
+        && options.executionTiming !== undefined
+        ? await options.executionTiming({
+          sessionIds: loaded.sessionIds.length > 0 ? loaded.sessionIds : [targetSessionId],
+          rootSessionId: targetSessionId,
+          asOf: nowMs,
+          signal: exec.signal,
+        }).catch((error: unknown) => {
+          throwIfAborted(exec.signal)
+          logger.warn('[token-usage] agent tool execution timing failed:', error)
+          return undefined
+        })
+        : undefined
+      throwIfAborted(exec.signal)
+
+      const totalAvgTtftMs = resolveAvgTtftMs(summary.total, rawExecutionTiming)
+      const executionTimingBlock: CompactExecutionTiming | undefined = rawExecutionTiming !== undefined
+        ? {
+          wallMs: nonNegInt(rawExecutionTiming.wallMs) ?? 0,
+          llmMs: nonNegInt(rawExecutionTiming.llmMs) ?? 0,
+          toolMs: nonNegInt(rawExecutionTiming.toolMs) ?? 0,
+          ttftMs: nonNegInt(rawExecutionTiming.ttftMs) ?? 0,
+          ...(totalAvgTtftMs !== undefined ? { avgTtftMs: totalAvgTtftMs } : {}),
+          decodeMs: nonNegInt(rawExecutionTiming.decodeMs) ?? 0,
+          turns: nonNegInt(rawExecutionTiming.turns) ?? 0,
+          steps: nonNegInt(rawExecutionTiming.steps) ?? 0,
+          ...(rawExecutionTiming.selfTurns !== undefined ? { selfTurns: nonNegInt(rawExecutionTiming.selfTurns) ?? 0 } : {}),
+          activeTurnCount: nonNegInt(rawExecutionTiming.activeTurnCount) ?? 0,
+        }
+        : undefined
+
       const dailyPeriod = budgetSnapshot?.periods.find(p => p.period === 'daily')
       const monthlyPeriod = budgetSnapshot?.periods.find(p => p.period === 'monthly')
 
@@ -1660,6 +1754,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         ...(costReady && summary.cacheSavedCost !== undefined && summary.cacheSavedCost > 0
           ? { cacheSavedCost: roundCost(summary.cacheSavedCost, currency, usdExchangeRate) }
           : {}),
+        ...(totalAvgTtftMs !== undefined ? { avgTtftMs: totalAvgTtftMs } : {}),
       }
 
       const comparisonBlock = wantComparison && loaded.periodComparison !== undefined
@@ -1722,6 +1817,10 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
               if (costReady && row.cacheSavedCost !== undefined && row.cacheSavedCost > 0) {
                 base.cacheSavedCost = roundCost(row.cacheSavedCost, currency, usdExchangeRate)
               }
+              const modelTtft = row.perf !== undefined && Number.isFinite(row.perf.firstTokenMs)
+                ? Math.round(row.perf.firstTokenMs)
+                : resolveAvgTtftMs(row.totals)
+              if (modelTtft !== undefined) base.avgTtftMs = modelTtft
               return base
             })
             break
@@ -1738,6 +1837,8 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
                   base.sideConversationCost = roundCost(row.sideCost, currency, usdExchangeRate)
                 }
               }
+              const rowTtft = resolveAvgTtftMs(row.totals)
+              if (rowTtft !== undefined) base.avgTtftMs = rowTtft
               return base
             })
             break
@@ -1759,6 +1860,27 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
             break
         }
         groupsResult = sortAndSliceGroups(rows, costReady, limit)
+        if (groupBy === 'session' && options.executionTiming !== undefined && groupsResult.items.length > 0) {
+          const subtreeIdsByRoot = collectSessionSubtreeIds(summary, meta)
+          await Promise.all(groupsResult.items.map(async (item) => {
+            const memberIds = subtreeIdsByRoot.get(item.key) ?? [item.key]
+            const et = await options.executionTiming!({
+              sessionIds: memberIds,
+              rootSessionId: item.key,
+              asOf: nowMs,
+              signal: exec.signal,
+            }).catch(() => undefined)
+            if (et === undefined) return
+            item.wallMs = nonNegInt(et.wallMs) ?? 0
+            item.llmMs = nonNegInt(et.llmMs) ?? 0
+            item.toolMs = nonNegInt(et.toolMs) ?? 0
+            item.turns = nonNegInt(et.turns) ?? 0
+            if (item.avgTtftMs === undefined && et.steps > 0 && et.ttftMs > 0) {
+              item.avgTtftMs = Math.round(et.ttftMs / et.steps)
+            }
+          }))
+          throwIfAborted(exec.signal)
+        }
       }
 
       const contextHealth = healthSnapshot !== undefined
@@ -1847,6 +1969,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
             truncated: groupsResult.truncated,
           }
           : {}),
+        ...(executionTimingBlock !== undefined ? { executionTiming: executionTimingBlock } : {}),
       }
     },
   })

@@ -353,11 +353,34 @@ export function foldOwnSessionEvents(
   return state
 }
 
+/** Optional inclusive epoch-ms clipping window for wall-clock interval union. */
+export interface TimingWallWindow {
+  readonly startMs?: number
+  readonly endMs?: number
+}
+
+function clipIntervalToWindow(
+  start: number,
+  end: number,
+  window?: TimingWallWindow,
+): [number, number] | undefined {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return undefined
+  const lo = window?.startMs !== undefined && Number.isFinite(window.startMs)
+    ? Math.max(start, window.startMs)
+    : start
+  const hi = window?.endMs !== undefined && Number.isFinite(window.endMs)
+    ? Math.min(end, window.endMs)
+    : end
+  return hi > lo ? [lo, hi] : undefined
+}
+
 /**
  * Combine one or more per-session fold entries into the wire
  * {@link ExecutionTimingSummary}. Stage durations and turn/step counts sum
  * across the scope, while wall clock merges all settled and active turn
  * intervals via union so concurrent subagents / side chats never double-count.
+ * When `options.window` is supplied, every interval is clipped to
+ * `[window.startMs, window.endMs]` before unioning.
  */
 export function aggregateSessionTimings(
   entries: readonly SessionTimingEntry[],
@@ -365,6 +388,7 @@ export function aggregateSessionTimings(
     rootSessionId?: string
     asOf: number
     missingSessions?: number
+    window?: TimingWallWindow
   },
 ): ExecutionTimingSummary | undefined {
   if (entries.length === 0) return undefined
@@ -390,18 +414,21 @@ export function aggregateSessionTimings(
       selfTurns = state.turns
     }
     for (const pair of state.settledIntervals) {
-      allIntervals.push(pair)
+      const clipped = clipIntervalToWindow(pair[0], pair[1], options.window)
+      if (clipped !== undefined) allIntervals.push(clipped)
     }
     if (state.openTurnStart !== null && (!state.openTurnSawImported || state.openTurnHasRealWork)) {
       if (entry.isLiveOpen) {
         const end = Math.max(state.openTurnStart, options.asOf)
-        if (end > state.openTurnStart) allIntervals.push([state.openTurnStart, end])
+        const clipped = clipIntervalToWindow(state.openTurnStart, end, options.window)
+        if (clipped !== undefined) allIntervals.push(clipped)
         activeTurnCount += 1
       } else {
         // Offline/crashed log with an unclosed turn/start: cap at the session's
         // last real event timestamp instead of extrapolating to `asOf`.
         const cap = Math.max(state.openTurnStart, state.lastEventTime ?? state.openTurnStart)
-        if (cap > state.openTurnStart) allIntervals.push([state.openTurnStart, cap])
+        const clipped = clipIntervalToWindow(state.openTurnStart, cap, options.window)
+        if (clipped !== undefined) allIntervals.push(clipped)
       }
     }
   }
@@ -559,6 +586,9 @@ export class SessionTimingStore {
     options: {
       rootSessionId?: string
       asOf: number
+      window?: TimingWallWindow
+      /** When false, reads only live sessions and warm LRU entries without touching disk persistence. Defaults to true. */
+      hydrate?: boolean
       signal?: AbortSignal
     },
   ): Promise<ExecutionTimingSummary | undefined> {
@@ -572,6 +602,7 @@ export class SessionTimingStore {
     }
     if (uniqueIds.length === 0) return undefined
 
+    const allowHydrate = options.hydrate !== false
     const entries: SessionTimingEntry[] = []
     let missingSessions = 0
 
@@ -582,7 +613,7 @@ export class SessionTimingStore {
         if (options.signal?.aborted) return
         const id = uniqueIds[cursor]!
         cursor += 1
-        const entry = await this.resolveSession(id, options.signal)
+        const entry = await this.resolveSession(id, allowHydrate, options.signal)
         if (entry === undefined) {
           missingSessions += 1
         } else {
@@ -596,11 +627,12 @@ export class SessionTimingStore {
     return aggregateSessionTimings(entries, {
       ...(options.rootSessionId !== undefined ? { rootSessionId: options.rootSessionId } : {}),
       asOf: options.asOf,
+      ...(options.window !== undefined ? { window: options.window } : {}),
       missingSessions,
     })
   }
 
-  private async resolveSession(id: string, signal?: AbortSignal): Promise<SessionTimingEntry | undefined> {
+  private async resolveSession(id: string, allowHydrate: boolean, signal?: AbortSignal): Promise<SessionTimingEntry | undefined> {
     const liveSession = this.deps.sessions?.()?.get(id as SessionId)
     if (liveSession !== undefined) {
       const liveSeq = typeof liveSession.seq === 'number' && Number.isSafeInteger(liveSession.seq)
@@ -640,6 +672,7 @@ export class SessionTimingStore {
         }
       }
 
+      if (!allowHydrate) return undefined
       const hydrated = await this.hydrateFromPersistence(id, false, signal)
       if (hydrated === undefined) return undefined
       return {
@@ -655,6 +688,7 @@ export class SessionTimingStore {
       this.touch(id, cached)
       return { sessionId: id, state: cached.state, isLiveOpen: false }
     }
+    if (!allowHydrate) return undefined
     const hydrated = await this.hydrateFromPersistence(id, true, signal)
     if (hydrated === undefined) return undefined
     return { sessionId: id, state: hydrated, isLiveOpen: false }

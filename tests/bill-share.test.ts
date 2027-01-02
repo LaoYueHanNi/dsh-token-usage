@@ -399,4 +399,71 @@ describe('bill-share route', () => {
     expect(byMissing.payload.totalTokens).toBe(100_000)
     expect(byMissing.payload.previousCost).toBeNull()
   })
+
+  it('uses host SessionTimingStore merged wallMs and unions overlapping subagent record spans on fallback', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-bill-share-parallel-'))
+    tempDirs.push(dir)
+    const t0 = Date.UTC(2026, 2, 10, 8, 0, 0)
+    // Three concurrent subagent requests overlapping on [t0, t0 + 15_000]:
+    // naive sum = 10s + 10s + 10s = 30s, union = 15s; host timing wallMs = 18_000 (includes tool wait).
+    await writeRecordsByDay(dir, [
+      {
+        requestId: 'p-1',
+        startedAt: t0,
+        time: t0 + 10_000,
+        sessionId: 'root-p',
+        model: 'deepseek-chat',
+        provider: 'ds-billed',
+        latencyMs: 10_000,
+        usage: { inputTokens: 1000, outputTokens: 200 },
+      },
+      {
+        requestId: 'p-2',
+        startedAt: t0 + 2_000,
+        time: t0 + 12_000,
+        sessionId: 'sub-1',
+        model: 'deepseek-chat',
+        provider: 'ds-billed',
+        latencyMs: 10_000,
+        usage: { inputTokens: 1000, outputTokens: 200 },
+      },
+      {
+        requestId: 'p-3',
+        startedAt: t0 + 5_000,
+        time: t0 + 15_000,
+        sessionId: 'sub-2',
+        model: 'deepseek-chat',
+        provider: 'ds-billed',
+        latencyMs: 10_000,
+        usage: { inputTokens: 1000, outputTokens: 200 },
+      },
+    ])
+
+    // 1. Without executionTiming provider: overlapping record spans union to 15_000ms (not inflated 30_000ms)
+    const fallbackRes = await fetchBillShare(dir, 'from=2026-03-10&to=2026-03-10')
+    expect(fallbackRes.status).toBe(200)
+    expect(fallbackRes.payload.totalLatencyMs).toBe(15_000)
+
+    // 2. With host SessionTimingStore provider: authoritative merged wallMs (18_000ms) wins
+    const hostRes = await fetchBillShare(dir, 'from=2026-03-10&to=2026-03-10', {
+      executionTiming: async ({ sessionIds, window }) => {
+        expect(new Set(sessionIds)).toEqual(new Set(['root-p', 'sub-1', 'sub-2']))
+        expect(window?.startMs).toBeDefined()
+        expect(window?.endMs).toBeDefined()
+        return {
+          wallMs: 18_000,
+          llmMs: 30_000,
+          toolMs: 4_000,
+          ttftMs: 900,
+          decodeMs: 29_100,
+          turns: 3,
+          steps: 3,
+          activeTurnCount: 0,
+          contributingSessions: 3,
+        }
+      },
+    })
+    expect(hostRes.status).toBe(200)
+    expect(hostRes.payload.totalLatencyMs).toBe(18_000)
+  })
 })

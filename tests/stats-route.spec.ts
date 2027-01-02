@@ -2865,6 +2865,20 @@ describe('createStatsRoute session table', () => {
       await failingRoute.handler(fakeRequest({ url: `${STATS_PATH}?root=sess-exec&fields=session` }), resErr)
       expect(capErr.status).toBe(200)
       expect('executionTiming' in (JSON.parse(capErr.body) as Record<string, unknown>)).toBe(false)
+
+      // Whole-scope sessionRows also receive merged executionTiming per top-level session subtree.
+      provider.mockClear()
+      const { res: resWhole, captured: capWhole } = fakeResponse()
+      await route.handler(fakeRequest({ url: STATS_PATH }), resWhole)
+      expect(capWhole.status).toBe(200)
+      const wholePayload = JSON.parse(capWhole.body) as { sessionRows?: Array<{ sessionId: string; executionTiming?: unknown }> }
+      const row = wholePayload.sessionRows?.find(item => item.sessionId === 'sess-exec')
+      expect(row?.executionTiming).toEqual(expected)
+      expect(provider).toHaveBeenCalledWith(expect.objectContaining({
+        sessionIds: ['sess-exec'],
+        rootSessionId: 'sess-exec',
+        hydrate: true,
+      }))
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

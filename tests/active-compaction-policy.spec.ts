@@ -716,4 +716,97 @@ describe('active-compaction-policy', () => {
     expect(escalated.allow).toBe(true)
     expect(escalated.escalated).toBe(true)
   })
+
+  it('bypasses economics-roi suppression and promotes moderate-pressure healthy sessions during a zero-loss compaction window', () => {
+    const painlessWindow = {
+      active: true,
+      missFromMs: 15 * 60_000,
+      idleMs: 18 * 60_000,
+      lastTurnEndedAt: 1_770_000_000_000,
+    }
+
+    // 1. Warn with slow break-even (25 > 12) normally suppressed by economics-roi, but allowed in zero-loss window
+    const slowWarn = makeSnapshot({
+      level: 'warn',
+      triggerReason: 'axis-rot',
+      effectivePressure: 0.50,
+      breakEvenTurns: 25,
+    })
+    const blockedWithoutWindow = evaluateActiveCompactionGate({
+      snapshot: slowWarn,
+      activeToolItems: [],
+      currentStep: 15,
+      memory: createEmptySessionCompactionState(),
+      compactionRetainRatio: 0.16,
+    })
+    expect(blockedWithoutWindow.allow).toBe(false)
+    expect(blockedWithoutWindow.suppressionReason).toBe('economics-roi')
+
+    const allowedWithWindow = evaluateActiveCompactionGate({
+      snapshot: {
+        ...slowWarn,
+        economics: { ...slowWarn.economics, painlessCompactionWindow: painlessWindow },
+      },
+      activeToolItems: [],
+      currentStep: 15,
+      memory: createEmptySessionCompactionState(),
+      compactionRetainRatio: 0.16,
+    })
+    expect(allowedWithWindow.allow).toBe(true)
+    expect(allowedWithWindow.painlessCompactionWindow).toEqual(painlessWindow)
+
+    // 2. Healthy session at 55% pressure promoted to priority zero-loss compaction window
+    const moderateOk = makeSnapshot({
+      level: 'ok',
+      triggerReason: 'healthy',
+      effectivePressure: 0.55,
+      activeTokens: 88_000,
+      breakEvenTurns: 18,
+    })
+    const promoted = evaluateActiveCompactionGate({
+      snapshot: {
+        ...moderateOk,
+        economics: { ...moderateOk.economics, painlessCompactionWindow: painlessWindow },
+      },
+      activeToolItems: [],
+      currentStep: 15,
+      memory: createEmptySessionCompactionState(),
+      compactionRetainRatio: 0.16,
+    })
+    expect(promoted.allow).toBe(true)
+    expect(promoted.effectiveLevel).toBe('warn')
+    expect(promoted.effectiveReason).toBe('painless-compaction-window')
+
+    const rendered = renderContextAdvisory({
+      snapshot: {
+        ...moderateOk,
+        economics: { ...moderateOk.economics, painlessCompactionWindow: painlessWindow },
+      },
+      gate: promoted,
+      toolAvailable: true,
+    })
+    expect(rendered.text).toContain('zero-loss compaction window')
+    expect(rendered.text).toContain('ZERO-LOSS WINDOW active')
+    expect(rendered.meta.kind === 'advisory' && rendered.meta.painlessWindow).toBe(true)
+
+    // 3. Light healthy session (30% pressure, 0% rot) is NOT promoted even in zero-loss window
+    const lightOk = makeSnapshot({
+      level: 'ok',
+      triggerReason: 'healthy',
+      effectivePressure: 0.30,
+      activeTokens: 48_000,
+    })
+    const stayedHealthy = evaluateActiveCompactionGate({
+      snapshot: {
+        ...lightOk,
+        economics: { ...lightOk.economics, painlessCompactionWindow: painlessWindow },
+      },
+      activeToolItems: [],
+      currentStep: 15,
+      memory: createEmptySessionCompactionState(),
+      compactionRetainRatio: 0.16,
+    })
+    expect(stayedHealthy.allow).toBe(false)
+    expect(stayedHealthy.suppressionReason).toBe('healthy')
+  })
 })

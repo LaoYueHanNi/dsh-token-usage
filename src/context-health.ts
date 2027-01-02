@@ -19,6 +19,7 @@ import type {
   ContextHealthTriggerReason,
   HealthLevel,
   ModelSwitchSegment,
+  PainlessCompactionWindow,
   SessionContextHealthSnapshot,
   SessionToolAttributionSnapshot,
   StaleToolDragItem,
@@ -121,8 +122,10 @@ export interface ContextHealthUnitRates {
 
 /** One chronological main-conversation request sample for locality and growth calculation. */
 export interface ContextHealthTurnSample {
-  /** Unix timestamp (ms) of the request; used to exclude >5 min idle TTL expirations from cache-miss waste. */
+  /** Unix timestamp (ms) of request settlement; used to exclude natural TTL expirations from cache-miss waste. */
   time?: number
+  /** Optional Unix timestamp (ms) when this request started; yields exact idle gap (`startedAt - prev.time`). */
+  startedAt?: number
   /** Total prompt tokens of this request (input + cacheRead + cacheWrite). */
   promptTokens: number
   /** Uncached input tokens. */
@@ -206,6 +209,13 @@ export interface ComputeSessionContextHealthInput {
   config?: Partial<ContextHealthConfig>
   /** Optional sanitized tool & MCP consumption attribution computed alongside surface extraction. */
   toolAttribution?: SessionToolAttributionSnapshot
+  /**
+   * Optional per-route cache expiry threshold resolver (`(provider, model) -> missFromMs`).
+   * Returning `undefined` or a non-positive value falls back to {@link CACHE_IDLE_EXPIRY_MS} (5 minutes).
+   */
+  resolveCacheIdleExpiryMs?: (provider: string | undefined, model: string) => number | undefined
+  /** True when a completed compaction occurred after the latest main turn (prefix was already compacted). */
+  lastEventWasCompaction?: boolean
 }
 
 const LEVEL_RANK: Record<HealthLevel, number> = {
@@ -578,6 +588,17 @@ export function computeSessionContextHealth(
   const activeRates = pricingReliable ? input.activeRates : null
 
   // ---- Axis 1: Prefix Locality (steady turns only) ----
+  const resolveIdleExpiryForRoute = (
+    provider: string | undefined,
+    model: string,
+  ): { ms: number; source: 'fitted' | 'default-5m' } => {
+    const fitted = input.resolveCacheIdleExpiryMs?.(provider, model)
+    if (typeof fitted === 'number' && Number.isFinite(fitted) && fitted > 0) {
+      return { ms: Math.round(fitted), source: 'fitted' }
+    }
+    return { ms: CACHE_IDLE_EXPIRY_MS, source: 'default-5m' }
+  }
+
   const steadyRetentions: number[] = []
   let cacheWasteAcc = 0
   let cacheWastePriced = pricingReliable
@@ -585,15 +606,21 @@ export function computeSessionContextHealth(
   for (let i = 1; i < input.mainTurns.length; i += 1) {
     const prev = input.mainTurns[i - 1]!
     const curr = input.mainTurns[i]!
-    // Exclude natural cold-start turns: post-compaction first turn, provider/model switch, or >5 min idle TTL expiry.
+    // Exclude natural cold-start turns: post-compaction first turn, provider/model switch,
+    // or idle gap exceeding the route's fitted cache expiry threshold (fallback 5 min).
     if (curr.afterCompaction === true) continue
     if (curr.model !== prev.model) continue
     if ((curr.provider ?? '') !== (prev.provider ?? '')) continue
     if (
       typeof prev.time === 'number' && Number.isFinite(prev.time)
       && typeof curr.time === 'number' && Number.isFinite(curr.time)
-      && curr.time - prev.time > CACHE_IDLE_EXPIRY_MS
-    ) continue
+    ) {
+      const idleGapMs = typeof curr.startedAt === 'number' && Number.isFinite(curr.startedAt)
+        ? Math.max(0, curr.startedAt - prev.time)
+        : curr.time - prev.time
+      const { ms: expiryMs } = resolveIdleExpiryForRoute(curr.provider, curr.model)
+      if (idleGapMs > expiryMs) continue
+    }
     if (!isFiniteNonNegative(prev.promptTokens) || prev.promptTokens <= 0) continue
     if (!isFiniteNonNegative(curr.cacheReadTokens)) continue
 
@@ -838,15 +865,46 @@ export function computeSessionContextHealth(
       : Math.round(buckets.systemAndToolsDefTokens + retainRatio * collapsibleTokens)
   const estimatedPostTokens = Math.max(rawEstimatedPost, minPostTokens)
 
+  const lastMainTurn = input.mainTurns.length > 0
+    ? input.mainTurns[input.mainTurns.length - 1]
+    : undefined
+  const activeRouteExpiry = lastMainTurn !== undefined
+    ? resolveIdleExpiryForRoute(lastMainTurn.provider, lastMainTurn.model)
+    : undefined
+
+  // Zero-loss compaction window: active ONLY when the current route has a real
+  // fitted `missFromMs` (never on the 5-minute default fallback), the session is
+  // idle (not streaming and not just compacted), context can actually shrink,
+  // and idle silence has reached or passed `missFromMs` (marginal cache penalty ~ 0).
+  const painlessCompactionWindow: PainlessCompactionWindow | undefined = (() => {
+    if (activeRouteExpiry === undefined || activeRouteExpiry.source !== 'fitted') return undefined
+    if (input.isStreamingStale || input.lastEventWasCompaction === true) return undefined
+    if (activeTokens <= 0 || estimatedPostTokens >= activeTokens) return undefined
+    const endedAt = lastMainTurn?.time
+    if (typeof endedAt !== 'number' || !Number.isFinite(endedAt)) return undefined
+    const idleMs = Math.max(0, Math.round(input.computedAt - endedAt))
+    if (idleMs < activeRouteExpiry.ms) return undefined
+    return {
+      active: true,
+      missFromMs: activeRouteExpiry.ms,
+      idleMs,
+      lastTurnEndedAt: endedAt,
+    }
+  })()
+
   let breakEvenTurns: number | null = null
   let breakEvenBreakdown: SessionContextHealthSnapshot['economics']['breakEvenBreakdown'] = null
   if (activeTokens > 0 && estimatedPostTokens < activeTokens) {
     if (activeRates !== null) {
       const cacheWritePerM = activeRates.cacheWritePerM ?? activeRates.inputPerM
+      const cachePenaltyWaived = painlessCompactionWindow?.active === true
+      const cacheRebuildPenalty = cachePenaltyWaived
+        ? 0
+        : estimatedPostTokens * Math.max(0, cacheWritePerM - activeRates.cacheReadPerM)
       const estimatedCapex = (
         activeTokens * activeRates.cacheReadPerM
         + estimatedSummaryOut * activeRates.outputPerM
-        + estimatedPostTokens * Math.max(0, cacheWritePerM - activeRates.cacheReadPerM)
+        + cacheRebuildPenalty
       ) / 1_000_000
       const estimatedSavingPerTurn = ((activeTokens - estimatedPostTokens) * activeRates.cacheReadPerM) / 1_000_000
       breakEvenTurns = estimatedSavingPerTurn > 0 ? Math.ceil(estimatedCapex / estimatedSavingPerTurn) : null
@@ -855,6 +913,7 @@ export function computeSessionContextHealth(
         estimatedCapex,
         estimatedSavingPerTurn,
         retainRatioSource,
+        ...(cachePenaltyWaived ? { cachePenaltyWaived: true } : {}),
       }
     } else {
       breakEvenBreakdown = {
@@ -862,6 +921,7 @@ export function computeSessionContextHealth(
         estimatedCapex: null,
         estimatedSavingPerTurn: null,
         retainRatioSource,
+        ...(painlessCompactionWindow?.active === true ? { cachePenaltyWaived: true } : {}),
       }
     }
   }
@@ -960,6 +1020,7 @@ export function computeSessionContextHealth(
       estimatedTurnsToTrigger,
       breakEvenTurns,
       breakEvenBreakdown,
+      ...(painlessCompactionWindow !== undefined ? { painlessCompactionWindow } : {}),
     },
     axes: {
       locality: {
@@ -967,6 +1028,12 @@ export function computeSessionContextHealth(
         steadyTurnCount,
         recentAvgPrefixRetention,
         cacheWasteCost,
+        ...(activeRouteExpiry !== undefined
+          ? {
+            cacheIdleExpiryMs: activeRouteExpiry.ms,
+            cacheIdleExpirySource: activeRouteExpiry.source,
+          }
+          : {}),
       },
       rot: {
         level: rotLevel,

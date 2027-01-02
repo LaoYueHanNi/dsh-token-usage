@@ -417,4 +417,63 @@ describe('aggregateSessionTimings & SessionTimingStore', () => {
     const afterInvalidate = await storeLiveOnly.summarize(['shared-1'], { rootSessionId: 'shared-1', asOf: 50_000 })
     expect(afterInvalidate?.activeTurnCount).toBe(0)
   })
+
+  it('clips wall-clock union intervals to an explicit time window and respects hydrate=false zero-I/O mode', async () => {
+    const eventsById = new Map<string, SessionEvent[]>([
+      ['root', [
+        // Yesterday turn: 0..60_000
+        ev('turn/start', 0, 0, { turn: 1 }),
+        ev('step/start', 1, 0, { turn: 1, step: 1 }),
+        assistantMsg(2, 10_000, 1, 1),
+        ev('step/end', 3, 10_000, { turn: 1, step: 1 }),
+        ev('turn/end', 4, 60_000, { turn: 1, reason: { kind: 'completed' } }),
+        // Today turn: 100_000..130_000 (30s)
+        ev('turn/start', 5, 100_000, { turn: 2 }),
+        ev('step/start', 6, 100_000, { turn: 2, step: 1 }),
+        assistantMsg(7, 120_000, 2, 1),
+        ev('step/end', 8, 120_000, { turn: 2, step: 1 }),
+        ev('turn/end', 9, 130_000, { turn: 2, reason: { kind: 'completed' } }),
+      ]],
+      ['sub', [
+        // Concurrent subagent inside today turn: 110_000..140_000 -> union with root today is 100_000..140_000 (40s, not 60s)
+        ev('turn/start', 0, 110_000, { turn: 1 }),
+        ev('step/start', 1, 110_000, { turn: 1, step: 1 }),
+        assistantMsg(2, 135_000, 1, 1),
+        ev('step/end', 3, 135_000, { turn: 1, step: 1 }),
+        ev('turn/end', 4, 140_000, { turn: 1, reason: { kind: 'completed' } }),
+      ]],
+    ])
+    const openSpy = vi.fn(async (id: SessionId): Promise<SyncSessionHandle> => ({
+      inheritedEventCount: 0,
+      read: async () => ({ events: eventsById.get(id) ?? [] }),
+      close: async () => {},
+    }))
+    const store = new SessionTimingStore({
+      sessions: () => ({ get: () => undefined }),
+      persistence: () => ({ open: openSpy }),
+    })
+
+    // Cold read with hydrate: false performs zero persistence I/O
+    const coldSkipped = await store.summarize(['root', 'sub'], { asOf: 200_000, hydrate: false })
+    expect(coldSkipped).toBeUndefined()
+    expect(openSpy).not.toHaveBeenCalled()
+
+    // Windowed read clips out yesterday's 60s and merges today's overlapping subagent into 40s
+    const todayOnly = await store.summarize(['root', 'sub'], {
+      rootSessionId: 'root',
+      asOf: 200_000,
+      window: { startMs: 90_000, endMs: 180_000 },
+    })
+    expect(openSpy).toHaveBeenCalledTimes(2)
+    expect(todayOnly?.wallMs).toBe(40_000)
+
+    // Subsequent hydrate: false hits warm LRU with zero additional disk opens
+    const warmHit = await store.summarize(['root', 'sub'], {
+      rootSessionId: 'root',
+      asOf: 200_000,
+      hydrate: false,
+    })
+    expect(openSpy).toHaveBeenCalledTimes(2)
+    expect(warmHit?.wallMs).toBe(100_000) // 60s + 40s
+  })
 })

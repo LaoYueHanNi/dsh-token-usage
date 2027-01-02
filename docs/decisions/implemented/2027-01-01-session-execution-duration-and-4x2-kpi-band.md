@@ -15,7 +15,7 @@ Status: implemented
 ## Decision
 
 1. **宿主单点权威聚合（`src/session-timing.ts` + `stats-route.ts`）**：
-   - 在 `ExecutionTimingSummary`（[wire.ts](../../../src/wire.ts)）中统一输出 `llmMs`、`toolMs`、`ttftMs`、`decodeMs`、`turns`、`steps`、`selfTurns`、`wallMs`、`activeTurnCount`、`contributingSessions`、`missingSessions`，仅随 `fields=session` / `fields=full` 下发，**不包含在 `fields=chip` 中**以保持 composer 胶囊轻量。
+   - 在 `ExecutionTimingSummary`（[wire.ts](../../../src/wire.ts)）中统一输出 `llmMs`、`toolMs`、`ttftMs`、`decodeMs`、`turns`、`steps`、`selfTurns`、`wallMs`、`activeTurnCount`、`contributingSessions`、`missingSessions`，随 `fields=session` / `fields=full` 与全局会话榜 `SessionUsageRow` 下发，**不包含在 `fields=chip` 中**以保持 composer 胶囊轻量；自 2027-01-02 起亦支持按时间窗口裁剪与零盘读选项并打通账单分享、CSV 导出与 Agent 工具（详见 [SessionTimingStore 全链路打通](2027-01-02-session-timing-ecosystem-bridge.md)）。
    - 宿主新增 [SessionTimingStore](../../../src/session-timing.ts)：基于现有 `isOwnSessionEvent` / `inheritedEventCount` / `session/end-seed { inherited: true }` 跳过 fork 继承前缀，并排除 `isImportedHistoryEvent` 导入历史，与同排请求数/费用/总 token 保持严格一致的所有权口径。
    - 缓存采用有界纯内存 LRU（上限 256 个会话），通过实时 `session/event` 增量推进、冷会话首次查询按需通过 `sessionPersistence.open(id, 'read')`（优先 `inheritedEventCount` 切片读并在 `finally` 关闭句柄）惰性回填，不写盘、不膨胀 `sessions.json`、不涉及数据目录迁移。
    - 离线或异常崩溃日志中的悬空 `turn/start` 以该会话最后一条真实事件的 `event.time` 封口，仅在宿主确认会话处于进程内活跃 open turn（优先读取 `ctx.agents.turnBoundaryOf`，回退本进程事件追踪）时才向 `asOf` 外推，避免数天前崩溃的旧会话显示虚假超长耗时。

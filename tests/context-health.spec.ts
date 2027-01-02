@@ -11,6 +11,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  CACHE_IDLE_EXPIRY_MS,
   computeCompactionTriggerTokens,
   computeSessionContextHealth,
   explainCompactionTriggerTokens,
@@ -2109,6 +2110,271 @@ describe('R2-a: second-level context composition breakdown', () => {
         sessionId: 'sess-fast',
         records,
         pricing,
+        currency: 'CNY',
+        costState: 'ready',
+      })
+      expect(second).toBeDefined()
+      expect(pressureCalls).toBe(1)
+      expect(snapshotCalls).toBe(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('uses fitted per-(provider, model) missFromMs instead of hardcoded 5m TTL and gracefully falls back to 5m', () => {
+    const baseTime = 1_770_000_000_000
+    const MIN = 60_000
+    const baseInput = {
+      sessionId: 'sess-ttl',
+      computedAt: baseTime + 11 * MIN,
+      lastSeq: 10,
+      isStreamingStale: false,
+      currency: 'CNY' as const,
+      pricingReliable: true,
+      sessionTotalCost: 1.0,
+      failedRetryCost: 0,
+      activeRates: { inputPerM: 2, outputPerM: 8, cacheReadPerM: 0.2 },
+      composition: {
+        source: 'heuristic-fallback' as const,
+        contextWindow: 128_000,
+        activeTokens: 50_000,
+        compactionTriggerTokens: 100_000,
+        compactionHeadroomTokens: 28_000,
+        outputReserveTokens: 8_192,
+        buckets: {
+          systemAndToolsDefTokens: 8_000,
+          conversationAndInjectedTokens: 22_000,
+          activeReasoningTokens: 5_000,
+          toolCallsAndResultsTokens: 15_000,
+        },
+      },
+      mainTurns: [
+        { time: baseTime, promptTokens: 40_000, inputTokens: 40_000, cacheReadTokens: 0, provider: 'ds', model: 'deepseek-chat' },
+        // 10-minute idle gap with a cache miss: >5m default (excluded), but <= 20m fitted TTL (counted as real instability)
+        { time: baseTime + 10 * MIN, promptTokens: 45_000, inputTokens: 40_000, cacheReadTokens: 5_000, provider: 'ds', model: 'deepseek-chat' },
+      ],
+      activeToolItems: [],
+      compactions: [],
+    }
+
+    // Fallback (no fitted threshold): 10m > default 5m -> excluded as natural TTL expiry
+    const fallbackSnap = computeSessionContextHealth(baseInput)
+    expect(fallbackSnap.axes.locality.steadyTurnCount).toBe(0)
+    expect(fallbackSnap.axes.locality.cacheIdleExpiryMs).toBe(CACHE_IDLE_EXPIRY_MS)
+    expect(fallbackSnap.axes.locality.cacheIdleExpirySource).toBe('default-5m')
+
+    // Fitted 20m TTL: 10m <= 20m -> counted as a steady turn with low retention (5k/40k = 12.5%)
+    const longTtlSnap = computeSessionContextHealth({
+      ...baseInput,
+      resolveCacheIdleExpiryMs: (provider, model) =>
+        provider === 'ds' && model === 'deepseek-chat' ? 20 * MIN : undefined,
+    })
+    expect(longTtlSnap.axes.locality.steadyTurnCount).toBe(1)
+    expect(longTtlSnap.axes.locality.recentAvgPrefixRetention).toBeCloseTo(0.125, 4)
+    expect(longTtlSnap.axes.locality.cacheIdleExpiryMs).toBe(20 * MIN)
+    expect(longTtlSnap.axes.locality.cacheIdleExpirySource).toBe('fitted')
+
+    // Fitted 2m short TTL: a 3m gap is excluded as natural expiry even though 3m < default 5m
+    const shortTtlSnap = computeSessionContextHealth({
+      ...baseInput,
+      mainTurns: [
+        { time: baseTime, promptTokens: 40_000, inputTokens: 40_000, cacheReadTokens: 0, provider: 'relay', model: 'claude-sonnet-4' },
+        { time: baseTime + 3 * MIN, promptTokens: 45_000, inputTokens: 40_000, cacheReadTokens: 5_000, provider: 'relay', model: 'claude-sonnet-4' },
+      ],
+      resolveCacheIdleExpiryMs: (provider, model) =>
+        provider === 'relay' && model === 'claude-sonnet-4' ? 2 * MIN : undefined,
+    })
+    expect(shortTtlSnap.axes.locality.steadyTurnCount).toBe(0)
+    expect(shortTtlSnap.axes.locality.cacheIdleExpiryMs).toBe(2 * MIN)
+    expect(shortTtlSnap.axes.locality.cacheIdleExpirySource).toBe('fitted')
+  })
+
+  it('detects zero-loss compaction window when idle crosses fitted missFromMs and waives cache-rebuild penalty', () => {
+    const baseTime = 1_770_000_000_000
+    const MIN = 60_000
+    const common = {
+      sessionId: 'sess-painless',
+      lastSeq: 12,
+      isStreamingStale: false,
+      currency: 'USD' as const,
+      pricingReliable: true,
+      sessionTotalCost: 2.0,
+      failedRetryCost: 0,
+      activeRates: { inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.3, cacheWritePerM: 3.75 },
+      composition: {
+        source: 'official-projection' as const,
+        contextWindow: 200_000,
+        activeTokens: 120_000,
+        compactionTriggerTokens: 160_000,
+        compactionHeadroomTokens: 32_768,
+        outputReserveTokens: 8_192,
+        buckets: {
+          systemAndToolsDefTokens: 10_000,
+          conversationAndInjectedTokens: 50_000,
+          activeReasoningTokens: 10_000,
+          toolCallsAndResultsTokens: 50_000,
+        },
+      },
+      mainTurns: [
+        { time: baseTime - 2 * MIN, promptTokens: 100_000, inputTokens: 10_000, cacheReadTokens: 90_000, provider: 'anthropic', model: 'claude-sonnet-4' },
+        { time: baseTime, promptTokens: 120_000, inputTokens: 20_000, cacheReadTokens: 100_000, provider: 'anthropic', model: 'claude-sonnet-4' },
+      ],
+      activeToolItems: [],
+      compactions: [],
+      resolveCacheIdleExpiryMs: () => 15 * MIN,
+    }
+
+    // Still warm (idle 5m < fitted 15m): no zero-loss window, cache rebuild penalty included
+    const warmSnap = computeSessionContextHealth({ ...common, computedAt: baseTime + 5 * MIN })
+    expect(warmSnap.economics.painlessCompactionWindow).toBeUndefined()
+    expect(warmSnap.economics.breakEvenBreakdown?.cachePenaltyWaived).toBeUndefined()
+
+    // Idle 16m >= fitted 15m: zero-loss window active, rebuild penalty waived -> strictly lower CapEx and break-even
+    const painlessSnap = computeSessionContextHealth({ ...common, computedAt: baseTime + 16 * MIN })
+    expect(painlessSnap.economics.painlessCompactionWindow).toEqual({
+      active: true,
+      missFromMs: 15 * MIN,
+      idleMs: 16 * MIN,
+      lastTurnEndedAt: baseTime,
+    })
+    expect(painlessSnap.economics.breakEvenBreakdown?.cachePenaltyWaived).toBe(true)
+    expect(painlessSnap.economics.breakEvenBreakdown!.estimatedCapex!).toBeLessThan(
+      warmSnap.economics.breakEvenBreakdown!.estimatedCapex!,
+    )
+    expect(painlessSnap.economics.breakEvenTurns!).toBeLessThanOrEqual(warmSnap.economics.breakEvenTurns!)
+
+    // Default 5m fallback (no fitted threshold) NEVER activates zero-loss window even after 30m idle
+    const unfittedSnap = computeSessionContextHealth({
+      ...common,
+      computedAt: baseTime + 30 * MIN,
+      resolveCacheIdleExpiryMs: () => undefined,
+    })
+    expect(unfittedSnap.economics.painlessCompactionWindow).toBeUndefined()
+
+    // Streaming or just compacted sessions suppress zero-loss window
+    const streamingSnap = computeSessionContextHealth({ ...common, computedAt: baseTime + 16 * MIN, isStreamingStale: true })
+    expect(streamingSnap.economics.painlessCompactionWindow).toBeUndefined()
+    const compactedSnap = computeSessionContextHealth({ ...common, computedAt: baseTime + 16 * MIN, lastEventWasCompaction: true })
+    expect(compactedSnap.economics.painlessCompactionWindow).toBeUndefined()
+  })
+
+  it('keeps LRU cache hit on recently compacted idle sessions past fitted missFromMs without thrashing', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-ctx-painless-lru-'))
+    try {
+      const meta = new SessionMetaStore(dir)
+      const now = Date.now()
+      const MIN = 60_000
+      const events: SessionEventLike[] = [
+        { seq: 0, time: now - 30 * MIN, type: 'user/message', data: { message: { content: 'hello' } } },
+        {
+          seq: 1,
+          time: now - 29 * MIN,
+          type: 'assistant/message',
+          data: {
+            message: { id: 'req-1', content: 'world', source: { model: 'deepseek-chat', provider: 'ds' } },
+            usage: { inputTokens: 20_000, outputTokens: 500, cacheReadTokens: 0 },
+          },
+        },
+        {
+          seq: 2,
+          time: now - 28 * MIN,
+          type: 'compaction/end',
+          data: {},
+        },
+      ]
+      const records: UsageRecord[] = [
+        {
+          requestId: 'req-1',
+          sessionId: 'sess-compacted-idle',
+          time: now - 29 * MIN,
+          provider: 'ds',
+          model: 'deepseek-chat',
+          usage: { inputTokens: 20_000, outputTokens: 500, cacheReadTokens: 0 },
+        },
+      ]
+      const liveSession = {
+        id: 'sess-compacted-idle',
+        seq: events.length,
+        eventAt: (idx: number) => events[idx],
+        requestHeader: () => ({ config: { model: 'deepseek-chat', provider: 'ds', maxTokens: 8_192 } }),
+      } as unknown as Session
+
+      let pressureCalls = 0
+      let snapshotCalls = 0
+      const ctx = {
+        sessions: { list: () => [liveSession] },
+        get: (name: string) => {
+          if (name === 'sessions') return { list: () => [liveSession] }
+          if (name === 'tokenMeter') {
+            return {
+              contextPressure: () => {
+                pressureCalls += 1
+                return { pressureTokens: 12_000, contextWindow: 128_000 }
+              },
+            }
+          }
+          if (name === 'sessionProjections') {
+            return {
+              snapshot: () => {
+                snapshotCalls += 1
+                return { asOfSeq: events.length - 1, values: {} }
+              },
+            }
+          }
+          return undefined
+        },
+      } as unknown as Context
+
+      const pricing = {
+        available: true,
+        fingerprint: 'fp-1',
+        usdExchangeRate: 7.2,
+        canonical: new Map<string, string>(),
+        peakRules: [],
+        models: [],
+        providers: {},
+        resolveModel: (m: string) => ({ modelId: m, status: 'matched' as const, strippedPrefix: false, candidates: [] }),
+        ratesForModel: () => ({
+          base: {
+            inputPerMillion: 2,
+            outputPerMillion: 8,
+            cacheReadPerMillion: 0.2,
+          },
+          timeRules: [],
+          contextTiers: [],
+        }),
+      }
+
+      const service = new ContextHealthService({
+        ctx,
+        currentDir: () => dir,
+        currentMeta: () => meta,
+        currency: () => 'CNY',
+        config: () => undefined,
+        isSessionStreaming: () => false,
+        persistRollup: async () => {},
+        // Fitted 10m threshold; session has been idle 29m (> 10m) right after compaction/end.
+        getCacheExpiryResolver: async () => () => 10 * MIN,
+      })
+
+      const first = await service.getSnapshot({
+        sessionId: 'sess-compacted-idle',
+        records,
+        pricing: pricing as unknown as Parameters<ContextHealthService['getSnapshot']>[0]['pricing'],
+        currency: 'CNY',
+        costState: 'ready',
+      })
+      expect(first).toBeDefined()
+      expect(first?.axes.locality.cacheIdleExpirySource).toBe('fitted')
+      expect(first?.economics.painlessCompactionWindow).toBeUndefined()
+      expect(pressureCalls).toBe(1)
+      expect(snapshotCalls).toBe(1)
+
+      // Repeat read MUST hit LRU cache instead of recomputing every time.
+      const second = await service.getSnapshot({
+        sessionId: 'sess-compacted-idle',
+        records,
+        pricing: pricing as unknown as Parameters<ContextHealthService['getSnapshot']>[0]['pricing'],
         currency: 'CNY',
         costState: 'ready',
       })

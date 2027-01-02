@@ -22,6 +22,9 @@ Status: implemented
 > [!NOTE]
 > 本决策中“体检完全托管在主插件 `token-usage` 且仅限旁路只读观测”的边界已于 2026-12-07 由 [DR: 上下文体检子组件化、主动压缩协同与全链路透明化观测（Beta）](../implemented/2026-12-07-context-health-subcomponent-and-active-compaction.md) 部分取代：上下文体检与新增的根主会话主动压缩能力（均默认关闭）抽离至包内独立子组件 `token-usage-context-health`，通过单向 `ctx.tokenUsageCore` 解耦；既有三维正交 UI 体检模型、系统提示禁改写及禁止工具期调用 `compactNow` 的约束保持不变。
 
+> [!NOTE]
+> 本决策中维度 1（前缀局部性）“固定以 5 分钟静默间隔排除自然 TTL 过期”的阈值规则已于 2027-01-02 由 [DR: 缓存存活曲线与上下文体检、主动压缩及压图台账生态打通](../implemented/2027-01-02-cache-survival-context-health-bridge.md) 部分取代：现优先使用按 `(provider, model)` 拟合出的真实 `missFromMs`（无足够样本时优雅回退默认 5 分钟），并同步识别零损压缩窗口（`painlessCompactionWindow`）。
+
 在 `dsh-token-usage` 中落地单会话运行时上下文健康监控（Step 1）及面向未来全局看板的 6 标量 Rollup 契约：
 
 1. **纯函数三维正交计算引擎（`src/context-health.ts`）**：

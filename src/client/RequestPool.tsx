@@ -381,6 +381,7 @@ function noticeOf(
 function advisoryTriggerLabel(trigger: string, t: TranslateNS<'token-usage'>): string {
   switch (trigger) {
     case 'host-prune-only': return t('advisory.trigger.host-prune-only')
+    case 'painless-compaction-window': return t('advisory.trigger.painless-compaction-window')
     case 'intra-turn-step-rot': return t('advisory.trigger.intra-turn-step-rot')
     case 'axis-rot': return t('advisory.trigger.axis-rot')
     case 'axis-pressure': return t('advisory.trigger.axis-pressure')

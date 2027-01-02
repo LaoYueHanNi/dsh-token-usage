@@ -1,19 +1,26 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  buildCacheExpiryThresholdMap,
   cacheIdleVerdict,
   createSurvivalCurvePredictor,
   evaluatePreSendCacheStatus,
   extractCacheTransitionSamples,
   extractSessionCacheAnchor,
   fitCacheSurvival,
+  lookupRouteCacheExpiryMs,
   normalizeCacheModelFamily,
   summarizeCacheSurvivalOverview,
   SURVIVAL_CURVE_STRATEGY,
   type CacheHitPredictor,
+  type CacheImageCompressionEvent,
   type CacheTransitionSample,
   type PreSendCacheSnapshot,
   type SessionCacheAnchor,
 } from '../src/cache-survival.ts'
+import { clearCacheSurvivalStore, readRecentCacheSamples } from '../src/cache-survival-store.ts'
 import type { UsageRecord } from '../src/usage-record.ts'
 
 const MIN = 60_000
@@ -762,5 +769,161 @@ describe('summarizeCacheSurvivalOverview', () => {
       maxExpiredMissIdleMs: 90 * MIN,
     })
     expect(lowHits?.missFromMs).toBeUndefined()
+  })
+
+  it('excludes misses caused by enabling, switching preset, or disabling request-image compression while keeping clean hits', () => {
+    const base = 1_770_000_000_000
+    const records: UsageRecord[] = [
+      // Session A: user enables image compression mid-session -> historical image rewritten -> short-idle miss
+      {
+        requestId: 'a1',
+        sessionId: 'sess-enable',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        startedAt: base,
+        time: base + 2_000,
+        usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 8_000 },
+      },
+      {
+        requestId: 'a2',
+        sessionId: 'sess-enable',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        startedAt: base + 12_000,
+        time: base + 15_000,
+        usage: { inputTokens: 9_500, outputTokens: 200, cacheReadTokens: 0 },
+      },
+      // Session B: switches image compression preset (variantId changes) -> drops transition regardless of retention
+      {
+        requestId: 'b1',
+        sessionId: 'sess-switch',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        startedAt: base,
+        time: base + 2_000,
+        usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 8_000 },
+      },
+      {
+        requestId: 'b2',
+        sessionId: 'sess-switch',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        startedAt: base + 22_000,
+        time: base + 25_000,
+        usage: { inputTokens: 9_200, outputTokens: 200, cacheReadTokens: 0 },
+      },
+      // Session C: compression stays on, brand-new trailing image compressed -> still hits cache -> kept
+      {
+        requestId: 'c1',
+        sessionId: 'sess-clean-hit',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        startedAt: base,
+        time: base + 2_000,
+        usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 8_000 },
+      },
+      {
+        requestId: 'c2',
+        sessionId: 'sess-clean-hit',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        startedAt: base + 32_000,
+        time: base + 35_000,
+        usage: { inputTokens: 1_500, outputTokens: 200, cacheReadTokens: 8_500 },
+      },
+      // Session D: compression disabled mid-session -> prev had compressed image, curr has none -> miss dropped
+      {
+        requestId: 'd1',
+        sessionId: 'sess-disable',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        startedAt: base,
+        time: base + 2_000,
+        usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 8_000 },
+      },
+      {
+        requestId: 'd2',
+        sessionId: 'sess-disable',
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        startedAt: base + 42_000,
+        time: base + 45_000,
+        usage: { inputTokens: 9_500, outputTokens: 200, cacheReadTokens: 0 },
+      },
+    ]
+
+    const imageCompressions: CacheImageCompressionEvent[] = [
+      { sessionId: 'sess-enable', ts: base + 12_100, attachmentId: 'att-a', variantId: 'balanced:1280', preset: 'balanced', kind: 'compressed' },
+      { sessionId: 'sess-switch', ts: base + 100, attachmentId: 'att-b', variantId: 'balanced:1280', preset: 'balanced', kind: 'compressed' },
+      { sessionId: 'sess-switch', ts: base + 22_100, attachmentId: 'att-b', variantId: 'compact:1024', preset: 'compact', kind: 'compressed' },
+      { sessionId: 'sess-clean-hit', ts: base + 100, attachmentId: 'att-c1', variantId: 'balanced:1280', preset: 'balanced', kind: 'compressed' },
+      { sessionId: 'sess-clean-hit', ts: base + 32_050, attachmentId: 'att-c1', variantId: 'balanced:1280', preset: 'balanced', kind: 'reused' },
+      { sessionId: 'sess-clean-hit', ts: base + 32_100, attachmentId: 'att-c2', variantId: 'balanced:1280', preset: 'balanced', kind: 'compressed' },
+      { sessionId: 'sess-disable', ts: base + 100, attachmentId: 'att-d', variantId: 'balanced:1280', preset: 'balanced', kind: 'compressed' },
+    ]
+
+    const unfiltered = extractCacheTransitionSamples(records, { nowMs: base + 60_000 })
+    expect(unfiltered).toHaveLength(4)
+
+    const filtered = extractCacheTransitionSamples(records, {
+      nowMs: base + 60_000,
+      imageCompressions,
+    })
+    expect(filtered).toHaveLength(1)
+    expect(filtered[0]!.idleMs).toBe(30_000)
+    expect(filtered[0]!.retention).toBeGreaterThan(0.9)
+  })
+
+  it('auto-loads image-compressions.jsonl in readRecentCacheSamples and exposes fitted route threshold map', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-cache-img-filter-'))
+    try {
+      const now = new Date(2026, 11, 24, 14, 0, 0).getTime()
+      const day = '2026-12-24'
+      const rows: UsageRecord[] = [
+        { requestId: 'r1', sessionId: 's1', provider: 'ds', model: 'deepseek-chat-1214', startedAt: now - 4 * HOUR, time: now - 4 * HOUR + 2_000, usage: { inputTokens: 4_000, outputTokens: 100, cacheReadTokens: 0 } },
+        { requestId: 'r2', sessionId: 's1', provider: 'ds', model: 'deepseek-chat-1214', startedAt: now - 4 * HOUR + 12_000, time: now - 4 * HOUR + 14_000, usage: { inputTokens: 200, outputTokens: 100, cacheReadTokens: 3_800 } },
+        { requestId: 'r3', sessionId: 's1', provider: 'ds', model: 'deepseek-chat-1214', startedAt: now - 4 * HOUR + 34_000, time: now - 4 * HOUR + 36_000, usage: { inputTokens: 200, outputTokens: 100, cacheReadTokens: 3_900 } },
+        { requestId: 'r4', sessionId: 's1', provider: 'ds', model: 'deepseek-chat-1214', startedAt: now - 4 * HOUR + 66_000, time: now - 4 * HOUR + 68_000, usage: { inputTokens: 200, outputTokens: 100, cacheReadTokens: 4_000 } },
+        { requestId: 'r5', sessionId: 's1', provider: 'ds', model: 'deepseek-chat-1214', startedAt: now - 4 * HOUR + 68_000 + 30 * MIN, time: now - 4 * HOUR + 70_000 + 30 * MIN, usage: { inputTokens: 4_500, outputTokens: 100, cacheReadTokens: 0 } },
+        { requestId: 'r6', sessionId: 's1', provider: 'ds', model: 'deepseek-chat-1214', startedAt: now - 4 * HOUR + 70_000 + 75 * MIN, time: now - 4 * HOUR + 72_000 + 75 * MIN, usage: { inputTokens: 4_800, outputTokens: 100, cacheReadTokens: 0 } },
+        { requestId: 'p1', sessionId: 's2', provider: 'ds', model: 'deepseek-chat-1214', startedAt: now - 10 * MIN, time: now - 10 * MIN + 2_000, usage: { inputTokens: 500, outputTokens: 100, cacheReadTokens: 4_000 } },
+        { requestId: 'p2', sessionId: 's2', provider: 'ds', model: 'deepseek-chat-1214', startedAt: now - 10 * MIN + 17_000, time: now - 10 * MIN + 19_000, usage: { inputTokens: 4_600, outputTokens: 100, cacheReadTokens: 0 } },
+      ]
+      await writeFile(join(dir, `usage-${day}.jsonl`), `${rows.map(r => JSON.stringify(r)).join('\n')}\n`, 'utf8')
+      await writeFile(
+        join(dir, 'image-compressions.jsonl'),
+        `${JSON.stringify({
+          ts: now - 10 * MIN + 17_100,
+          day,
+          sessionId: 's2',
+          attachmentId: 'img-1',
+          variantId: 'balanced:1280',
+          source: 'user',
+          preset: 'balanced',
+          originalWidth: 2000,
+          originalHeight: 1000,
+          originalBytes: 500_000,
+          compressedWidth: 1280,
+          compressedHeight: 640,
+          compressedBytes: 120_000,
+          savedBytes: 380_000,
+          mediaType: 'image/jpeg',
+          kind: 'compressed',
+        })}\n`,
+        'utf8',
+      )
+
+      const samples = await readRecentCacheSamples(dir, { nowMs: now })
+      expect(samples).toHaveLength(5)
+      expect(samples.every(s => s.idleMs !== 15_000)).toBe(true)
+
+      const thresholds = buildCacheExpiryThresholdMap(samples, { nowMs: now })
+      expect(lookupRouteCacheExpiryMs(thresholds, 'ds', 'deepseek-chat-1214')).toBe(30 * MIN)
+      expect(lookupRouteCacheExpiryMs(thresholds, 'ds', 'deepseek-chat-1230')).toBe(30 * MIN)
+      expect(lookupRouteCacheExpiryMs(thresholds, 'other', 'deepseek-chat')).toBeUndefined()
+    } finally {
+      clearCacheSurvivalStore(dir)
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

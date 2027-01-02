@@ -12,6 +12,7 @@
 
 import { maxPeakSlotCost, resolveNodeSlots } from './annual-report.ts'
 import { costOf, resolveRate, type PricingContext } from './pricing.ts'
+import { sumIntervalsMs, type TimeInterval } from './session-timing.ts'
 import { buildLineageIndex, type SessionMetaEntry } from './stats.ts'
 import { sessionProjectName } from './stats-query.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
@@ -21,6 +22,7 @@ import {
   type BillShareModelRow,
   type BillShareSummary,
   type CostedSummary,
+  type ExecutionTimingSummary,
   type PeriodCompareMode,
   type UsageTotals,
 } from './wire.ts'
@@ -50,6 +52,12 @@ export interface ComputeBillShareInput {
   excludedCostProviders?: ReadonlySet<string>
   /** Custom billing multipliers keyed by provider route key. */
   providerCostMultipliers?: ReadonlyMap<string, number>
+  /**
+   * Host-authoritative merged wall-clock execution timing across the range's
+   * sessions (unioned across concurrent subagents/side chats). When present
+   * with positive `wallMs`, replaces naive summed `record.latencyMs`.
+   */
+  executionTiming?: ExecutionTimingSummary
   /** Clock for `generatedAt`; defaults to the current time. */
   now?: Date
 }
@@ -200,8 +208,9 @@ export function computeBillShare(input: ComputeBillShareInput): BillShareSummary
   let offPeakSavedCost = 0
   let offPeakRequests = 0
   let peakRuledRequests = 0
-  let totalLatencyMs = 0
   let hasRecordLatency = false
+  const recordLatencyIntervals: TimeInterval[] = []
+  let unanchoredLatencyMs = 0
   for (const record of records) {
     if (
       record.failureCode === undefined
@@ -209,8 +218,21 @@ export function computeBillShare(input: ComputeBillShareInput): BillShareSummary
       && Number.isFinite(record.latencyMs)
       && record.latencyMs > 0
     ) {
-      totalLatencyMs += record.latencyMs
       hasRecordLatency = true
+      const settledAt = record.attemptTiming?.settledAt ?? record.time
+      const startedAt = record.attemptTiming?.startedAt ?? record.startedAt
+      if (Number.isFinite(settledAt)) {
+        const spanStart = typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt < settledAt
+          ? startedAt
+          : settledAt - record.latencyMs
+        if (settledAt > spanStart) {
+          recordLatencyIntervals.push([spanStart, settledAt])
+        } else {
+          unanchoredLatencyMs += record.latencyMs
+        }
+      } else {
+        unanchoredLatencyMs += record.latencyMs
+      }
     }
     const usage = record.usage
     if (usage === undefined) continue
@@ -258,11 +280,20 @@ export function computeBillShare(input: ComputeBillShareInput): BillShareSummary
     : null
   const hasData = total.requests > 0 || totalTokens > 0
 
-  const resolvedLatencyMs = hasRecordLatency
-    ? totalLatencyMs
-    : (typeof total.perfLatencyMsSum === 'number' && Number.isFinite(total.perfLatencyMsSum) && total.perfLatencyMsSum > 0
-        ? total.perfLatencyMsSum
-        : 0)
+  const mergedRecordLatencyMs = (recordLatencyIntervals.length > 0 ? sumIntervalsMs(recordLatencyIntervals) : 0)
+    + unanchoredLatencyMs
+  const hostWallMs = input.executionTiming !== undefined
+    && Number.isFinite(input.executionTiming.wallMs)
+    && input.executionTiming.wallMs > 0
+    ? input.executionTiming.wallMs
+    : undefined
+  const resolvedLatencyMs = hostWallMs !== undefined
+    ? hostWallMs
+    : hasRecordLatency
+      ? mergedRecordLatencyMs
+      : (typeof total.perfLatencyMsSum === 'number' && Number.isFinite(total.perfLatencyMsSum) && total.perfLatencyMsSum > 0
+          ? total.perfLatencyMsSum
+          : 0)
 
   return {
     from,

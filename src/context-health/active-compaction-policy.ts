@@ -21,6 +21,7 @@ import {
 import type {
   ContextHealthTriggerReason,
   HealthLevel,
+  PainlessCompactionWindow,
   SessionContextHealthSnapshot,
 } from '../wire.ts'
 import type { ActiveCompactionPolicyConfig } from './contract.ts'
@@ -28,11 +29,12 @@ import type { ActiveCompactionPolicyConfig } from './contract.ts'
 /** Producer `MessageSource.kind` for context-health advisories and failure notices. */
 export const CONTEXT_ADVISORY_SOURCE_KIND = 'token-usage-context-advisory'
 
-/** Effective trigger reason extending the UI taxonomy with intra-turn step-age rot and host prune-only escalation. */
+/** Effective trigger reason extending the UI taxonomy with intra-turn step-age rot, host prune-only escalation, and zero-loss compaction windows. */
 export type ActiveCompactionTriggerReason =
   | ContextHealthTriggerReason
   | 'intra-turn-step-rot'
   | 'host-prune-only'
+  | 'painless-compaction-window'
 
 /** Summary of a host prune-only rewrite observed during `agent/pre-step`. */
 export interface HostPruneEscalationSignal {
@@ -87,7 +89,12 @@ export const ACTIONABLE_COMPACTION_REASONS: ReadonlySet<ActiveCompactionTriggerR
   'intra-turn-step-rot',
   'multiplier-pressure-x-locality',
   'host-prune-only',
+  'painless-compaction-window',
 ])
+
+/** Minimum pressure or stale-tool ratio on an otherwise healthy session to promote a zero-loss compaction window. */
+export const PAINLESS_WINDOW_MIN_PRESSURE = 0.50
+export const PAINLESS_WINDOW_MIN_ROT_RATIO = 0.30
 
 const LEVEL_RANK: Record<HealthLevel, number> = {
   ok: 0,
@@ -174,6 +181,8 @@ export interface ActiveCompactionGateResult {
   staleRatio: number
   topStaleItems: readonly AdvisoryStaleItemView[]
   hostPrune?: HostPruneEscalationSignal
+  /** Present when idle duration exceeded the route's fitted cache expiry threshold (marginal cache penalty ~0). */
+  painlessCompactionWindow?: PainlessCompactionWindow
 }
 
 function finitePositiveInt(value: unknown, fallback: number, min = 1): number {
@@ -448,10 +457,29 @@ export function evaluateActiveCompactionGate(input: {
   // attribute it explicitly as `intra-turn-step-rot` so advisories stay aligned with the card.
   const snapshotUsedIntraTurnRot = snapshot.triggerReason === 'axis-rot'
     && snapshotRot.basis === 'intra-turn'
-  const effectiveLevel: HealthLevel = stepRotHigher ? intraTurnRot.level : snapshot.level
-  const effectiveReason: ActiveCompactionTriggerReason = stepRotHigher || snapshotUsedIntraTurnRot
+  const rawLevel: HealthLevel = stepRotHigher ? intraTurnRot.level : snapshot.level
+  const rawReason: ActiveCompactionTriggerReason = stepRotHigher || snapshotUsedIntraTurnRot
     ? 'intra-turn-step-rot'
     : snapshot.triggerReason
+
+  const rawPainless = snapshot.economics.painlessCompactionWindow
+  const painlessWindow = rawPainless !== undefined && rawPainless.active ? rawPainless : undefined
+  // Promote an otherwise healthy session into a priority zero-loss compaction
+  // window when idle silence has already invalidated prefix cache and the
+  // session holds substantial pressure or stale tool outputs.
+  const promotePainlessWindow = painlessWindow !== undefined
+    && rawLevel === 'ok'
+    && !materialitySuppressed
+    && physical.passesGuard
+    && (
+      snapshot.axes.pressure.effectivePressure >= PAINLESS_WINDOW_MIN_PRESSURE
+      || stale.staleRatio >= PAINLESS_WINDOW_MIN_ROT_RATIO
+    )
+
+  const effectiveLevel: HealthLevel = promotePainlessWindow ? 'warn' : rawLevel
+  const effectiveReason: ActiveCompactionTriggerReason = promotePainlessWindow
+    ? 'painless-compaction-window'
+    : rawReason
 
   const escalated = effectiveLevel === 'critical' && memory.lastAdvisoryLevel !== 'critical'
 
@@ -462,6 +490,7 @@ export function evaluateActiveCompactionGate(input: {
     physical,
     intraTurnRot,
     ...stale,
+    ...(painlessWindow !== undefined ? { painlessCompactionWindow: painlessWindow } : {}),
   }
 
   if (effectiveLevel === 'ok') {
@@ -490,7 +519,10 @@ export function evaluateActiveCompactionGate(input: {
   if (effectiveLevel === 'warn') {
     const pressure = snapshot.axes.pressure.effectivePressure
     const breakEven = snapshot.economics.breakEvenTurns
-    const economicsOk = pressure >= policy.warnPressureOverride
+    // When prefix cache has already expired naturally (painless compaction
+    // window), marginal cache-rebuild penalty is ~0 so ROI suppression yields.
+    const economicsOk = painlessWindow !== undefined
+      || pressure >= policy.warnPressureOverride
       || breakEven === null
       || breakEven <= policy.warnMaxBreakEvenTurns
     if (!economicsOk) {
@@ -566,6 +598,7 @@ export type ContextAdvisorySourceMeta =
     readonly staleRatioPct: number
     readonly hostPrunedCount?: number
     readonly hostPrunedTokens?: number
+    readonly painlessWindow?: true
   }
   | {
     readonly kind: 'failure'
@@ -617,8 +650,17 @@ export function renderContextAdvisory(input: {
       )
     })
   }
+  const painless = gate.painlessCompactionWindow?.active === true
+    ? gate.painlessCompactionWindow
+    : undefined
+  const formatIdleMinutes = (ms: number): string => {
+    const mins = Math.max(1, Math.round(ms / 60_000))
+    return `${String(mins)}m`
+  }
   snapshotLines.push(
-    `- Cache & compaction ROI: steady prefix retention=${retentionText}, estimated break-even=${breakEvenText}`,
+    painless !== undefined
+      ? `- Cache & compaction ROI: steady prefix retention=${retentionText}, estimated break-even=${breakEvenText}; ZERO-LOSS WINDOW active (idle ${formatIdleMinutes(painless.idleMs)} >= fitted route cache expiry ${formatIdleMinutes(painless.missFromMs)}, marginal cache rebuild penalty ~0)`
+      : `- Cache & compaction ROI: steady prefix retention=${retentionText}, estimated break-even=${breakEvenText}`,
   )
   const snapshotBlock = snapshotLines.join('\n')
 
@@ -675,12 +717,18 @@ export function renderContextAdvisory(input: {
       ].join('\n')
     }
   } else if (level === 'warn') {
+    const painlessNote = painless !== undefined
+      ? `Note: this session has been idle for ~${formatIdleMinutes(painless.idleMs)}, past the route's fitted cache expiry threshold (~${formatIdleMinutes(painless.missFromMs)}), so provider prefix cache has already expired naturally — compacting now incurs ~0 marginal cache-rebuild penalty (priority zero-loss compaction window).`
+      : undefined
     if (toolAvailable) {
       body = [
         '<system-reminder>',
-        'Context health advisory (WARNING): older tool outputs or conversation history are accumulating. Your session has unlimited continuation via compaction — do NOT rush, cut corners, or skip verification to save context.',
+        painlessNote !== undefined
+          ? 'Context health advisory (WARNING — zero-loss compaction window): older tool outputs or conversation history are accumulating, and your session has unlimited continuation via compaction — do NOT rush, cut corners, or skip verification.'
+          : 'Context health advisory (WARNING): older tool outputs or conversation history are accumulating. Your session has unlimited continuation via compaction — do NOT rush, cut corners, or skip verification to save context.',
         '',
-        `You may choose whether to call \`compact_context\` now (compaction rebuilds prefix cache; estimated break-even: ${breakEvenText}). Check the SelfCompact criteria first:`,
+        ...(painlessNote !== undefined ? [painlessNote, ''] : []),
+        `You may choose whether to call \`compact_context\` now (${painlessNote !== undefined ? `marginal cache penalty ~0; estimated break-even: ${breakEvenText}` : `compaction rebuilds prefix cache; estimated break-even: ${breakEvenText}`}). Check the SelfCompact criteria first:`,
         '- (C1 Closed-Unit) You just finished a coherent sub-task or investigation phase, NOT mid-edit or mid-derivation.',
         '- (C2 Summarizable) Essential state reduces cleanly to concrete facts without losing required code/data details.',
         '- (C3 Progress) Substantive progress has been made since the last compaction.',
@@ -735,7 +783,9 @@ export function renderContextAdvisory(input: {
     ? `Stale tools ${formatPct(gate.staleRatio)}`
     : gate.effectiveReason === 'axis-pressure' || gate.effectiveReason === 'multiplier-pressure-x-locality'
       ? `Window pressure ${String(pressurePct)}%`
-      : gate.effectiveReason
+      : gate.effectiveReason === 'painless-compaction-window'
+        ? `Zero-loss window · ${String(pressurePct)}%`
+        : gate.effectiveReason
   const summaryTag = level === 'critical' ? 'CRITICAL' : 'WARN'
   const summary = gate.effectiveReason === 'host-prune-only' && hostPrune !== undefined
     ? `[${summaryTag}] Host pruned ${String(hostPrune.prunedCount)} tool result(s) · ${String(pressurePct)}% occupancy`
@@ -758,6 +808,7 @@ export function renderContextAdvisory(input: {
           ...(hostPrune.shadowedTokens > 0 ? { hostPrunedTokens: hostPrune.shadowedTokens } : {}),
         }
       : {}),
+    ...(painless !== undefined ? { painlessWindow: true as const } : {}),
   }
 
   return { level, summary, meta, text: body }

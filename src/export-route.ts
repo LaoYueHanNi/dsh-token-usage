@@ -27,6 +27,7 @@ import type { RouteAdmission } from './route-admission.ts'
 import {
   buildLineageIndex,
   buildSessionRows,
+  collectSessionSubtreeIds,
   dayRangeFilter,
   filterRecordsByRange,
   filterRecordsBySessions,
@@ -47,6 +48,7 @@ import {
   isProviderCostExcluded,
   resolveProviderCostMultiplier,
   type DisplayCurrency,
+  type ExecutionTimingSummary,
   type ExportKind,
   type ExportLang,
   type PeakRuleOverride,
@@ -70,6 +72,13 @@ export interface ExportRouteOptions {
   peakRules?: () => readonly PeakRuleOverride[]
   /** Reads runtime routeKey → canonicalProviderId aliases inferred from provider base URLs. */
   providerPricingAliases?: () => Readonly<Record<string, string>>
+  /** Optional host-authoritative execution timing reader for `kind=session` CSV exports. */
+  executionTiming?: (input: {
+    sessionIds: readonly string[]
+    rootSessionId?: string
+    asOf: number
+    hydrate?: boolean
+  }) => Promise<ExecutionTimingSummary | undefined>
   /** Diagnostic sink; defaults to console. */
   logger?: LoggerLike
 }
@@ -202,7 +211,36 @@ export function createExportRoute(dir: () => string, options: ExportRouteOptions
             break
           case 'session': {
             const allSessionRows = buildSessionRows(summary, meta, Infinity, undefined, canonical, false)
-            csv = exportSessionCsv(allSessionRows, exportCtx)
+            const rowsWithTiming = options.executionTiming !== undefined && allSessionRows.length > 0
+              ? await (async () => {
+                const MAX_EXPORT_HYDRATE = 256
+                const CONCURRENCY = 6
+                const asOf = Date.now()
+                const subtreeIdsByRoot = collectSessionSubtreeIds(summary, meta)
+                const enriched = [...allSessionRows]
+                let cursor = 0
+                const workers = Array.from({ length: Math.min(CONCURRENCY, enriched.length) }, async () => {
+                  while (cursor < enriched.length) {
+                    const idx = cursor
+                    cursor += 1
+                    const row = enriched[idx]!
+                    const memberIds = subtreeIdsByRoot.get(row.sessionId) ?? [row.sessionId]
+                    const et = await options.executionTiming!({
+                      sessionIds: memberIds,
+                      rootSessionId: row.sessionId,
+                      asOf,
+                      hydrate: idx < MAX_EXPORT_HYDRATE,
+                    }).catch(() => undefined)
+                    if (et !== undefined) {
+                      enriched[idx] = { ...row, executionTiming: et }
+                    }
+                  }
+                })
+                await Promise.all(workers)
+                return enriched
+              })()
+              : allSessionRows
+            csv = exportSessionCsv(rowsWithTiming, exportCtx)
             break
           }
           case 'provider':

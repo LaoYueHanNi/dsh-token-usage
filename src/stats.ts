@@ -2236,6 +2236,43 @@ export function buildSessionRows(
   return out.length > limit ? out.slice(0, limit) : out
 }
 
+/**
+ * Resolve every top-level session's folded member session IDs (itself plus all
+ * descendants present in `summary.bySession`) using the exact same lineage
+ * grouping algorithm as {@link buildSessionRows}.
+ */
+export function collectSessionSubtreeIds(
+  summary: Pick<CostedSummary, 'bySession'>,
+  meta: ReadonlyMap<string, SessionMetaEntry>,
+): Map<string, string[]> {
+  const present = new Set<string>()
+  for (const cell of summary.bySession) {
+    if (cell.sessionId !== '') present.add(cell.sessionId)
+  }
+  const parentOf = buildLineageIndex(meta)
+  const rootOf = (id: string): string => {
+    let current = id
+    const seen = new Set<string>([id])
+    for (;;) {
+      const parent = parentOf.get(current)
+      if (parent === undefined || seen.has(parent) || !present.has(parent)) return current
+      seen.add(parent)
+      current = parent
+    }
+  }
+  const grouped = new Map<string, string[]>()
+  for (const id of present) {
+    const root = rootOf(id)
+    let members = grouped.get(root)
+    if (members === undefined) {
+      members = []
+      grouped.set(root, members)
+    }
+    members.push(id)
+  }
+  return grouped
+}
+
 /** Default maximum number of abnormal sessions returned in the global overview triage list. */
 export const GLOBAL_ABNORMAL_SESSION_LIMIT = 500
 

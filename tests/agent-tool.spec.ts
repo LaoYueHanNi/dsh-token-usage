@@ -1854,4 +1854,138 @@ describe('token_usage_stats agent tool', () => {
     expect(noPriceRes.totals.cacheSavedCost).toBeUndefined()
     expect(noPriceRes.groups[0]?.cacheSavedCost).toBeUndefined()
   })
+
+  it('exposes merged executionTiming and UI-consistent avgTtftMs on current_session, session groups, and model groups', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'token-usage-tool-exec-timing-'))
+    const nowMs = new Date(2026, 11, 20, 14, 0, 0).getTime()
+    await writeFile(
+      join(dir, 'pricing.ccsa.json'),
+      JSON.stringify({
+        version: 1,
+        updatedAt: 1_780_000_000,
+        currency: 'RMB',
+        usdExchangeRate: 8,
+        models: [
+          {
+            modelId: 'deepseek-chat',
+            inputCostPerMillion: 2,
+            outputCostPerMillion: 8,
+            cacheReadCostPerMillion: 0.2,
+          },
+        ],
+      }),
+      'utf8',
+    )
+    await writeFile(
+      join(dir, 'sessions.json'),
+      JSON.stringify({
+        'sess-root': { title: 'Root Session', cwd: '/repo/demo' },
+        'sess-child': { parentSession: 'sess-root', origin: 'subagent' },
+      }),
+      'utf8',
+    )
+    const dayRecords = [
+      {
+        requestId: 'r1',
+        time: nowMs - 10_000,
+        sessionId: 'sess-root',
+        provider: 'ds-main',
+        model: 'deepseek-chat',
+        latencyMs: 2_000,
+        firstTokenLatencyMs: 400,
+        usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 2_000 },
+      },
+      {
+        requestId: 'r2',
+        time: nowMs - 5_000,
+        sessionId: 'sess-child',
+        provider: 'ds-main',
+        model: 'deepseek-chat',
+        latencyMs: 2_500,
+        firstTokenLatencyMs: 600,
+        usage: { inputTokens: 1_000, outputTokens: 300, cacheReadTokens: 1_000 },
+      },
+    ]
+    await writeFile(
+      join(dir, 'usage-2026-12-20.jsonl'),
+      `${dayRecords.map(r => JSON.stringify(r)).join('\n')}\n`,
+      'utf8',
+    )
+
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      currency: () => 'CNY',
+      now: () => nowMs,
+      executionTiming: async ({ sessionIds, rootSessionId }) => {
+        expect(rootSessionId).toBe('sess-root')
+        expect(new Set(sessionIds)).toEqual(new Set(['sess-root', 'sess-child']))
+        return {
+          wallMs: 32_000,
+          llmMs: 40_000,
+          toolMs: 12_000,
+          ttftMs: 1_000,
+          decodeMs: 39_000,
+          turns: 5,
+          steps: 7,
+          selfTurns: 3,
+          activeTurnCount: 0,
+          contributingSessions: 2,
+        }
+      },
+    })
+
+    // 1. current_session surfaces executionTiming block & totals.avgTtftMs (500ms = mean of 400ms & 600ms)
+    const currRes = await tool.execute(
+      { scope: 'current_session', sessionId: 'sess-root', range: 'today' },
+      makeExec({ agentId: 'sess-root' }),
+    ) as {
+      totals: { avgTtftMs?: number }
+      executionTiming?: Record<string, unknown>
+    }
+    assertValidOutput(tool, currRes)
+    expect(currRes.totals.avgTtftMs).toBe(500)
+    expect(currRes.executionTiming).toEqual({
+      wallMs: 32_000,
+      llmMs: 40_000,
+      toolMs: 12_000,
+      ttftMs: 1_000,
+      avgTtftMs: 500,
+      decodeMs: 39_000,
+      turns: 5,
+      steps: 7,
+      selfTurns: 3,
+      activeTurnCount: 0,
+    })
+
+    // 2. groupBy='session' surfaces wallMs, llmMs, toolMs, turns, avgTtftMs on each session row
+    const sessGroupsRes = await tool.execute(
+      { range: 'today', groupBy: 'session' },
+      makeExec(),
+    ) as {
+      groups: Array<Record<string, unknown>>
+    }
+    assertValidOutput(tool, sessGroupsRes)
+    expect(sessGroupsRes.groups).toHaveLength(1)
+    expect(sessGroupsRes.groups[0]).toMatchObject({
+      key: 'sess-root',
+      wallMs: 32_000,
+      llmMs: 40_000,
+      toolMs: 12_000,
+      turns: 5,
+      avgTtftMs: 500,
+    })
+
+    // 3. groupBy='model' surfaces avgTtftMs matching UI model perf
+    const modelGroupsRes = await tool.execute(
+      { range: 'today', groupBy: 'model' },
+      makeExec(),
+    ) as {
+      groups: Array<Record<string, unknown>>
+    }
+    assertValidOutput(tool, modelGroupsRes)
+    expect(modelGroupsRes.groups[0]).toMatchObject({
+      key: 'deepseek-chat',
+      avgTtftMs: 500,
+    })
+  })
 })

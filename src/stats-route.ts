@@ -15,7 +15,7 @@ import { consoleLogger, type LoggerLike } from './log.ts'
 import { readPricingContext } from './pricing.ts'
 import type { PricingContext } from './pricing.ts'
 import { resolvePeakRuleFor } from './peak-rules.ts'
-import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildSessionRows, buildSideConversationRoster, buildSubagentRoster, dayRangeFilter, filterRecordsByRange, filterSummary, requestSeriesSplitOf, resolveParentSessionRef, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
+import { aggregateRequestTiming, attachCosts, buildGlobalContextHealthOverview, buildSessionRows, buildSideConversationRoster, buildSubagentRoster, collectSessionSubtreeIds, dayRangeFilter, filterRecordsByRange, filterSummary, requestSeriesSplitOf, resolveParentSessionRef, SESSION_ROW_LIMIT, summarizeRecords, summaryForSessions } from './stats.ts'
 import type { RateResolver } from './stats.ts'
 import { createMetaStoreReader, isValidDayRange, loadAlertsStatsBase, loadCostedStats } from './stats-query.ts'
 import { buildSessionRequestDetails } from './session-request-details.ts'
@@ -290,11 +290,12 @@ export interface StatsRouteOptions {
   /** Optional hook awaited before reading pricing so a first-launch sync can land (or seed) cleanly. */
   ensurePricingReady?: (dataDir: string) => Promise<void>
   /** Optional host-authoritative execution duration, active turns, and merged
-   * wall-clock provider (`fields=session` / `fields=full` only; skipped on `fields=chip`). */
+   * wall-clock provider (`fields=session` / `fields=full` and whole-scope session rows; skipped on `fields=chip`). */
   executionTiming?: (input: {
     sessionIds: readonly string[]
     rootSessionId?: string
     asOf: number
+    hydrate?: boolean
   }) => Promise<ExecutionTimingSummary | undefined>
 }
 
@@ -380,11 +381,12 @@ export interface PricingRouteOptions {
   /** Optional hook awaited before reading pricing so a first-launch sync can land (or seed) cleanly. */
   ensurePricingReady?: (dataDir: string) => Promise<void>
   /** Optional host-authoritative execution duration, active turns, and merged
-   * wall-clock provider (`fields=session` / `fields=full` only; skipped on `fields=chip`). */
+   * wall-clock provider (`fields=session` / `fields=full` and whole-scope session rows; skipped on `fields=chip`). */
   executionTiming?: (input: {
     sessionIds: readonly string[]
     rootSessionId?: string
     asOf: number
+    hydrate?: boolean
   }) => Promise<ExecutionTimingSummary | undefined>
 }
 
@@ -1195,7 +1197,41 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             }
           }
         }
-        const sessionRows: readonly SessionUsageRow[] | undefined = effectiveAllSessionRows?.slice(0, SESSION_ROW_LIMIT)
+        const rawSessionRows: readonly SessionUsageRow[] | undefined = effectiveAllSessionRows?.slice(0, SESSION_ROW_LIMIT)
+        // Attach host-authoritative merged wall-clock execution timing onto
+        // whole-scope session rows: hydrate up to the top 64 cold sessions to
+        // stay well inside SessionTimingStore's 256-entry LRU, and read warm/live
+        // entries zero-I/O for the rest.
+        const sessionRows: readonly SessionUsageRow[] | undefined = rawSessionRows !== undefined
+          && options.executionTiming !== undefined
+          && rawSessionRows.length > 0
+          ? await (async () => {
+            const MAX_COLD_HYDRATE_ROWS = 64
+            const CONCURRENCY = 6
+            const subtreeIdsByRoot = collectSessionSubtreeIds(summary, meta)
+            const enriched = [...rawSessionRows]
+            let cursor = 0
+            const workers = Array.from({ length: Math.min(CONCURRENCY, enriched.length) }, async () => {
+              while (cursor < enriched.length) {
+                const idx = cursor
+                cursor += 1
+                const row = enriched[idx]!
+                const memberIds = subtreeIdsByRoot.get(row.sessionId) ?? [row.sessionId]
+                const et = await options.executionTiming!({
+                  sessionIds: memberIds,
+                  rootSessionId: row.sessionId,
+                  asOf,
+                  hydrate: idx < MAX_COLD_HYDRATE_ROWS,
+                }).catch(() => undefined)
+                if (et !== undefined) {
+                  enriched[idx] = { ...row, executionTiming: et }
+                }
+              }
+            })
+            await Promise.all(workers)
+            return enriched
+          })()
+          : rawSessionRows
         const syncState = healthEnabled && scoped === undefined
           ? await readSyncState(dataDir, logger)
           : null

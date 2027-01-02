@@ -14,6 +14,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import type { RouteAdmission } from './route-admission.ts'
 import { computeBillShare, daysInclusive, previousRangeOf } from './bill-share.ts'
+import type { TimingWallWindow } from './session-timing.ts'
 import {
   createMetaStoreReader,
   isRealCalendarDay,
@@ -21,7 +22,13 @@ import {
 } from './stats-query.ts'
 import { dayRangeFilter, filterRecordsByRange } from './stats.ts'
 import { REFUSAL_HEADERS, refusalText, routeRejection } from './stats-route.ts'
-import { BILL_SHARE_MAX_DAYS, BILL_SHARE_PATH, type BillShareSummary, type PeakRuleOverride } from './wire.ts'
+import {
+  BILL_SHARE_MAX_DAYS,
+  BILL_SHARE_PATH,
+  type BillShareSummary,
+  type ExecutionTimingSummary,
+  type PeakRuleOverride,
+} from './wire.ts'
 
 export { BILL_SHARE_PATH } from './wire.ts'
 
@@ -37,6 +44,12 @@ export interface BillShareRouteOptions {
   peakRules?: () => readonly PeakRuleOverride[]
   /** Reads runtime URL-inferred custom route → canonical pricing provider aliases. */
   providerPricingAliases?: () => Readonly<Record<string, string>>
+  /** Optional host-authoritative execution timing reader (unioned wall-clock across concurrent subagents). */
+  executionTiming?: (input: {
+    sessionIds: readonly string[]
+    asOf: number
+    window?: TimingWallWindow
+  }) => Promise<ExecutionTimingSummary | undefined>
   /** Clock for the previous-range window and `generatedAt`; defaults to now. */
   now?: () => Date
   /** Diagnostic sink; defaults to console. */
@@ -94,6 +107,18 @@ function hasUsage(summary: Awaited<ReturnType<typeof loadCostedStats>>['summary'
     || total.inputTokens + total.outputTokens + total.cacheReadTokens + total.cacheWriteTokens > 0
 }
 
+function localDayWindowMs(from: string, to: string): TimingWallWindow | undefined {
+  const [fy, fm, fd] = from.split('-').map(Number)
+  const [ty, tm, td] = to.split('-').map(Number)
+  if (fy === undefined || fm === undefined || fd === undefined || ty === undefined || tm === undefined || td === undefined) {
+    return undefined
+  }
+  const startMs = new Date(fy, fm - 1, fd, 0, 0, 0, 0).getTime()
+  const endMs = new Date(ty, tm - 1, td + 1, 0, 0, 0, 0).getTime()
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return undefined
+  return { startMs, endMs }
+}
+
 async function loadBillShare(
   dir: () => string,
   metaStoreOf: ReturnType<typeof createMetaStoreReader>,
@@ -147,6 +172,35 @@ async function loadBillShare(
         loaded.projectSessionIds,
         dayRangeFilter(query.from, query.to, query.model, loaded.context.canonical, query.provider),
       )
+  // Prefer host-authoritative SessionTimingStore merged wall clock when no
+  // model/provider sub-session filter slices mid-turn; when a model/provider
+  // filter is active or timing logs are absent, computeBillShare falls back to
+  // unioned record spans so concurrent subagents never double-count.
+  let executionTiming: ExecutionTimingSummary | undefined
+  if (
+    options.executionTiming !== undefined
+    && query.model === undefined
+    && query.provider === undefined
+  ) {
+    const sessionIdSet = new Set<string>()
+    for (const cell of loaded.summary.bySession) {
+      if (cell.sessionId !== '') sessionIdSet.add(cell.sessionId)
+    }
+    for (const rec of records) {
+      if (rec.sessionId !== '') sessionIdSet.add(rec.sessionId)
+    }
+    if (sessionIdSet.size > 0) {
+      const window = localDayWindowMs(query.from, query.to)
+      executionTiming = await options.executionTiming({
+        sessionIds: [...sessionIdSet],
+        asOf: now.getTime(),
+        ...(window !== undefined ? { window } : {}),
+      }).catch((error: unknown) => {
+        logger.warn('[token-usage] bill-share execution timing computation failed:', error)
+        return undefined
+      })
+    }
+  }
   return computeBillShare({
     from: query.from,
     to: query.to,
@@ -157,6 +211,7 @@ async function loadBillShare(
     previousCost: hasUsage(previousLoaded.summary) ? previousLoaded.summary.totalCost : null,
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
     ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
+    ...(executionTiming !== undefined ? { executionTiming } : {}),
     now,
   })
 }

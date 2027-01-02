@@ -32,7 +32,7 @@ import { costsAvailable } from './PricingStatus.tsx'
 import { ExcludedCostValue } from './ExcludedCostText.tsx'
 import { dayKeyOf, totalTokens } from './day.ts'
 import type { CurrencyView } from './format.ts'
-import { formatCost, formatSpeed, formatTokens, formatTtft, hitRateDisplay, localizedProviderLabel } from './format.ts'
+import { formatCost, formatDuration, formatSpeed, formatTokens, formatTtft, hitRateDisplay, localizedProviderLabel } from './format.ts'
 import { formatHealthAmount } from './GlobalContextHealthPanel.tsx'
 import { HoverHint } from './HoverHint.tsx'
 import { ModelAssociationBadge, UnpricedModelTag } from './PricingAssociations.tsx'
@@ -1353,6 +1353,39 @@ export function UsageRows({
                   {session.cwd === undefined ? t('session.untitledDir') : dirTailOf(belongedCwdOf(session.cwd))}
                   {' · '}
                   {relativeTimeOf(session.lastTime, t)}
+                  {session.executionTiming !== undefined && (session.executionTiming.wallMs > 0 || session.executionTiming.turns > 0)
+                    ? (() => {
+                        const et = session.executionTiming
+                        const samples = session.totals.perfStreamCount ?? 0
+                        const avgTtftMs = samples > 0 && session.totals.perfStreamFirstMsSum !== undefined
+                          ? session.totals.perfStreamFirstMsSum / samples
+                          : (et.steps > 0 && et.ttftMs > 0 ? et.ttftMs / et.steps : undefined)
+                        const summaryParts: string[] = []
+                        if (et.wallMs > 0) summaryParts.push(formatDuration(et.wallMs))
+                        if (et.turns > 0) summaryParts.push(t('session.timing.turnsShort', { turns: String(et.turns) }))
+                        const tipParts: string[] = []
+                        if (et.wallMs > 0) tipParts.push(t('session.timing.tipWall', { duration: formatDuration(et.wallMs) }))
+                        if (et.llmMs > 0) tipParts.push(t('session.timing.tipLlm', { duration: formatDuration(et.llmMs) }))
+                        if (et.toolMs > 0) tipParts.push(t('session.timing.tipTool', { duration: formatDuration(et.toolMs) }))
+                        if (avgTtftMs !== undefined) tipParts.push(t('session.timing.tipTtft', { duration: formatTtft(avgTtftMs) }))
+                        if (et.turns > 0 || et.steps > 0) {
+                          tipParts.push(t('session.timing.tipTurnsSteps', { turns: String(et.turns), steps: String(et.steps) }))
+                        }
+                        if (et.contributingSessions > 1) {
+                          tipParts.push(t('session.timing.tipMergedNote'))
+                        }
+                        return (
+                          <>
+                            {' · '}
+                            <HoverHint label={tipParts.join(' · ')} side="top" maxWidth={360}>
+                              <span className={styles['rowTiming']} data-session-timing-pill="">
+                                {summaryParts.join(' · ')}
+                              </span>
+                            </HoverHint>
+                          </>
+                        )
+                      })()
+                    : null}
                 </div>
               </div>
             )

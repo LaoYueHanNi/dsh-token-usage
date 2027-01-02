@@ -210,6 +210,16 @@ export interface PreSendCacheStatus {
   readonly meta?: CachePredictionMeta
 }
 
+/** Structural subset of `ImageCompressionLogRecord` used to filter hash-rewrite misses without Node I/O. */
+export interface CacheImageCompressionEvent {
+  readonly sessionId: string
+  readonly ts: number
+  readonly attachmentId: string
+  readonly variantId: string
+  readonly preset?: string
+  readonly kind: 'compressed' | 'reused'
+}
+
 /** Options controlling transition sample extraction. */
 export interface ExtractSampleOptions {
   /** Drop records older than `maxAgeDays` before `nowMs`. Defaults to 45 days. */
@@ -218,6 +228,8 @@ export interface ExtractSampleOptions {
   readonly nowMs?: number
   /** Optional model canonicalizer applied before stripping trailing calendar snapshot suffixes. */
   readonly canonicalModel?: (model: string) => string
+  /** Optional request-image compression events used to drop payload-hash-change misses. */
+  readonly imageCompressions?: readonly CacheImageCompressionEvent[]
 }
 
 function promptTokensOf(record: UsageRecord): number | undefined {
@@ -268,6 +280,110 @@ function rawEffectiveModelOf(record: UsageRecord): string {
 
 function minPrevPromptFor(provider: string): number {
   return DEEPSEEK_BLOCK_PROVIDERS.has(provider) ? DEEPSEEK_MIN_PREV_PROMPT : DEFAULT_MIN_PREV_PROMPT
+}
+
+const IMG_COMP_PRE_START_TOLERANCE_MS = 10_000
+const IMG_COMP_POST_END_TOLERANCE_MS = 1_500
+const IMG_COMP_FORWARD_WINDOW_MS = 600_000
+
+interface RecordImageCompressionFlags {
+  hasAny: boolean
+  hasCompressed: boolean
+  hasVariantSwitch: boolean
+}
+
+function pickMainRecordIndexForCompression(
+  mains: readonly { readonly start: number; readonly end: number; readonly hasSpan: boolean }[],
+  ts: number,
+): number | undefined {
+  if (mains.length === 0) return undefined
+
+  let exactIdx: number | undefined
+  let exactStartGap = Infinity
+  let tolIdx: number | undefined
+  let tolBeforeEnd = false
+  let tolGap = Infinity
+
+  for (let i = 0; i < mains.length; i += 1) {
+    const m = mains[i]!
+    if (!m.hasSpan) continue
+    if (ts >= m.start && ts <= m.end) {
+      const gap = Math.abs(ts - m.start)
+      if (gap < exactStartGap) {
+        exactStartGap = gap
+        exactIdx = i
+      }
+      continue
+    }
+    if (ts >= m.start - IMG_COMP_PRE_START_TOLERANCE_MS && ts <= m.end + IMG_COMP_POST_END_TOLERANCE_MS) {
+      const beforeEnd = ts <= m.end
+      const gap = ts < m.start ? m.start - ts : ts - m.end
+      const better = tolIdx === undefined
+        || (beforeEnd && !tolBeforeEnd)
+        || (beforeEnd === tolBeforeEnd && gap < tolGap)
+      if (better) {
+        tolIdx = i
+        tolBeforeEnd = beforeEnd
+        tolGap = gap
+      }
+    }
+  }
+  if (exactIdx !== undefined) return exactIdx
+  if (tolIdx !== undefined) return tolIdx
+
+  for (let i = 0; i < mains.length; i += 1) {
+    const diff = mains[i]!.end - ts
+    if (diff >= -IMG_COMP_POST_END_TOLERANCE_MS && diff <= IMG_COMP_FORWARD_WINDOW_MS) {
+      return i
+    }
+  }
+  return undefined
+}
+
+function buildSessionImageCompressionFlags(
+  orderedRecords: readonly UsageRecord[],
+  events: readonly CacheImageCompressionEvent[] | undefined,
+): Map<UsageRecord, RecordImageCompressionFlags> | undefined {
+  if (events === undefined || events.length === 0) return undefined
+  const mains: Array<{ record: UsageRecord; start: number; end: number; hasSpan: boolean }> = []
+  for (const record of orderedRecords) {
+    if (!isPlainMainRequest(record)) continue
+    const end = settledTimeOf(record)
+    const rawStart = orderTimeOf(record)
+    const hasExplicitSpan = rawStart < end
+    const latencyStart = !hasExplicitSpan
+      && typeof record.latencyMs === 'number'
+      && Number.isFinite(record.latencyMs)
+      && record.latencyMs > 0
+      ? end - record.latencyMs
+      : undefined
+    const start = hasExplicitSpan ? rawStart : (latencyStart ?? end)
+    mains.push({ record, start, end, hasSpan: start < end })
+  }
+  if (mains.length === 0) return undefined
+
+  const sortedEvents = [...events].sort((a, b) => a.ts - b.ts)
+  const seenVariantByAttachment = new Map<string, string>()
+  const flagsByRecord = new Map<UsageRecord, RecordImageCompressionFlags>()
+
+  for (const ev of sortedEvents) {
+    const prevVariant = seenVariantByAttachment.get(ev.attachmentId)
+    const isVariantSwitch = prevVariant !== undefined && prevVariant !== ev.variantId
+    seenVariantByAttachment.set(ev.attachmentId, ev.variantId)
+
+    const idx = pickMainRecordIndexForCompression(mains, ev.ts)
+    if (idx === undefined) continue
+    const rec = mains[idx]!.record
+    let flag = flagsByRecord.get(rec)
+    if (flag === undefined) {
+      flag = { hasAny: false, hasCompressed: false, hasVariantSwitch: false }
+      flagsByRecord.set(rec, flag)
+    }
+    flag.hasAny = true
+    if (ev.kind === 'compressed') flag.hasCompressed = true
+    if (isVariantSwitch) flag.hasVariantSwitch = true
+  }
+  return flagsByRecord
 }
 
 /**
@@ -324,10 +440,25 @@ export function extractCacheTransitionSamples(
     list.push(record)
   }
 
+  // Pass 1b: index optional image compression events by sessionId for payload-hash pollution filtering.
+  const imgBySession = new Map<string, CacheImageCompressionEvent[]>()
+  if (options.imageCompressions !== undefined && options.imageCompressions.length > 0) {
+    for (const ev of options.imageCompressions) {
+      if (ev.sessionId === '' || !Number.isFinite(ev.ts)) continue
+      let list = imgBySession.get(ev.sessionId)
+      if (list === undefined) {
+        list = []
+        imgBySession.set(ev.sessionId, list)
+      }
+      list.push(ev)
+    }
+  }
+
   // Pass 2: walk each session in chronological order and emit clean consecutive pairs.
   const samples: CacheTransitionSample[] = []
-  for (const list of bySession.values()) {
+  for (const [sessionId, list] of bySession) {
     list.sort(compareRecordsAsc)
+    const imgFlags = buildSessionImageCompressionFlags(list, imgBySession.get(sessionId))
     let prev: {
       record: UsageRecord
       provider: string
@@ -367,17 +498,28 @@ export function extractCacheTransitionSamples(
           if (isCapable) {
             const read = explicitRead ?? 0
             const retention = Math.max(0, Math.min(1, read / prev.prompt))
-            const currStart = orderTimeOf(record)
-            const prevEnd = settledTimeOf(prev.record)
-            const idleMs = Math.max(0, currStart - prevEnd)
-            samples.push({
-              provider,
-              model: modelFamily,
-              at: settledTimeOf(record),
-              idleMs,
-              prevPrompt: prev.prompt,
-              retention,
-            })
+            const currImg = imgFlags?.get(record)
+            const prevImg = imgFlags?.get(prev.record)
+            // Exclude transitions distorted by request-image payload rewrites:
+            // 1. Preset / parameter switch producing a new variantId for an existing attachment;
+            // 2. First-time compression (`kind: 'compressed'`) coinciding with a non-hit (enabling compression on historical images);
+            // 3. Disabling compression mid-session (prev carried compressed images, curr has none) coinciding with a non-hit.
+            const pollutedByImageCompression = currImg?.hasVariantSwitch === true
+              || (currImg?.hasCompressed === true && retention < CACHE_RETENTION_HIT_MIN)
+              || (prevImg?.hasAny === true && currImg === undefined && retention < CACHE_RETENTION_HIT_MIN)
+            if (!pollutedByImageCompression) {
+              const currStart = orderTimeOf(record)
+              const prevEnd = settledTimeOf(prev.record)
+              const idleMs = Math.max(0, currStart - prevEnd)
+              samples.push({
+                provider,
+                model: modelFamily,
+                at: settledTimeOf(record),
+                idleMs,
+                prevPrompt: prev.prompt,
+                retention,
+              })
+            }
           }
         }
       }
@@ -738,6 +880,52 @@ export function summarizeCacheSurvivalOverview(
     || a.model.localeCompare(b.model),
   )
   return rows
+}
+
+/**
+ * Build a lookup map from `(provider, modelFamily)` route key (`provider\0modelFamily`)
+ * to its fitted `missFromMs` threshold (ms). Only routes with `status === 'fitted'`
+ * and positive `missFromMs` are included.
+ */
+export function buildCacheExpiryThresholdMap(
+  samples: readonly CacheTransitionSample[],
+  options: SummarizeCacheSurvivalOverviewOptions,
+): ReadonlyMap<string, number> {
+  const rows = summarizeCacheSurvivalOverview(samples, options)
+  const map = new Map<string, number>()
+  for (const row of rows) {
+    if (row.status === 'fitted' && row.missFromMs !== undefined && Number.isFinite(row.missFromMs) && row.missFromMs > 0) {
+      map.set(`${row.provider}\0${row.model}`, row.missFromMs)
+    }
+  }
+  return map
+}
+
+/**
+ * Look up the fitted `missFromMs` threshold for one `(provider, model)` route
+ * in a map built by {@link buildCacheExpiryThresholdMap}. Returns `undefined`
+ * when the route has no fitted expiry threshold.
+ */
+export function lookupRouteCacheExpiryMs(
+  thresholds: ReadonlyMap<string, number>,
+  provider: string | undefined,
+  model: string,
+  canonicalModel?: (model: string) => string,
+): number | undefined {
+  if (thresholds.size === 0 || provider === undefined || provider === '' || model === '') return undefined
+  const resolved = canonicalModel !== undefined ? canonicalModel(model) : model
+  const family = normalizeCacheModelFamily(resolved !== '' ? resolved : model)
+  if (family === '') return undefined
+  const hit = thresholds.get(`${provider}\0${family}`)
+  if (hit !== undefined && Number.isFinite(hit) && hit > 0) return hit
+  if (resolved !== model) {
+    const rawFamily = normalizeCacheModelFamily(model)
+    if (rawFamily !== '' && rawFamily !== family) {
+      const rawHit = thresholds.get(`${provider}\0${rawFamily}`)
+      if (rawHit !== undefined && Number.isFinite(rawHit) && rawHit > 0) return rawHit
+    }
+  }
+  return undefined
 }
 
 /**

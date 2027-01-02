@@ -13,6 +13,12 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import {
+  buildCacheExpiryThresholdMap,
+  lookupRouteCacheExpiryMs,
+  type CacheTransitionSample,
+} from './cache-survival.ts'
+import { readRecentCacheSamples } from './cache-survival-store.ts'
+import {
   computeCompactionTriggerTokens,
   computeSessionContextHealth,
   DEFAULT_COMPACTION_HEADROOM_TOKENS,
@@ -63,7 +69,7 @@ import {
   type SystemShiftObservation,
 } from './context-composition.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
-import { costOf, readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
+import { canonicalName, costOf, readPricingContext, resolveRate, type PricingContext } from './pricing.ts'
 import { patchRollupContextHealth } from './rollup.ts'
 import type { SessionMetaStore } from './session-meta.ts'
 import { effectiveModelOf, IMPORTED_CHAT_EXPORT_PROVIDER, type UsageRecord } from './usage-record.ts'
@@ -1457,11 +1463,15 @@ interface CacheEntry {
   configFingerprint: string
   policyFingerprint: string
   quickPolicyFingerprint: string
+  cacheExpiryFingerprint: string
   route: { provider?: string; model?: string }
   currency: DisplayCurrency
   costState: CostState
   recordCount: number
   isStreamingStale: boolean
+  lastMainTurnEndedAt?: number
+  /** Whether idle duration had already reached the fitted route `missFromMs` when this snapshot was computed. */
+  crossedIdleExpiry: boolean
   snapshot: SessionContextHealthSnapshot
   activeToolItems: readonly ActiveToolResultItem[]
   mainTurnCount: number
@@ -1500,6 +1510,8 @@ export interface ContextHealthServiceOptions {
   persistRollup?: (sessionId: string, summary: ContextHealthRollupSummary) => Promise<void>
   /** Optional host pricing-context reader carrying active peak rules and runtime provider aliases. */
   getPricingContext?: () => Promise<PricingContext>
+  /** Optional custom resolver for per-route fitted cache idle expiry thresholds (`(provider, model) -> missFromMs`). */
+  getCacheExpiryResolver?: (nowMs: number) => Promise<((provider: string | undefined, model: string) => number | undefined) | undefined>
   logger?: LoggerLike
 }
 
@@ -1510,6 +1522,12 @@ export interface ContextHealthServiceOptions {
 export class ContextHealthService {
   private readonly cache = new Map<string, CacheEntry>()
   private readonly logger: LoggerLike
+  private cachedThresholds: {
+    readonly dir: string
+    readonly samples: readonly CacheTransitionSample[]
+    readonly map: ReadonlyMap<string, number>
+    readonly fingerprint: string
+  } | undefined
 
   constructor(private readonly options: ContextHealthServiceOptions) {
     this.logger = options.logger ?? consoleLogger
@@ -1518,6 +1536,59 @@ export class ContextHealthService {
   /** Drop cached snapshots (e.g. after data-directory relocation). */
   clear(): void {
     this.cache.clear()
+    this.cachedThresholds = undefined
+  }
+
+  private async resolveCacheExpiry(
+    nowMs: number,
+    canonical?: ReadonlyMap<string, string>,
+  ): Promise<{
+    resolver?: (provider: string | undefined, model: string) => number | undefined
+    fingerprint: string
+  }> {
+    if (this.options.getCacheExpiryResolver !== undefined) {
+      try {
+        const resolver = await this.options.getCacheExpiryResolver(nowMs)
+        return {
+          ...(resolver !== undefined ? { resolver } : {}),
+          fingerprint: resolver !== undefined ? 'custom:active' : 'custom:none',
+        }
+      } catch (error: unknown) {
+        this.logger.warn('[token-usage] custom cache expiry resolver failed:', error)
+        return { fingerprint: 'custom:error' }
+      }
+    }
+    const canonicalizer = canonical !== undefined && canonical.size > 0
+      ? (raw: string) => canonicalName(raw, canonical)
+      : undefined
+    try {
+      const dir = this.options.currentDir()
+      const samples = await readRecentCacheSamples(dir, { nowMs, logger: this.logger })
+      if (samples.length === 0) {
+        return { fingerprint: 'fitted:empty' }
+      }
+      if (this.cachedThresholds !== undefined
+        && this.cachedThresholds.dir === dir
+        && this.cachedThresholds.samples === samples) {
+        const map = this.cachedThresholds.map
+        return {
+          resolver: (provider, model) => lookupRouteCacheExpiryMs(map, provider, model, canonicalizer),
+          fingerprint: this.cachedThresholds.fingerprint,
+        }
+      }
+      const map = buildCacheExpiryThresholdMap(samples, { nowMs })
+      const fingerprint = map.size === 0
+        ? 'fitted:none'
+        : `fitted:${[...map.entries()].map(([k, v]) => `${k}=${String(v)}`).join(',')}`
+      this.cachedThresholds = { dir, samples, map, fingerprint }
+      return {
+        resolver: (provider, model) => lookupRouteCacheExpiryMs(map, provider, model, canonicalizer),
+        fingerprint,
+      }
+    } catch (error: unknown) {
+      this.logger.warn('[token-usage] cache survival expiry lookup failed:', error)
+      return { fingerprint: 'fitted:error' }
+    }
   }
 
   /**
@@ -1960,10 +2031,22 @@ export class ContextHealthService {
     costState: CostState
     bypassStreamingLru?: boolean
   }): Promise<CacheEntry | undefined> {
+    const nowMs = Date.now()
     const sessionRecords = input.records.filter(r => r.sessionId === input.sessionId)
     const isStreamingStale = this.options.isSessionStreaming(input.sessionId)
     const resolvedCfg = resolveContextHealthConfig(this.options.config())
     const configFingerprint = fingerprintConfig(resolvedCfg)
+    const cacheExpiry = await this.resolveCacheExpiry(nowMs, input.pricing.canonical)
+
+    const isPainlessWindowCacheStale = (entry: CacheEntry): boolean => {
+      if (isStreamingStale) return false
+      const loc = entry.snapshot.axes.locality
+      if (loc.cacheIdleExpirySource !== 'fitted' || loc.cacheIdleExpiryMs === undefined) return false
+      const endedAt = entry.lastMainTurnEndedAt
+      if (endedAt === undefined) return false
+      const crossed = nowMs - endedAt >= loc.cacheIdleExpiryMs
+      return crossed !== entry.crossedIdleExpiry
+    }
 
     // Determine quick seq watermark on live sessions so streaming reads hit cache without scanning.
     const liveSeq = typeof (input.liveSession as { seq?: unknown } | undefined)?.seq === 'number'
@@ -1973,9 +2056,11 @@ export class ContextHealthService {
     if (cached !== undefined && input.bypassStreamingLru !== true) {
       const sameKey = cached.pricingFingerprint === input.pricing.fingerprint
         && cached.configFingerprint === configFingerprint
+        && cached.cacheExpiryFingerprint === cacheExpiry.fingerprint
         && cached.currency === input.currency
         && cached.costState === input.costState
         && cached.recordCount === sessionRecords.length
+        && !isPainlessWindowCacheStale(cached)
       if (sameKey && isStreamingStale) {
         this.touchLru(input.sessionId, cached)
         return cached.isStreamingStale === isStreamingStale
@@ -2025,10 +2110,12 @@ export class ContextHealthService {
       && cached.lastSeq === lastEventSeq
       && cached.pricingFingerprint === input.pricing.fingerprint
       && cached.configFingerprint === configFingerprint
+      && cached.cacheExpiryFingerprint === cacheExpiry.fingerprint
       && cached.policyFingerprint === policyFingerprint
       && cached.currency === input.currency
       && cached.costState === input.costState
-      && cached.recordCount === sessionRecords.length) {
+      && cached.recordCount === sessionRecords.length
+      && !isPainlessWindowCacheStale(cached)) {
       this.touchLru(input.sessionId, cached)
       return cached.isStreamingStale === isStreamingStale
         ? cached
@@ -2045,7 +2132,15 @@ export class ContextHealthService {
       currency: input.currency,
       costState: input.costState,
       resolvedCfg,
+      computedAt: nowMs,
+      ...(cacheExpiry.resolver !== undefined ? { resolveCacheIdleExpiryMs: cacheExpiry.resolver } : {}),
     })
+
+    const computedLoc = computed.snapshot.axes.locality
+    const crossedIdleExpiry = computedLoc.cacheIdleExpirySource === 'fitted'
+      && computedLoc.cacheIdleExpiryMs !== undefined
+      && computed.lastMainTurnEndedAt !== undefined
+      && nowMs - computed.lastMainTurnEndedAt >= computedLoc.cacheIdleExpiryMs
 
     const entry: CacheEntry = {
       lastSeq: lastEventSeq,
@@ -2053,11 +2148,14 @@ export class ContextHealthService {
       configFingerprint,
       policyFingerprint,
       quickPolicyFingerprint: fingerprintQuickPolicy(route, hostProj.outputReserveTokens, hostProj),
+      cacheExpiryFingerprint: cacheExpiry.fingerprint,
       route,
       currency: input.currency,
       costState: input.costState,
       recordCount: sessionRecords.length,
       isStreamingStale,
+      ...(computed.lastMainTurnEndedAt !== undefined ? { lastMainTurnEndedAt: computed.lastMainTurnEndedAt } : {}),
+      crossedIdleExpiry,
       snapshot: computed.snapshot,
       activeToolItems: computed.activeToolItems,
       mainTurnCount: computed.mainTurnCount,
@@ -2089,6 +2187,8 @@ export class ContextHealthService {
     currency: DisplayCurrency
     costState: CostState
     resolvedCfg: ReturnType<typeof resolveContextHealthConfig>
+    computedAt?: number
+    resolveCacheIdleExpiryMs?: (provider: string | undefined, model: string) => number | undefined
   }): {
     snapshot: SessionContextHealthSnapshot
     activeToolItems: readonly ActiveToolResultItem[]
@@ -2099,6 +2199,7 @@ export class ContextHealthService {
     advisoriesSinceLastCompaction: number
     modelSwitchCount: number
     modelTrail: ModelSwitchSegment[]
+    lastMainTurnEndedAt?: number
   } {
     const { events, sessionRecords, hostProj, isStreamingStale, resolvedCfg } = input
     const lastEventSeq = events.length > 0 ? (events[events.length - 1]?.seq ?? -1) : -1
@@ -2211,8 +2312,10 @@ export class ContextHealthService {
       if (Number.isFinite(record.time)) {
         recordTimeByRequestId.set(record.requestId, record.time)
       }
+      const startedAt = record.attemptTiming?.startedAt ?? record.startedAt
       mainTurns.push({
-        time: record.time,
+        time: record.attemptTiming?.settledAt ?? record.time,
+        ...(typeof startedAt === 'number' && Number.isFinite(startedAt) ? { startedAt } : {}),
         promptTokens,
         inputTokens: usage.inputTokens,
         ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
@@ -2373,9 +2476,13 @@ export class ContextHealthService {
       ...(hostProj.nodeTokensBySeq !== undefined ? { nodeTokensBySeq: hostProj.nodeTokensBySeq } : {}),
     })
 
+    const lastEventWasCompaction = pendingFallbackCompaction
+      || (facts.lastCompactionMainTurn !== null && facts.lastCompactionMainTurn === facts.mainTurnCount)
+    const lastMainTurnEndedAt = mainTurns.length > 0 ? mainTurns[mainTurns.length - 1]?.time : undefined
+
     const snapshot = computeSessionContextHealth({
       sessionId: input.sessionId,
-      computedAt: Date.now(),
+      computedAt: input.computedAt ?? Date.now(),
       lastSeq: lastEventSeq,
       isStreamingStale,
       currency: pricingReliable ? input.currency : null,
@@ -2402,6 +2509,10 @@ export class ContextHealthService {
       compactions,
       config: resolvedCfg,
       toolAttribution,
+      ...(input.resolveCacheIdleExpiryMs !== undefined
+        ? { resolveCacheIdleExpiryMs: input.resolveCacheIdleExpiryMs }
+        : {}),
+      ...(lastEventWasCompaction ? { lastEventWasCompaction: true } : {}),
     })
     return {
       snapshot,
@@ -2413,6 +2524,7 @@ export class ContextHealthService {
       advisoriesSinceLastCompaction: facts.advisoriesSinceLastCompaction,
       modelSwitchCount,
       modelTrail,
+      ...(lastMainTurnEndedAt !== undefined ? { lastMainTurnEndedAt } : {}),
     }
   }
 

@@ -622,6 +622,12 @@
   white-space: nowrap;
 }
 
+.rowTiming {
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px dotted var(--dsw-alias-border-l2);
+  cursor: help;
+}
+
 /* Empty list. */
 .empty {
   padding: 16px 0;

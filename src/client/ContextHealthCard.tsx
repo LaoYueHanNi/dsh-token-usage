@@ -30,7 +30,7 @@ import {
   LastStaticShiftBanner,
 } from './ContextCompositionBreakdown.tsx'
 import type { BreakdownColumn } from './ContextCompositionBreakdown.tsx'
-import { COST_SUB_CENT_THRESHOLD, COST_ZERO_EPSILON, formatTokens } from './format.ts'
+import { COST_SUB_CENT_THRESHOLD, COST_ZERO_EPSILON, formatDuration, formatTokens } from './format.ts'
 import { ToolAttributionPanel } from './ToolAttributionPanel.tsx'
 import styles from './ContextHealthCard.module.css'
 import surface from './surface.module.css'
@@ -737,6 +737,13 @@ export interface ManualCompactResult {
  */
 export function shouldOfferManualCompact(snapshot: SessionContextHealthSnapshot | undefined): boolean {
   if (snapshot === undefined || snapshot.isStreamingStale) return false
+  if (
+    snapshot.economics.painlessCompactionWindow?.active === true
+    && snapshot.economics.breakEvenBreakdown !== null
+    && snapshot.economics.breakEvenBreakdown.estimatedPostTokens < snapshot.composition.activeTokens
+  ) {
+    return true
+  }
   if (snapshot.level === 'ok') return false
   switch (snapshot.triggerReason) {
     case 'axis-pressure':
@@ -961,8 +968,12 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
     && (collapsibleTokens < MIN_COLLAPSIBLE_TOKENS_FOR_COMPACT_ADVICE
       || axes.pressure.effectivePressure < MIN_PRESSURE_FOR_HEALTHY_COMPACT_ADVICE)
 
+  const painlessWindow = economics.painlessCompactionWindow?.active === true
+    ? economics.painlessCompactionWindow
+    : undefined
+
   const actionableBreakEvenTurns = !snapshot.materialityGateApplied
-    && !isHealthyLightContext
+    && (!isHealthyLightContext || painlessWindow !== undefined)
     && economics.breakEvenTurns !== null
     && economics.breakEvenTurns <= BREAK_EVEN_DISPLAY_MAX_TURNS
     ? economics.breakEvenTurns
@@ -1313,7 +1324,35 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
 
         <div className={styles['kpiCard']}>
           <div className={styles['kpiTop']}>
-            <span>{t('contextHealth.kpi.breakEven')}</span>
+            <span className={styles['kpiTitleGroup']}>
+              <span>{t('contextHealth.kpi.breakEven')}</span>
+              {painlessWindow !== undefined && (
+                <>
+                  <span
+                    className={styles['painlessBadge']}
+                    data-painless-compaction-window="active"
+                  >
+                    {t('contextHealth.kpi.painlessBadge')}
+                  </span>
+                  <HoverHint
+                    label={t('contextHealth.kpi.painlessHint', {
+                      idle: formatDuration(painlessWindow.idleMs),
+                      threshold: formatDuration(painlessWindow.missFromMs),
+                    })}
+                    side="top"
+                    maxWidth={300}
+                  >
+                    <button
+                      type="button"
+                      className={styles['inlineHelpBtn']}
+                      aria-label={t('contextHealth.kpi.painlessHintAria')}
+                    >
+                      ?
+                    </button>
+                  </HoverHint>
+                </>
+              )}
+            </span>
             {economics.breakEvenBreakdown !== null && (
               <button
                 type="button"
@@ -1334,7 +1373,12 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
 
       {/* Expandable break-even estimate breakdown */}
       {formulaOpen && formulaText !== '' && (
-        <div className={styles['formulaBox']}>{formulaText}</div>
+        <div className={styles['formulaBox']}>
+          {formulaText}
+          {economics.breakEvenBreakdown?.cachePenaltyWaived === true && (
+            <> · {t('contextHealth.kpi.formulaPainlessWaived')}</>
+          )}
+        </div>
       )}
 
       {/* 3. Collapsible diagnostic details */}
@@ -1342,7 +1386,30 @@ export const ContextHealthCard = memo(function ContextHealthCard(props: {
         <div className={styles['axesGrid']}>
           <div className={styles['axisCard']}>
             <div className={styles['axisHead']}>
-              <span className={styles['axisTitle']}>{t('contextHealth.axis.locality.title')}</span>
+              <span className={styles['axisTitleGroup']}>
+                <span className={styles['axisTitle']}>{t('contextHealth.axis.locality.title')}</span>
+                {axes.locality.cacheIdleExpiryMs !== undefined && (
+                  <HoverHint
+                    label={axes.locality.cacheIdleExpirySource === 'fitted'
+                      ? t('contextHealth.axis.locality.ttlFittedHint', {
+                          threshold: formatDuration(axes.locality.cacheIdleExpiryMs),
+                        })
+                      : t('contextHealth.axis.locality.ttlFallbackHint', {
+                          threshold: formatDuration(axes.locality.cacheIdleExpiryMs),
+                        })}
+                    side="top"
+                    maxWidth={280}
+                  >
+                    <button
+                      type="button"
+                      className={styles['inlineHelpBtn']}
+                      aria-label={t('contextHealth.axis.locality.ttlHintAria')}
+                    >
+                      ?
+                    </button>
+                  </HoverHint>
+                )}
+              </span>
               <span className={`${styles['axisPrimary']} ${badgeClassOf(axes.locality.level)}`}>
                 {axes.locality.recentAvgPrefixRetention !== null
                   ? t('contextHealth.axis.locality.primary', { pct: formatPct(axes.locality.recentAvgPrefixRetention) })

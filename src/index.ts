@@ -2098,6 +2098,7 @@ export function apply(ctx: Context, config: Config = {}) {
           executionTiming: input => sessionTimingStore.summarize(input.sessionIds, {
             ...(input.rootSessionId !== undefined ? { rootSessionId: input.rootSessionId } : {}),
             asOf: input.asOf,
+            ...(input.hydrate !== undefined ? { hydrate: input.hydrate } : {}),
           }),
         }),
       ), 'token-usage: stats route')
@@ -2144,6 +2145,11 @@ export function apply(ctx: Context, config: Config = {}) {
           providerCostMultipliers: effectiveProviderCostMultipliers,
           peakRules: effectivePeakRules,
           providerPricingAliases: effectiveProviderPricingAliases,
+          executionTiming: input => sessionTimingStore.summarize(input.sessionIds, {
+            ...(input.rootSessionId !== undefined ? { rootSessionId: input.rootSessionId } : {}),
+            asOf: input.asOf,
+            ...(input.hydrate !== undefined ? { hydrate: input.hydrate } : {}),
+          }),
           logger,
         }),
       ), 'token-usage: export route')
@@ -2165,6 +2171,10 @@ export function apply(ctx: Context, config: Config = {}) {
           providerCostMultipliers: effectiveProviderCostMultipliers,
           peakRules: effectivePeakRules,
           providerPricingAliases: effectiveProviderPricingAliases,
+          executionTiming: input => sessionTimingStore.summarize(input.sessionIds, {
+            asOf: input.asOf,
+            ...(input.window !== undefined ? { window: input.window } : {}),
+          }),
           logger,
         }),
       ), 'token-usage: bill share route')
@@ -2207,6 +2217,11 @@ export function apply(ctx: Context, config: Config = {}) {
       quotaOverview: options => quotaProvider !== undefined
         ? quotaProvider.getOverview(options)
         : Promise.resolve({ status: 'disabled', intervalSec: 60 }),
+      executionTiming: input => sessionTimingStore.summarize(input.sessionIds, {
+        ...(input.rootSessionId !== undefined ? { rootSessionId: input.rootSessionId } : {}),
+        asOf: input.asOf,
+        ...(input.signal !== undefined ? { signal: input.signal } : {}),
+      }),
       logger,
     })
     const sync = (): void => {

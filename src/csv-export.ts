@@ -253,6 +253,18 @@ export function exportModelCsv(rows: readonly CostedModelRow[], ctx: CsvExportCo
   return finalizeCsv(lines)
 }
 
+function avgTtftMsOfSession(row: SessionUsageRow): number | undefined {
+  const samples = row.totals.perfStreamCount ?? 0
+  if (samples > 0 && row.totals.perfStreamFirstMsSum !== undefined && Number.isFinite(row.totals.perfStreamFirstMsSum)) {
+    return Math.round(row.totals.perfStreamFirstMsSum / samples)
+  }
+  const et = row.executionTiming
+  if (et !== undefined && et.steps > 0 && Number.isFinite(et.ttftMs) && et.ttftMs > 0) {
+    return Math.round(et.ttftMs / et.steps)
+  }
+  return undefined
+}
+
 /**
  * Serialize full subtree-folded session rows (without Top-N truncation) to a
  * UTF-8 BOM CSV document.
@@ -262,14 +274,16 @@ export function exportModelCsv(rows: readonly CostedModelRow[], ctx: CsvExportCo
  */
 export function exportSessionCsv(rows: readonly SessionUsageRow[], ctx: CsvExportContext): string {
   const header = ctx.lang === 'en'
-    ? ['Session ID', 'Title', 'Project', 'Subagents', 'Requests', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Last Active', `Cost (${ctx.currency})`]
-    : ['会话ID', '标题', '项目', '子代理数', '请求数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '最后活跃时间', `费用(${ctx.currency})`]
+    ? ['Session ID', 'Title', 'Project', 'Subagents', 'Requests', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Last Active', `Cost (${ctx.currency})`, 'Wall Time (ms)', 'LLM Time (ms)', 'Tool Time (ms)', 'Turns', 'Avg TTFT (ms)']
+    : ['会话ID', '标题', '项目', '子代理数', '请求数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '最后活跃时间', `费用(${ctx.currency})`, '实际用时(ms)', '模型用时(ms)', '工具用时(ms)', '轮次', '平均首字(ms)']
   const untitled = ctx.lang === 'en' ? 'Untitled' : '未归属'
   const lines: string[][] = [header]
   for (const row of rows) {
     const projectName = row.cwd !== undefined && row.cwd !== ''
       ? dirTailOf(belongedCwdOf(row.cwd))
       : untitled
+    const et = row.executionTiming
+    const avgTtftMs = avgTtftMsOfSession(row)
     lines.push([
       escapeCsvTextCell(row.sessionId),
       escapeCsvTextCell(row.title ?? ''),
@@ -284,6 +298,11 @@ export function exportSessionCsv(rows: readonly SessionUsageRow[], ctx: CsvExpor
       formatCsvNumberCell(cacheHitPercent(row.totals), 1),
       escapeCsvTextCell(formatLocalTimestamp(row.lastTime)),
       formatCsvCostCell(row.cost, ctx),
+      et !== undefined ? formatCsvNumberCell(Math.round(et.wallMs)) : '',
+      et !== undefined ? formatCsvNumberCell(Math.round(et.llmMs)) : '',
+      et !== undefined ? formatCsvNumberCell(Math.round(et.toolMs)) : '',
+      et !== undefined ? formatCsvNumberCell(et.turns) : '',
+      avgTtftMs !== undefined ? formatCsvNumberCell(avgTtftMs) : '',
     ])
   }
   return finalizeCsv(lines)
@@ -370,8 +389,8 @@ export function exportRecordsCsv(
   ctx: CsvExportContext,
 ): { csv: string; truncated: boolean } {
   const header = ctx.lang === 'en'
-    ? ['Time', 'Kind', 'Project', 'Session ID', 'Session Title', 'Model', 'Provider', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Peak/Off-Peak', 'Latency (ms)', 'Billing Status', `Cost (${ctx.currency})`]
-    : ['时间', '类型', '项目', '会话ID', '会话标题', '模型', '供应商', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '峰谷', '延迟(ms)', '计费状态', `费用(${ctx.currency})`]
+    ? ['Time', 'Kind', 'Project', 'Session ID', 'Session Title', 'Model', 'Provider', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Peak/Off-Peak', 'Latency (ms)', 'Billing Status', `Cost (${ctx.currency})`, 'First Token Latency (ms)']
+    : ['时间', '类型', '项目', '会话ID', '会话标题', '模型', '供应商', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '峰谷', '延迟(ms)', '计费状态', `费用(${ctx.currency})`, '首字延迟(ms)']
   const untitled = ctx.lang === 'en' ? 'Untitled' : '未归属'
   const unattributed = ctx.lang === 'en' ? 'Unattributed' : '未归属'
 
@@ -411,6 +430,9 @@ export function exportRecordsCsv(
         : '',
       escapeCsvTextCell(billingStatusLabel(entry.costExcluded, ctx.lang)),
       formatCsvCostCell(entry.costRmb, ctx),
+      rec.firstTokenLatencyMs !== undefined && Number.isFinite(rec.firstTokenLatencyMs)
+        ? formatCsvNumberCell(Math.round(rec.firstTokenLatencyMs))
+        : '',
     ])
   }
   return { csv: finalizeCsv(lines), truncated }

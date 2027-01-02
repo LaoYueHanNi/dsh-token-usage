@@ -1865,6 +1865,9 @@ export interface SessionUsageRow {
   /** Persisted lightweight context health rollup summary for this root session;
    * absent when the session has not been scanned yet. Never carries tool text. */
   contextHealth?: ContextHealthRollupSummary
+  /** Host-authoritative merged execution timing for this session subtree
+   * (omitted when timing logs are unavailable or not hydrated). */
+  executionTiming?: ExecutionTimingSummary
 }
 
 /**
@@ -2816,6 +2819,18 @@ export type ContextHealthTriggerReason =
   | 'multiplier-pressure-x-locality'
   | 'compaction-page-fault'
 
+/** Zero-loss compaction window state when idle duration has crossed the route's fitted cache expiry threshold. */
+export interface PainlessCompactionWindow {
+  /** True when the session is idle past its fitted `missFromMs` and marginal cache rebuild penalty is ~0. */
+  active: boolean
+  /** Fitted `(provider, model)` cache expiry threshold (ms) that qualified this window. */
+  missFromMs: number
+  /** Observed idle silence duration (ms) at `computedAt`. */
+  idleMs: number
+  /** Settlement timestamp (epoch ms) of the last main request used as the idle anchor. */
+  lastTurnEndedAt: number
+}
+
 /** Full single-session context health diagnostic snapshot served on `fields=session`. */
 export interface SessionContextHealthSnapshot {
   sessionId: string
@@ -2855,7 +2870,11 @@ export interface SessionContextHealthSnapshot {
       estimatedCapex: number | null
       estimatedSavingPerTurn: number | null
       retainRatioSource: 'session-history' | 'default-basic'
+      /** True when marginal cache-write rebuild penalty was waived because prefix cache already expired naturally. */
+      cachePenaltyWaived?: boolean
     } | null
+    /** Active zero-loss compaction window when session idle exceeded the route's fitted cache expiry threshold. */
+    painlessCompactionWindow?: PainlessCompactionWindow
   }
 
   /** Three orthogonal diagnostic axes. */
@@ -2865,6 +2884,10 @@ export interface SessionContextHealthSnapshot {
       steadyTurnCount: number
       recentAvgPrefixRetention: number | null
       cacheWasteCost: number | null
+      /** Effective cache idle expiry threshold (ms) applied to the active route. */
+      cacheIdleExpiryMs?: number
+      /** Provenance of `cacheIdleExpiryMs`: fitted from survival history or 5-minute default fallback. */
+      cacheIdleExpirySource?: 'fitted' | 'default-5m'
     }
     rot: {
       level: HealthLevel

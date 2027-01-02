@@ -16,7 +16,7 @@ import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/c
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { UsageView } from '../src/client/UsageView.tsx'
 import { clearUsageViewCache } from '../src/client/usage-view-cache.ts'
-import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, formatHealthAmount } from '../src/client/ContextHealthCard.tsx'
+import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, formatHealthAmount, shouldOfferManualCompact } from '../src/client/ContextHealthCard.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import type {
   ContextCompositionBreakdown,
@@ -1546,5 +1546,44 @@ describe('UsageView — R2-b context composition breakdown UI', () => {
     expect(formatHealthAmount(0.006, 'USD', { signed: true })).toBe('+<$0.01')
     expect(formatHealthAmount(0.0002, 'CNY', { preciseSmall: true })).toBe('<￥0.001')
     expect(formatHealthAmount(0.005, 'CNY', { preciseSmall: true })).toBe('￥0.005')
+  })
+
+  it('renders compact zero-loss compaction window badge with HoverHint and enables one-click compact', () => {
+    const base = makeR2bSnapshot({ level: 'ok' })
+    const painlessSnap: SessionContextHealthSnapshot = {
+      ...base,
+      economics: {
+        ...base.economics,
+        breakEvenTurns: 2,
+        breakEvenBreakdown: {
+          estimatedPostTokens: 20_000,
+          estimatedCapex: 0.02,
+          estimatedSavingPerTurn: 0.01,
+          retainRatioSource: 'default-basic',
+          cachePenaltyWaived: true,
+        },
+        painlessCompactionWindow: {
+          active: true,
+          missFromMs: 15 * 60_000,
+          idleMs: 22 * 60_000,
+          lastTurnEndedAt: base.computedAt - 22 * 60_000,
+        },
+      },
+      axes: {
+        ...base.axes,
+        locality: {
+          ...base.axes.locality,
+          cacheIdleExpiryMs: 15 * 60_000,
+          cacheIdleExpirySource: 'fitted',
+        },
+      },
+    }
+    expect(shouldOfferManualCompact(painlessSnap)).toBe(true)
+
+    const { container } = render(cardElement(painlessSnap))
+    const badge = container.querySelector('[data-painless-compaction-window="active"]')
+    expect(badge).not.toBeNull()
+    expect(badge?.textContent).toBe(zh['contextHealth.kpi.painlessBadge'])
+    expect(screen.getByRole('button', { name: zh['contextHealth.kpi.painlessHintAria'] })).toBeTruthy()
   })
 })

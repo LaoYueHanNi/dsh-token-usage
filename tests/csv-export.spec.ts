@@ -159,8 +159,44 @@ describe('csv-export', () => {
       },
     ], baseCtx({ lang: 'zh' }))
     expect(sessionCsv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)).toEqual([
-      '会话ID,标题,项目,子代理数,请求数,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),最后活跃时间,费用(CNY)',
-      's1,"My, ""Quoted"" Session",repo,2,4,220,100,100,0,20,50.0,2026-12-06 14:30:00,8.0000',
+      '会话ID,标题,项目,子代理数,请求数,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),最后活跃时间,费用(CNY),实际用时(ms),模型用时(ms),工具用时(ms),轮次,平均首字(ms)',
+      's1,"My, ""Quoted"" Session",repo,2,4,220,100,100,0,20,50.0,2026-12-06 14:30:00,8.0000,,,,,',
+    ])
+
+    const timedSessionCsv = exportSessionCsv([
+      {
+        sessionId: 's-timed',
+        title: 'Timed Session',
+        cwd: '/work/demo',
+        childCount: 1,
+        totals: {
+          requests: 3,
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadTokens: 200,
+          cacheWriteTokens: 0,
+          perfStreamCount: 2,
+          perfStreamFirstMsSum: 900,
+        },
+        cost: 3.2,
+        firstTime: activeMs - 60_000,
+        lastTime: activeMs,
+        executionTiming: {
+          wallMs: 42_500.4,
+          llmMs: 28_000.2,
+          toolMs: 19_400.6,
+          ttftMs: 1_200,
+          decodeMs: 26_800,
+          turns: 4,
+          steps: 6,
+          activeTurnCount: 0,
+          contributingSessions: 2,
+        },
+      },
+    ], baseCtx({ lang: 'en' }))
+    expect(timedSessionCsv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)).toEqual([
+      'Session ID,Title,Project,Subagents,Requests,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Last Active,Cost (CNY),Wall Time (ms),LLM Time (ms),Tool Time (ms),Turns,Avg TTFT (ms)',
+      's-timed,Timed Session,demo,1,3,350,100,200,0,50,66.7,2026-12-06 14:30:00,3.2000,42500,28000,19401,4,450',
     ])
 
     const providerCsv = exportProviderCsv([
@@ -211,7 +247,7 @@ describe('csv-export', () => {
     expect(result.truncated).toBe(true)
     const lines = result.csv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
     expect(lines).toHaveLength(MAX_EXPORT_RECORDS + 1)
-    expect(lines[0]).toBe('Time,Kind,Project,Session ID,Session Title,Model,Provider,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Peak/Off-Peak,Latency (ms),Billing Status,Cost (CNY)')
+    expect(lines[0]).toBe('Time,Kind,Project,Session ID,Session Title,Model,Provider,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Peak/Off-Peak,Latency (ms),Billing Status,Cost (CNY),First Token Latency (ms)')
     // Oldest kept should be seq = 5; newest kept should be seq = total - 1.
     expect(lines[1]).toContain(',s-5,')
     expect(lines[MAX_EXPORT_RECORDS]).toContain(`,s-${total - 1},`)
@@ -256,13 +292,39 @@ describe('csv-export', () => {
     ]
 
     const zhLines = exportRecordsCsv(entries, baseCtx({ lang: 'zh' })).csv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
-    expect(zhLines[0]).toBe('时间,类型,项目,会话ID,会话标题,模型,供应商,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),峰谷,延迟(ms),计费状态,费用(CNY)')
-    expect(zhLines[1]).toContain(',峰时,,计入,1.5000')
-    expect(zhLines[2]).toContain(',峰时,,不计入,0.0000')
+    expect(zhLines[0]).toBe('时间,类型,项目,会话ID,会话标题,模型,供应商,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),峰谷,延迟(ms),计费状态,费用(CNY),首字延迟(ms)')
+    expect(zhLines[1]).toContain(',峰时,,计入,1.5000,')
+    expect(zhLines[2]).toContain(',峰时,,不计入,0.0000,')
 
     const enLines = exportRecordsCsv(entries, baseCtx({ lang: 'en' })).csv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
-    expect(enLines[1]).toContain(',Peak,,Included,1.5000')
-    expect(enLines[2]).toContain(',Peak,,Not included,0.0000')
+    expect(enLines[1]).toContain(',Peak,,Included,1.5000,')
+    expect(enLines[2]).toContain(',Peak,,Not included,0.0000,')
+  })
+
+  it('exports firstTokenLatencyMs on records CSV rows when available', () => {
+    const t = new Date(2026, 11, 6, 10, 0, 0).getTime()
+    const { csv } = exportRecordsCsv([
+      {
+        record: {
+          requestId: 'r-ttft',
+          time: t,
+          sessionId: 's1',
+          model: 'deepseek-chat',
+          provider: 'deepseek-official',
+          usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 100 },
+          latencyMs: 2450.2,
+          firstTokenLatencyMs: 382.7,
+        },
+        project: 'demo',
+        sessionTitle: 'TTFT Test',
+        model: 'deepseek-chat',
+        providerName: 'DeepSeek',
+        isPeak: false,
+        costRmb: 0.05,
+      },
+    ], baseCtx({ lang: 'en' }))
+    const lines = csv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
+    expect(lines[1]).toMatch(/,2450,Included,0\.0500,383$/)
   })
 
   it('keeps sub-cent costs as raw four-decimal numbers in CSV (never "<0.01")', () => {
