@@ -116,7 +116,7 @@ describe('OverviewBoard', () => {
     fireEvent.click(pill)
     expect(onOverheadActivate).toHaveBeenCalledTimes(1)
     // The remaining metric cards are all present (labels may also appear in the interactive legend / cost switch).
-    for (const key of ['stat.cost', 'stat.totalTokens', 'stat.hitRate', 'stat.input', 'stat.output', 'stat.cacheRead', 'stat.cacheWrite'] as const) {
+    for (const key of ['stat.cost', 'stat.totalTokens', 'stat.hitRate', 'view.tokenMix.input', 'view.tokenMix.output', 'view.tokenMix.cacheRead', 'view.tokenMix.cacheWrite'] as const) {
       expect(screen.getAllByText(zh[key]).length).toBeGreaterThanOrEqual(1)
     }
     expect(screen.getByText(formatCost(107.7, VIEW))).toBeTruthy()
@@ -130,7 +130,7 @@ describe('OverviewBoard', () => {
     expect(screen.getByRole('button', { name: zh['stat.overheadPill'].replace('{count}', '52') })).toBeTruthy()
     expect(container.querySelectorAll('[class*="cardSm"]')).toHaveLength(8)
     expect(container.querySelector('[class*="cardLg"]')).toBeNull()
-    for (const key of ['stat.cost', 'stat.totalTokens', 'stat.hitRate', 'stat.input', 'stat.output', 'stat.cacheRead', 'stat.cacheWrite'] as const) {
+    for (const key of ['stat.cost', 'stat.totalTokens', 'stat.hitRate', 'view.tokenMix.input', 'view.tokenMix.output', 'view.tokenMix.cacheRead', 'view.tokenMix.cacheWrite'] as const) {
       expect(screen.getAllByText(zh[key]).length).toBeGreaterThanOrEqual(1)
     }
   })
@@ -262,7 +262,7 @@ describe('OverviewBoard', () => {
     const legendGroup = screen.getByRole('group', { name: zh['chart.legend.label'] })
     expect(legendGroup).toBeTruthy()
 
-    const outputChip = within(legendGroup).getByRole('button', { name: zh['stat.output'] })
+    const outputChip = within(legendGroup).getByRole('button', { name: zh['view.tokenMix.output'] })
     fireEvent.doubleClick(outputChip)
     expect(trend.getAttribute('data-hidden-count')).toBe('3')
     expect(screen.getByText(/60\.00￥ · 1086 请求/)).toBeTruthy()

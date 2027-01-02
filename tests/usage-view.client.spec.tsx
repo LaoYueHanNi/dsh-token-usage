@@ -1893,14 +1893,18 @@ describe('UsageView request pool', () => {
     const outputBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="outputTokens"]')!
     const cacheReadBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="cacheReadTokens"]')!
     const cacheWriteBtn = mixCard.querySelector<HTMLButtonElement>('[data-bucket="cacheWriteTokens"]')!
+    expect(inputBtn.textContent).toContain('输入')
     expect(inputBtn.textContent).toContain('916K')
     expect(inputBtn.textContent).toContain('1.1%')
     expect(inputBtn.getAttribute('title')).toContain('输入 916K (1.1%)')
     expect(inputBtn.getAttribute('title')).toContain('单击显隐，双击隔离')
+    expect(outputBtn.textContent).toContain('输出')
     expect(outputBtn.textContent).toContain('225K')
     expect(outputBtn.textContent).toContain('0.3%')
+    expect(cacheReadBtn.textContent).toContain('缓存读')
     expect(cacheReadBtn.textContent).toContain('81M')
     expect(cacheReadBtn.textContent).toContain('98.6%')
+    expect(cacheWriteBtn.textContent).toContain('缓存写')
     expect(cacheWriteBtn.textContent).toContain('0%')
 
     // Small non-zero buckets stay visible in the stacked bar via the floor width.
@@ -2990,10 +2994,11 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
         expect(document.querySelector('[data-narrow-trend="true"]')).not.toBeNull()
       })
 
-      // Only one TokenMixCard exists and it sits embedded beneath TrendChart.
+      // Only one TokenMixCard exists and it sits embedded beneath TrendChart using full bucket labels.
       const mixCards = document.querySelectorAll('[data-token-mix="true"]')
       expect(mixCards).toHaveLength(1)
       expect(mixCards[0]?.getAttribute('data-token-mix-embedded')).toBe('true')
+      expect(mixCards[0]?.querySelector('[data-bucket="cacheReadTokens"]')?.textContent).toContain('缓存读')
       expect(document.querySelector('[data-kpi-band="true"] [data-token-mix="true"]')).toBeNull()
 
       // Single-row 2B cycle chips stay above the chart as a compact second header row and switch state in one click.

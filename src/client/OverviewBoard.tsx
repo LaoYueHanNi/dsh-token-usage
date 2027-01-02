@@ -322,10 +322,10 @@ export function OverviewBoard({
           subline={renderKpiSubline(kpiComparisons.hit)}
           sublineTooltip={kpiComparisons.hit?.tooltip}
         />
-        <StatCard size={cardSize} icon={BUCKET_DOTS.input} label={t('stat.input')} value={formatTokens(total.inputTokens)} />
-        <StatCard size={cardSize} icon={BUCKET_DOTS.output} label={t('stat.output')} value={formatTokens(total.outputTokens)} />
-        <StatCard size={cardSize} icon={BUCKET_DOTS.cacheRead} label={t('stat.cacheRead')} value={formatTokens(total.cacheReadTokens)} />
-        <StatCard size={cardSize} icon={BUCKET_DOTS.cacheWrite} label={t('stat.cacheWrite')} value={formatTokens(total.cacheWriteTokens)} />
+        <StatCard size={cardSize} icon={BUCKET_DOTS.input} label={t('view.tokenMix.input')} value={formatTokens(total.inputTokens)} />
+        <StatCard size={cardSize} icon={BUCKET_DOTS.output} label={t('view.tokenMix.output')} value={formatTokens(total.outputTokens)} />
+        <StatCard size={cardSize} icon={BUCKET_DOTS.cacheRead} label={t('view.tokenMix.cacheRead')} value={formatTokens(total.cacheReadTokens)} />
+        <StatCard size={cardSize} icon={BUCKET_DOTS.cacheWrite} label={t('view.tokenMix.cacheWrite')} value={formatTokens(total.cacheWriteTokens)} />
       </div>
       <BudgetBar budget={budget} onOpenSettings={onOpenSettings} t={t} />
       <PricingStatus

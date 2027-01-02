@@ -273,13 +273,6 @@ function SubagentNameCell(props: {
  * buckets (e.g. 0.3% output next to 98% cache read) remain visible and clickable. */
 const MIN_MIX_SEGMENT_PCT = 4
 
-function tokenMixShortLabelKey(key: BucketKey): 'stat.input' | 'stat.output' | 'stat.cacheRead' | 'stat.cacheWrite' {
-  if (key === 'inputTokens') return 'stat.input'
-  if (key === 'outputTokens') return 'stat.output'
-  if (key === 'cacheReadTokens') return 'stat.cacheRead'
-  return 'stat.cacheWrite'
-}
-
 function tokenMixFullLabelKey(key: BucketKey): 'view.tokenMix.input' | 'view.tokenMix.output' | 'view.tokenMix.cacheRead' | 'view.tokenMix.cacheWrite' {
   if (key === 'inputTokens') return 'view.tokenMix.input'
   if (key === 'outputTokens') return 'view.tokenMix.output'
@@ -383,7 +376,6 @@ const TokenMixCard = memo(function TokenMixCard({
     const hidden = !disabled && hiddenBuckets.has(key)
     return {
       key,
-      shortLabel: t(tokenMixShortLabelKey(key)),
       fullLabel: t(tokenMixFullLabelKey(key)),
       value,
       valueText: formatMixValue(value),
@@ -627,7 +619,7 @@ const TokenMixCard = memo(function TokenMixCard({
                 >
                   <span className={styles['tokenMixItemLeft']}>
                     <span className={`${styles['tokenMixDot']} ${item.colorClass}`} aria-hidden="true" />
-                    <span className={styles['tokenMixName']}>{item.shortLabel}</span>
+                    <span className={styles['tokenMixName']}>{item.fullLabel}</span>
                   </span>
                   <span className={styles['tokenMixItemRight']}>
                     <b className={item.value === 0 ? `${styles['tokenMixVal']} ${styles['tokenMixValZero']}` : styles['tokenMixVal']}>

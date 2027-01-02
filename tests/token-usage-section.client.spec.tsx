@@ -487,14 +487,14 @@ describe('TokenUsageSection', () => {
     expect(screen.getByText('9.1%')).toBeTruthy()
     // Same four-bucket colour as the header chip: 9.1% is `critical`.
     expect(document.querySelector('[class*="band_critical"]')?.textContent).toBe('9.1%')
-    expect(screen.getAllByText('入').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('输入').length).toBeGreaterThan(0)
     // '30' matches the card value and possibly a y-axis tick; at least the card is there.
     expect(screen.getAllByText('30').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('出').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('输出').length).toBeGreaterThan(0)
     expect(screen.getByText('12')).toBeTruthy()
-    expect(screen.getAllByText('缓').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('缓存读').length).toBeGreaterThan(0)
     expect(screen.getByText('3')).toBeTruthy()
-    expect(screen.getAllByText('写').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('缓存写').length).toBeGreaterThan(0)
     expect(screen.getByText('2')).toBeTruthy()
     // The trend card: titled 趋势, the 1d window plotting the day's 24
     // hours with no plot pick (the hourly/daily segmented is gone).

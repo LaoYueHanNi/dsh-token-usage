@@ -239,7 +239,7 @@
  * between token counts and wider currency amounts keeps the row steady. */
 .kpiBand {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(312px, 28%, 344px);
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 30%, 380px);
   gap: 8px;
   align-items: stretch;
   min-width: 0;
@@ -412,6 +412,7 @@
   justify-content: space-between;
   gap: 6px;
   width: 100%;
+  min-width: 0;
   padding: 2px 4px;
   margin: 0;
   border: none;
@@ -432,6 +433,7 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .tokenMixItemRight {
@@ -473,6 +475,10 @@
 
 .tokenMixName {
   color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .tokenMixVal {
@@ -875,6 +881,7 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .tokenMixEmbedded .tokenMixItemRight {

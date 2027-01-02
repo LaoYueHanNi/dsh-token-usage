@@ -116,11 +116,11 @@ export function soloBucket(current: ReadonlySet<BucketKey>, bucket: BucketKey): 
   return new Set(BUCKET_DISPLAY_ORDER.filter(key => key !== bucket))
 }
 
-function bucketLabelKey(key: BucketKey): 'stat.input' | 'stat.output' | 'stat.cacheRead' | 'stat.cacheWrite' {
-  if (key === 'inputTokens') return 'stat.input'
-  if (key === 'outputTokens') return 'stat.output'
-  if (key === 'cacheReadTokens') return 'stat.cacheRead'
-  return 'stat.cacheWrite'
+function bucketLabelKey(key: BucketKey): 'view.tokenMix.input' | 'view.tokenMix.output' | 'view.tokenMix.cacheRead' | 'view.tokenMix.cacheWrite' {
+  if (key === 'inputTokens') return 'view.tokenMix.input'
+  if (key === 'outputTokens') return 'view.tokenMix.output'
+  if (key === 'cacheReadTokens') return 'view.tokenMix.cacheRead'
+  return 'view.tokenMix.cacheWrite'
 }
 
 function bucketDotClass(key: BucketKey): string {
