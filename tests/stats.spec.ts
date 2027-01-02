@@ -1321,6 +1321,7 @@ describe('attachCosts', () => {
         model: 'deepseek-chat',
         totals: expect.objectContaining({ requests: 1 }),
         cost: 2 + 4 + 0.125,
+        cacheSavedCost: 0.375,
       },
       {
         model: 'deepseek-reasoner',
@@ -1328,6 +1329,7 @@ describe('attachCosts', () => {
         cost: 0,
       },
     ])
+    expect(summary.cacheSavedCost).toBeCloseTo(0.375, 10)
     expect(summary.totalCost).toBe(2 + 4 + 0.125)
     expect(summary.unpricedModels).toEqual(['deepseek-reasoner'])
     expect(summary.pricing).toEqual(pricing)
@@ -1697,9 +1699,73 @@ describe('attachCosts peakBreakdown', () => {
 
     const unavailable = attachCosts({ dataDir: '/x', ...summary, costState: 'pricing-unavailable' }, discountPricing)
     expect(unavailable.peakBreakdown).toBeUndefined()
+    expect(unavailable.cacheSavedCost).toBeUndefined()
     expect(unavailable.bucketCosts).toBeUndefined()
     expect(unavailable.byDay[0]!.inputCost).toBeUndefined()
     expect(unavailable.byHour[0]!.inputCost).toBeUndefined()
+  })
+})
+
+describe('attachCosts cacheSavedCost', () => {
+  it('computes cache savings per rate row with multiplier, skips excluded providers and non-discount cache rates, and omits when costState is not ready', () => {
+    const pricing: PricingTable = {
+      'm-discount': {
+        base: { inputPerMillion: 4, outputPerMillion: 8, cacheReadPerMillion: 1 },
+        contextTiers: [],
+        dailySlots: [],
+        timeRules: [],
+      },
+      'm-flat-cache': {
+        base: { inputPerMillion: 4, outputPerMillion: 8, cacheReadPerMillion: 4 },
+        contextTiers: [],
+        dailySlots: [],
+        timeRules: [],
+      },
+      'm-no-cache-rate': {
+        base: { inputPerMillion: 4, outputPerMillion: 8 },
+        contextTiers: [],
+        dailySlots: [],
+        timeRules: [],
+      },
+    }
+    const baseTime = Date.UTC(2026, 0, 15, 2)
+    const raw = summarizeRecords([
+      { ...record(baseTime, 'm-discount', { input: 100_000, cacheRead: 2_000_000 }), provider: 'p-main' },
+      { ...record(baseTime + 1000, 'm-discount', { input: 100_000, cacheRead: 1_000_000 }), provider: 'p-half' },
+      { ...record(baseTime + 2000, 'm-discount', { input: 100_000, cacheRead: 5_000_000 }), provider: 'p-excl' },
+      { ...record(baseTime + 3000, 'm-flat-cache', { input: 100_000, cacheRead: 1_000_000 }), provider: 'p-main' },
+      { ...record(baseTime + 4000, 'm-no-cache-rate', { input: 100_000, cacheRead: 1_000_000 }), provider: 'p-main' },
+    ])
+    const costed = attachCosts(
+      { dataDir: '/x', ...raw },
+      pricing,
+      new Map(),
+      undefined,
+      new Set(['p-excl']),
+      new Map([['p-half', 0.5]]),
+    )
+    // p-main: 2M * (4 - 1) / 1M * 1 = 6; p-half: 1M * (4 - 1) / 1M * 0.5 = 1.5; p-excl excluded; flat/no-cache-rate = 0
+    expect(costed.cacheSavedCost).toBeCloseTo(7.5, 10)
+    expect(costed.byDay[0]!.cacheSavedCost).toBeCloseTo(7.5, 10)
+    expect(costed.byModel.find(r => r.model === 'm-discount')?.cacheSavedCost).toBeCloseTo(7.5, 10)
+    expect(costed.byModel.find(r => r.model === 'm-flat-cache')?.cacheSavedCost).toBeUndefined()
+    expect(costed.byModel.find(r => r.model === 'm-no-cache-rate')?.cacheSavedCost).toBeUndefined()
+    expect(costed.byProvider.find(r => r.provider === 'p-main')?.cacheSavedCost).toBeCloseTo(6, 10)
+    expect(costed.byProvider.find(r => r.provider === 'p-half')?.cacheSavedCost).toBeCloseTo(1.5, 10)
+    expect(costed.byProvider.find(r => r.provider === 'p-excl')?.cacheSavedCost).toBeUndefined()
+
+    const unready = attachCosts(
+      { dataDir: '/x', ...raw, costState: 'history-incomplete' },
+      pricing,
+      new Map(),
+      undefined,
+      new Set(['p-excl']),
+      new Map([['p-half', 0.5]]),
+    )
+    expect(unready.cacheSavedCost).toBeUndefined()
+    expect(unready.byDay[0]!.cacheSavedCost).toBeUndefined()
+    expect(unready.byModel.every(r => r.cacheSavedCost === undefined)).toBe(true)
+    expect(unready.byProvider.every(r => r.cacheSavedCost === undefined)).toBe(true)
   })
 })
 

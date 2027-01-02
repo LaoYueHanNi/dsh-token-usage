@@ -246,6 +246,7 @@ interface CompactGroupRow {
   sideConversationCount?: number
   sideConversationCost?: number
   costExcluded?: boolean
+  cacheSavedCost?: number
 }
 
 interface CompactComparisonDailyAvg {
@@ -1006,6 +1007,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
               excludedCost: { type: 'number' },
               peakCost: { type: 'number' },
               peakCostRatio: { type: 'number' },
+              cacheSavedCost: { type: 'number' },
             },
           },
           excludedProviders: {
@@ -1105,6 +1107,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
                 sideConversationCount: { type: 'integer' },
                 sideConversationCost: { type: 'number' },
                 costExcluded: { type: 'boolean' },
+                cacheSavedCost: { type: 'number' },
               },
             },
           },
@@ -1654,6 +1657,9 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
             peakCostRatio: summary.totalCost > 0 ? roundRatio(peakCostRmb / summary.totalCost) : 0,
           }
           : {}),
+        ...(costReady && summary.cacheSavedCost !== undefined && summary.cacheSavedCost > 0
+          ? { cacheSavedCost: roundCost(summary.cacheSavedCost, currency, usdExchangeRate) }
+          : {}),
       }
 
       const comparisonBlock = wantComparison && loaded.periodComparison !== undefined
@@ -1694,6 +1700,9 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
                   ? roundRatio(row.peakCost / row.cost)
                   : 0
               }
+              if (costReady && row.cacheSavedCost !== undefined && row.cacheSavedCost > 0) {
+                base.cacheSavedCost = roundCost(row.cacheSavedCost, currency, usdExchangeRate)
+              }
               return base
             })
             break
@@ -1708,9 +1717,13 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
             break
           }
           case 'model':
-            rows = summary.byModel.map(row =>
-              buildCompactGroupBase(row.model, row.totals, row.cost, costReady, currency, usdExchangeRate),
-            )
+            rows = summary.byModel.map((row) => {
+              const base = buildCompactGroupBase(row.model, row.totals, row.cost, costReady, currency, usdExchangeRate)
+              if (costReady && row.cacheSavedCost !== undefined && row.cacheSavedCost > 0) {
+                base.cacheSavedCost = roundCost(row.cacheSavedCost, currency, usdExchangeRate)
+              }
+              return base
+            })
             break
           case 'session': {
             const allSessionRows = buildSessionRows(summary, meta, Infinity, undefined, canonical, false)
@@ -1738,6 +1751,9 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
                 if (display !== row.provider) base.label = display
               }
               if (row.costExcluded === true) base.costExcluded = true
+              if (costReady && row.cacheSavedCost !== undefined && row.cacheSavedCost > 0) {
+                base.cacheSavedCost = roundCost(row.cacheSavedCost, currency, usdExchangeRate)
+              }
               return base
             })
             break

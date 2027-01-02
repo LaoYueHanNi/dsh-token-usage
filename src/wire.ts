@@ -680,6 +680,9 @@ export interface UsageDayRow {
   /** Billed cost (¥) of peak-slot requests (`rate.slot >= 0`) on this day;
    * present only when pricing is ready and at least one peak request billed > 0. */
   peakCost?: number
+  /** Estimated cost saved (¥) by cache reads relative to input rates on this day;
+   * present only when pricing is ready and saving > 0. */
+  cacheSavedCost?: number
 }
 
 /** One active calendar day cell in the trend card's multi-week heatmap. */
@@ -1945,6 +1948,9 @@ export type CostedModelRow = UsageModelRow & {
   excludedCost?: number
   /** True when every request on this model came from excluded-cost providers. */
   allCostExcluded?: true
+  /** Estimated cost saved (¥) by cache reads relative to input rates on this model;
+   * present only when pricing is ready and saving > 0. */
+  cacheSavedCost?: number
 }
 
 /** A per-provider row carrying its billed cost (¥), folded from the rate
@@ -1957,6 +1963,9 @@ export type CostedProviderRow = UsageProviderRow & {
   excludedCost?: number
   /** True when this named provider matches the active excluded-cost provider set. */
   costExcluded?: true
+  /** Estimated cost saved (¥) by cache reads relative to input rates on this provider;
+   * present only when pricing is ready and saving > 0. */
+  cacheSavedCost?: number
 }
 
 /** A per-session aggregation cell carrying its billed cost (¥); 0 when the
@@ -2216,6 +2225,9 @@ export interface CostedSummary extends Omit<TokenSummary, 'hourRateRows'> {
    * search tokens are already inside the totals above; these counters are
    * never billing units. */
   web: WebSearchSummary
+  /** Estimated cost saved (¥) by cache reads relative to input rates over the active window;
+   * omitted when pricing is not ready or saving is 0. */
+  cacheSavedCost?: number
 }
 
 /** The full stats payload served at {@link STATS_PATH}. A discriminated
@@ -2391,6 +2403,9 @@ export interface SessionChipStatsPayload extends StatsCostTotalsFields {
   /** Pre-send prompt-cache survival anchor and hierarchical prediction for the
    * focused root session (`fields=chip`); omitted when the session has no valid anchor. */
   cacheSurvival?: PreSendCacheSnapshot
+  /** Estimated cost saved (¥) by cache reads relative to input rates;
+   * omitted when pricing is not ready or saving is 0. */
+  cacheSavedCost?: number
 }
 
 /** Session-detail payload (`fields=session` with a session selector): extends

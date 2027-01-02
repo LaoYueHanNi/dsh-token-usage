@@ -85,6 +85,7 @@ describe('csv-export', () => {
         totals: { requests: 10, failures: 2, inputTokens: 100, outputTokens: 50, cacheReadTokens: 300, cacheWriteTokens: 100 },
         cost: 16,
         peakCost: 4,
+        cacheSavedCost: 8,
       },
       {
         day: '2026-12-07',
@@ -97,15 +98,15 @@ describe('csv-export', () => {
     expect(zh.endsWith('\r\n')).toBe(true)
     const zhLines = zh.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
     expect(zhLines).toEqual([
-      '日期,请求数,失败数,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),峰时占比(%),费用(USD)',
-      '2026-12-06,10,2,550,100,300,100,50,60.0,25.0,2.0000',
-      '2026-12-07,1,0,0,0,0,0,0,0.0,0.0,0.0000',
+      '日期,请求数,失败数,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),峰时占比(%),费用(USD),缓存节省(USD)',
+      '2026-12-06,10,2,550,100,300,100,50,60.0,25.0,2.0000,1.0000',
+      '2026-12-07,1,0,0,0,0,0,0,0.0,0.0,0.0000,0.0000',
     ])
 
     const enUnready = exportDailyCsv(rows, baseCtx({ lang: 'en', currency: 'CNY', costReady: false }))
     const enLines = enUnready.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
-    expect(enLines[0]).toBe('Date,Requests,Failures,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Peak Cost Share (%),Cost (CNY)')
-    expect(enLines[1]).toBe('2026-12-06,10,2,550,100,300,100,50,60.0,,')
+    expect(enLines[0]).toBe('Date,Requests,Failures,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Peak Cost Share (%),Cost (CNY),Cache Saved (CNY)')
+    expect(enLines[1]).toBe('2026-12-06,10,2,550,100,300,100,50,60.0,,,')
   })
 
   it('exports project, model, session, and provider CSVs in zh and en', () => {
@@ -129,6 +130,7 @@ describe('csv-export', () => {
         model: '=evil-model',
         totals: { requests: 5, failures: 1, inputTokens: 50, outputTokens: 25, cacheReadTokens: 50, cacheWriteTokens: 0 },
         cost: 2.5,
+        cacheSavedCost: 1.25,
         perf: { tokensPerSec: 42.34, firstTokenMs: 312.6, latencyMs: 1200, timedRequests: 5, samples: 5 },
       },
       {
@@ -138,9 +140,9 @@ describe('csv-export', () => {
       },
     ], baseCtx({ lang: 'en' }))
     expect(modelCsv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)).toEqual([
-      'Model,Requests,Failures,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Avg TTFT (ms),Avg Speed (tok/s),Cost (CNY)',
-      "'=evil-model,5,1,125,50,50,0,25,50.0,313,42.3,2.5000",
-      'deepseek-chat,1,0,15,10,0,0,5,0.0,,,0.5000',
+      'Model,Requests,Failures,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Avg TTFT (ms),Avg Speed (tok/s),Cost (CNY),Cache Saved (CNY)',
+      "'=evil-model,5,1,125,50,50,0,25,50.0,313,42.3,2.5000,1.2500",
+      'deepseek-chat,1,0,15,10,0,0,5,0.0,,,0.5000,0.0000',
     ])
 
     const activeMs = new Date(2026, 11, 6, 14, 30, 0).getTime()
@@ -162,13 +164,13 @@ describe('csv-export', () => {
     ])
 
     const providerCsv = exportProviderCsv([
-      { provider: 'ds-main', totals: { requests: 2, failures: 0, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
+      { provider: 'ds-main', totals: { requests: 2, failures: 0, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1, cacheSavedCost: 0.5 },
       { provider: '', totals: { requests: 1, failures: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0 },
     ], { ...baseCtx({ lang: 'en' }), providerNames: { 'ds-main': 'DeepSeek Official' } })
     expect(providerCsv.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)).toEqual([
-      'Provider,Route Key,Requests,Failures,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Billing Status,Cost (CNY)',
-      'DeepSeek Official,ds-main,2,0,15,10,0,0,5,0.0,Included,1.0000',
-      'Unattributed,,1,1,0,0,0,0,0,0.0,Included,0.0000',
+      'Provider,Route Key,Requests,Failures,Total Tokens,Input,Cache Read,Cache Write,Output,Cache Hit Rate (%),Billing Status,Cost (CNY),Cache Saved (CNY)',
+      'DeepSeek Official,ds-main,2,0,15,10,0,0,5,0.0,Included,1.0000,0.5000',
+      'Unattributed,,1,1,0,0,0,0,0,0.0,Included,0.0000,0.0000',
     ])
 
     const providerZh = exportProviderCsv([
@@ -176,9 +178,9 @@ describe('csv-export', () => {
       { provider: 'ds-main', totals: { requests: 1, failures: 0, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 1 },
     ], { ...baseCtx({ lang: 'zh' }), providerNames: { 'sub-plan': '包月订阅' } })
     expect(providerZh.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)).toEqual([
-      '供应商,路由键,请求数,失败数,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),计费状态,费用(CNY)',
-      '包月订阅,sub-plan,3,0,150,100,0,0,50,0.0,不计入,0.0000',
-      'ds-main,ds-main,1,0,15,10,0,0,5,0.0,计入,1.0000',
+      '供应商,路由键,请求数,失败数,总Token,输入,缓存读,缓存写,输出,缓存命中率(%),计费状态,费用(CNY),缓存节省(CNY)',
+      '包月订阅,sub-plan,3,0,150,100,0,0,50,0.0,不计入,0.0000,0.0000',
+      'ds-main,ds-main,1,0,15,10,0,0,5,0.0,计入,1.0000,0.0000',
     ])
   })
 

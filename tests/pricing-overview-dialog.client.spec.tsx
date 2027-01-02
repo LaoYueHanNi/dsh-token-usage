@@ -713,4 +713,116 @@ describe('PricingOverviewDialog', () => {
     expect(within(directDetail).getByRole('tab', { name: 'OpenCode Go' }).getAttribute('aria-selected')).toBe('true')
     expect(within(directDetail).getByText('￥2.10')).toBeTruthy()
   })
+
+  it('fills actual dashboard usage buckets, tracks exact aria-pressed match, and sorts provider subrows by simulated cost', async () => {
+    const providerModel: PricingOverviewModel = {
+      modelId: 'deepseek-v4.1-flash-fast',
+      family: 'deepseek',
+      aliasPatterns: [],
+      providerOnly: true,
+      rules: {
+        base: { inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0, cacheWritePerMillion: 0 },
+        contextTiers: [],
+        dailySlots: [],
+        timeRules: [],
+      },
+      providers: [
+        {
+          providerId: 'expensive',
+          rules: {
+            base: { inputPerMillion: 10, outputPerMillion: 20, cacheReadPerMillion: 2, cacheWritePerMillion: 5 },
+            contextTiers: [],
+            dailySlots: [],
+            timeRules: [],
+          },
+        },
+        {
+          providerId: 'cheap',
+          rules: {
+            base: { inputPerMillion: 1, outputPerMillion: 2, cacheReadPerMillion: 0.2, cacheWritePerMillion: 0.5 },
+            contextTiers: [],
+            dailySlots: [],
+            timeRules: [],
+          },
+        },
+      ],
+    }
+    stubFetch(async () => ({
+      ok: true,
+      json: async () => ({
+        ...OVERVIEW,
+        providers: {
+          expensive: { label: 'Expensive Route', kind: 'gateway' },
+          cheap: { label: 'Cheap Route', kind: 'gateway' },
+        },
+        models: [providerModel, ...OVERVIEW.models],
+      }),
+    }))
+
+    // Zero actual usage hides the button cleanly.
+    const emptyRender = render(
+      <PricingOverviewDialog
+        usedModels={USED}
+        view={{ symbol: '￥', rate: 1 }}
+        actualUsage={{ inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, cacheWriteTokens: 0 }}
+        onClose={() => {}}
+        t={t}
+      />,
+    )
+    const emptyDialog = await screen.findByRole('dialog', { name: '定价表' })
+    expect(within(emptyDialog).queryByRole('button', { name: '填入当前真实用量' })).toBeNull()
+    emptyRender.unmount()
+
+    render(
+      <PricingOverviewDialog
+        usedModels={USED}
+        view={{ symbol: '￥', rate: 1 }}
+        actualUsage={{
+          inputTokens: 1_500_000,
+          cacheReadTokens: 8_500_000,
+          outputTokens: 250_000,
+          cacheWriteTokens: 100_000,
+          actualCost: 12.34,
+          rangeLabel: '2026-12-01 ~ 2026-12-07',
+        }}
+        onClose={() => {}}
+        nowMs={Date.UTC(2026, 9, 8, 4, 30)}
+        t={t}
+      />,
+    )
+    const dialog = await screen.findByRole('dialog', { name: '定价表' })
+    const actualBtn = within(dialog).getByRole('button', { name: '填入当前真实用量' })
+    expect(actualBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(actualBtn.title).toContain('2026-12-01 ~ 2026-12-07')
+    expect(actualBtn.title).toContain('实际 12.34￥')
+    expect(actualBtn.title).toContain('缓存写 100K')
+
+    fireEvent.click(actualBtn)
+    expect(actualBtn.getAttribute('aria-pressed')).toBe('true')
+    expect((within(dialog).getByLabelText('输入') as HTMLInputElement).value).toBe('1.5')
+    expect((within(dialog).getByLabelText('缓存读') as HTMLInputElement).value).toBe('8.5')
+    expect((within(dialog).getByLabelText('输出') as HTMLInputElement).value).toBe('250')
+    expect((within(dialog).getByLabelText('缓存写') as HTMLInputElement).value).toBe('100')
+
+    // Switching bucket unit preserves exact token match.
+    fireEvent.click(within(dialog).getByRole('button', { name: '输入（K）' }))
+    expect((within(dialog).getByLabelText('输入') as HTMLInputElement).value).toBe('1500')
+    expect(actualBtn.getAttribute('aria-pressed')).toBe('true')
+
+    // Manual edit un-presses actual usage button.
+    fireEvent.change(within(dialog).getByLabelText('输出'), { target: { value: '260' } })
+    expect(actualBtn.getAttribute('aria-pressed')).toBe('false')
+
+    // Quick sort chip cycles family -> asc -> desc -> family and sorts provider subrows accordingly.
+    fireEvent.click(actualBtn)
+    const providerRow = within(dialog).getByRole('button', { name: '查看 deepseek-v4.1-flash-fast 定价' })
+    fireEvent.click(within(providerRow).getByRole('button', { name: '展开定价条件' }))
+    const sortChip = within(dialog).getByRole('button', { name: '按费用排' })
+    fireEvent.click(sortChip)
+    expect(sortChip.textContent).toBe('费用 ↑')
+    expect(dialog.textContent!.indexOf('Cheap Route')).toBeLessThan(dialog.textContent!.indexOf('Expensive Route'))
+    fireEvent.click(sortChip)
+    expect(sortChip.textContent).toBe('费用 ↓')
+    expect(dialog.textContent!.indexOf('Expensive Route')).toBeLessThan(dialog.textContent!.indexOf('Cheap Route'))
+  })
 })

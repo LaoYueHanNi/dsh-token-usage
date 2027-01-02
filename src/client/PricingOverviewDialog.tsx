@@ -54,6 +54,16 @@ interface SimScenario {
   cacheWriteTokens: number
 }
 
+/** Open-time snapshot of the dashboard's filtered token totals for one-click
+ * pricing comparison. */
+export interface ActualUsageSnapshot extends SimScenario {
+  /** Billed cost (¥) of the filtered window when pricing is ready; shown only
+   * inside the hover title. */
+  actualCost?: number | undefined
+  /** Short human summary of the active date/filter range for the hover title. */
+  rangeLabel?: string | undefined
+}
+
 /** One preset usage case of the simulated-cost column: raw token buckets
  * plus its short scenario description key. A case button's hover title
  * derives from the data (input-side total, cache-hit share, output). */
@@ -200,7 +210,7 @@ export function hitNodeOf(
  * button's hover title. */
 function scenarioLabel(scenario: SimScenario, t: TranslateNS<'token-usage'>): { inputLine: string; outputLine: string } {
   const total = scenario.inputTokens + scenario.cacheReadTokens
-  const pct = Math.round((scenario.cacheReadTokens / total) * 100)
+  const pct = total > 0 ? Math.round((scenario.cacheReadTokens / total) * 100) : 0
   return {
     inputLine: `${t('pricing.simInput', { tokens: formatTokens(total) })}${t('pricing.simCache', { pct: String(pct) })}`,
     outputLine: t('pricing.simOutput', { tokens: formatTokens(scenario.outputTokens) }),
@@ -263,9 +273,10 @@ function fetchPricingOverview(signal: AbortSignal): Promise<PricingOverviewPaylo
  * page's display currency. Mounts only while open; every close path
  * funnels through the dialog's `close` event, which unmounts it.
  */
-export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fixedNowMs }: {
+export function PricingOverviewDialog({ usedModels, view, actualUsage, onClose, t, nowMs: fixedNowMs }: {
   usedModels: ReadonlySet<string>
   view: CurrencyView
+  actualUsage?: ActualUsageSnapshot | undefined
   onClose: () => void
   t: TranslateNS<'token-usage'>
   /** Optional fixed wall clock (epoch ms) for deterministic tests. */
@@ -330,6 +341,27 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
     && candidate.cacheReadTokens === scenario.cacheReadTokens
     && candidate.outputTokens === scenario.outputTokens
     && candidate.cacheWriteTokens === scenario.cacheWriteTokens)
+  const hasActualUsage = actualUsage !== undefined
+    && (actualUsage.inputTokens + actualUsage.cacheReadTokens + actualUsage.outputTokens + actualUsage.cacheWriteTokens > 0)
+  const isActualPressed = hasActualUsage
+    && actualUsage.inputTokens === scenario.inputTokens
+    && actualUsage.cacheReadTokens === scenario.cacheReadTokens
+    && actualUsage.outputTokens === scenario.outputTokens
+    && actualUsage.cacheWriteTokens === scenario.cacheWriteTokens
+  const actualTitle = useMemo(() => {
+    if (!hasActualUsage || actualUsage === undefined) return ''
+    const label = scenarioLabel(actualUsage, t)
+    const parts: string[] = []
+    if (actualUsage.rangeLabel !== undefined && actualUsage.rangeLabel !== '') parts.push(actualUsage.rangeLabel)
+    parts.push(`${label.inputLine} ${label.outputLine}`)
+    if (actualUsage.cacheWriteTokens > 0) {
+      parts.push(t('pricing.simActualCacheWrite', { tokens: formatTokens(actualUsage.cacheWriteTokens) }))
+    }
+    if (actualUsage.actualCost !== undefined && actualUsage.actualCost > 0) {
+      parts.push(t('pricing.simActualCost', { cost: formatCost(actualUsage.actualCost, view) }))
+    }
+    return parts.join(' · ')
+  }, [hasActualUsage, actualUsage, t, view])
   // Search filters rows and keeps the family sort order; the cost sort
   // (a stable sort) reorders afterwards, so equal-cost rows keep the
   // family order and the search never fights the sort. Cost = the main
@@ -425,8 +457,23 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
       }
     })
       .filter(({ model }) => query === '' || matchesPricingSearch(model, query, pricingProviders))
-    if (sortMode === 'family') return withCost
-    return [...withCost].sort((a, b) => (sortMode === 'cost-desc' ? b.cost - a.cost : a.cost - b.cost))
+    const orderedRows = sortMode === 'family'
+      ? withCost
+      : [...withCost].sort((a, b) => (
+        sortMode === 'cost-desc'
+          ? (b.maxCost ?? b.cost) - (a.maxCost ?? a.cost)
+          : a.cost - b.cost
+      ))
+    if (sortMode === 'family') return orderedRows
+    return orderedRows.map(row => {
+      const providerSpecials = row.specials.filter(s => s.kind === 'provider')
+      if (providerSpecials.length <= 1) return row
+      const nonProviderSpecials = row.specials.filter(s => s.kind !== 'provider')
+      const sortedProviders = [...providerSpecials].sort((a, b) => (
+        sortMode === 'cost-desc' ? b.cost - a.cost : a.cost - b.cost
+      ))
+      return { ...row, specials: [...nonProviderSpecials, ...sortedProviders] }
+    })
   }, [sorted, scenario, query, sortMode, ctxTokens, nowMs, pricingProviders])
   const anyDailySlots = useMemo(
     () => rows.some(({ model }) => hasDailySlots(model.rules) || (model.providers?.some(entry => hasDailySlots(entry.rules)) ?? false)),
@@ -619,6 +666,42 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
                   </button>
                 )
               })}
+              {hasActualUsage && actualUsage !== undefined
+                ? (
+                  <button
+                    type="button"
+                    className={`${styles['scenario']} ${styles['scenarioActual']}`}
+                    aria-pressed={isActualPressed}
+                    aria-label={t('pricing.simActual')}
+                    title={actualTitle}
+                    onClick={() => { setBuckets(bucketsOfCase(actualUsage)) }}
+                  >
+                    <span className={`${styles['scenarioDot']} ${styles['scenarioActualDot']}`} aria-hidden="true" />
+                    <span className={styles['scenarioName']}>{t('pricing.simActualShort')}</span>
+                    {actualUsage.actualCost !== undefined && actualUsage.actualCost > 0
+                      ? <span className={styles['scenarioDesc']}>{t('pricing.simActualCost', { cost: formatCost(actualUsage.actualCost, view) })}</span>
+                      : null}
+                  </button>
+                )
+                : null}
+              <button
+                type="button"
+                className={`${styles['scenario']} ${styles['scenarioSort']}`}
+                aria-pressed={sortMode !== 'family'}
+                title={t('pricing.simSortTitle')}
+                onClick={() => {
+                  setSortMode(previous =>
+                    previous === 'family' ? 'cost-asc' : previous === 'cost-asc' ? 'cost-desc' : 'family')
+                }}
+              >
+                <span className={styles['scenarioName']}>
+                  {sortMode === 'cost-asc'
+                    ? t('pricing.simSortAsc')
+                    : sortMode === 'cost-desc'
+                      ? t('pricing.simSortDesc')
+                      : t('pricing.simSortIdle')}
+                </span>
+              </button>
             </div>
             <div className={styles['tableWrap']}>
               <table className={styles['table']} aria-label={t('pricing.table')}>

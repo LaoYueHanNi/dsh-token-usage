@@ -663,6 +663,17 @@ describe('createStatsRoute', () => {
     }
     expect(sessBody.peakBreakdown?.peakCost).toBeCloseTo(60.9 / 1_000_000, 12)
     expect(sessBody.peakBreakdown?.offPeakSaving).toBeCloseTo((60.9 - 20.3) / 1_000_000, 12)
+    // Expected cacheSavedCost: peak 3*(3-0.3)/1e6 + off-peak 3*(1-0.1)/1e6 = 10.8 / 1e6.
+    const fullWithSaved = body as { cacheSavedCost?: number }
+    expect(fullWithSaved.cacheSavedCost).toBeCloseTo(10.8 / 1_000_000, 12)
+    const sessWithSaved = sessBody as { cacheSavedCost?: number }
+    expect(sessWithSaved.cacheSavedCost).toBeCloseTo(10.8 / 1_000_000, 12)
+
+    // Session-scoped `fields=chip` also carries cacheSavedCost.
+    const chipRes = fakeResponse()
+    await route.handler(fakeRequest({ url: `${STATS_PATH}?sessionId=s1&fields=chip` }), chipRes.res)
+    const chipBody = JSON.parse(chipRes.captured.body) as { cacheSavedCost?: number }
+    expect(chipBody.cacheSavedCost).toBeCloseTo(10.8 / 1_000_000, 12)
   })
 
   it('recomputes costs after filtering, dropping other models from the totals', async () => {

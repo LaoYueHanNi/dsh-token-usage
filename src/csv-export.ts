@@ -168,8 +168,8 @@ function finalizeCsv(rows: readonly (readonly string[])[]): string {
  */
 export function exportDailyCsv(rows: readonly UsageDayRow[], ctx: CsvExportContext): string {
   const header = ctx.lang === 'en'
-    ? ['Date', 'Requests', 'Failures', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Peak Cost Share (%)', `Cost (${ctx.currency})`]
-    : ['日期', '请求数', '失败数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '峰时占比(%)', `费用(${ctx.currency})`]
+    ? ['Date', 'Requests', 'Failures', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Peak Cost Share (%)', `Cost (${ctx.currency})`, `Cache Saved (${ctx.currency})`]
+    : ['日期', '请求数', '失败数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '峰时占比(%)', `费用(${ctx.currency})`, `缓存节省(${ctx.currency})`]
   const lines: string[][] = [header]
   for (const row of rows) {
     const peakShare = ctx.costReady && row.cost !== undefined && row.cost > 0
@@ -187,6 +187,7 @@ export function exportDailyCsv(rows: readonly UsageDayRow[], ctx: CsvExportConte
       formatCsvNumberCell(cacheHitPercent(row.totals), 1),
       formatCsvNumberCell(peakShare, 1),
       formatCsvCostCell(row.cost, ctx),
+      formatCsvCostCell(ctx.costReady ? (row.cacheSavedCost ?? 0) : undefined, ctx),
     ])
   }
   return finalizeCsv(lines)
@@ -229,8 +230,8 @@ export function exportProjectCsv(rows: readonly ProjectUsageRow[], ctx: CsvExpor
  */
 export function exportModelCsv(rows: readonly CostedModelRow[], ctx: CsvExportContext): string {
   const header = ctx.lang === 'en'
-    ? ['Model', 'Requests', 'Failures', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Avg TTFT (ms)', 'Avg Speed (tok/s)', `Cost (${ctx.currency})`]
-    : ['模型', '请求数', '失败数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '平均首字(ms)', '平均速度(tok/s)', `费用(${ctx.currency})`]
+    ? ['Model', 'Requests', 'Failures', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Avg TTFT (ms)', 'Avg Speed (tok/s)', `Cost (${ctx.currency})`, `Cache Saved (${ctx.currency})`]
+    : ['模型', '请求数', '失败数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '平均首字(ms)', '平均速度(tok/s)', `费用(${ctx.currency})`, `缓存节省(${ctx.currency})`]
   const lines: string[][] = [header]
   for (const row of rows) {
     lines.push([
@@ -246,6 +247,7 @@ export function exportModelCsv(rows: readonly CostedModelRow[], ctx: CsvExportCo
       row.perf !== undefined ? formatCsvNumberCell(Math.round(row.perf.firstTokenMs)) : '',
       row.perf !== undefined ? formatCsvNumberCell(row.perf.tokensPerSec, 1) : '',
       formatCsvCostCell(row.cost, ctx),
+      formatCsvCostCell(ctx.costReady ? (row.cacheSavedCost ?? 0) : undefined, ctx),
     ])
   }
   return finalizeCsv(lines)
@@ -303,8 +305,8 @@ export function exportProviderCsv(
   ctx: CsvExportContext & { providerNames?: Readonly<ProviderNameIndex> },
 ): string {
   const header = ctx.lang === 'en'
-    ? ['Provider', 'Route Key', 'Requests', 'Failures', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Billing Status', `Cost (${ctx.currency})`]
-    : ['供应商', '路由键', '请求数', '失败数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '计费状态', `费用(${ctx.currency})`]
+    ? ['Provider', 'Route Key', 'Requests', 'Failures', 'Total Tokens', 'Input', 'Cache Read', 'Cache Write', 'Output', 'Cache Hit Rate (%)', 'Billing Status', `Cost (${ctx.currency})`, `Cache Saved (${ctx.currency})`]
+    : ['供应商', '路由键', '请求数', '失败数', '总Token', '输入', '缓存读', '缓存写', '输出', '缓存命中率(%)', '计费状态', `费用(${ctx.currency})`, `缓存节省(${ctx.currency})`]
   const unattributed = ctx.lang === 'en' ? 'Unattributed' : '未归属'
   const lines: string[][] = [header]
   for (const row of rows) {
@@ -324,6 +326,7 @@ export function exportProviderCsv(
       formatCsvNumberCell(cacheHitPercent(row.totals), 1),
       escapeCsvTextCell(billingStatusLabel(row.costExcluded, ctx.lang)),
       formatCsvCostCell(row.cost, ctx),
+      formatCsvCostCell(ctx.costReady ? (row.cacheSavedCost ?? 0) : undefined, ctx),
     ])
   }
   return finalizeCsv(lines)

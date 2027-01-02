@@ -64,7 +64,8 @@ import { GlobalQuotaPanel } from './GlobalQuotaPanel.tsx'
 import { OverheadRows } from './OverheadRows.tsx'
 import { OverviewBoard } from './OverviewBoard.tsx'
 import { PricingDialog } from './PricingDialog.tsx'
-import { PricingOverviewDialog } from './PricingOverviewDialog.tsx'
+import { PricingOverviewDialog, type ActualUsageSnapshot } from './PricingOverviewDialog.tsx'
+import { costsAvailable } from './PricingStatus.tsx'
 import { CacheSurvivalDialog } from './CacheSurvivalDialog.tsx'
 import { PricingAssociationProvider } from './PricingAssociations.tsx'
 import { usePricingAssociationRefresh } from './pricing-associations.ts'
@@ -674,6 +675,7 @@ export function TokenUsageSection({
   const [pricingTableOpen, setPricingTableOpen] = useState(false)
   const [cacheSurvivalOpen, setCacheSurvivalOpen] = useState(false)
   const [usedSnapshot, setUsedSnapshot] = useState<ReadonlySet<string>>(() => new Set())
+  const [actualUsageSnapshot, setActualUsageSnapshot] = useState<ActualUsageSnapshot | undefined>(undefined)
   const annualWindow = useMemo(
     () => (variant === 'page' ? resolveAnnualWindow() : { active: false, year: null, preview: false }),
     [variant],
@@ -895,7 +897,7 @@ export function TokenUsageSection({
   if (state.status === 'ready') lastSummary.current = state.value
   const retainedView = lastSummary.current !== null ? currencyViewOf(lastSummary.current) : { symbol: '￥' as const, rate: 1 }
   const pricingOverview = pricingTableOpen ? <PricingOverviewDialog usedModels={usedSnapshot} view={retainedView}
-    onClose={() => setPricingTableOpen(false)} t={t} /> : null
+    actualUsage={actualUsageSnapshot} onClose={() => setPricingTableOpen(false)} t={t} /> : null
   const cacheSurvivalDialog = cacheSurvivalOpen
     ? <CacheSurvivalDialog onClose={() => setCacheSurvivalOpen(false)} t={t} />
     : null
@@ -1137,6 +1139,26 @@ export function TokenUsageSection({
         onCacheSurvival={() => setCacheSurvivalOpen(true)}
         onPricingTable={() => {
           setUsedSnapshot(new Set(state.value.byModel.map(row => row.model)))
+          const totals = state.value.total
+          const hasTokens = totals.inputTokens + totals.cacheReadTokens + totals.outputTokens + totals.cacheWriteTokens > 0
+          const rangeText = filters.from !== '' && filters.to !== ''
+            ? (filters.from === filters.to ? filters.from : `${filters.from} ~ ${filters.to}`)
+            : t('filter.allDates')
+          const parts = [rangeText]
+          if (filters.model !== '') parts.push(filters.model)
+          else if (filters.provider !== '') {
+            parts.push(filters.provider === MISSING_PROVIDER_KEY ? t('byProvider.unattributed') : filters.provider)
+          }
+          setActualUsageSnapshot(hasTokens
+            ? {
+              inputTokens: totals.inputTokens,
+              cacheReadTokens: totals.cacheReadTokens,
+              outputTokens: totals.outputTokens,
+              cacheWriteTokens: totals.cacheWriteTokens,
+              ...(costsAvailable(state.value.costState) ? { actualCost: state.value.totalCost } : {}),
+              rangeLabel: parts.join(' · '),
+            }
+            : undefined)
           setPricingTableOpen(true)
         }}
         t={t}
@@ -1181,6 +1203,7 @@ export function TokenUsageSection({
               excludedProviderCount={state.value.excludedProviderCount}
               bucketCosts={state.value.bucketCosts}
               peakBreakdown={state.value.peakBreakdown}
+              cacheSavedCost={state.value.cacheSavedCost}
               {...(activePeakSlots.length > 0 ? { peakSlots: activePeakSlots } : {})}
               costState={state.value.costState}
               pricingUnavailableReason={state.value.pricingUnavailableReason}

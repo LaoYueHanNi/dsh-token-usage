@@ -1216,12 +1216,16 @@ export function attachCosts(
   const dayCosts = new Map<string, number>()
   const dayBucketCosts = new Map<string, BucketCosts>()
   const dayPeakCosts = new Map<string, number>()
+  const dayCacheSavedCosts = new Map<string, number>()
+  const modelCacheSavedCosts = new Map<string, number>()
   const providerCosts = new Map<string, number>()
+  const providerCacheSavedCosts = new Map<string, number>()
   const providerExcludedCosts = new Map<string, number>()
   const pricedExcludedProviders = new Set<string>()
   const excludedProvidersInWindow = new Set<string>()
   const bucketCosts = emptyBucketCosts()
   let totalCost = 0
+  let cacheSavedCost = 0
   let excludedCost = 0
   let peakCost = 0
   let offPeakCost = 0
@@ -1312,7 +1316,8 @@ export function attachCosts(
       }
     }
     const multiplier = resolveProviderCostMultiplier(row.provider, excludedCostProviders, providerCostMultipliers)
-    const rowBuckets = scaleBucketCosts(costBucketsOf(row.totals, ratesForKey(rules, row.rate)), multiplier)
+    const rowRates = ratesForKey(rules, row.rate)
+    const rowBuckets = scaleBucketCosts(costBucketsOf(row.totals, rowRates), multiplier)
     const cost = totalBucketCost(rowBuckets)
     if (splitCell !== undefined) splitCell.cost += cost
     addBucketCosts(bucketCosts, rowBuckets)
@@ -1323,6 +1328,14 @@ export function attachCosts(
     dayBucketCosts.set(row.day, dayBuckets)
     providerCosts.set(provider, (providerCosts.get(provider) ?? 0) + cost)
     totalCost += cost
+    const cacheReadRate = rowRates.cacheReadPerMillion
+    if (row.totals.cacheReadTokens > 0 && cacheReadRate !== undefined && rowRates.inputPerMillion > cacheReadRate && multiplier > 0) {
+      const saved = ((row.totals.cacheReadTokens * (rowRates.inputPerMillion - cacheReadRate)) / 1_000_000) * multiplier
+      cacheSavedCost += saved
+      modelCacheSavedCosts.set(row.model, (modelCacheSavedCosts.get(row.model) ?? 0) + saved)
+      dayCacheSavedCosts.set(row.day, (dayCacheSavedCosts.get(row.day) ?? 0) + saved)
+      providerCacheSavedCosts.set(provider, (providerCacheSavedCosts.get(provider) ?? 0) + saved)
+    }
     if (row.rate.slot >= 0) {
       peakCost += cost
       dayPeakCosts.set(row.day, (dayPeakCosts.get(row.day) ?? 0) + cost)
@@ -1424,7 +1437,7 @@ export function attachCosts(
         return { tool, calls: cell.calls, failures: cell.failures }
       }),
   }
-  const folded = new Map<string, { model: string, totals: UsageTotals, cost: number, excludedCost: number }>()
+  const folded = new Map<string, { model: string, totals: UsageTotals, cost: number, excludedCost: number, cacheSavedCost: number }>()
   for (const row of summary.byModel) {
     const name = canonicalName(row.model, canonical)
     const key = modelKey(name)
@@ -1437,11 +1450,13 @@ export function attachCosts(
         totals,
         cost: costs.get(row.model) ?? 0,
         excludedCost: modelExcludedCosts.get(row.model) ?? 0,
+        cacheSavedCost: modelCacheSavedCosts.get(row.model) ?? 0,
       })
     } else {
       addTotals(existing.totals, row.totals)
       existing.cost += costs.get(row.model) ?? 0
       existing.excludedCost += modelExcludedCosts.get(row.model) ?? 0
+      existing.cacheSavedCost += modelCacheSavedCosts.get(row.model) ?? 0
     }
   }
   // Group the provider cells that carry performance means under their
@@ -1514,6 +1529,7 @@ export function attachCosts(
       ...(byProviderSplit !== undefined ? { byProvider: byProviderSplit } : {}),
       ...(hasExcludedRefCost ? { excludedCost: row.excludedCost } : {}),
       ...(allCostExcluded ? { allCostExcluded: true as const } : {}),
+      ...(costState === 'ready' && row.cacheSavedCost > 0 ? { cacheSavedCost: row.cacheSavedCost } : {}),
     }
   })
     .sort((left, right) =>
@@ -1535,7 +1551,12 @@ export function attachCosts(
     .map(row => {
       const excluded = isProviderCostExcluded(row.provider, excludedCostProviders)
       if (!excluded) {
-        return { ...row, cost: providerCosts.get(row.provider) ?? 0 }
+        const saved = providerCacheSavedCosts.get(row.provider) ?? 0
+        return {
+          ...row,
+          cost: providerCosts.get(row.provider) ?? 0,
+          ...(costState === 'ready' && saved > 0 ? { cacheSavedCost: saved } : {}),
+        }
       }
       const refCost = providerExcludedCosts.get(row.provider) ?? 0
       const hasRefCost = refCost > 0 || (costState === 'ready' && pricedExcludedProviders.has(row.provider))
@@ -1549,6 +1570,7 @@ export function attachCosts(
   const byDay: UsageDayRow[] = costState === 'ready'
     ? summary.byDay.map(row => {
       const peak = dayPeakCosts.get(row.day) ?? 0
+      const saved = dayCacheSavedCosts.get(row.day) ?? 0
       const dayBuckets = dayBucketCosts.get(row.day)
       return {
         ...row,
@@ -1558,6 +1580,7 @@ export function attachCosts(
         cacheReadCost: dayBuckets?.cacheReadCost ?? 0,
         cacheWriteCost: dayBuckets?.cacheWriteCost ?? 0,
         ...(peak > 0 ? { peakCost: peak } : {}),
+        ...(saved > 0 ? { cacheSavedCost: saved } : {}),
       }
     })
     : summary.byDay
@@ -1629,6 +1652,7 @@ export function attachCosts(
     aux,
     web,
     recent: summary.recent,
+    ...(costState === 'ready' && cacheSavedCost > 0 ? { cacheSavedCost } : {}),
   }
 }
 

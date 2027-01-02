@@ -202,8 +202,12 @@ describe('createExportRoute', () => {
     expect(dailyCap.body.startsWith(UTF8_BOM)).toBe(true)
 
     const dailyLines = dailyCap.body.slice(UTF8_BOM.length).split('\r\n').filter(Boolean)
-    expect(dailyLines[0]).toContain('Cost (USD)')
-    const exportedUsdSum = dailyLines.slice(1).reduce((sum, line) => sum + Number(line.split(',').at(-1)), 0)
+    const dailyHeaders = dailyLines[0]!.split(',')
+    const costIdx = dailyHeaders.indexOf('Cost (USD)')
+    const savedIdx = dailyHeaders.indexOf('Cache Saved (USD)')
+    expect(costIdx).toBeGreaterThanOrEqual(0)
+    expect(savedIdx).toBe(dailyHeaders.length - 1)
+    const exportedUsdSum = dailyLines.slice(1).reduce((sum, line) => sum + Number(line.split(',')[costIdx]), 0)
     expect(exportedUsdSum).toBeCloseTo(statsPayload.totalCost / statsPayload.usdExchangeRate, 4)
 
     // Project filter (`UNTITLED_PROJECT_KEY`) reconciles with root-2
@@ -348,14 +352,14 @@ describe('createExportRoute', () => {
 
     // 3. daily, project, model, session CSVs all zero excluded provider costs
     const dailyLines = await fetchCsv(`${EXPORT_PATH}?kind=daily&lang=en`)
-    expect(dailyLines[1]).toBe(`${day},3,0,2650000,2100000,0,0,550000,0.0,0.0,2.0000`)
+    expect(dailyLines[1]).toBe(`${day},3,0,2650000,2100000,0,0,550000,0.0,0.0,2.0000,0.0000`)
 
     const projectLines = await fetchCsv(`${EXPORT_PATH}?kind=project&lang=en`)
     expect(projectLines.find(line => line.startsWith('proj-sub,'))).toBe('proj-sub,1,2,1650000,1100000,0,0,550000,0.0,0.0000')
     expect(projectLines.find(line => line.startsWith('proj-payg,'))).toBe('proj-payg,1,1,1000000,1000000,0,0,0,0.0,2.0000')
 
     const modelLines = await fetchCsv(`${EXPORT_PATH}?kind=model&lang=en`)
-    expect(modelLines.find(line => line.startsWith('deepseek-chat,'))).toContain(',2,0,2500000,2000000,0,0,500000,0.0,,,2.0000')
+    expect(modelLines.find(line => line.startsWith('deepseek-chat,'))).toContain(',2,0,2500000,2000000,0,0,500000,0.0,,,2.0000,0.0000')
 
     const sessionLines = await fetchCsv(`${EXPORT_PATH}?kind=session&lang=en`)
     expect(sessionLines.find(line => line.startsWith('sess-sub,'))).toContain(',0.0000')
@@ -364,7 +368,7 @@ describe('createExportRoute', () => {
     // Dynamic toggle off restores billed cost without rebuilding the route
     excluded = new Set()
     const restoredDaily = await fetchCsv(`${EXPORT_PATH}?kind=daily&lang=en`)
-    expect(restoredDaily[1]).toBe(`${day},3,0,2650000,2100000,0,0,550000,0.0,80.0,10.0000`)
+    expect(restoredDaily[1]).toBe(`${day},3,0,2650000,2100000,0,0,550000,0.0,80.0,10.0000,0.0000`)
   })
 
   it('filters CSV exports by provider and MISSING_PROVIDER_KEY across summary and records views', async () => {

@@ -179,6 +179,21 @@ button.pill[aria-expanded='true'] {
   height: 12px;
 }
 
+.cacheSavedTag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 26%, transparent);
+  white-space: nowrap;
+}
+
 .sectionSep {
   margin-top: 8px;
   padding-top: 8px;

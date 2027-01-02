@@ -20,7 +20,7 @@ import { costCardDisplay, excludedCostSubline } from './ExcludedCostText.tsx'
 import { buildOverviewKpiComparisons, type KpiComparisonDisplay, type KpiDeltaTone } from './kpi-comparison.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { PricingStatus } from './PricingStatus.tsx'
-import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill, PeakCostPill } from './StatCard.tsx'
+import { BUCKET_DOTS, KPI_ICONS, StatCard, RequestsStatCard, OverheadPill, PeakCostPill, CacheSavedPill } from './StatCard.tsx'
 import { BUCKET_DISPLAY_ORDER, BucketLegend, COST_BUCKET_BY_TOKEN, TrendChart, hasCostBreakdown, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
 import { HitRateText } from './HitRateText.tsx'
@@ -49,6 +49,8 @@ export interface OverviewBoardProps {
   bucketCosts?: BucketCosts | undefined
   /** Peak vs. off-peak split over the active window; absent when no request hit a peak slot. */
   peakBreakdown?: PeakCostBreakdown | undefined
+  /** Estimated cost saved (¥) by cache reads relative to input rates over the active window. */
+  cacheSavedCost?: number | undefined
   /** Active models' peak/off-peak daily slots (UTC+8) for single-day 24h peak backdrop bands. */
   peakSlots?: readonly DailySlot[] | undefined
   costState: CostState
@@ -111,6 +113,7 @@ export function OverviewBoard({
   excludedProviderCount,
   bucketCosts,
   peakBreakdown,
+  cacheSavedCost,
   peakSlots,
   costState,
   pricingUnavailableReason,
@@ -313,15 +316,30 @@ export function OverviewBoard({
           subline={renderKpiSubline(kpiComparisons.tokens)}
           sublineTooltip={kpiComparisons.tokens?.tooltip}
         />
-        <StatCard
-          size={cardSize}
-          icon={KPI_ICONS.hit}
-          accent="hit"
-          label={t('stat.hitRate')}
-          value={<HitRateText totals={total} />}
-          subline={renderKpiSubline(kpiComparisons.hit)}
-          sublineTooltip={kpiComparisons.hit?.tooltip}
-        />
+        <div className={canPlotCost && cacheSavedCost !== undefined && cacheSavedCost > 0 ? styles['costCardWithPeak'] : styles['costCardSlot']}>
+          <StatCard
+            size={cardSize}
+            icon={KPI_ICONS.hit}
+            accent="hit"
+            label={t('stat.hitRate')}
+            value={<HitRateText totals={total} />}
+            subline={renderKpiSubline(kpiComparisons.hit)}
+            sublineTooltip={kpiComparisons.hit?.tooltip}
+            {...(canPlotCost && cacheSavedCost !== undefined && cacheSavedCost > 0
+              ? {
+                labelExtra: (
+                  <CacheSavedPill
+                    cacheSavedCost={cacheSavedCost}
+                    totalCost={totalCost}
+                    cacheReadTokens={total.cacheReadTokens}
+                    view={view}
+                    t={t}
+                  />
+                ),
+              }
+              : {})}
+          />
+        </div>
         <StatCard size={cardSize} icon={BUCKET_DOTS.input} label={t('view.tokenMix.input')} value={formatTokens(total.inputTokens)} />
         <StatCard size={cardSize} icon={BUCKET_DOTS.output} label={t('view.tokenMix.output')} value={formatTokens(total.outputTokens)} />
         <StatCard size={cardSize} icon={BUCKET_DOTS.cacheRead} label={t('view.tokenMix.cacheRead')} value={formatTokens(total.cacheReadTokens)} />

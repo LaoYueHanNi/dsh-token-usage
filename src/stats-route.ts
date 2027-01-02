@@ -664,6 +664,9 @@ function slimSessionPayload(input: {
       ? { imageCompressions: chipImageCompressions }
       : {}),
     ...(fields === 'chip' && cacheSurvival !== undefined ? { cacheSurvival } : {}),
+    ...(summary.cacheSavedCost !== undefined && summary.cacheSavedCost > 0
+      ? { cacheSavedCost: summary.cacheSavedCost }
+      : {}),
   } satisfies SessionChipStatsPayload
   if (fields === 'chip') return chip
   const allSeries = series ?? []

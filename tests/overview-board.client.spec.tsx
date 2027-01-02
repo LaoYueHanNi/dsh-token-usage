@@ -251,6 +251,35 @@ describe('OverviewBoard', () => {
     expect(screen.queryByRole('button', { name: '峰 60%' })).toBeNull()
   })
 
+  it('renders cache saved pill with hover popover details and hides it when costState is not ready', () => {
+    render(board({
+      total: { requests: 10, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 900_000, cacheWriteTokens: 0 },
+      totalCost: 12,
+      cacheSavedCost: 8,
+    }))
+    const pill = screen.getByRole('button', { name: `省 ${formatCost(8, VIEW)}` })
+    expect(pill).toBeTruthy()
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.mouseEnter(pill)
+    const popover = screen.getByRole('tooltip')
+    expect(popover.textContent).toContain(zh['cacheSaved.popover.title'])
+    expect(popover.textContent).toContain(formatCost(8, VIEW))
+    expect(popover.textContent).toContain(formatCost(12, VIEW))
+    expect(popover.textContent).toContain(formatCost(20, VIEW))
+    expect(popover.textContent).toContain('40%')
+    expect(popover.textContent).toContain('900K tok')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    render(board({
+      costState: 'pricing-unavailable',
+      totalCost: 12,
+      cacheSavedCost: 8,
+    }))
+    expect(screen.getAllByRole('button', { name: `省 ${formatCost(8, VIEW)}` })).toHaveLength(1)
+  })
+
   it('shows BucketLegend in cost mode when four-bucket costs are present and hides it for legacy payloads', () => {
     const bucketCosts = { inputCost: 20, outputCost: 60, cacheReadCost: 15, cacheWriteCost: 12.7 }
     const withBuckets = render(board({ bucketCosts }))

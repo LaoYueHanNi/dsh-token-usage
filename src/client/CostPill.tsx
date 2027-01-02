@@ -775,6 +775,15 @@ export function CostPill({ sessionId, useSessions, useProjection, nowMs, modelDi
                 <span className={styles.lineIcon} aria-hidden="true">{KPI_ICONS.hit}</span>
                 {t('panel.hitRate', { value: hit.text })}
               </span>
+              {costsAvailable(summary.costState) && summary.cacheSavedCost !== undefined && summary.cacheSavedCost > 0 && (
+                <span
+                  className={styles.cacheSavedTag}
+                  data-cache-saved="true"
+                  title={t('cacheSaved.popover.note')}
+                >
+                  {t('panel.cacheSaved', { amount: formatCost(summary.cacheSavedCost, view) })}
+                </span>
+              )}
             </span>
             {excludedSubline !== undefined && (
               <div className={styles.excludedSubline} data-excluded-subline="true">

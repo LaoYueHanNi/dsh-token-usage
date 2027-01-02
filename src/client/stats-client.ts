@@ -605,6 +605,8 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
   if (imageCompressions === null) throw invalidResponse('chip', 'invalid imageCompressions')
   const cacheSurvival = decodeOptionalObject<PreSendCacheSnapshot>(value['cacheSurvival'])
   if (cacheSurvival === null) throw invalidResponse('chip', 'invalid cacheSurvival')
+  const cacheSavedCost = decodeOptionalFiniteNumber(value['cacheSavedCost'])
+  if (cacheSavedCost === null) throw invalidResponse('chip', 'invalid cacheSavedCost')
 
   return {
     scope: 'session',
@@ -638,6 +640,7 @@ export function decodeSessionChipStats(value: unknown): SessionChipStatsPayload 
     ...(budget !== undefined ? { budget } : {}),
     ...(imageCompressions !== undefined && imageCompressions.length > 0 ? { imageCompressions } : {}),
     ...(cacheSurvival !== undefined ? { cacheSurvival } : {}),
+    ...(cacheSavedCost !== undefined ? { cacheSavedCost } : {}),
   }
 }
 
@@ -926,6 +929,8 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     throw invalidResponse('whole', 'invalid periodComparison')
   }
   const periodComparison = value['periodComparison'] as PeriodComparison | undefined
+  const cacheSavedCost = decodeOptionalFiniteNumber(value['cacheSavedCost'])
+  if (cacheSavedCost === null) throw invalidResponse('whole', 'invalid cacheSavedCost')
 
   return {
     scope: 'whole',
@@ -979,6 +984,7 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     ...(heatmapDays !== undefined ? { heatmapDays } : {}),
     ...(heatmapEndDay !== undefined ? { heatmapEndDay } : {}),
     ...(periodComparison !== undefined ? { periodComparison } : {}),
+    ...(cacheSavedCost !== undefined ? { cacheSavedCost } : {}),
   }
 }
 

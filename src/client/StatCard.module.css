@@ -274,7 +274,8 @@
  * Both share the capsule chrome; the ink differs per pill. */
 .pill,
 .pillNeutral,
-.pillPeak {
+.pillPeak,
+.pillSaved {
   flex-shrink: 0;
   font-size: 11px;
   font-weight: 400;
@@ -283,6 +284,26 @@
   padding: 0 6px;
   border-radius: 999px;
   white-space: nowrap;
+}
+
+.pillSaved {
+  font-family: inherit;
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 28%, transparent);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.pillSaved:hover,
+.pillSaved[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 18%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 46%, transparent);
+}
+
+.pillSaved:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 60%, transparent);
+  outline-offset: 1px;
 }
 
 .pillPeak {
@@ -635,4 +656,37 @@
   font-size: 10px;
   line-height: 1.35;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.savedPopover {
+  --popover-accent: var(--dsw-alias-state-success-primary, #16a34a);
+}
+
+.savedPopTotal,
+.savedPopAmount {
+  font-weight: 600;
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  white-space: nowrap;
+}
+
+.savedPopSegBilled {
+  display: block;
+  height: 100%;
+  min-width: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 48%, transparent);
+}
+
+.savedDotBilled {
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 68%, transparent);
+}
+
+.savedPopPct {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 12%, transparent);
 }

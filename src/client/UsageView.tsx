@@ -60,7 +60,7 @@ import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, ContextHealthPill, type M
 import { RequestPoolSections } from './RequestPool.tsx'
 import { aggregateScopedProjections, buildChildIndex, buildSideConversationRows, buildStatsFreshnessKey, buildSubagentRows, derivedParentOf, directSideIds, directSubagentIds, hasScopedRunningSession, resolveHeaderExecutionStats, resolveHeaderTiming, subagentRowText, subtreeIdsWithSide } from './session-stats.ts'
 import type { ExecutionStageBreakdown, HeaderExecutionStats, SubagentRow } from './session-stats.ts'
-import { KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
+import { CacheSavedPill, KPI_ICONS, PeakCostPill, RequestsCell, RequestsStatCard, StatCard } from './StatCard.tsx'
 import statStyles from './StatCard.module.css'
 import { BUCKET_DISPLAY_ORDER, COST_BUCKET_BY_TOKEN, TrendChart, activeCostOf, activeTokensOf, auxKindLabel, formatAuxBreakdown, formatMetricValue, hasBucketBreakdown, hasCostBreakdown, hitRatePct, soloBucket, toggleHiddenBucket } from './TrendChart.tsx'
 import type { BucketKey, TrendActivePointState, TrendActiveSummary, TrendChartMetric, TrendChartMode } from './TrendChart.tsx'
@@ -2313,6 +2313,9 @@ export function UsageView({
     && summary.peakBreakdown !== undefined
     && summary.peakBreakdown.peakCost > 0
     && summary.totalCost > 0
+  const hasCacheSavedPill = costsAvailable(summary.costState)
+    && summary.cacheSavedCost !== undefined
+    && summary.cacheSavedCost > 0
   const costDisplay = costCardDisplay({
     totalCost: summary.totalCost,
     excludedCost: summary.excludedCost,
@@ -2380,7 +2383,27 @@ export function UsageView({
                   />
                 </div>
                 <StatCard label={t('stat.totalTokens')} value={formatTokens(totalTokens(total))} icon={KPI_ICONS.tokens} />
-                <StatCard label={t('stat.hitRate')} value={<HitRateText totals={total} />} icon={KPI_ICONS.hit} accent="hit" />
+                <div className={hasCacheSavedPill ? styles['costCardWithPeak'] : styles['costCardSlot']}>
+                  <StatCard
+                    label={t('stat.hitRate')}
+                    value={<HitRateText totals={total} />}
+                    icon={KPI_ICONS.hit}
+                    accent="hit"
+                    {...(hasCacheSavedPill && summary.cacheSavedCost !== undefined
+                      ? {
+                        labelExtra: (
+                          <CacheSavedPill
+                            cacheSavedCost={summary.cacheSavedCost}
+                            totalCost={summary.totalCost}
+                            cacheReadTokens={total.cacheReadTokens}
+                            view={view}
+                            t={t}
+                          />
+                        ),
+                      }
+                      : {})}
+                  />
+                </div>
                 <StatCard label={t('view.ttft')} value={ttftText} icon={KPI_ICONS.ttft} />
                 <StatCard label={t('view.speed')} value={`${speedText} tok/s`} icon={KPI_ICONS.speed} />
                 <ExecutionDurationCard

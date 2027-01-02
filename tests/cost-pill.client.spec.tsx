@@ -784,6 +784,23 @@ describe('CostPill', () => {
     expect(offBanner?.textContent).toContain('14:00 转峰 · 剩 1h 30m')
   })
 
+  it('shows cache savings tag in detail panel only when cost is ready and saving is positive', async () => {
+    stubFetch({ ...TREE_SUMMARY, cacheSavedCost: 3.45 })
+    const first = render(<CostPill {...propsOf('session-a', SOLO_BY_ID)} />)
+    fireEvent.click(await screen.findByRole('button'))
+    const dialog = await screen.findByRole('dialog', { name: t('panel.title') })
+    const savedTag = dialog.querySelector('[data-cache-saved="true"]')
+    expect(savedTag?.textContent).toBe('已省 3.45￥')
+    expect(savedTag?.getAttribute('title')).toBe(t('cacheSaved.popover.note'))
+    first.unmount()
+
+    stubFetch({ ...TREE_SUMMARY, costState: 'pricing-unavailable', cacheSavedCost: 3.45 })
+    render(<CostPill {...propsOf('session-b', { 'session-b': { id: 'session-b', updatedAt: 1 } })} />)
+    fireEvent.click(await screen.findByRole('button'))
+    const unreadyDialog = await screen.findByRole('dialog', { name: t('panel.title') })
+    expect(unreadyDialog.querySelector('[data-cache-saved="true"]')).toBeNull()
+  })
+
   it('stays off-peak during a 9-day statutory holiday and formats the post-holiday peak transition with MM-DD', async () => {
     const springFestivalSummary: UsageSummary = {
       ...TREE_SUMMARY,

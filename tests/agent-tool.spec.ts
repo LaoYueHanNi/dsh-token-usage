@@ -1787,4 +1787,71 @@ describe('token_usage_stats agent tool', () => {
     expect(rawJson).not.toContain('INTERNAL_SECRET_GRANT')
     expect(rawJson).not.toContain('token-secret')
   })
+
+  it('surfaces cacheSavedCost in totals and day/model/provider groups when pricing is ready', async () => {
+    const nowMs = new Date(2026, 11, 20, 12, 0, 0).getTime()
+    const dt = new Date(nowMs)
+    const dayKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+    const dir = await mkdtemp(join(tmpdir(), 'dtu-agent-cache-saved-'))
+    await writeFile(join(dir, 'pricing.ccsa.json'), JSON.stringify({
+      version: 1,
+      updatedAt: 1,
+      currency: 'RMB',
+      models: [{
+        modelId: 'deepseek-chat',
+        inputCostPerMillion: 4,
+        outputCostPerMillion: 8,
+        cacheReadCostPerMillion: 1,
+      }],
+    }))
+    await writeFile(join(dir, `usage-${dayKey}.jsonl`), JSON.stringify({
+      requestId: 'r-saved-1',
+      sessionId: 's-saved',
+      time: nowMs,
+      model: 'deepseek-chat',
+      provider: 'ds-official',
+      usage: { inputTokens: 100_000, outputTokens: 50_000, cacheReadTokens: 2_000_000 },
+    }) + '\n')
+
+    const tool = createTokenUsageStatsTool({
+      dir: () => dir,
+      currency: () => 'CNY',
+      now: () => nowMs,
+    })
+
+    const summaryRes = await tool.execute({ range: 'today', groupBy: 'summary' }, makeExec()) as {
+      totals: { cacheSavedCost?: number }
+    }
+    assertValidOutput(tool, summaryRes)
+    expect(summaryRes.totals.cacheSavedCost).toBeCloseTo(6, 4)
+
+    for (const groupBy of ['day', 'model', 'provider'] as const) {
+      const groupRes = await tool.execute({ range: 'today', groupBy }, makeExec()) as {
+        groups: Array<{ cacheSavedCost?: number }>
+      }
+      assertValidOutput(tool, groupRes)
+      expect(groupRes.groups[0]?.cacheSavedCost).toBeCloseTo(6, 4)
+    }
+
+    const noPriceDir = await mkdtemp(join(tmpdir(), 'dtu-agent-cache-saved-noprice-'))
+    await writeFile(join(noPriceDir, `usage-${dayKey}.jsonl`), JSON.stringify({
+      requestId: 'r-saved-2',
+      sessionId: 's-saved',
+      time: nowMs,
+      model: 'deepseek-chat',
+      usage: { inputTokens: 100_000, outputTokens: 50_000, cacheReadTokens: 2_000_000 },
+    }) + '\n')
+    const noPriceTool = createTokenUsageStatsTool({
+      dir: () => noPriceDir,
+      currency: () => 'CNY',
+      now: () => nowMs,
+    })
+    const noPriceRes = await noPriceTool.execute({ range: 'today', groupBy: 'model' }, makeExec()) as {
+      totals: { cacheSavedCost?: number }
+      groups: Array<{ cacheSavedCost?: number }>
+    }
+    assertValidOutput(noPriceTool, noPriceRes)
+    expect(noPriceRes.totals.cacheSavedCost).toBeUndefined()
+    expect(noPriceRes.groups[0]?.cacheSavedCost).toBeUndefined()
+  })
 })

@@ -347,6 +347,28 @@ dialog.overview {
   color: var(--dsw-alias-label-secondary);
 }
 
+.scenarioActual {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, var(--dsw-alias-border-l1));
+}
+
+.scenarioActualDot {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
+}
+
+.scenarioActual[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 48%, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+}
+
+.scenarioActual[aria-pressed='true'] .scenarioActualDot {
+  background: var(--dsw-alias-brand-primary);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, transparent);
+}
+
+.scenarioSort {
+  margin-left: auto;
+}
+
 /* Scroll shell: a fixed height (not a cap), so the sticky header and the
  * dialog's footprint stay put while search filters the rows beneath.
  * Tall enough for browsing the full 166-model mirror without filling

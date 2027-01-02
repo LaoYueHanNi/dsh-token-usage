@@ -595,6 +595,209 @@ function PeakCostPillInner({
   )
 }
 
+/** Props for the compact cache-savings pill parked on the hit-rate card's label row. */
+export interface CacheSavedPillProps {
+  cacheSavedCost: number | undefined
+  totalCost: number
+  cacheReadTokens: number
+  view: CurrencyView
+  t: TranslateNS<'token-usage'>
+}
+
+/**
+ * Compact green "省 ¥1.23" pill parked on the hit-rate card's label row (same
+ * height budget and popover interaction as {@link PeakCostPill}).
+ */
+export function CacheSavedPill({ cacheSavedCost, totalCost, cacheReadTokens, view, t }: CacheSavedPillProps): ReactNode {
+  if (cacheSavedCost === undefined || cacheSavedCost <= 0) return null
+  return <CacheSavedPillInner cacheSavedCost={cacheSavedCost} totalCost={totalCost} cacheReadTokens={cacheReadTokens} view={view} t={t} />
+}
+
+function CacheSavedPillInner({
+  cacheSavedCost,
+  totalCost,
+  cacheReadTokens,
+  view,
+  t,
+}: {
+  cacheSavedCost: number
+  totalCost: number
+  cacheReadTokens: number
+  view: CurrencyView
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const popoverId = useId()
+  const anchorRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [pinned, setPinned] = useState(false)
+
+  const open = hovered || focused || pinned
+
+  const cancelClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleClose = useCallback(() => {
+    cancelClose()
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null
+      setHovered(false)
+    }, 140)
+  }, [cancelClose])
+
+  useEffect(() => cancelClose, [cancelClose])
+
+  const dismiss = useCallback(() => {
+    cancelClose()
+    setHovered(false)
+    setFocused(false)
+    setPinned(false)
+  }, [cancelClose])
+
+  const overlay = useFloatingOverlay({
+    open,
+    anchor: anchorRef,
+    panelRef: popoverRef,
+    preferredSide: 'bottom',
+    align: 'center',
+    gap: PEAK_POPOVER_GAP,
+    margin: PEAK_POPOVER_MARGIN,
+    estimatedWidth: PEAK_POPOVER_WIDTH,
+    estimatedHeight: 180,
+    constrainHeight: true,
+    onOutsideScroll: pinned || focused ? 'reposition' : 'close',
+    dismissOnOutsidePointer: pinned,
+    onDismiss: dismiss,
+    layoutDeps: [cacheSavedCost, totalCost, cacheReadTokens],
+  })
+
+  const savedAmount = formatCost(cacheSavedCost, view)
+  const pillLabel = t('cacheSaved.pill', { amount: savedAmount })
+  const hasBilledTotal = totalCost > 0
+  const baselineCost = hasBilledTotal ? totalCost + cacheSavedCost : cacheSavedCost
+  const savedRatio = baselineCost > 0 ? Math.min(1, Math.max(0, cacheSavedCost / baselineCost)) : 0
+  const savedPctText = `${Math.round(savedRatio * 100)}%`
+  const billedWidth = `${Math.max(4, Math.min(96, (1 - savedRatio) * 100)).toFixed(1)}%`
+
+  const popover = open
+    ? (
+        <div
+          ref={popoverRef}
+          id={popoverId}
+          role="tooltip"
+          data-placement={overlay.side}
+          className={`${styles['peakPopover']} ${styles['savedPopover']}`}
+          style={{
+            left: `${overlay.left}px`,
+            top: `${overlay.top}px`,
+            ...(overlay.maxHeight !== undefined ? { maxHeight: `${overlay.maxHeight}px` } : {}),
+          }}
+          onMouseEnter={() => {
+            cancelClose()
+            setHovered(true)
+          }}
+          onMouseLeave={scheduleClose}
+        >
+          <div className={styles['peakPopHead']}>
+            <span className={styles['peakPopTitle']}>{t('cacheSaved.popover.title')}</span>
+            <span className={styles['savedPopTotal']}>{savedAmount}</span>
+          </div>
+
+          {hasBilledTotal
+            ? (
+                <div className={styles['peakPopTrack']} aria-hidden="true">
+                  <span className={styles['savedPopSegBilled']} style={{ width: billedWidth }} />
+                  <span className={styles['peakPopSegOffPeak']} />
+                </div>
+              )
+            : null}
+
+          <div className={styles['peakPopRows']}>
+            <div className={styles['peakPopRow']}>
+              <span className={styles['peakPopLabel']}>
+                <span className={`${styles['peakDot']} ${styles['peakDotOffPeak']}`} aria-hidden="true" />
+                <span className={styles['peakPopName']}>{t('cacheSaved.popover.saved')}</span>
+                {hasBilledTotal ? <span className={styles['savedPopPct']}>{savedPctText}</span> : null}
+              </span>
+              <span className={styles['savedPopAmount']}>{savedAmount}</span>
+            </div>
+
+            {hasBilledTotal
+              ? (
+                  <>
+                    <div className={styles['peakPopRow']}>
+                      <span className={styles['peakPopLabel']}>
+                        <span className={`${styles['peakDot']} ${styles['savedDotBilled']}`} aria-hidden="true" />
+                        <span className={styles['peakPopNameMuted']}>{t('cacheSaved.popover.billed')}</span>
+                      </span>
+                      <span className={styles['peakPopCostMuted']}>{formatCost(totalCost, view)}</span>
+                    </div>
+                    <div className={styles['peakPopRow']}>
+                      <span className={styles['peakPopLabel']}>
+                        <span className={styles['peakPopNameMuted']}>{t('cacheSaved.popover.withoutCache')}</span>
+                      </span>
+                      <span className={styles['peakPopCostMuted']}>{formatCost(baselineCost, view)}</span>
+                    </div>
+                  </>
+                )
+              : null}
+
+            <div className={styles['peakPopRow']}>
+              <span className={styles['peakPopNameMuted']}>{t('cacheSaved.popover.cacheRead')}</span>
+              <span className={styles['peakPopCostMuted']}>{`${formatTokens(cacheReadTokens)} tok`}</span>
+            </div>
+          </div>
+
+          <div className={styles['peakPopFoot']}>{t('cacheSaved.popover.note')}</div>
+        </div>
+      )
+    : null
+
+  return (
+    <span className={styles['pillWrap']}>
+      <button
+        ref={anchorRef}
+        type="button"
+        className={styles['pillSaved']}
+        aria-expanded={open}
+        aria-describedby={open ? popoverId : undefined}
+        onMouseEnter={() => {
+          cancelClose()
+          setHovered(true)
+        }}
+        onMouseLeave={scheduleClose}
+        onFocus={() => {
+          cancelClose()
+          setFocused(true)
+        }}
+        onBlur={() => {
+          setFocused(false)
+        }}
+        onClick={() => {
+          cancelClose()
+          setPinned(prev => {
+            if (prev) {
+              setHovered(false)
+              setFocused(false)
+            }
+            return !prev
+          })
+        }}
+      >
+        {pillLabel}
+      </button>
+      {popover !== null && (overlay.portalTarget !== null ? createPortal(popover, overlay.portalTarget) : popover)}
+    </span>
+  )
+}
+
 /** Props for the per-model requests cell: `success/fail` as `A/B`.
  * Tables pass the row's own totals so a session-scoped or date-filtered
  * summary cannot leak another row's failures into this cell. */
