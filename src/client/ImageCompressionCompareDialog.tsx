@@ -75,10 +75,18 @@ export function ImageCompressionCompareDialog({
   onClose,
 }: ImageCompressionCompareDialogProps): ReactNode {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const origBoxRef = useRef<HTMLDivElement>(null)
+  const compBoxRef = useRef<HTMLDivElement>(null)
+  const syncingScrollRef = useRef(false)
   const backdropPress = useRef(false)
   const [mode, setMode] = useState<'side' | 'slider'>('side')
   const [split, setSplit] = useState(50)
   const [maximized, setMaximized] = useState(false)
+  const [actualSize, setActualSize] = useState(false)
+  const [loaded, setLoaded] = useState<{ original: boolean; compressed: boolean }>({
+    original: false,
+    compressed: false,
+  })
   const [failed, setFailed] = useState<{ original: boolean; compressed: boolean }>({
     original: false,
     compressed: false,
@@ -107,6 +115,9 @@ export function ImageCompressionCompareDialog({
   const markFailed = (side: ImageCompressionPreviewSide): void => {
     setFailed(prev => (prev[side] ? prev : { ...prev, [side]: true }))
   }
+  const markLoaded = (side: ImageCompressionPreviewSide): void => {
+    setLoaded(prev => (prev[side] ? prev : { ...prev, [side]: true }))
+  }
   const close = (): void => {
     const dialog = dialogRef.current
     if (dialog !== null && typeof dialog.close === 'function') dialog.close()
@@ -115,7 +126,21 @@ export function ImageCompressionCompareDialog({
 
   const toggleEnlarged = (): void => {
     // Pure in-page layout: fill the viewport without entering browser fullscreen.
-    setMaximized(prev => !prev)
+    setMaximized(prev => {
+      if (prev) setActualSize(false)
+      return !prev
+    })
+  }
+
+  const syncScrollFrom = (source: 'original' | 'compressed'): void => {
+    if (!actualSize || syncingScrollRef.current) return
+    const from = source === 'original' ? origBoxRef.current : compBoxRef.current
+    const to = source === 'original' ? compBoxRef.current : origBoxRef.current
+    if (from === null || to === null) return
+    syncingScrollRef.current = true
+    to.scrollTop = from.scrollTop
+    to.scrollLeft = from.scrollLeft
+    syncingScrollRef.current = false
   }
 
   const title = record.name !== undefined
@@ -127,10 +152,17 @@ export function ImageCompressionCompareDialog({
   const compressedAlt = t('imageComp.compare.imageAltCompressed', { title })
   const sliderBlocked = failed.original || failed.compressed
   const hasNaturalDims = record.originalWidth > 0 && record.originalHeight > 0
+  const showActualToggle = maximized && mode === 'side' && hasNaturalDims
+  const isActualSide = showActualToggle && actualSize
   // Cap both side-by-side images to the original's natural pixels while still
   // letting a downscaled compressed image match the original's display box.
-  const sideImageCapStyle: CSSProperties | undefined = hasNaturalDims
-    ? { maxWidth: `min(100%, ${String(record.originalWidth)}px)`, maxHeight: `min(100%, ${String(record.originalHeight)}px)` }
+  // In 1:1 fullscreen inspection mode, both sides render at the original's
+  // natural pixel dimensions inside synchronized scrollable viewports so long
+  // screenshots stay readable line-by-line.
+  const sideImageStyle: CSSProperties | undefined = hasNaturalDims
+    ? (isActualSide
+      ? { width: `${String(record.originalWidth)}px`, height: `${String(record.originalHeight)}px` }
+      : { maxWidth: `min(100%, ${String(record.originalWidth)}px)`, maxHeight: `min(100%, ${String(record.originalHeight)}px)` })
     : undefined
   const sliderBoxStyle: CSSProperties | undefined = hasNaturalDims
     ? ({
@@ -152,8 +184,12 @@ export function ImageCompressionCompareDialog({
       onCancel={event => {
         // First Escape leaves the enlarged layout; a second one closes the dialog.
         event.preventDefault()
-        if (maximized) setMaximized(false)
-        else close()
+        if (maximized) {
+          setActualSize(false)
+          setMaximized(false)
+        } else {
+          close()
+        }
       }}
       onMouseDown={event => { backdropPress.current = event.target === dialogRef.current }}
       onClick={event => {
@@ -201,7 +237,10 @@ export function ImageCompressionCompareDialog({
             type="button"
             className={mode === 'slider' ? `${css['modeBtn']} ${css['modeBtnActive']}` : css['modeBtn']}
             aria-pressed={mode === 'slider'}
-            onClick={() => { setMode('slider') }}
+            onClick={() => {
+              setActualSize(false)
+              setMode('slider')
+            }}
           >
             {t('imageComp.compare.modeSlider')}
           </button>
@@ -212,6 +251,18 @@ export function ImageCompressionCompareDialog({
             <span className={css['metricsArrow']} aria-hidden="true">→</span>
             <span>{`${t('imageComp.compare.compressed')} ${compressedMeta}`}</span>
           </div>
+          {showActualToggle
+            ? (
+              <button
+                type="button"
+                className={actualSize ? `${css['enlargeBtn']} ${css['enlargeBtnActive']}` : css['enlargeBtn']}
+                aria-pressed={actualSize}
+                onClick={() => { setActualSize(prev => !prev) }}
+              >
+                <span>{actualSize ? t('imageComp.compare.zoomFit') : t('imageComp.compare.zoomActual')}</span>
+              </button>
+            )
+            : null}
           <button
             type="button"
             className={maximized ? `${css['enlargeBtn']} ${css['enlargeBtnActive']}` : css['enlargeBtn']}
@@ -232,16 +283,25 @@ export function ImageCompressionCompareDialog({
                 <span className={css['captionLabel']}>{t('imageComp.compare.original')}</span>
                 <span className={css['captionMeta']}>{originalMeta}</span>
               </figcaption>
-              <div className={css['imageBox']}>
+              <div
+                ref={origBoxRef}
+                className={[
+                  css['imageBox'],
+                  isActualSide ? css['imageBoxScrollable'] : '',
+                  !loaded.original && !failed.original ? css['imageBoxLoading'] : '',
+                ].filter(Boolean).join(' ')}
+                onScroll={() => { syncScrollFrom('original') }}
+              >
                 {failed.original
                   ? <span className={css['unavailable']}>{t('imageComp.compare.unavailable')}</span>
                   : (
                     <img
-                      className={css['image']}
+                      className={isActualSide ? css['imageActual'] : css['image']}
                       src={originalUrl}
                       alt={originalAlt}
                       draggable={false}
-                      style={sideImageCapStyle}
+                      style={sideImageStyle}
+                      onLoad={() => { markLoaded('original') }}
                       onError={() => { markFailed('original') }}
                     />
                   )}
@@ -252,16 +312,25 @@ export function ImageCompressionCompareDialog({
                 <span className={css['captionLabel']}>{t('imageComp.compare.compressed')}</span>
                 <span className={css['captionMeta']}>{compressedMeta}</span>
               </figcaption>
-              <div className={css['imageBox']}>
+              <div
+                ref={compBoxRef}
+                className={[
+                  css['imageBox'],
+                  isActualSide ? css['imageBoxScrollable'] : '',
+                  !loaded.compressed && !failed.compressed ? css['imageBoxLoading'] : '',
+                ].filter(Boolean).join(' ')}
+                onScroll={() => { syncScrollFrom('compressed') }}
+              >
                 {failed.compressed
                   ? <span className={css['unavailable']}>{t('imageComp.compare.unavailable')}</span>
                   : (
                     <img
-                      className={css['image']}
+                      className={isActualSide ? css['imageActual'] : css['image']}
                       src={compressedUrl}
                       alt={compressedAlt}
                       draggable={false}
-                      style={sideImageCapStyle}
+                      style={sideImageStyle}
+                      onLoad={() => { markLoaded('compressed') }}
                       onError={() => { markFailed('compressed') }}
                     />
                   )}

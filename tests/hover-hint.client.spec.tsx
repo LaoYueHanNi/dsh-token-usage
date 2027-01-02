@@ -187,4 +187,32 @@ describe('HoverHint', () => {
     expect(screen.getByText('Custom').getAttribute('tabindex')).toBe('0')
     expect(screen.getByRole('button', { name: 'Action' })).toBeTruthy()
   })
+
+  it('keeps interactive popover open when keyboard focus tabs into a button inside the popover', () => {
+    vi.useFakeTimers()
+    try {
+      render(
+        <HoverHint interactive content={<button type="button">弹层内按钮</button>}>
+          <button type="button">触发按钮</button>
+        </HoverHint>,
+      )
+      const trigger = screen.getByRole('button', { name: '触发按钮' })
+      fireEvent.mouseEnter(trigger)
+      const insideBtn = screen.getByRole('button', { name: '弹层内按钮' })
+
+      // Simulate keyboard Tab moving from trigger to inside button.
+      fireEvent.blur(trigger, { relatedTarget: insideBtn })
+      fireEvent.focus(insideBtn)
+      fireEvent.mouseLeave(trigger)
+      act(() => { vi.advanceTimersByTime(300) })
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+
+      // Moving focus outside closes after the bridge delay.
+      fireEvent.blur(insideBtn, { relatedTarget: document.body })
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -32,15 +32,18 @@ dialog.dialog:focus {
 }
 
 .subject {
+  flex: none;
   margin-bottom: 8px;
   overflow: hidden;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
+  line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .toolbar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -203,6 +206,30 @@ dialog.dialog:focus {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+}
+
+.imageBoxScrollable {
+  align-items: flex-start;
+  justify-content: flex-start;
+  overflow: auto;
+}
+
+.imageActual {
+  display: block;
+  flex: none;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+}
+
+.imageBoxLoading {
+  background:
+    linear-gradient(
+      110deg,
+      var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-module-platform)) 30%,
+      color-mix(in srgb, var(--dsw-alias-label-primary) 6%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-module-platform))) 50%,
+      var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-module-platform)) 70%
+    );
 }
 
 .unavailable {

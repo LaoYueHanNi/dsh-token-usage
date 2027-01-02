@@ -348,6 +348,7 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
 
   const advisoryLog = new ContextAdvisoryLog(() => core.getDataDir(), logger)
   const imageCompressionLog = new ImageCompressionLog(() => core.getDataDir(), logger)
+  let flushImagePreviews: (() => Promise<void>) | undefined
 
   const provider: ContextHealthProvider = {
     isEnabled: isHealthEnabled,
@@ -365,7 +366,11 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
       return buildGlobalImageCompressionOverview(records, options)
     },
     flushLogs: async () => {
-      await Promise.all([imageCompressionLog.flush(), advisoryLog.flush()])
+      await Promise.all([
+        imageCompressionLog.flush(),
+        advisoryLog.flush(),
+        flushImagePreviews?.() ?? Promise.resolve(),
+      ])
     },
     clear: () => {
       healthService.clear()
@@ -392,7 +397,7 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
   })
   ctx.effect(() => coordinator.mount(), 'token-usage-context-health: active compaction coordinator')
 
-  mountRequestImageCompression({
+  const compressionHandle = mountRequestImageCompression({
     ctx,
     isEnabled: isImageCompressionEnabled,
     getPolicy: effectiveImageCompressionPolicy,
@@ -400,6 +405,7 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
     saveImagePreview: (variantId, data) => writeImageCompressedPreview(core.getDataDir(), variantId, data),
     logger,
   })
+  flushImagePreviews = compressionHandle.flushPreviews
 
   // Idempotent, targeted repair for historical sessions written before this fix
   // where host `session.append()` dropped `ignorable: true`.

@@ -274,7 +274,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
       <div className={css.field}>
         <div className={css.labelRow}>
           <label className={css.fieldLabel} htmlFor="token-usage-card-path">{t('card.pathLabel')}</label>
-          <SettingHint label={t('card.pathHint')} ariaLabel={t('card.hintBadgeAria')} />
+          <SettingHint label={t('card.pathHint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.pathLabel')}`} />
         </div>
         <span className={css.inputRow}>
           <input
@@ -299,7 +299,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
       <div className={css.field}>
         <div className={css.labelRow}>
           <label className={css.fieldLabel} htmlFor="token-usage-card-region">{t('card.regionLabel')}</label>
-          <SettingHint label={t('card.hint')} ariaLabel={t('card.hintBadgeAria')} />
+          <SettingHint label={t('card.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.regionLabel')}`} />
           {state.overridden.pricingRegion ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
         </div>
         <div className={css.regionRow}>
@@ -325,7 +325,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
           <label className={css.fieldLabel} htmlFor="token-usage-card-sidebar-entry">
             {t('card.sidebarEntry.label')}
           </label>
-          <SettingHint label={t('card.sidebarEntry.hint')} ariaLabel={t('card.hintBadgeAria')} />
+          <SettingHint label={t('card.sidebarEntry.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.sidebarEntry.label')}`} />
         </div>
         <MenuSelect
           id="token-usage-card-sidebar-entry"
@@ -383,7 +383,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
               <span className={css.toggleText}>
                 <span className={css.labelRow}>
                   <span className={css.toggleLabel}>{t('card.contextHealthEnabled.label')}</span>
-                  <SettingHint label={t('card.contextHealthEnabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                  <SettingHint label={t('card.contextHealthEnabled.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.contextHealthEnabled.label')}`} />
                 </span>
               </span>
               <span className={css.toggleControl}>
@@ -396,16 +396,20 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
               </span>
             </div>
             <div className={contextHealthChecked ? css.nestedToggles : `${css.nestedToggles} ${css.nestedTogglesDisabled}`}>
-              <p className={css.nestedSectionLead}>
-                {t(contextHealthChecked ? 'card.activeCompaction.lead' : 'card.activeCompaction.requiresHealth')}
-              </p>
+              {!contextHealthChecked
+                ? (
+                  <p className={css.nestedSectionLead}>
+                    {t('card.activeCompaction.requiresHealth')}
+                  </p>
+                )
+                : null}
               <div className={css.toggleRow}>
                 <span className={css.toggleText}>
                   <span className={css.labelRow}>
                     <span className={css.toggleLabel}>{t('card.activeCompaction.enabled.label')}</span>
                     <span className={css.codeTag}>compact_context</span>
                     <span className={css.codeTag}>defer_compaction</span>
-                    <SettingHint label={t('card.activeCompaction.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                    <SettingHint label={t('card.activeCompaction.enabled.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.activeCompaction.enabled.label')}`} />
                   </span>
                 </span>
                 <span className={css.toggleControl}>
@@ -423,7 +427,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                 <span className={css.toggleText}>
                   <span className={css.labelRow}>
                     <span className={css.toggleLabel}>{t('card.imageCompression.enabled.label')}</span>
-                    <SettingHint label={t('card.imageCompression.enabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                    <SettingHint label={t('card.imageCompression.enabled.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.imageCompression.enabled.label')}`} />
                   </span>
                 </span>
                 <span className={css.toggleControl}>
@@ -443,7 +447,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                         <label className={css.fieldLabel} htmlFor="token-usage-card-image-compression-preset">
                           {t('card.imageCompression.preset.label')}
                         </label>
-                        <SettingHint label={t('card.imageCompression.preset.hint')} ariaLabel={t('card.hintBadgeAria')} />
+                        <SettingHint label={t('card.imageCompression.preset.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.imageCompression.preset.label')}`} />
                       </div>
                       <MenuSelect
                         id="token-usage-card-image-compression-preset"
@@ -478,7 +482,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
           <span className={css.labelRow}>
             <span className={css.toggleLabel}>{t('card.agentToolEnabled.label')}</span>
             <span className={css.codeTag}>token_usage_stats</span>
-            <SettingHint label={t('card.agentToolEnabled.hint')} ariaLabel={t('card.hintBadgeAria')} />
+            <SettingHint label={t('card.agentToolEnabled.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.agentToolEnabled.label')}`} />
           </span>
         </span>
         <span className={css.toggleControl}>
@@ -499,7 +503,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
               min: String(REQUEST_POOL_LIMIT_MIN),
               max: String(REQUEST_POOL_LIMIT_MAX),
             })}
-            ariaLabel={t('card.hintBadgeAria')}
+            ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.requestPoolLimit.label')}`}
           />
           {state.requestPoolLimitOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
         </div>
@@ -532,7 +536,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
         <div className={css.actionRowText}>
           <span className={css.titleWithHint}>
             <span className={css.toggleLabel}>{t('card.budget.title')}</span>
-            <SettingHint label={t(budgetCurrency === 'USD' ? 'card.budget.currencyUsd' : 'card.budget.currencyCny')} ariaLabel={t('card.hintBadgeAria')} />
+            <SettingHint label={t(budgetCurrency === 'USD' ? 'card.budget.currencyUsd' : 'card.budget.currencyCny')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.budget.title')}`} />
           </span>
           <span className={css.rowSummary} data-provider-budgets-summary="true">
             {(() => {
@@ -592,7 +596,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
         <div className={css.actionRowText}>
           <span className={css.titleWithHint}>
             <span className={css.toggleLabel}>{t('card.excludedProviders.title')}</span>
-            <SettingHint label={t('card.excludedProviders.hint')} ariaLabel={t('card.hintBadgeAria')} />
+            <SettingHint label={t('card.excludedProviders.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.excludedProviders.title')}`} />
           </span>
           <span className={css.rowSummary}>
             {formatProviderCostSummary(state.excludedCostProviders, state.providerCostMultipliers, t)}
@@ -630,7 +634,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
         <div className={css.actionRowText}>
           <span className={css.titleWithHint}>
             <span className={css.toggleLabel}>{t('card.customQuota.title')}</span>
-            <SettingHint label={t('card.customQuota.hint')} ariaLabel={t('card.hintBadgeAria')} />
+            <SettingHint label={t('card.customQuota.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.customQuota.title')}`} />
           </span>
           <span className={css.rowSummary} data-custom-quota-summary="true">
             {formatCustomQuotaSummary(customQuotaSummary, t)}
@@ -660,7 +664,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
         <div className={css.actionRowText}>
           <span className={css.titleWithHint}>
             <span className={css.toggleLabel}>{t('card.peakRules.title')}</span>
-            <SettingHint label={t('card.peakRules.hint')} ariaLabel={t('card.hintBadgeAria')} />
+            <SettingHint label={t('card.peakRules.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.peakRules.title')}`} />
             {state.peakRulesOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
           </span>
           <span className={css.rowSummary} data-peak-rules-summary="true">
@@ -694,7 +698,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
         <div className={css.actionRowText}>
           <span className={css.titleWithHint}>
             <span className={css.toggleLabel}>{t('card.alerts.title')}</span>
-            <SettingHint label={t('card.alerts.hint')} ariaLabel={t('card.hintBadgeAria')} />
+            <SettingHint label={t('card.alerts.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.alerts.title')}`} />
             {state.alertsOverridden ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
           </span>
           <span className={css.rowSummary} data-alerts-summary="true">
@@ -747,7 +751,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
           <div className={css.actionRowText}>
             <span className={css.titleWithHint}>
               <span className={css.toggleLabel}>{t('card.fullSync.title')}</span>
-              <SettingHint label={t('card.fullSync.hint')} ariaLabel={t('card.hintBadgeAria')} />
+              <SettingHint label={t('card.fullSync.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.fullSync.title')}`} />
             </span>
           </div>
           <button
@@ -827,7 +831,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
           <label className={css.fieldLabel} htmlFor="token-usage-card-update-channel">
             {t('card.updateChannel.label')}
           </label>
-          <SettingHint label={t('card.updateChannel.hint')} ariaLabel={t('card.hintBadgeAria')} />
+          <SettingHint label={t('card.updateChannel.hint')} ariaLabel={`${t('card.hintBadgeAria')} · ${t('card.updateChannel.label')}`} />
           {state.overridden.updateChannel ? <span className={css.codeTag}>{t('card.overridden')}</span> : null}
         </div>
         <MenuSelect

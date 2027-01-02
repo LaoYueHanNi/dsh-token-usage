@@ -108,11 +108,11 @@ export function totalTokensOf(totals: UsageTotals): number {
   return totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
 }
 
-/** Cache hit ratio across total input tokens (`cacheRead / (input + cacheRead + cacheWrite)`). */
+/** Cache hit ratio across served input tokens (`cacheRead / (input + cacheRead)`), matching the web UI. */
 export function cacheHitRatioOf(totals: UsageTotals): number {
-  const totalInput = totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
-  if (totalInput <= 0) return 0
-  return totals.cacheReadTokens / totalInput
+  const servedInput = totals.inputTokens + totals.cacheReadTokens
+  if (servedInput <= 0) return 0
+  return totals.cacheReadTokens / servedInput
 }
 
 /**

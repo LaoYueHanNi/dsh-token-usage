@@ -365,7 +365,10 @@ export function mountDshGo(bridge: DshGoBridge, deps: DshGoMountDeps): () => voi
       const hasHealth = input.contextHealth !== undefined
       const prevHealth = healthFlagByScope.get(key)
       setBounded(healthFlagByScope, key, hasHealth, MAX_TRACKED_SCOPES)
-      const healthViewChanged = prevHealth !== undefined && prevHealth !== hasHealth
+      // Initial `view()` renders `includeHealth = false` before data arrives
+      // (`prevHealth === undefined`), so transitioning `undefined -> true` must
+      // refresh the view structure to mount the health callout on first open.
+      const healthViewChanged = (prevHealth ?? false) !== hasHealth
       let quotaViewChanged = false
 
       if (!isSession && fetchedQuota !== undefined) {

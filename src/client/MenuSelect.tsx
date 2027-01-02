@@ -23,7 +23,7 @@
  * @module token-usage/client/MenuSelect
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useDropdownClamp } from './use-dropdown-clamp.ts'
@@ -66,6 +66,8 @@ export interface MenuSelectProps {
   emptyText?: string
   /** Option values kept pinned below a divider even when filtered out (e.g. manual entry). */
   pinnedBottomValues?: readonly string[]
+  /** Accessible label for the search clear button when `searchable` is true. */
+  clearSearchLabel?: string
   /** Portal and position the panel with `useFloatingOverlay` to escape scrollable containers. */
   floating?: boolean
 }
@@ -90,8 +92,12 @@ export function MenuSelect({
   searchPlaceholder,
   emptyText,
   pinnedBottomValues,
+  clearSearchLabel,
   floating = false,
 }: MenuSelectProps): ReactNode {
+  const baseId = useId()
+  const listboxId = `${baseId}-listbox`
+  const optionIdOf = (index: number): string => `${baseId}-opt-${String(index)}`
   const rootRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -353,6 +359,7 @@ export function MenuSelect({
     return (
       <button
         key={option.value}
+        id={optionIdOf(index)}
         type="button"
         role="option"
         // Roving focus: only code moves focus into the list, so
@@ -394,6 +401,11 @@ export function MenuSelect({
             <input
               ref={searchInputRef}
               type="text"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={open}
+              aria-controls={listboxId}
+              aria-activedescendant={activeIndex >= 0 && activeIndex < visibleOptions.length ? optionIdOf(activeIndex) : undefined}
               className={styles['searchInput']}
               value={query}
               placeholder={searchPlaceholder ?? ''}
@@ -404,7 +416,7 @@ export function MenuSelect({
               <button
                 type="button"
                 className={styles['searchClear']}
-                aria-label="Clear search"
+                aria-label={clearSearchLabel ?? 'Clear search'}
                 onClick={() => {
                   setQuery('')
                   searchInputRef.current?.focus({ preventScroll: true })
@@ -416,6 +428,7 @@ export function MenuSelect({
           </div>
           <div
             ref={listRef}
+            id={listboxId}
             className={styles['optionsList']}
             role="listbox"
             aria-label={ariaLabel}

@@ -939,6 +939,56 @@ describe('syncHistory fork handling', () => {
     ])
   })
 
+  it('reads prefix when an early own assistant/attempt precedes any own route event on a fork', async () => {
+    const log = new FakeLog()
+    const readCalls: Array<{ id: string; offset: number | undefined; length: number | undefined }> = []
+    const parentEvents: SessionEvent[] = [
+      titleEvent('Parent title', 0),
+      messageEvent({ messageId: 'p-msg-1', seq: 1, provider: 'deepseek', model: 'deepseek-chat' }),
+    ]
+    const childEvents: SessionEvent[] = [
+      ...parentEvents,
+      endSeedEvent(2, true),
+      titleEvent('Fork title', 3),
+      {
+        type: 'assistant/attempt',
+        seq: 4,
+        time: 1_700_000_004_000,
+        data: {
+          turn: 2,
+          step: 1,
+          attempt: 1,
+          stream: [
+            { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 100, outputTokens: 10 } } },
+            { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'length' } } },
+          ],
+        },
+      } as unknown as SessionEvent,
+    ]
+    const persistence: SyncPersistence = {
+      async list() {
+        return [{ header: { id: 'fork-attempt' as SessionId } }]
+      },
+      async open(id) {
+        return {
+          inheritedEventCount: 2,
+          async read(offset = 0, length = childEvents.length) {
+            readCalls.push({ id, offset, length })
+            return { events: childEvents.slice(offset, offset + length) }
+          },
+          async close() {},
+        }
+      },
+    }
+    await syncHistory({ persistence, log })
+    expect(readCalls.some(call => call.offset === 0)).toBe(true)
+    const attemptRow = log.rows.find(row => row.sessionId === 'fork-attempt')
+    expect(attemptRow).toMatchObject({
+      model: 'deepseek-chat',
+      provider: 'deepseek',
+    })
+  })
+
   it('reads prefix on demand to fold inherited title and route without persisting prefix rows or windows', async () => {
     const log = new FakeLog()
     const readCalls: Array<{ id: string; offset: number | undefined; length: number | undefined }> = []

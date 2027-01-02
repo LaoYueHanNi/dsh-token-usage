@@ -546,11 +546,17 @@ function fallbackCacheKey(
   ].join('\0')
 }
 
-export function mountRequestImageCompression(options: RequestImageCompressionOptions): void {
+export interface RequestImageCompressionHandle {
+  /** Wait for any in-flight background preview disk writes to settle (used before directory migration). */
+  readonly flushPreviews: () => Promise<void>
+}
+
+export function mountRequestImageCompression(options: RequestImageCompressionOptions): RequestImageCompressionHandle {
   const { ctx, isEnabled, getPolicy, compressionLog, saveImagePreview, logger } = options
   const streamContext = new AsyncLocalStorage<ActiveStreamContext>()
   const recordedBySession = new Map<string, Set<string>>()
   const fallbackToOriginalCache = new Set<string>()
+  const pendingPreviewWrites = new Set<Promise<void>>()
   let disposed = false
   const hasFallbackEntry = (key: string): boolean => {
     if (!fallbackToOriginalCache.has(key)) return false
@@ -723,13 +729,20 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
       if (isFirstInSession && saveImagePreview !== undefined) {
         const previewBytes = result?.data
         if (previewBytes !== undefined && previewBytes.byteLength > 0) {
-          try {
-            await saveImagePreview(variantId, previewBytes)
-          } catch (err) {
-            logger?.warn?.(
-              `[token-usage-context-health] failed to store compressed image preview: ${err instanceof Error ? err.message : String(err)}`,
-            )
-          }
+          // Persist the compressed preview asynchronously so disk I/O never
+          // blocks model request dispatch; `flushPreviews()` awaits all pending
+          // writes prior to data-directory relocation.
+          const writeTask = Promise.resolve()
+            .then(() => saveImagePreview(variantId, previewBytes))
+            .catch((err: unknown) => {
+              logger?.warn?.(
+                `[token-usage-context-health] failed to store compressed image preview: ${err instanceof Error ? err.message : String(err)}`,
+              )
+            })
+            .finally(() => {
+              pendingPreviewWrites.delete(writeTask)
+            })
+          pendingPreviewWrites.add(writeTask)
         }
       }
     }
@@ -886,4 +899,12 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
     recordedBySession.clear()
     fallbackToOriginalCache.clear()
   }, 'token-usage-context-health: clear image compression dedupe cache')
+
+  return {
+    flushPreviews: async () => {
+      while (pendingPreviewWrites.size > 0) {
+        await Promise.allSettled([...pendingPreviewWrites])
+      }
+    },
+  }
 }

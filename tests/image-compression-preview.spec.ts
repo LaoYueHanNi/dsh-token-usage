@@ -351,15 +351,21 @@ describe('request-image interceptor preview persistence', () => {
       }
     })(ctx)
     const compressionLog = new ImageCompressionLog(() => dataDir)
+    let compressionHandle: ReturnType<typeof mountRequestImageCompression> | undefined
+    let releasePreviewWrite!: () => void
+    const previewWriteGate = new Promise<void>(resolve => { releasePreviewWrite = resolve })
     const fork = ctx.plugin({
       name: 'test-preview-persistence',
       apply(subCtx) {
-        mountRequestImageCompression({
+        compressionHandle = mountRequestImageCompression({
           ctx: subCtx,
           isEnabled: () => true,
           getPolicy: () => resolveImageCompressionPolicy({ preset: 'balanced' }),
           compressionLog,
-          saveImagePreview: (variantId, data) => writeImageCompressedPreview(dataDir, variantId, data),
+          saveImagePreview: async (variantId, data) => {
+            await previewWriteGate
+            await writeImageCompressedPreview(dataDir, variantId, data)
+          },
         })
       },
     })
@@ -399,8 +405,12 @@ describe('request-image interceptor preview persistence', () => {
         })
         for await (const _chunk of iterable) { /* drain */ }
       }
+      // Stream dispatch must finish without waiting for slow preview disk writes.
       await runStream()
       await compressionLog.flush()
+      expect(await readImageCompressedPreview(dataDir, VARIANT_ID)).toBeUndefined()
+      releasePreviewWrite()
+      await compressionHandle?.flushPreviews()
       expect(await readImageCompressedPreview(dataDir, VARIANT_ID)).toEqual(JPEG)
       const ledger = await compressionLog.readForSessions(['sess-1'])
       expect(ledger).toHaveLength(1)

@@ -890,8 +890,10 @@ describe('TokenUsageCard', () => {
     // Enabling reveals the multi-tier preset select; switching preset and saving persists to chScope
     // while preserving composition/advanced numeric overrides.
     fireEvent.click(imgCompBox)
-    const presetTrigger = screen.getByLabelText(/压缩档位/) as HTMLButtonElement
+    const presetTrigger = screen.getByRole('button', { name: /压缩档位/ }) as HTMLButtonElement
     expect(presetTrigger.textContent).toBe(t('card.imageCompression.preset.balanced'))
+    // Each setting hint badge carries its setting name in aria-label for screen readers.
+    expect(screen.getByLabelText(`查看说明 · ${t('card.imageCompression.preset.label')}`)).toBeTruthy()
     fireEvent.click(presetTrigger)
     fireEvent.click(screen.getByRole('option', { name: t('card.imageCompression.preset.compact') }))
     expect(presetTrigger.textContent).toBe(t('card.imageCompression.preset.compact'))

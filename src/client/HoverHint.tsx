@@ -96,6 +96,7 @@ export function HoverHint({
   const hovered = useRef(false)
   const popoverHovered = useRef(false)
   const focused = useRef(false)
+  const popoverFocused = useRef(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const id = useId()
   const [open, setOpen] = useState(false)
@@ -114,7 +115,7 @@ export function HoverHint({
     cancelClose()
     closeTimer.current = setTimeout(() => {
       closeTimer.current = null
-      if (!hovered.current && !popoverHovered.current && !focused.current) {
+      if (!hovered.current && !popoverHovered.current && !focused.current && !popoverFocused.current) {
         setOpen(false)
       }
     }, INTERACTIVE_CLOSE_DELAY_MS)
@@ -128,6 +129,7 @@ export function HoverHint({
       hovered.current = false
       popoverHovered.current = false
       focused.current = false
+      popoverFocused.current = false
       setOpen(false)
     }
   }, [disabled, hasBody, cancelClose])
@@ -137,6 +139,7 @@ export function HoverHint({
     hovered.current = false
     popoverHovered.current = false
     focused.current = false
+    popoverFocused.current = false
     setOpen(false)
   }, [cancelClose])
 
@@ -181,6 +184,7 @@ export function HoverHint({
     maxHeightCap: 380,
     onOutsideScroll: 'close',
     onResize: 'close',
+    dismissOnOutsidePointer: true,
     onDismiss: dismiss,
     layoutDeps: [label, hasRichContent, matchedWidth],
   })
@@ -233,7 +237,11 @@ export function HoverHint({
     },
     onBlur: (event: FocusEvent<HTMLElement>) => {
       focused.current = false
-      if (interactive) {
+      const nextTarget = event.relatedTarget as Node | null
+      if (interactive && nextTarget !== null && bubbleRef.current?.contains(nextTarget) === true) {
+        popoverFocused.current = true
+        cancelClose()
+      } else if (interactive) {
         scheduleClose()
       } else if (!hovered.current) {
         setOpen(false)
@@ -265,6 +273,22 @@ export function HoverHint({
               onMouseLeave={interactive
                 ? () => {
                   popoverHovered.current = false
+                  scheduleClose()
+                }
+                : undefined}
+              onFocusCapture={interactive
+                ? () => {
+                  cancelClose()
+                  popoverFocused.current = true
+                }
+                : undefined}
+              onBlurCapture={interactive
+                ? (event: FocusEvent<HTMLDivElement>) => {
+                  const nextTarget = event.relatedTarget as Node | null
+                  if (nextTarget !== null && (bubbleRef.current?.contains(nextTarget) === true || anchorRef.current?.contains(nextTarget) === true)) {
+                    return
+                  }
+                  popoverFocused.current = false
                   scheduleClose()
                 }
                 : undefined}

@@ -46,6 +46,8 @@ export interface DateRangePickerProps {
   clearable?: boolean | undefined
   /** Optional local "today" day key (`YYYY-MM-DD`) override for highlighting and fallback month. */
   todayKey?: string | undefined
+  /** Optional trigger copy when `from === '' && to === ''` (e.g. actual covered date span). */
+  emptySummary?: string | undefined
 }
 
 /** The month view the popover opens on: the range end, else its start, else today. */
@@ -67,6 +69,7 @@ export function DateRangePicker({
   placement = 'bottom',
   clearable = true,
   todayKey,
+  emptySummary,
 }: DateRangePickerProps): ReactNode {
   const rootRef = useRef<HTMLSpanElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -147,7 +150,7 @@ export function DateRangePicker({
       ? from
       : to !== ''
         ? to
-        : t('filter.allDates')
+        : (emptySummary !== undefined && emptySummary !== '' ? emptySummary : t('filter.allDates'))
 
   return (
     <span ref={rootRef} className={styles['wrapper']}>

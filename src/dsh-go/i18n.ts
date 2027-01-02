@@ -164,7 +164,7 @@ const ZH_STRINGS: DshGoStrings = {
   quotaLoadingTitle: '正在加载供应商额度',
   quotaLoadingMessage: '正在读取已配置供应商的额度信息，请稍候或点击刷新。',
   quotaDisabledTitle: '供应商额度未启用',
-  quotaDisabledMessage: '未启用 token-usage-quota 子组件，仅提供 Token 用量统计。',
+  quotaDisabledMessage: '未启用供应商额度模块，当前仅提供 Token 用量统计。',
   quotaNoWindows: '该供应商暂未返回额度窗口',
   quotaBadgeError: '异常',
   quotaMoreProviders: omitted => `其余 ${String(omitted)} 个供应商请在网页端查看`,
@@ -180,7 +180,7 @@ const ZH_STRINGS: DshGoStrings = {
 }
 
 const EN_STRINGS: DshGoStrings = {
-  usageTitle: 'Token usage',
+  usageTitle: 'Token Usage',
   sessionDetailTitle: 'Chat usage',
   quotaTitle: 'Provider quota',
   tabUsage: 'Usage',
@@ -199,7 +199,7 @@ const EN_STRINGS: DshGoStrings = {
   kpiLastSpeed: 'Last speed',
   kpiUnpricedHint: 'Unpriced models',
   kpiPricingUnavailableHint: 'Pricing unavailable',
-  requestsCaption: count => `${String(count)} calls`,
+  requestsCaption: count => (count === 1 ? '1 call' : `${String(count)} calls`),
 
   dockSessionCost: 'Chat',
   dockTodayCost: 'Today',
@@ -226,7 +226,7 @@ const EN_STRINGS: DshGoStrings = {
   regionOverseas: 'USD ($)',
 
   modelsHeading: 'Top models',
-  modelSubtitle: (tokens, requests) => `${tokens} tok · ${String(requests)} calls`,
+  modelSubtitle: (tokens, requests) => `${tokens} tok · ${String(requests)} ${requests === 1 ? 'call' : 'calls'}`,
   noModelsTitle: 'No usage yet',
   noModelsSubtitle: 'No model calls in this range',
 
@@ -247,10 +247,14 @@ const EN_STRINGS: DshGoStrings = {
   quotaLoadingTitle: 'Loading provider quotas',
   quotaLoadingMessage: 'Fetching quota snapshots from configured providers.',
   quotaDisabledTitle: 'Provider quota disabled',
-  quotaDisabledMessage: 'Enable token-usage-quota to inspect provider quotas here.',
+  quotaDisabledMessage: 'Enable the provider quota module to inspect quotas here.',
   quotaNoWindows: 'No quota windows reported',
   quotaBadgeError: 'Error',
-  quotaMoreProviders: omitted => `${String(omitted)} more provider(s) available on web`,
+  quotaMoreProviders: omitted => (
+    omitted === 1
+      ? '1 more provider available on web'
+      : `${String(omitted)} more providers available on web`
+  ),
   quotaUpdatedAt: hhmm => `Updated ${hhmm}`,
   quotaRemainingPct: pct => `${String(pct)}% left`,
   quotaResetIn: duration => `Resets in ${duration}`,
@@ -258,7 +262,7 @@ const EN_STRINGS: DshGoStrings = {
 
   copyHeader: rangeLabel => `[Token Usage · ${rangeLabel}]`,
   copyCostLine: cost => `Cost: ${cost}`,
-  copyTokensLine: (tokens, requests, cacheHit) => `Tokens: ${tokens} (${String(requests)} calls, cache hit ${cacheHit})`,
+  copyTokensLine: (tokens, requests, cacheHit) => `Tokens: ${tokens} (${String(requests)} ${requests === 1 ? 'call' : 'calls'}, cache hit ${cacheHit})`,
   copyTopModelLine: (model, cost) => `Top model: ${model} (${cost})`,
 }
 

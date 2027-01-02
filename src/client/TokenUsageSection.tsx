@@ -243,6 +243,7 @@ function RefreshIcon({ spinning }: { spinning: boolean }): ReactNode {
 function FilterBar({
   filters,
   activePreset,
+  allDatesSpan,
   projects,
   providers,
   models,
@@ -261,6 +262,8 @@ function FilterBar({
 }: {
   filters: Filters
   activePreset: DatePreset
+  /** Display span shown in the range picker when preset is `'all'` to avoid duplicate "全部日期" triggers. */
+  allDatesSpan?: string | undefined
   projects: readonly { value: string; label: string }[]
   providers: readonly { value: string; label: string }[]
   models: readonly string[]
@@ -306,6 +309,7 @@ function FilterBar({
       <DateRangePicker
         from={filters.from}
         to={filters.to}
+        emptySummary={allDatesSpan ?? t('filter.dateRange')}
         onChange={next => onChange({ ...filters, ...next })}
         t={t}
       />
@@ -1111,6 +1115,13 @@ export function TokenUsageSection({
       <FilterBar
         filters={filters}
         activePreset={datePreset}
+        allDatesSpan={(() => {
+          const days = state.value.byDay
+          if (days.length === 0) return undefined
+          const first = days[0]!.day
+          const last = days[days.length - 1]!.day
+          return first === last ? first : `${first} ${t('filter.separator')} ${last}`
+        })()}
         projects={projects}
         providers={providers}
         models={models}

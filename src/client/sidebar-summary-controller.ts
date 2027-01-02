@@ -310,7 +310,7 @@ export class SidebarSummaryController {
         const prev = this.lastChipRequestsBySession.get(sid)
         const next = payload.total.requests
         this.lastChipRequestsBySession.set(sid, next)
-        if (prev !== undefined && next > prev) {
+        if ((prev !== undefined && next > prev) || (prev === undefined && next > 0 && this.lastSettledAt > 0)) {
           this.scheduleRefresh(true)
         }
       }

@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/index.ts'
 import {
@@ -9,6 +12,7 @@ import {
   formatCompactTokens,
   formatResetRemaining,
   formatTokenSpeed,
+  getDshGoStrings,
   quotaErrorText,
   quotaWindowLabel,
   resolveDshGoLocale,
@@ -39,6 +43,7 @@ import {
   buildUsageCopySummary,
   buildUsagePanelData,
   buildUsagePanelView,
+  cacheHitRatioOf,
 } from '../src/dsh-go/usage-panel.ts'
 import type {
   CostedSummary,
@@ -390,6 +395,8 @@ describe('dsh-go quota tab view, rings, signature, and caps', () => {
 
     const data = buildQuotaPanelData(hugeOverview, 'en-US', now)
     expect(data.providers).toHaveLength(MAX_QUOTA_PROVIDERS)
+    expect(data.providers[0]?.name).toBe('Provider 0')
+    expect(data.providers[0]?.name).not.toContain('**')
     expect(data.providers[0]?.rings).toHaveLength(MAX_WINDOWS_PER_PROVIDER)
     expect(data.providers[0]?.rings?.[0]?.remainingPct).toBe(60)
     expect(data.providers[0]?.rings?.[0]?.caption).toBe('60%')
@@ -611,5 +618,63 @@ describe('main plugin offline check compatibility and zero-impact without dshGo'
     }
     apply(fakeCtx as unknown as Parameters<typeof apply>[0], {})
     expect(injectSpy).toHaveBeenCalledWith(['dshGo'], expect.any(Function))
+  })
+
+  it('aligns cacheHitRatioOf with web UI, fixes English pluralization/title/disabled copy, and refreshes view on first session health load', async () => {
+    const hitRatio = cacheHitRatioOf(makeTotals({
+      inputTokens: 1_000,
+      cacheReadTokens: 3_000,
+      cacheWriteTokens: 6_000,
+    }))
+    // Must exclude cacheWriteTokens from denominator: 3000 / (1000 + 3000) = 0.75.
+    expect(hitRatio).toBeCloseTo(0.75, 6)
+
+    const en = getDshGoStrings('en-US')
+    const zh = getDshGoStrings('zh-CN')
+    expect(en.usageTitle).toBe('Token Usage')
+    expect(en.requestsCaption(1)).toBe('1 call')
+    expect(en.requestsCaption(2)).toBe('2 calls')
+    expect(en.modelSubtitle('1.2K', 1)).toBe('1.2K tok · 1 call')
+    expect(en.quotaMoreProviders(1)).toBe('1 more provider available on web')
+    expect(en.quotaDisabledMessage).not.toContain('token-usage-quota')
+    expect(zh.quotaDisabledMessage).not.toContain('token-usage-quota')
+
+    // First-open session panel with context health enabled must trigger bridge.refresh so the callout mounts.
+    const { bridge, panels, refreshes } = makeBridgeMock(true)
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-go-first-health-'))
+    try {
+      const dispose = mountDshGo(bridge, {
+        dir: () => dir,
+        currency: () => 'CNY',
+        excludedCostProviders: () => new Set(),
+        providerCostMultipliers: () => new Map(),
+        peakRules: () => [],
+        contextHealthEnabled: () => true,
+        getSessionLiveRecords: async () => [],
+        readContextHealth: async () => ({
+          level: 'warn',
+          axes: { pressure: { effectivePressure: 0.75 } },
+        } as unknown as SessionContextHealthSnapshot),
+        readQuotaOverview: async () => ({ status: 'disabled', intervalSec: 60 }),
+        onUsageRecorded: () => () => {},
+        onInvalidated: () => () => {},
+      })
+      const panel = panels.get(USAGE_PANEL_ID)!
+      const scope = { sessionId: 'sess-health-first' }
+      const firstView = await panel.view(scope, { locale: 'zh-CN' })
+      expect(firstView.type === 'stack' && firstView.children.some(n => n.type === 'callout')).toBe(false)
+
+      const emitted: Record<string, unknown>[] = []
+      const cleanup = await panel.data(scope, d => { emitted.push(d) }, { locale: 'zh-CN' })
+      await vi.waitFor(() => {
+        expect(refreshes.some(r => r.id === USAGE_PANEL_ID && r.scope?.sessionId === 'sess-health-first')).toBe(true)
+      })
+      const refreshedView = await panel.view(scope, { locale: 'zh-CN' })
+      expect(refreshedView.type === 'stack' && refreshedView.children.some(n => n.type === 'callout')).toBe(true)
+      cleanup?.()
+      dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

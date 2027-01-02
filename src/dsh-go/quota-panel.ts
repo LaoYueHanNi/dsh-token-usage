@@ -363,7 +363,7 @@ export function buildQuotaPanelData(
     const displayName = (item.providerName !== undefined && item.providerName.trim() !== '')
       ? item.providerName.trim()
       : item.provider
-    const name = `**${displayName}**`
+    const name = displayName
     if (item.status === 'error') {
       return {
         name,

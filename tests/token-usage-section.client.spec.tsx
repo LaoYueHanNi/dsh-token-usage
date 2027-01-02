@@ -1306,7 +1306,9 @@ describe('DateRangePicker', () => {
     expect(url.searchParams.get('from')).toBeNull()
     expect(url.searchParams.get('to')).toBeNull()
     await screen.findAllByText('总 token')
-    expect(screen.getByRole('button', { name: '日期范围' }).textContent).toBe('全部日期')
+    // When unconstrained ("all"), the date range picker shows the actual data
+    // span instead of duplicating "全部日期" beside the quick-range menu.
+    expect(screen.getByRole('button', { name: '日期范围' }).textContent).toBe('2026-01-15 至 2026-01-16')
     // The unconstrained range reflects as the quick menu's ALL entry.
     expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('全部日期')
   })

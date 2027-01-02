@@ -1036,6 +1036,7 @@ function asCompactionConfigLike(raw: unknown): CompactionConfigLike | undefined 
 function resolveCompactionPolicyFields(
   cfg: CompactionConfigLike | undefined,
   route: { provider?: string; model?: string },
+  hostIsV04 = false,
 ): {
   compactionThresholdRatio?: number
   compactionHeadroomTokens?: number
@@ -1047,7 +1048,7 @@ function resolveCompactionPolicyFields(
   compactionQuoteTokens?: number
 } {
   if (cfg === undefined) return {}
-  const isV04 = isV04CompactionConfig(cfg)
+  const isV04 = isV04CompactionConfig(cfg) || hostIsV04
   const policies = Array.isArray(cfg.modelPolicies) ? cfg.modelPolicies : undefined
   const override = route.provider !== undefined && route.provider !== ''
     && route.model !== undefined && route.model !== ''
@@ -1293,6 +1294,37 @@ function resolveSessionPresetId(
  * 5. Host global `ctx.get('compaction')`
  * 6. Merged `ctx.loader` standalone `compaction-basic` entry (when Host lookup is unavailable)
  */
+/**
+ * Detect whether the running host ships DSH 0.4.0+ compaction by inspecting
+ * materialized live compaction service configs. Unmaterialized raw Loader
+ * entries (used for cold sessions of inactive presets) often omit default
+ * v0.4 keys such as `retainTail` / `minSummaryTokens`; checking live host/peer
+ * compaction instances prevents misclassifying those cold sessions as v0.2/0.3.
+ */
+function isHostV04Compaction(ctx: Context): boolean {
+  try {
+    const hostCompaction = ctx.get?.('compaction' as never) as CompactionServiceLike | undefined
+    if (isV04CompactionConfig(hostCompaction?.config)) return true
+  } catch {
+    // Ignore optional service lookup failure.
+  }
+  try {
+    const presets = ctx.get?.('agentPresets' as never) as AgentPresetsRegistryLike | undefined
+    const agents = ctx.get?.('agents' as never) as AgentsRegistryLike | undefined
+    const peers = typeof agents?.list === 'function' ? agents.list() : []
+    for (const peer of peers) {
+      if (peer.ctx === undefined) continue
+      const fromPreset = presets?.serviceFor?.({ ctx: peer.ctx }, 'compaction') as CompactionServiceLike | undefined
+      if (isV04CompactionConfig(fromPreset?.config)) return true
+      const fromPeer = peer.ctx.get?.('compaction' as never) as CompactionServiceLike | undefined
+      if (isV04CompactionConfig(fromPeer?.config)) return true
+    }
+  } catch {
+    // Ignore optional registry lookup failure.
+  }
+  return false
+}
+
 function resolveEffectiveCompactionConfig(
   ctx: Context,
   input: {
@@ -1648,9 +1680,12 @@ export class ContextHealthService {
       ...(input.headerAgentPreset !== undefined ? { headerAgentPreset: input.headerAgentPreset } : {}),
       ...(input.eventAgentPreset !== undefined ? { eventAgentPreset: input.eventAgentPreset } : {}),
     })
+    const hostIsV04 = compactionCfg !== undefined && !isV04CompactionConfig(compactionCfg)
+      ? isHostV04Compaction(this.options.ctx)
+      : false
     return {
       source: 'heuristic-fallback',
-      ...resolveCompactionPolicyFields(compactionCfg, input.route),
+      ...resolveCompactionPolicyFields(compactionCfg, input.route, hostIsV04),
     }
   }
 
@@ -1773,7 +1808,10 @@ export class ContextHealthService {
       ...(context.headerAgentPreset !== undefined ? { headerAgentPreset: context.headerAgentPreset } : {}),
       ...(context.eventAgentPreset !== undefined ? { eventAgentPreset: context.eventAgentPreset } : {}),
     })
-    const compactionPolicy = resolveCompactionPolicyFields(compactionCfg, route)
+    const hostIsV04 = compactionCfg !== undefined && !isV04CompactionConfig(compactionCfg)
+      ? isHostV04Compaction(ctx)
+      : false
+    const compactionPolicy = resolveCompactionPolicyFields(compactionCfg, route, hostIsV04)
 
     // Read request header maxTokens as output reserve if available.
     try {

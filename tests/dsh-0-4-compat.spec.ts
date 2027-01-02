@@ -274,6 +274,61 @@ describe('DSH 0.4.0-alpha.2 compaction trigger formula & feature probe', () => {
     })
     expect(v03Snap?.composition.compactionTriggerTokens).toBe(Math.floor(1_048_576 * 0.8))
     expect(v03Snap?.composition.compactionDeductsOutputReserve).toBeUndefined()
+
+    // Cold session whose inactive preset only has an unmaterialized raw Loader
+    // override (missing v0.4 default keys like `retainTail`/`minSummaryTokens`)
+    // must still detect DSH 0.4 via live host/peer compaction services.
+    const coldCtx = new Context()
+    const peerCtx = new Context()
+    ;(peerCtx as unknown as { get: (name: string) => unknown }).get = (name: string) => (
+      name === 'compaction'
+        ? { config: { thresholdRatio: 0.9, headroomTokens: 32_768, retainTail: false, minSummaryTokens: 16_384 } }
+        : undefined
+    )
+    ;(coldCtx as unknown as { get: (name: string) => unknown }).get = (name: string) => {
+      if (name === 'agents') return { list: () => [{ id: 'other-live', ctx: peerCtx }] }
+      if (name === 'agentPresets') return { composedPreset: () => 'active-preset', serviceFor: () => undefined }
+      if (name === 'loader') {
+        return {
+          entries: () => [{
+            options: {
+              name: '@deepseek-ai/dsh-agent-preset',
+              config: {
+                id: 'inactive-preset',
+                plugins: [{ name: '@deepseek-ai/dsh-compaction-basic', config: { thresholdRatio: 0.85 } }],
+              },
+            },
+          }],
+        }
+      }
+      if (name === 'sessionPersistence') {
+        return {
+          load: async () => ({
+            header: { agentPreset: 'inactive-preset' },
+            events: baseEvents,
+          }),
+        }
+      }
+      return undefined
+    }
+    const coldSvc = new ContextHealthService({
+      ctx: coldCtx,
+      currentDir: () => 'C:/tmp/token-usage',
+      currentMeta: () => undefined,
+      currency: () => 'CNY',
+      config: () => ({}),
+      isSessionStreaming: () => false,
+    })
+    const coldSnap = await coldSvc.getSnapshot({
+      sessionId: 's-1m',
+      records,
+      pricing,
+      currency: 'CNY',
+      costState: 'ready',
+    })
+    expect(coldSnap?.composition.compactionDeductsOutputReserve).toBe(false)
+    expect(coldSnap?.composition.compactionThresholdRatio).toBe(0.85)
+    expect(coldSnap?.composition.compactionHeadroomTokens).toBe(32_768)
   })
 })
 

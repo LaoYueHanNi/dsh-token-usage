@@ -395,4 +395,52 @@ describe('SidebarSummaryCard (dual-state UI & HoverHint)', () => {
       controller.dispose()
     }
   })
+
+  it('refreshes sidebar summary when a brand-new session settles its first request (prev === undefined, next > 0)', async () => {
+    vi.useFakeTimers()
+    const nowMs = Date.UTC(2026, 11, 26, 12, 0, 0)
+    const fetchSummary = vi.fn(async () => makePayload({ asOf: nowMs, day: '2026-12-26' }))
+    const controller = new SidebarSummaryController({
+      now: () => nowMs,
+      fetchSummary,
+    })
+    try {
+      controller.start()
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      expect(fetchSummary).toHaveBeenCalledTimes(1)
+
+      // Emit a first-ever session chip payload (requests: 1) via fetchStats after sidebar settled.
+      const { fetchStats } = await import('../src/client/stats-client.ts')
+      const origFetch = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          scope: 'session',
+          sessionIds: ['brand-new-sess'],
+          total: { requests: 1, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          totalCost: 0.01,
+          costState: 'ready',
+          currency: 'CNY',
+          usdExchangeRate: 7,
+          unpricedModels: [],
+        }),
+      })))
+      try {
+        await fetchStats({ intent: 'chip', root: 'brand-new-sess', scope: 'session' })
+      } finally {
+        vi.stubGlobal('fetch', origFetch)
+      }
+
+      await act(async () => {
+        vi.advanceTimersByTime(600)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(fetchSummary).toHaveBeenCalledTimes(2)
+    } finally {
+      controller.dispose()
+      vi.useRealTimers()
+    }
+  })
 })

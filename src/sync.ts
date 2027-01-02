@@ -387,6 +387,7 @@ function needsPrefixRouteForOwnEvents(ownEvents: readonly SessionEvent[]): boole
     if (providerOfEvent(event) !== undefined) hasProvider = true
     if (hasModel && hasProvider) return false
     if (event.type === 'llm/retry' && !hasModel) return true
+    if (event.type === 'assistant/attempt' && (!hasModel || !hasProvider)) return true
     if (event.type === 'turn/end' && event.data.reason.kind === 'error' && (!hasModel || !hasProvider)) {
       return true
     }

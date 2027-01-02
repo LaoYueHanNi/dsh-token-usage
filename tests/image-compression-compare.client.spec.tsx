@@ -169,8 +169,17 @@ describe('ImageCompressionCompareDialog', () => {
     const exitButton = screen.getByRole('button', { name: '退出全屏' })
     expect(exitButton.getAttribute('aria-pressed')).toBe('true')
 
-    // Slider mode still drives the divider while the enlarged layout is active.
+    // Fullscreen side-by-side exposes a 1:1 actual-size toggle for long screenshots.
+    const zoomBtn = screen.getByRole('button', { name: '1:1 原尺寸' })
+    expect(zoomBtn.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(zoomBtn)
+    expect(screen.getByRole('button', { name: '适配窗口' }).getAttribute('aria-pressed')).toBe('true')
+    expect((screen.getByAltText(`压缩前的原图：${TITLE}`) as HTMLImageElement).style.width).toBe('1280px')
+    expect((screen.getByAltText(`压缩后的图片：${TITLE}`) as HTMLImageElement).style.width).toBe('1280px')
+
+    // Slider mode still drives the divider while the enlarged layout is active (and resets 1:1 mode).
     fireEvent.click(screen.getByRole('button', { name: '滑动' }))
+    expect(screen.queryByRole('button', { name: '适配窗口' })).toBeNull()
     expect(dialog.querySelector('[data-compare-mode="slider"]')).not.toBeNull()
     expect(dialog.getAttribute('data-maximized')).toBe('true')
     fireEvent.change(screen.getByRole('slider', { name: '拖动分割线对比压缩前后的同一区域' }), { target: { value: '25' } })
