@@ -193,6 +193,32 @@ export interface UsageRecord {
    * call. Absent on every other kind; the optional `usage` on the row carries
    * the model-turn tokens when the host reported them. */
   web?: WebCallInfo
+  /** Exact agent-loop `(turn, step)` coordinates attached when observed live
+   * (mirrors {@link attemptTiming}, keeping top-level legacy `turn`/`step`
+   * stripped on parse); enables direct Trajectory jump via `inspectRequest`. */
+  attemptLocation?: { turn: number; step: number }
+  /** Provider-issued request identifier (`StreamChunk('finish').requestId` or
+   * `LlmFailure.requestId`, DSH 0.3/0.4+); diagnostics only. */
+  providerRequestId?: string
+  /** Provider-issued trace identifier (`StreamChunk('finish').traceId` or
+   * `LlmFailure.traceId`, DSH 0.4+); diagnostics only. */
+  providerTraceId?: string
+  /** Valid HTTP status observed on a failed provider response (`LlmFailure.status`). */
+  httpStatus?: number
+  /** Provider-requested retry backoff in milliseconds (`LlmFailure.providerRetryAfterMs`). */
+  providerRetryAfterMs?: number
+  /** Effective output cap (`FinishReason('max-tokens').maxTokens`, DSH 0.4+)
+   * when `LlmRuntime` lowered `maxTokens` below the requested cap to fit the window. */
+  finishMaxTokens?: number
+}
+
+/** Diagnostic metadata extracted from a terminal `finish` chunk or `LlmFailure`. */
+export interface RequestDiagnosticFields {
+  providerRequestId?: string
+  providerTraceId?: string
+  httpStatus?: number
+  providerRetryAfterMs?: number
+  finishMaxTokens?: number
 }
 
 /** Optional timing figures for one model request. */
@@ -294,6 +320,84 @@ export function extractUsageFromStream(stream: unknown): UsageFields | undefined
   return undefined
 }
 
+/** Normalized terminal `finish` metadata extracted from a compact assistant stream. */
+export interface ExtractedStreamFinish extends RequestDiagnosticFields {
+  reasonKind?: string
+  replayState?: unknown
+}
+
+function nonEmptyDiagnosticString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function validHttpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value
+    : undefined
+}
+
+function positiveFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
+}
+
+/**
+ * Extract provider-neutral diagnostic fields (`requestId`, `traceId`, `status`,
+ * `providerRetryAfterMs`) from an `LlmFailure`-shaped object using structural
+ * access so both DSH `0.3.0-rc.4` and `0.4.0-rc.1+` typecheck cleanly.
+ */
+export function extractFailureDiagnostics(failure: unknown): RequestDiagnosticFields {
+  if (typeof failure !== 'object' || failure === null) return {}
+  const f = failure as {
+    requestId?: unknown
+    traceId?: unknown
+    status?: unknown
+    providerRetryAfterMs?: unknown
+  }
+  const providerRequestId = nonEmptyDiagnosticString(f.requestId)
+  const providerTraceId = nonEmptyDiagnosticString(f.traceId)
+  const httpStatus = validHttpStatus(f.status)
+  const providerRetryAfterMs = positiveFiniteNumber(f.providerRetryAfterMs)
+  return {
+    ...(providerRequestId !== undefined ? { providerRequestId } : {}),
+    ...(providerTraceId !== undefined ? { providerTraceId } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    ...(providerRetryAfterMs !== undefined ? { providerRetryAfterMs } : {}),
+  }
+}
+
+/**
+ * Extract diagnostic fields (`requestId`, `traceId`, `status`,
+ * `providerRetryAfterMs`, `truncated`, `finishMaxTokens`) from a live or stored
+ * `StreamChunk('finish')` using structural checks compatible with DSH 0.3 & 0.4.
+ */
+export function extractFinishChunkDiagnostics(chunk: unknown): RequestDiagnosticFields {
+  if (typeof chunk !== 'object' || chunk === null) return {}
+  const c = chunk as {
+    reason?: unknown
+    requestId?: unknown
+    traceId?: unknown
+  }
+  const reason = typeof c.reason === 'object' && c.reason !== null
+    ? c.reason as { kind?: unknown; maxTokens?: unknown; failure?: unknown }
+    : undefined
+  const failureDiag = reason?.failure !== undefined ? extractFailureDiagnostics(reason.failure) : {}
+  const providerRequestId = nonEmptyDiagnosticString(c.requestId) ?? failureDiag.providerRequestId
+  const providerTraceId = nonEmptyDiagnosticString(c.traceId) ?? failureDiag.providerTraceId
+  const isMaxTokens = reason?.kind === 'max-tokens'
+  const finishMaxTokens = isMaxTokens ? positiveFiniteNumber(reason?.maxTokens) : undefined
+  return {
+    ...(providerRequestId !== undefined ? { providerRequestId } : {}),
+    ...(providerTraceId !== undefined ? { providerTraceId } : {}),
+    ...(failureDiag.httpStatus !== undefined ? { httpStatus: failureDiag.httpStatus } : {}),
+    ...(failureDiag.providerRetryAfterMs !== undefined ? { providerRetryAfterMs: failureDiag.providerRetryAfterMs } : {}),
+    ...(finishMaxTokens !== undefined ? { finishMaxTokens } : {}),
+  }
+}
+
 /**
  * Extract the terminal `finish` chunk embedded in a compact assistant stream
  * (`assistant/attempt` / `assistant/message` `stream`), when the stream reached
@@ -301,7 +405,7 @@ export function extractUsageFromStream(stream: unknown): UsageFields | undefined
  */
 export function extractFinishFromStream(
   stream: unknown,
-): { reasonKind?: string; replayState?: unknown } | undefined {
+): ExtractedStreamFinish | undefined {
   if (!Array.isArray(stream)) return undefined
   for (let i = stream.length - 1; i >= 0; i -= 1) {
     const record = stream[i]
@@ -314,9 +418,11 @@ export function extractFinishFromStream(
       ? chunk.reason as { kind?: unknown }
       : undefined
     const reasonKind = typeof reason?.kind === 'string' && reason.kind !== '' ? reason.kind : undefined
+    const diagnostics = extractFinishChunkDiagnostics(chunk)
     return {
       ...(reasonKind !== undefined ? { reasonKind } : {}),
       ...(chunk.replayState !== undefined ? { replayState: chunk.replayState } : {}),
+      ...diagnostics,
     }
   }
   return undefined
@@ -371,6 +477,9 @@ export function recordFromFinishedAttempt(
     ...firstToken,
     ...started,
     ...routeKey(lastProvider),
+    ...(finish.providerRequestId !== undefined ? { providerRequestId: finish.providerRequestId } : {}),
+    ...(finish.providerTraceId !== undefined ? { providerTraceId: finish.providerTraceId } : {}),
+    ...(finish.finishMaxTokens !== undefined ? { finishMaxTokens: finish.finishMaxTokens } : {}),
   }
 }
 
@@ -445,6 +554,7 @@ export function recordFromEvent(
     ? { provider: event.data.message.source.provider } : {}
   const interrupted = event.data.interrupted === true ? { interrupted: true as const } : {}
   const started = isCount(timing?.startedAt) ? { startedAt: timing.startedAt } : {}
+  const finish = extractFinishFromStream(event.data.stream)
   return {
     requestId: event.data.message.id,
     time: event.time,
@@ -457,6 +567,9 @@ export function recordFromEvent(
     ...started,
     ...provider,
     ...interrupted,
+    ...(finish?.providerRequestId !== undefined ? { providerRequestId: finish.providerRequestId } : {}),
+    ...(finish?.providerTraceId !== undefined ? { providerTraceId: finish.providerTraceId } : {}),
+    ...(finish?.finishMaxTokens !== undefined ? { finishMaxTokens: finish.finishMaxTokens } : {}),
   }
 }
 
@@ -597,6 +710,7 @@ function failureRow(
   code: string | undefined,
   provider: string | undefined,
   usage?: UsageFields,
+  diagnostics?: RequestDiagnosticFields,
 ): UsageRecord {
   const projected = projectUsage(usage)
   return {
@@ -610,6 +724,10 @@ function failureRow(
     ...(code !== undefined && code !== '' ? { failureCode: code } : {}),
     ...routeKey(provider),
     ...(projected !== undefined ? { usage: projected } : {}),
+    ...(diagnostics?.providerRequestId !== undefined ? { providerRequestId: diagnostics.providerRequestId } : {}),
+    ...(diagnostics?.providerTraceId !== undefined ? { providerTraceId: diagnostics.providerTraceId } : {}),
+    ...(diagnostics?.httpStatus !== undefined ? { httpStatus: diagnostics.httpStatus } : {}),
+    ...(diagnostics?.providerRetryAfterMs !== undefined ? { providerRetryAfterMs: diagnostics.providerRetryAfterMs } : {}),
   }
 }
 
@@ -645,7 +763,15 @@ export function recordFromTurnEnd(
 ): UsageRecord | null {
   if (event.data.reason.kind !== 'error') return null
   if (event.data.reason.error.code === BUDGET_EXCEEDED_CODE) return null
-  return failureRow(event, sessionId, model, event.data.reason.error.code, provider, usage)
+  return failureRow(
+    event,
+    sessionId,
+    model,
+    event.data.reason.error.code,
+    provider,
+    usage,
+    extractFailureDiagnostics(event.data.reason.error),
+  )
 }
 
 /**
@@ -667,7 +793,15 @@ export function recordFromRetry(
   model: string,
   usage?: UsageFields,
 ): UsageRecord {
-  return failureRow(event, sessionId, model, event.data.failure.code, event.data.provider, usage)
+  return failureRow(
+    event,
+    sessionId,
+    model,
+    event.data.failure.code,
+    event.data.provider,
+    usage,
+    extractFailureDiagnostics(event.data.failure),
+  )
 }
 
 /**
@@ -927,6 +1061,25 @@ export function coerceRecord(value: unknown): UsageRecord | null {
       } }
     : {}
   const attribution = normalizeAttribution(record.compactionAttribution)
+  const rawLocation = record.attemptLocation as Record<string, unknown> | undefined
+  const locTurn = typeof rawLocation === 'object' && rawLocation !== null ? nonNegativeInt(rawLocation.turn) : undefined
+  const locStep = typeof rawLocation === 'object' && rawLocation !== null ? nonNegativeInt(rawLocation.step) : undefined
+  const attemptLocation = locTurn !== undefined && locStep !== undefined
+    ? { attemptLocation: { turn: locTurn, step: locStep } }
+    : {}
+  const providerRequestId = nonEmptyDiagnosticString(record.providerRequestId)
+  const providerTraceId = nonEmptyDiagnosticString(record.providerTraceId)
+  const httpStatus = validHttpStatus(record.httpStatus)
+  const providerRetryAfterMs = positiveFiniteNumber(record.providerRetryAfterMs)
+  const finishMaxTokens = positiveFiniteNumber(record.finishMaxTokens)
+  const diagnostics = {
+    ...attemptLocation,
+    ...(providerRequestId !== undefined ? { providerRequestId } : {}),
+    ...(providerTraceId !== undefined ? { providerTraceId } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    ...(providerRetryAfterMs !== undefined ? { providerRetryAfterMs } : {}),
+    ...(finishMaxTokens !== undefined ? { finishMaxTokens } : {}),
+  }
   if (record.usage === undefined || record.usage === null) {
     return {
       requestId: record.requestId as string,
@@ -945,6 +1098,7 @@ export function coerceRecord(value: unknown): UsageRecord | null {
       ...responseModel,
       ...provider,
       ...interrupted,
+      ...diagnostics,
     }
   }
   const fields = record.usage as Record<string, unknown>
@@ -967,6 +1121,7 @@ export function coerceRecord(value: unknown): UsageRecord | null {
     ...responseModel,
     ...provider,
     ...interrupted,
+    ...diagnostics,
     usage: {
       inputTokens: fields.inputTokens as number,
       outputTokens: fields.outputTokens as number,

@@ -41,7 +41,10 @@ export interface UsageRailViewProps {
   readonly useProjection: UseProjection
   readonly useTabInfo?: UseSidebarRightTabInfoLike | undefined
   readonly inspectCall?: ((callId: string) => void) | undefined
+  readonly inspectRequest?: ((turn: number, step: number) => void) | undefined
   readonly ensureHistoryThrough?: ((seq: number) => Promise<void> | void) | undefined
+  readonly canOpenSubagent?: ((id: string) => boolean) | undefined
+  readonly onOpenSubagent?: ((id: string) => void) | undefined
   readonly dockController: UsageDockController
   /**
    * When true, `sessionId` is derived passively from the active conversation in a shared
@@ -64,7 +67,10 @@ export function UsageRailView({
   useProjection,
   useTabInfo,
   inspectCall,
+  inspectRequest,
   ensureHistoryThrough,
+  canOpenSubagent,
+  onOpenSubagent,
   dockController,
   passiveSessionFollow,
   t,
@@ -106,7 +112,10 @@ export function UsageRailView({
       useProjection={useProjection}
       sessionId={sessionId}
       inspectCall={inspectCall}
+      inspectRequest={inspectRequest}
       ensureHistoryThrough={ensureHistoryThrough}
+      canOpenSubagent={canOpenSubagent}
+      onOpenSubagent={onOpenSubagent}
       dockMode="rail"
       onExpandToInline={handleExpand}
       viewStateStore={dockController}
@@ -228,9 +237,11 @@ export function createBetterSidebarUsageRailComponent(deps: {
   readonly dockController: UsageDockController
   readonly getSessions: () => ISessions | undefined
   readonly getCurrentSessionSource?: () => CurrentSessionKeySource | undefined
+  readonly canOpenSubagent?: ((id: string) => boolean) | undefined
+  readonly onOpenSubagent?: ((id: string) => void) | undefined
   readonly t: TranslateNS<'token-usage'>
 }): (props: BetterSidebarRailProps) => ReactNode {
-  const { dockController, getSessions, getCurrentSessionSource, t: boundT } = deps
+  const { dockController, getSessions, getCurrentSessionSource, canOpenSubagent, onOpenSubagent, t: boundT } = deps
   return function BetterSidebarUsageRailView(props: BetterSidebarRailProps): ReactNode {
     const fallbackUseSessions = useMemo<SnapshotSelectorHook<SessionListState>>(
       () => (selector) => {
@@ -322,6 +333,8 @@ export function createBetterSidebarUsageRailComponent(deps: {
         useSessions={effectiveUseSessions}
         useProjection={props.useProjection ?? fallbackUseProjection}
         dockController={dockController}
+        canOpenSubagent={canOpenSubagent}
+        onOpenSubagent={onOpenSubagent}
         passiveSessionFollow={explicitSessionId === undefined}
         t={props.t ?? boundT}
       />

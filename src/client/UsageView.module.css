@@ -2578,3 +2578,143 @@
     animation: none;
   }
 }
+
+/* ── DSH 0.4 host integration: compact action buttons & diagnostics strip ── */
+
+.subagentJumpBtn,
+.poolActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  margin-left: 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-muted, #6b7280);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  vertical-align: middle;
+  flex-shrink: 0;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.subagentJumpBtn:hover,
+.subagentJumpBtn:focus-visible,
+.poolActionBtn:hover,
+.poolActionBtn:focus-visible {
+  color: var(--fg, #111827);
+  background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+  border-color: var(--border, rgba(127, 127, 127, 0.2));
+  outline: none;
+}
+
+.poolActionBtnActive {
+  color: var(--fg, #111827);
+  background: var(--bg-hover, rgba(127, 127, 127, 0.14));
+  border-color: var(--border, rgba(127, 127, 127, 0.24));
+}
+
+.poolTimeInline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.requestIdentityActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.truncatedTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--amber-fg, #b45309);
+  background: var(--amber-bg, rgba(245, 158, 11, 0.12));
+  flex-shrink: 0;
+}
+
+.diagStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 5px 8px;
+  margin-top: 6px;
+  border-radius: 6px;
+  background: var(--bg-subtle, rgba(127, 127, 127, 0.06));
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.14));
+  font-size: 11px;
+  color: var(--fg-muted, #6b7280);
+}
+
+.diagRow td {
+  padding-top: 0;
+  padding-bottom: 6px;
+  border-top: none;
+}
+
+.diagRow .diagStrip {
+  margin-top: 0;
+}
+
+.diagItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.diagLabel {
+  color: var(--fg-muted, #6b7280);
+  flex-shrink: 0;
+}
+
+.diagCode {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--fg, #111827);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diagCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.22));
+  background: transparent;
+  color: var(--fg-muted, #6b7280);
+  font-size: 10px;
+  line-height: 1.3;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.diagCopyBtn:hover,
+.diagCopyBtn:focus-visible {
+  color: var(--fg, #111827);
+  background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+  outline: none;
+}
+

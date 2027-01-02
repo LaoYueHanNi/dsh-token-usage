@@ -52,7 +52,7 @@ import { createPricingAssociationsRoute } from './pricing-associations-route.ts'
 import { CustomPricingService } from './custom-pricing-service.ts'
 import { createCustomPricingRoute } from './custom-pricing-route.ts'
 import { AssociationError, withPricingDirectoryMigration } from './pricing-associations.ts'
-import { extractFirstTokenTimeFromStream, extractUsageFromStream, isBilledFinishedAttempt, modelOfEvent, projectUsage, providerOfEvent, recordOfEvent, responseModelOfReplay, type RequestTiming, type UsageFields } from './usage-record.ts'
+import { extractFinishChunkDiagnostics, extractFirstTokenTimeFromStream, extractUsageFromStream, isBilledFinishedAttempt, modelOfEvent, projectUsage, providerOfEvent, recordOfEvent, responseModelOfReplay, type RequestDiagnosticFields, type RequestTiming, type UsageFields } from './usage-record.ts'
 import { RequestObserver } from './request-observe.ts'
 import { SessionTimingStore } from './session-timing.ts'
 import { CompactionAttributionWindow } from './compaction-attribution.ts'
@@ -1331,7 +1331,35 @@ export function apply(ctx: Context, config: Config = {}) {
     llmCtx.effect(() => {
       refreshNamedProviders = () => {
         try {
-          namedProviders = llmCtx.llm.listConfigurableProviders()
+          const merged = new Map<string, { provider: string; displayName?: string; defaultBaseURL?: unknown }>()
+          for (const entry of llmCtx.llm.listConfigurableProviders()) {
+            if (typeof entry?.provider !== 'string' || entry.provider === '') continue
+            merged.set(entry.provider, {
+              provider: entry.provider,
+              ...(typeof entry.displayName === 'string' && entry.displayName !== '' ? { displayName: entry.displayName } : {}),
+              ...((entry as { defaultBaseURL?: unknown }).defaultBaseURL !== undefined
+                ? { defaultBaseURL: (entry as { defaultBaseURL?: unknown }).defaultBaseURL } : {}),
+            })
+          }
+          const activeList = typeof llmCtx.llm.listProviders === 'function'
+            ? llmCtx.llm.listProviders()
+            : undefined
+          if (Array.isArray(activeList)) {
+            for (const entry of activeList) {
+              if (typeof entry?.id !== 'string' || entry.id === '') continue
+              const existing = merged.get(entry.id)
+              const activeName = typeof entry.name === 'string' && entry.name !== '' ? entry.name : undefined
+              if (existing === undefined) {
+                merged.set(entry.id, {
+                  provider: entry.id,
+                  ...(activeName !== undefined ? { displayName: activeName } : {}),
+                })
+              } else if (activeName !== undefined && existing.displayName === undefined) {
+                existing.displayName = activeName
+              }
+            }
+          }
+          namedProviders = [...merged.values()]
         } catch {
           // Inactive context: the last snapshot still names the routes.
         }
@@ -1408,8 +1436,27 @@ export function apply(ctx: Context, config: Config = {}) {
     refreshNamedProviders()
     return inferProviderPricingAliases({
       piAiSettings: readPiAiSettings(),
-      configurableProviders: namedProviders as ReadonlyArray<{ id?: string; defaultBaseURL?: unknown; baseUrl?: unknown }>,
+      configurableProviders: namedProviders.map(entry => ({
+        id: entry.provider,
+        ...((entry as { defaultBaseURL?: unknown }).defaultBaseURL !== undefined
+          ? { defaultBaseURL: (entry as { defaultBaseURL?: unknown }).defaultBaseURL } : {}),
+      })),
     })
+  }
+  let lastProviderPricingAliasesSig: string | undefined
+  const syncProviderTopologyChanges = (only?: readonly string[]): void => {
+    namedProvidersAt = 0
+    rememberProviderNames(only, true)
+    const nextSig = JSON.stringify(effectiveProviderPricingAliases())
+    if (nextSig !== lastProviderPricingAliasesSig) {
+      lastProviderPricingAliasesSig = nextSig
+      budgetGuard.clear()
+      if (current !== undefined) {
+        void invalidateSummary(current.dir).catch(error => logger.error('[token-usage] cannot invalidate rollup:', error))
+      }
+      refreshBudgetGuardIfNeeded()
+    }
+    notifyInvalidated()
   }
 
   new TokenUsageCoreHostService(ctx, {
@@ -1571,11 +1618,13 @@ export function apply(ctx: Context, config: Config = {}) {
         let responseModel: string | undefined
         let settled = false
         let failure: { code: string, message: string } | undefined
+        let diagnostics: RequestDiagnosticFields = {}
         try {
           for await (const chunk of upstream) {
             if (chunk.type === 'usage') usage = chunk.usage
             else if (chunk.type === 'finish') {
               settled = true
+              diagnostics = extractFinishChunkDiagnostics(chunk)
               // The provider-reported model rides the successful finish's
               // adapter-private replay envelope; an error finish has none.
               if (chunk.replayState !== undefined) responseModel = responseModelOfReplay(chunk.replayState)
@@ -1628,6 +1677,7 @@ export function apply(ctx: Context, config: Config = {}) {
                 ...(usage !== undefined ? { usage } : {}),
                 ...(refusedBilled && failure !== undefined ? { failureCode: failure.code } : {}),
                 ...(options.provider !== undefined && options.provider !== '' ? { provider: options.provider } : {}),
+                ...diagnostics,
               })
               if (row.provider !== undefined) rememberProviderNames([row.provider])
               bufferLiveRecord(row)
@@ -2390,6 +2440,33 @@ export function apply(ctx: Context, config: Config = {}) {
     refreshBudgetGuardIfNeeded()
     syncAgentTool()
   })
+  // DSH 0.4+ (and 0.3.0-rc.4+) live provider/settings events: refresh cached
+  // provider names and URL-inferred pricing aliases immediately on rename or
+  // adapter/profile updates without waiting for the next recorded request.
+  const onHostEvent = (event: string, listener: (...args: unknown[]) => void): (() => void) => {
+    if (typeof ctx.on !== 'function') return () => {}
+    return (ctx.on as (name: string, cb: (...args: unknown[]) => void) => () => void)(event, listener)
+  }
+  ctx.effect(() => {
+    const disposers: Array<() => void> = [
+      onHostEvent('llm/adapters-updated', () => {
+        syncProviderTopologyChanges()
+      }),
+      onHostEvent('llm/models-updated', (rawProvider) => {
+        const provider = typeof rawProvider === 'string' && rawProvider !== '' ? rawProvider : undefined
+        syncProviderTopologyChanges(provider !== undefined ? [provider] : undefined)
+      }),
+      onHostEvent('settings/document-updated', (rawNs) => {
+        const ns = typeof rawNs === 'string' ? rawNs : ''
+        if (ns === '' || (ns !== 'llm-pi-ai' && !ns.startsWith('llm-'))) return
+        syncProviderTopologyChanges()
+      }),
+    ]
+    return () => {
+      for (const dispose of disposers) dispose()
+    }
+  }, 'token-usage: host topology/settings cache invalidation')
+
   // Drop cached context-health snapshots whenever HMR reloads modules/patches.
   ;(ctx.on as (event: string, listener: () => void) => void)('hmr/reload', () => {
     sessionTimingStore.invalidate()

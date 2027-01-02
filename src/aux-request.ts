@@ -99,6 +99,16 @@ export interface AuxRequestRecordInput {
   /** Optional provider-neutral `LlmFailure.code` when a refused bypass call
    * (such as `CONTENT_REFUSED`) still emitted billed usage. */
   failureCode?: string
+  /** Provider-issued request identifier for diagnostics (`finish.requestId` / `failure.requestId`). */
+  providerRequestId?: string
+  /** Provider-issued trace identifier for diagnostics (`finish.traceId` / `failure.traceId`). */
+  providerTraceId?: string
+  /** HTTP status observed on a failed provider response (`LlmFailure.status`). */
+  httpStatus?: number
+  /** Provider-requested retry backoff in milliseconds (`LlmFailure.providerRetryAfterMs`). */
+  providerRetryAfterMs?: number
+  /** Effective output cap (`FinishReason('max-tokens').maxTokens`) when lowered by `LlmRuntime`. */
+  finishMaxTokens?: number
 }
 
 /**
@@ -122,5 +132,10 @@ export function recordFromAuxRequest(input: AuxRequestRecordInput): UsageRecord 
     auxKind: input.auxKind,
     ...(input.failureCode !== undefined && input.failureCode !== '' ? { failureCode: input.failureCode } : {}),
     ...(input.provider !== undefined && input.provider !== '' ? { provider: input.provider } : {}),
+    ...(input.providerRequestId !== undefined && input.providerRequestId !== '' ? { providerRequestId: input.providerRequestId } : {}),
+    ...(input.providerTraceId !== undefined && input.providerTraceId !== '' ? { providerTraceId: input.providerTraceId } : {}),
+    ...(input.httpStatus !== undefined ? { httpStatus: input.httpStatus } : {}),
+    ...(input.providerRetryAfterMs !== undefined ? { providerRetryAfterMs: input.providerRetryAfterMs } : {}),
+    ...(input.finishMaxTokens !== undefined ? { finishMaxTokens: input.finishMaxTokens } : {}),
   }
 }

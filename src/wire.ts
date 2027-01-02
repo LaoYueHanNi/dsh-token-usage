@@ -3558,6 +3558,23 @@ export interface RequestDetailView {
   cache: RequestDetailCache
   /** Active-compaction advisory & model decision anchored to this main request (when present). */
   advisory?: RequestAdvisoryView
+  /** Agent-loop turn index (1-based) that issued this request, when available;
+   * enables direct jump to Trajectory via `ConvViewOwnerProps.inspectRequest(turn, step)`. */
+  turn?: number
+  /** Agent-loop step index (0-based) within {@link turn} that issued this request. */
+  step?: number
+  /** Provider-issued request identifier (`finish.requestId` or `LlmFailure.requestId`). */
+  providerRequestId?: string
+  /** Provider-issued trace identifier (`finish.traceId` or `LlmFailure.traceId`). */
+  providerTraceId?: string
+  /** Valid HTTP status observed on a failed provider response (`LlmFailure.status`). */
+  httpStatus?: number
+  /** Provider-requested retry backoff in milliseconds (`LlmFailure.providerRetryAfterMs`). */
+  providerRetryAfterMs?: number
+  /** True when the model response stopped due to `max-tokens` output cap truncation. */
+  truncated?: true
+  /** Effective output cap (`FinishReason('max-tokens').maxTokens`) when lowered by `LlmRuntime`. */
+  finishMaxTokens?: number
 }
 
 /**

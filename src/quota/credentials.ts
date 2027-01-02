@@ -67,6 +67,14 @@ export type DeepSeekApiKeyAuthorizer = () => Promise<{
   apiKeyEnv?: string
 } | undefined>
 
+/** Resolve the settings namespace owning one provider route's profile. */
+export function settingsNsOfProvider(provider: string, directory?: ProviderDirectory): string {
+  const entry = directory?.(provider)
+    ?? BUILTIN_DIRECTORY[provider]
+    ?? { settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider] }
+  return entry.settingsNs
+}
+
 /** The built-in directory fallback for the known non-pi-ai settings shapes. */
 const BUILTIN_DIRECTORY: Record<string, ProviderDirectoryEntry> = {
   'deepseek-official': { settingsNs: 'llm-deepseek', settingsPath: [], displayName: 'DeepSeek API' },

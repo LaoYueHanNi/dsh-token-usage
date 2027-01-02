@@ -56,7 +56,14 @@ import type { GenerateOptions, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import type {} from '@deepseek-ai/dsh-compaction/types'
 import type { AuxKind } from './usage-record.ts'
-import { isBilledFinishedAttempt, isTokenDelta, type UsageFields, type UsageRecord } from './usage-record.ts'
+import {
+  extractFailureDiagnostics,
+  extractFinishChunkDiagnostics,
+  isBilledFinishedAttempt,
+  isTokenDelta,
+  type UsageFields,
+  type UsageRecord,
+} from './usage-record.ts'
 import { LiveStreamMeter, ModelTokenCalibrator } from './live-stream-meter.ts'
 import { classifyAuxRequest } from './aux-request.ts'
 import { isOwnSessionEvent } from './sync.ts'
@@ -94,6 +101,18 @@ export interface LiveAttempt {
   /** 仅 `streaming` 快照携带：近 3 秒滑动窗口实时瞬时输出速度（tok/s）。 */
   liveSpeed?: number
   failureCode?: string
+  /** Provider-issued request identifier (`finish.requestId` or `LlmFailure.requestId`). */
+  providerRequestId?: string
+  /** Provider-issued trace identifier (`finish.traceId` or `LlmFailure.traceId`). */
+  providerTraceId?: string
+  /** HTTP status observed on a failed provider response (`LlmFailure.status`). */
+  httpStatus?: number
+  /** Provider-requested retry backoff in milliseconds (`LlmFailure.providerRetryAfterMs`). */
+  providerRetryAfterMs?: number
+  /** True when the model response stopped due to `max-tokens` output cap truncation. */
+  truncated?: true
+  /** Effective output cap (`FinishReason('max-tokens').maxTokens`) when lowered by `LlmRuntime`. */
+  finishMaxTokens?: number
   /** The durable request id once a settlement named it — `assistant/message`
    * for the turn/step's completing attempt, `failure:<session>:<seq>` for a
    * retried-failed or turn-ending attempt, `compaction:<session>:<seq>` for
@@ -263,6 +282,18 @@ export class RequestObserver {
           ...(attempt.firstTokenAt !== undefined ? { firstTokenAt: attempt.firstTokenAt } : {}),
         },
         ...(record.provider === undefined ? { provider: attempt.provider } : {}),
+        ...(record.attemptLocation === undefined && attempt.turn >= 0 && attempt.step >= 0
+          ? { attemptLocation: { turn: attempt.turn, step: attempt.step } } : {}),
+        ...(record.providerRequestId === undefined && attempt.providerRequestId !== undefined
+          ? { providerRequestId: attempt.providerRequestId } : {}),
+        ...(record.providerTraceId === undefined && attempt.providerTraceId !== undefined
+          ? { providerTraceId: attempt.providerTraceId } : {}),
+        ...(record.httpStatus === undefined && attempt.httpStatus !== undefined
+          ? { httpStatus: attempt.httpStatus } : {}),
+        ...(record.providerRetryAfterMs === undefined && attempt.providerRetryAfterMs !== undefined
+          ? { providerRetryAfterMs: attempt.providerRetryAfterMs } : {}),
+        ...(record.finishMaxTokens === undefined && attempt.finishMaxTokens !== undefined
+          ? { finishMaxTokens: attempt.finishMaxTokens } : {}),
       }
     }
     return record
@@ -386,6 +417,11 @@ export class RequestObserver {
       if (linked !== undefined && linked.kind !== 'aux' && (linked.state === 'failed' || linked.state === 'interrupted') && linked.durableRequestId === undefined) {
         linked.state = 'failed'
         linked.failureCode ??= event.data.failure.code
+        const diag = extractFailureDiagnostics(event.data.failure)
+        if (diag.providerRequestId !== undefined) linked.providerRequestId ??= diag.providerRequestId
+        if (diag.providerTraceId !== undefined) linked.providerTraceId ??= diag.providerTraceId
+        if (diag.httpStatus !== undefined) linked.httpStatus ??= diag.httpStatus
+        if (diag.providerRetryAfterMs !== undefined) linked.providerRetryAfterMs ??= diag.providerRetryAfterMs
         linked.durableRequestId = `failure:${sessionId}:${String(event.seq)}`
       }
       // The conversation is now waiting out a backoff before the next try:
@@ -445,6 +481,7 @@ export class RequestObserver {
         : reason.kind === 'aborted' ? 'cancelled'
           : 'interrupted'
       const code = reason.kind === 'error' ? reason.error.code : undefined
+      const turnErrorDiag = reason.kind === 'error' ? extractFailureDiagnostics(reason.error) : undefined
       // An error turn records a `failure:<session>:<seq>` row — link the
       // attempts it settles so the merge folds them into it. The failed
       // attempt usually went failed on its own finish chunk moments before,
@@ -471,11 +508,23 @@ export class RequestObserver {
           attempt.state = state
           attempt.settledAt = event.time
           if (code !== undefined && attempt.failureCode === undefined) attempt.failureCode = code
+          if (turnErrorDiag !== undefined) {
+            if (turnErrorDiag.providerRequestId !== undefined) attempt.providerRequestId ??= turnErrorDiag.providerRequestId
+            if (turnErrorDiag.providerTraceId !== undefined) attempt.providerTraceId ??= turnErrorDiag.providerTraceId
+            if (turnErrorDiag.httpStatus !== undefined) attempt.httpStatus ??= turnErrorDiag.httpStatus
+            if (turnErrorDiag.providerRetryAfterMs !== undefined) attempt.providerRetryAfterMs ??= turnErrorDiag.providerRetryAfterMs
+          }
           this.meters.delete(attempt.id)
         }
         if (durable !== undefined && attempt === terminal) {
           attempt.state = 'failed'
           if (code !== undefined && attempt.failureCode === undefined) attempt.failureCode = code
+          if (turnErrorDiag !== undefined) {
+            if (turnErrorDiag.providerRequestId !== undefined) attempt.providerRequestId ??= turnErrorDiag.providerRequestId
+            if (turnErrorDiag.providerTraceId !== undefined) attempt.providerTraceId ??= turnErrorDiag.providerTraceId
+            if (turnErrorDiag.httpStatus !== undefined) attempt.httpStatus ??= turnErrorDiag.httpStatus
+            if (turnErrorDiag.providerRetryAfterMs !== undefined) attempt.providerRetryAfterMs ??= turnErrorDiag.providerRetryAfterMs
+          }
           attempt.durableRequestId = durable
         }
       }
@@ -598,6 +647,13 @@ export class RequestObserver {
           }
           if (chunk.type === 'finish') {
             live.settledAt = Date.now()
+            const diag = extractFinishChunkDiagnostics(chunk)
+            if (diag.providerRequestId !== undefined) live.providerRequestId = diag.providerRequestId
+            if (diag.providerTraceId !== undefined) live.providerTraceId = diag.providerTraceId
+            if (diag.httpStatus !== undefined) live.httpStatus = diag.httpStatus
+            if (diag.providerRetryAfterMs !== undefined) live.providerRetryAfterMs = diag.providerRetryAfterMs
+            if (chunk.reason.kind === 'max-tokens') live.truncated = true
+            if (diag.finishMaxTokens !== undefined) live.finishMaxTokens = diag.finishMaxTokens
             if (chunk.reason.kind === 'error') {
               live.state = 'failed'
               live.failureCode = chunk.reason.failure.code

@@ -5,24 +5,25 @@ Status: proposed
 ## Problem
 
 > [!NOTE]
-> 本提案原“阶段一：DSH `0.4.0-alpha.2` 必选兼容与失准修复（全部 6 项）”已通过运行期特征探测全向后兼容落地，详见 [DSH 0.4.0-alpha.2 兼容与失准修复](../implemented/2026-12-26-dsh-0-4-compat-adaptation.md)；原“阶段三：放弃 `0.2.x` 运行时支持”已于 2026-12-27 落地，详见 [废弃 DSH 0.2.x 运行时支持、迁移 LLM 类型声明并升级开发基线至 0.4.0-rc.1](../implemented/2026-12-27-drop-dsh-0-2-runtime-and-upgrade-baseline.md)。本提案现仅跟踪未实施的阶段二：按需跟进的 `0.4.0` 新宿主扩展点。
+> 本提案原“阶段一：DSH `0.4.0-alpha.2` 必选兼容与失准修复（全部 6 项）”已落地于 [DSH 0.4.0-alpha.2 兼容与失准修复](../implemented/2026-12-26-dsh-0-4-compat-adaptation.md)；原“阶段三：放弃 `0.2.x` 运行时支持”已落地于 [废弃 DSH 0.2.x 运行时支持、迁移 LLM 类型声明并升级开发基线至 0.4.0-rc.1](../implemented/2026-12-27-drop-dsh-0-2-runtime-and-upgrade-baseline.md)；`0.4.0-rc.1` 已稳定存在的宿主闭环能力（`conversation.blocks` 预算锁定、`inspectRequest` 直跳 Trajectory、`subagentAddress` + `openSession` 子代理直跳、5 类后端实时缓存失效事件以及请求池 `requestId`/`traceId`/`status`/`providerRetryAfterMs`/`FinishReason.maxTokens` 排障字段）已落地于 [DSH 0.4 宿主闭环](../implemented/2027-01-02-dsh-0-4-host-integration-loop.md)。
+>
+> **勘误（2027-01-02 核实 `0.4.0-rc.1` 真实 `.d.ts`）**：本提案此前预估的 `ctx.settingsNavigation`、`ctx.pluginChanges`、`workspace/session-deleted` 及 `ui-sidebar-right` 的 `focus(tabId, { reveal: true })` 在 `0.4.0-rc.1` 发布包类型声明中均**不存在**。本提案仅保留对未来若宿主正式版重新引入上述扩展点时的持续观察。
 
-DeepSeek Harness 已进入 `0.4.0` 候选发布周期（当前基准 `0.4.0-rc.1`）。在完成核心兼容适配与 `0.2.x` 退坡清理后，仍需预先明确一项中长期路线决策：
+DeepSeek Harness 已进入 `0.4.0` 候选发布周期（当前基准 `0.4.0-rc.1`）。在完成核心兼容适配、`0.2.x` 退坡清理以及 `0.4.0-rc.1` 真实宿主闭环后，仍需保留一份轻量观察清单，明确尚未在 `0.4.0-rc.1` 出现的远期宿主扩展点如何评估：
 
-1. **可跟进的新宿主扩展点**：`0.4.0` 引入了 `ctx.settingsNavigation.open({ section })`、会话永久删除事件 `workspace/session-deleted`、`LlmFailure` / `finish` chunk 的 `traceId` 与 `requestId`、`ui-plugin-manager` 新槽位与 `ctx.pluginChanges`、以及 `ui-sidebar-right` 的 `focus(tabId, { reveal: true })` 等，需要明确哪些纳入跟进清单、哪些暂不引入。
+1. **待宿主发布确认的远期扩展点**：若后续 `0.4.x` / `0.5.x` 宿主实际发布设置直达导航、会话永久删除事件、插件热更新状态流或右栏聚焦揭示选项，需要按真实 `.d.ts` 声明再决定是否接入，而非依据早期草案假设编程。
 
 ## Proposal
 
-### 阶段二：按需跟进的新特性清单（独立立项、不阻塞 0.4.0 兼容）
+### 阶段二（余项观察）：尚未在 `0.4.0-rc.1` 发布的远期宿主扩展点
 
-以下特性不构成兼容性冲突，按用户价值排期分批评估，单项落地时另立或更新对应决策记录：
+以下能力在 `0.4.0-rc.1` 的 `.d.ts` 声明中均不存在，暂不实现；待未来宿主版本正式发布对应 API 后再以特征探测评估立项：
 
-1. **接入 `ctx.settingsNavigation.open({ section: 'token-usage' })`（优先推荐）**：在侧栏摘要卡片、主面板或插件配置页提供直达「设置 → Token 用量」的轻量入口（可选注入，旧宿主静默隐藏）。
-2. **监听 `workspace/session-deleted` 清理失效派生状态（推荐）**：宿主现支持永久删除会话并广播 `{ sessionIds }`；本插件应保持历史账本金额完整（不删除已发生消费的 JSONL 行，延续 `sync.ts` 保护原则），但可监听该事件清理 `sessions.json` 中过期的上下文健康快照、内存缓存与跳转失效状态。
-3. **请求池透出 `traceId` / `requestId`（推荐）**：`0.4.0` 在 `StreamChunk('finish')` 与 `LlmFailure` 中透出 `x-ds-trace-id` / `x-ds-request-id`，可在实时请求池（`RequestPool`）详情中按需展示，方便用户排查 DeepSeek / 供应商请求异常。
-4. **消费 `ctx.pluginChanges.bundle('@laoyuehanni/dsh-token-usage')`（低优观察）**：在宿主正在升级或重载本插件包时暂停前端轮询/防抖拉取，减少过渡期瞬时 404/503 噪音。
-5. **适配 `ui-sidebar-right` 的 `focus(tabId, { reveal: true })`（低优观察）**：右栏被用户折叠后，再次点击主列「停靠到右栏」时自动揭示并聚焦该 tab，替代手工展开。
-6. **暂不跟进项**：`dsh-auxiliary-model` 槽位绑定（本插件自身不发起辅助 LLM 调用）、`sessionSearch` 流式检索（用量页已有本地维度索引）、`ctx.commandUi`（暂无斜杠命令需求）、`plugins.detail.*` 自定义详情壳（既有 `plugins.bundle.config` 已满足且兼容旧宿主）。
+1. **设置页直达导航（原草案 `ctx.settingsNavigation`，`0.4.0-rc.1` 不存在）**：若未来宿主暴露标准设置导航服务，可在侧栏摘要卡片与主面板补充轻量入口（当前已由 `pluginNavigation.openBundle` 承担插件配置页直达）。
+2. **会话永久删除清理事件（原草案 `workspace/session-deleted`，`0.4.0-rc.1` 不存在）**：若未来宿主新增会话永久删除广播事件，继续坚持不删除已发生消费的 JSONL 账本行，仅按需清理过期的派生上下文健康快照与内存缓存。
+3. **插件升级状态流（原草案 `ctx.pluginChanges`，`0.4.0-rc.1` 不存在）**：若未来宿主提供按包名订阅升级/重载周期的服务，可在重载窗口暂停前端轮询以减少瞬时 404/503 噪音。
+4. **右栏折叠自动揭示（原草案 `ui-sidebar-right` `focus(tabId, { reveal: true })`，`0.4.0-rc.1` 不存在）**：若未来宿主右栏 API 增加揭示选项，再适配停靠时自动展开已折叠右栏。
+5. **暂不跟进项**：`dsh-auxiliary-model` 槽位绑定（本插件自身不发起辅助 LLM 调用）、`sessionSearch` 流式检索（用量页已有本地维度索引）、`ctx.commandUi`（暂无斜杠命令需求）、`plugins.detail.*` 自定义详情壳（既有 `plugins.bundle.config` 已满足且兼容旧宿主）。
 
 ## Alternatives considered
 

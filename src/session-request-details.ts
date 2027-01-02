@@ -78,6 +78,14 @@ interface MergedAttempt extends OrderAnchor {
   latencyMs?: number
   firstTokenLatencyMs?: number
   failureCode?: string
+  turn?: number
+  step?: number
+  providerRequestId?: string
+  providerTraceId?: string
+  httpStatus?: number
+  providerRetryAfterMs?: number
+  truncated?: true
+  finishMaxTokens?: number
 }
 
 /** Deterministic ascending order: anchor time, then started rows before
@@ -125,6 +133,12 @@ function attemptOfRecord(record: UsageRecord): MergedAttempt {
     ...(latencyMs !== undefined ? { latencyMs } : {}),
     ...(firstTokenLatencyMs !== undefined ? { firstTokenLatencyMs } : {}),
     ...(record.failureCode !== undefined ? { failureCode: record.failureCode } : {}),
+    ...(record.attemptLocation !== undefined ? { turn: record.attemptLocation.turn, step: record.attemptLocation.step } : {}),
+    ...(record.providerRequestId !== undefined ? { providerRequestId: record.providerRequestId } : {}),
+    ...(record.providerTraceId !== undefined ? { providerTraceId: record.providerTraceId } : {}),
+    ...(record.httpStatus !== undefined ? { httpStatus: record.httpStatus } : {}),
+    ...(record.providerRetryAfterMs !== undefined ? { providerRetryAfterMs: record.providerRetryAfterMs } : {}),
+    ...(record.finishMaxTokens !== undefined ? { truncated: true as const, finishMaxTokens: record.finishMaxTokens } : {}),
     recordTime: record.time,
     orderAt: startedAt ?? record.time,
     orderBasis: startedAt !== undefined ? 'start' : 'record',
@@ -185,6 +199,14 @@ function attemptOfLive(live: LiveAttempt): MergedAttempt & { startedAt: number }
     ...(latencyMs !== undefined ? { latencyMs } : {}),
     ...(firstTokenLatencyMs !== undefined ? { firstTokenLatencyMs } : {}),
     ...(live.failureCode !== undefined ? { failureCode: live.failureCode } : {}),
+    ...(live.turn >= 0 ? { turn: live.turn } : {}),
+    ...(live.step >= 0 ? { step: live.step } : {}),
+    ...(live.providerRequestId !== undefined ? { providerRequestId: live.providerRequestId } : {}),
+    ...(live.providerTraceId !== undefined ? { providerTraceId: live.providerTraceId } : {}),
+    ...(live.httpStatus !== undefined ? { httpStatus: live.httpStatus } : {}),
+    ...(live.providerRetryAfterMs !== undefined ? { providerRetryAfterMs: live.providerRetryAfterMs } : {}),
+    ...(live.truncated === true ? { truncated: true as const } : {}),
+    ...(live.finishMaxTokens !== undefined ? { finishMaxTokens: live.finishMaxTokens } : {}),
   }
 }
 
@@ -285,6 +307,14 @@ function mergeLiveInto(row: MergedAttempt, live: MergedAttempt & { startedAt: nu
   else delete row.firstTokenLatencyMs
   if (row.provider === undefined && live.provider !== undefined) row.provider = live.provider
   if (row.failureCode === undefined && live.failureCode !== undefined) row.failureCode = live.failureCode
+  if (row.turn === undefined && live.turn !== undefined) row.turn = live.turn
+  if (row.step === undefined && live.step !== undefined) row.step = live.step
+  if (row.providerRequestId === undefined && live.providerRequestId !== undefined) row.providerRequestId = live.providerRequestId
+  if (row.providerTraceId === undefined && live.providerTraceId !== undefined) row.providerTraceId = live.providerTraceId
+  if (row.httpStatus === undefined && live.httpStatus !== undefined) row.httpStatus = live.httpStatus
+  if (row.providerRetryAfterMs === undefined && live.providerRetryAfterMs !== undefined) row.providerRetryAfterMs = live.providerRetryAfterMs
+  if (row.truncated === undefined && live.truncated === true) row.truncated = true
+  if (row.finishMaxTokens === undefined && live.finishMaxTokens !== undefined) row.finishMaxTokens = live.finishMaxTokens
 }
 
 /**
@@ -419,6 +449,14 @@ export function buildSessionRequestDetails(input: {
       ...(speed !== undefined ? { speed } : {}),
       ...(speedEstimated ? { speedEstimated } : {}),
       ...(attempt.failureCode !== undefined ? { failureCode: attempt.failureCode } : {}),
+      ...(attempt.turn !== undefined ? { turn: attempt.turn } : {}),
+      ...(attempt.step !== undefined ? { step: attempt.step } : {}),
+      ...(attempt.providerRequestId !== undefined ? { providerRequestId: attempt.providerRequestId } : {}),
+      ...(attempt.providerTraceId !== undefined ? { providerTraceId: attempt.providerTraceId } : {}),
+      ...(attempt.httpStatus !== undefined ? { httpStatus: attempt.httpStatus } : {}),
+      ...(attempt.providerRetryAfterMs !== undefined ? { providerRetryAfterMs: attempt.providerRetryAfterMs } : {}),
+      ...(attempt.truncated === true ? { truncated: true as const } : {}),
+      ...(attempt.finishMaxTokens !== undefined ? { finishMaxTokens: attempt.finishMaxTokens } : {}),
       ...(cost !== undefined ? { cost } : {}),
       ...(excludedCost !== undefined ? { excludedCost } : {}),
       ...(peak === true ? { peak } : {}),

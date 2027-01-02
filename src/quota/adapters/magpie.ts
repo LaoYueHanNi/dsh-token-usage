@@ -297,6 +297,11 @@ export class MagpieDetector {
     this.#now = now
   }
 
+  /** Drop every cached positive/negative gateway verdict (e.g. after adapter or settings changes). */
+  clear(): void {
+    this.#cache.clear()
+  }
+
   /** How long a POSITIVE verdict stays authoritative (the gateway is not
    * going to stop being one). */
   static readonly HIT_TTL_MS = 10 * 60_000

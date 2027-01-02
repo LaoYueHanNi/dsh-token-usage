@@ -249,6 +249,7 @@ describe('recordFromTurnEnd', () => {
       model: 'deepseek-chat',
       kind: 'failure',
       failureCode: 'RATE_LIMIT',
+      httpStatus: 429,
     })
   })
 
@@ -300,6 +301,7 @@ describe('recordFromRetry', () => {
       kind: 'failure',
       failureCode: 'RATE_LIMIT',
       provider: 'deepseek',
+      httpStatus: 429,
     })
   })
 

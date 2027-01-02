@@ -36,7 +36,7 @@ import {
   type QuotaPayload,
 } from '../wire.ts'
 import {
-  resolveQuotaCredentials, withCatalogBaseUrl,
+  resolveQuotaCredentials, settingsNsOfProvider, withCatalogBaseUrl,
   type CredentialRecordReader, type CredentialResolver, type DeepSeekApiKeyAuthorizer, type ProviderDirectory, type SettingsReader,
 } from './credentials.ts'
 import {
@@ -46,7 +46,11 @@ import {
   type ActiveModelProviderInfo,
   type HostCredentialRecordsLike,
 } from './custom-store.ts'
-import { normalizeCustomQuotaConfigMap } from './custom-templates.ts'
+import {
+  CUSTOM_QUOTA_CREDENTIAL_SCOPE,
+  customQuotaCredentialId,
+  normalizeCustomQuotaConfigMap,
+} from './custom-templates.ts'
 import { zhipuAdapter, zhipuQuotaBase } from './adapters/zhipu.ts'
 import { fetchGlmResetCards } from './adapters/zhipu-reset-cards.ts'
 import {
@@ -221,6 +225,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
   })
 
   let quotaDirectory: ProviderDirectory | undefined
+  let quotaProvidersForSettingsNs: ((ns: string) => readonly string[]) | undefined
   let quotaProviderCandidates: (() => readonly QuotaProviderCandidate[]) | undefined
   let quotaActiveProviderName: ((provider: string) => string | undefined) | undefined
   let quotaReadSettings: SettingsReader = () => undefined
@@ -379,6 +384,15 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
         return active
       }
       quotaActiveProviderName = (provider) => readActiveProviderMap().get(provider)
+      quotaProvidersForSettingsNs = (ns) => {
+        const matched = new Set<string>()
+        for (const entry of llmCtx.llm.listConfigurableProviders()) {
+          if (entry.settingsNs === ns && entry.provider !== '') {
+            matched.add(entry.provider)
+          }
+        }
+        return [...matched]
+      }
       quotaProviderCandidates = () => {
         const activeMap = readActiveProviderMap()
         const candidates = new Map<string, QuotaProviderCandidate>()
@@ -405,6 +419,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       }
       return () => {
         quotaDirectory = undefined
+        quotaProvidersForSettingsNs = undefined
         quotaProviderCandidates = undefined
         quotaActiveProviderName = undefined
       }
@@ -576,6 +591,7 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       defaultProvider: () => defaultProviderSelection?.(),
     }),
     resolveCredentials: resolveProviderCredentials,
+    resolveSettingsNs: provider => settingsNsOfProvider(provider, quotaDirectory),
     listProviders: () => quotaProviderCandidates?.() ?? [],
     readAccountBalance: () => readAccountBalance?.() ?? Promise.resolve(null),
     resolveCustomRule: provider => readCustomRules()[provider],
@@ -687,6 +703,88 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
       quotaService.clearCache()
     }
   })
+
+  // DSH 0.4+ (and 0.3.0-rc.4+) live host invalidation events: react immediately
+  // to adapter topology/model changes, credential reference/record updates, and
+  // provider settings saves without waiting for the 45s quota cache TTL.
+  const onHostEvent = (event: string, listener: (...args: unknown[]) => void): (() => void) => {
+    if (typeof ctx.on !== 'function') return () => {}
+    return (ctx.on as (name: string, cb: (...args: unknown[]) => void) => () => void)(event, listener)
+  }
+  ctx.effect(() => {
+    const disposers: Array<() => void> = [
+      onHostEvent('llm/adapters-updated', () => {
+        quotaService.clearCache()
+      }),
+      onHostEvent('llm/models-updated', (rawProvider) => {
+        const provider = typeof rawProvider === 'string' ? rawProvider : ''
+        if (provider !== '') quotaService.invalidateProvider(provider)
+        else quotaService.clearCache()
+      }),
+      onHostEvent('credentials/reference-updated', (rawRef) => {
+        const ref = typeof rawRef === 'string' ? rawRef : ''
+        if (ref !== '') quotaService.invalidateByCredentialRef(ref)
+        else quotaService.clearCache()
+      }),
+      onHostEvent('credentials/record-updated', (rawKey) => {
+        const keyStr = typeof rawKey === 'string' ? rawKey : ''
+        const slash = keyStr.indexOf('/')
+        if (slash <= 0 || slash >= keyStr.length - 1) {
+          quotaService.clearCache()
+          return
+        }
+        const scope = keyStr.slice(0, slash)
+        const id = keyStr.slice(slash + 1)
+        if (scope === CUSTOM_QUOTA_CREDENTIAL_SCOPE) {
+          const matchedProviders = Object.keys(readCustomRules()).filter(
+            provider => customQuotaCredentialId(provider) === id,
+          )
+          if (matchedProviders.length > 0) {
+            for (const provider of matchedProviders) quotaService.invalidateProvider(provider)
+          } else {
+            quotaService.clearCache()
+          }
+          return
+        }
+        if (scope === 'llm-pi-ai') {
+          quotaService.invalidateProvider(id)
+          return
+        }
+        if (scope === 'llm-deepseek' || scope === 'deepseek-auth') {
+          quotaService.invalidateProvider('deepseek-official')
+          quotaService.invalidateProvider('deepseek-account')
+          return
+        }
+        if (scope === 'llm-deepseek-account') {
+          quotaService.invalidateProvider('deepseek-account')
+          return
+        }
+        const known = quotaProviderCandidates?.().some(item => item.provider === id) === true
+        if (known) quotaService.invalidateProvider(id)
+        else quotaService.clearCache()
+      }),
+      onHostEvent('settings/document-updated', (rawNs) => {
+        const ns = typeof rawNs === 'string' ? rawNs : ''
+        if (ns === '') return
+        if ((QUOTA_SETTINGS_KEYS as readonly string[]).includes(ns)) {
+          localCustomOverride = undefined
+          localGlmOverride = undefined
+          glmScheduler?.invalidateConfig()
+          quotaService.clearCache()
+          return
+        }
+        const affected = new Set<string>(quotaProvidersForSettingsNs?.(ns) ?? [])
+        if (ns === 'llm-deepseek') affected.add('deepseek-official')
+        if (ns === 'llm-deepseek-account') affected.add('deepseek-account')
+        if (affected.size > 0 || ns === 'llm-pi-ai' || ns.startsWith('llm-')) {
+          quotaService.invalidateBySettingsNamespace(ns, [...affected])
+        }
+      }),
+    ]
+    return () => {
+      for (const dispose of disposers) dispose()
+    }
+  }, 'token-usage-quota: host event cache invalidation')
 
   ctx.inject(['webServer', 'connection'], (webCtx) => {
     const admission = connectionAdmissionOf(webCtx)

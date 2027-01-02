@@ -131,6 +131,11 @@ import { resolveAlertsConfig } from '../alerts.ts'
 import type { AlertsConfig, BudgetConfig } from '../wire.ts'
 import { formatProactiveAlertCopy } from './proactive-alert-copy.ts'
 import { ProactiveAlertsController } from './proactive-alerts-controller.ts'
+import {
+  ComposerBudgetBlocker,
+  type ComposerBlocksLike,
+  type ComposerBudgetBlockInfo,
+} from './composer-budget-blocker.ts'
 import { ProactiveAlertHost } from './ProactiveAlertToast.tsx'
 import { QuotaButton, type ModelSelectionSource } from './QuotaButton.tsx'
 import { TokenUsageCard } from './TokenUsageCard.tsx'
@@ -305,6 +310,35 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     if (!isWorkspaceAlive(id)) return { ok: false, reason: 'workspaceDeleted' }
     getUiWorkspace()?.openSession(id as SessionId)
     return { ok: true }
+  }
+
+  // DSH 0.4+ (and 0.3.0-rc.4+) subagent jump: resolve a durable direct-parent
+  // SubagentAddress via `ctx.sessions.subagentAddress(id)` and open it through
+  // `ctx.uiWorkspace.openSession(address)`. Silently unavailable on hosts
+  // lacking either method or when the address is not yet discovered.
+  const resolveSubagentAddress = (id: string): unknown => {
+    if (id === '') return undefined
+    const sessions = getSessions() as { subagentAddress?: (sid: SessionId) => unknown } | undefined
+    if (typeof sessions?.subagentAddress !== 'function') return undefined
+    try {
+      return sessions.subagentAddress(id as SessionId)
+    } catch {
+      return undefined
+    }
+  }
+
+  const canOpenSubagent = (id: string): boolean => {
+    const uiWs = getUiWorkspace() as { openSession?: (target: unknown) => void } | undefined
+    if (typeof uiWs?.openSession !== 'function') return false
+    return resolveSubagentAddress(id) !== undefined
+  }
+
+  const openSubagentSession = (id: string): void => {
+    const uiWs = getUiWorkspace() as { openSession?: (target: unknown) => void } | undefined
+    if (typeof uiWs?.openSession !== 'function') return
+    const address = resolveSubagentAddress(id)
+    if (address === undefined) return
+    uiWs.openSession(address)
   }
 
   // The main panel the sidebar entries open (the `main` keyed slot, an older
@@ -605,6 +639,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       onInlineMounted: (sid: SessionId, openView: ((view: string, focus: ConversationFocus) => void) | undefined) =>
         dockController.onInlineMounted(sid, openView),
       viewStateStore: dockController,
+      canOpenSubagent,
+      onOpenSubagent: openSubagentSession,
     }),
   }, UsageView))
 
@@ -619,6 +655,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         inject: (sessionId: SessionId) => ({
           ensureHistoryThrough: (seq: number) => ensureHistoryThrough(sessionId, seq),
           dockController,
+          canOpenSubagent,
+          onOpenSubagent: openSubagentSession,
         }),
       }, UsageRailView)
       bodyRegDispose = dispose
@@ -660,6 +698,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         }
       }
     } | undefined)?.adapter?.current,
+    canOpenSubagent,
+    onOpenSubagent: openSubagentSession,
     t,
   })
   const disposeDock = dockController.connect(ctx, {
@@ -820,6 +860,52 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     }),
   })
 
+  const formatComposerBudgetReason = (info: ComposerBudgetBlockInfo): string => {
+    const exceeded = info.periods.filter(item => item.level === 'exceeded')
+    const targets = exceeded.length > 0 ? exceeded : info.periods
+    const hasDaily = targets.some(item => item.period === 'daily')
+    const hasMonthly = targets.some(item => item.period === 'monthly')
+    const period = hasDaily && hasMonthly
+      ? t('composer.budgetBlocked.both')
+      : hasDaily
+        ? t('composer.budgetBlocked.daily')
+        : t('composer.budgetBlocked.monthly')
+    if (info.scope === 'provider' && info.provider !== undefined) {
+      return t('composer.budgetBlocked.provider', {
+        provider: info.providerDisplayName ?? info.provider,
+        period,
+      })
+    }
+    return t('composer.budgetBlocked.global', { period })
+  }
+
+  const composerBudgetBlocker = new ComposerBudgetBlocker({
+    getBudgetConfig: () => ({ hasRef: budgetRef !== undefined, value: budgetRef?.get() }),
+    getExcludedProviders: () => excludedProvidersRef?.get(),
+    getCurrency: () => (pricingRegionRef?.get() === 'overseas' ? 'USD' : 'CNY'),
+    getActiveSessionId,
+    getModelSelection,
+    subscribeSessionChanges,
+    subscribeModelSelection,
+    formatReason: formatComposerBudgetReason,
+  })
+
+  // DSH 0.4+ `ctx.conversation.blocks`: lock the active session's composer
+  // input while budget hard-block is active (leaving model/provider selection
+  // interactive so switching to a free/excluded provider lifts the lock at once).
+  ctx.inject(['conversation' as never], (convCtx) => {
+    convCtx.effect(() => {
+      const conv = (convCtx.get?.('conversation' as never) as { blocks?: ComposerBlocksLike } | undefined)
+        ?? (convCtx as unknown as { conversation?: { blocks?: ComposerBlocksLike } }).conversation
+      const blocks = conv?.blocks
+      if (blocks === undefined || typeof blocks.set !== 'function') return () => {}
+      composerBudgetBlocker.setBlocks(blocks)
+      return () => {
+        composerBudgetBlocker.setBlocks(undefined)
+      }
+    }, 'token-usage: composer budget blocks seam')
+  })
+
   const summaryController = new SidebarSummaryController({
     getActiveSessionId,
     getModelSelection,
@@ -844,30 +930,36 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   }
 
   ctx.effect(() => {
+    composerBudgetBlocker.start()
     const unsubPricing = pricingRegionRef?.subscribe(() => {
       pricingTableChanged()
       void alertsController.refreshFromServer()
       void summaryController.refreshFromServer()
+      composerBudgetBlocker.onConfigChanged()
     })
     const unsubBudget = budgetRef?.subscribe(() => {
       budgetChanged()
       void alertsController.refreshFromServer()
       void summaryController.refreshFromServer()
+      composerBudgetBlocker.onConfigChanged()
     })
     const unsubExcluded = excludedProvidersRef?.subscribe(() => {
       excludedCostProvidersChanged()
       void alertsController.refreshFromServer()
       void summaryController.refreshFromServer()
+      composerBudgetBlocker.onConfigChanged()
     })
     const unsubMultipliers = providerMultipliersRef?.subscribe(() => {
       providerCostMultipliersChanged()
       void alertsController.refreshFromServer()
       void summaryController.refreshFromServer()
+      composerBudgetBlocker.onConfigChanged()
     })
     const unsubPeakRules = peakRulesRef?.subscribe(() => {
       peakRulesChanged()
       void alertsController.refreshFromServer()
       void summaryController.refreshFromServer()
+      composerBudgetBlocker.onConfigChanged()
     })
     return () => {
       unsubPricing?.()
@@ -883,6 +975,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         clearTimeout(contextHealthNavTimer)
         contextHealthNavTimer = undefined
       }
+      composerBudgetBlocker.dispose()
       alertsController.dispose()
       summaryController.dispose()
     }
@@ -967,6 +1060,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       modelDirectory.service = (modelCtx as unknown as { modelDirectories?: ModelSelectionSource }).modelDirectories
       alertsController.onModelDirectoryReady()
       summaryController.onModelDirectoryReady()
+      composerBudgetBlocker.onModelDirectoryReady()
       return () => { modelDirectory.service = undefined }
     }, 'token-usage: model directory seam')
   })

@@ -159,8 +159,14 @@ export interface UsageViewProps {
   sessionId: SessionId
   /** Host conversation-view callback that jumps to the Trajectory inspector for a tool call. */
   inspectCall?: ((callId: string) => void) | undefined
+  /** Host conversation-view callback (`ConvViewOwnerProps.inspectRequest`) that jumps to Trajectory for one model request. */
+  inspectRequest?: ((turn: number, step: number) => void) | undefined
   /** Optional session-controller helper that pages older history through `seq` so Trajectory can focus & open details. */
   ensureHistoryThrough?: ((seq: number) => Promise<void> | void) | undefined
+  /** Optional host predicate indicating whether a local subagent id can be opened via `UiWorkspace.openSession(SubagentAddress)`. */
+  canOpenSubagent?: ((id: string) => boolean) | undefined
+  /** Optional host action opening a local subagent session directly in the workspace. */
+  onOpenSubagent?: ((id: string) => void) | undefined
   /** Optional host callback to execute `/compact` on the active root session. */
   compactSession?: (() => Promise<ManualCompactResult>) | undefined
   /** Explicit Beta Context Checkup override (defaults to `false`). */
@@ -1476,7 +1482,10 @@ export function UsageView({
   useProjection,
   sessionId,
   inspectCall,
+  inspectRequest,
   ensureHistoryThrough,
+  canOpenSubagent,
+  onOpenSubagent,
   compactSession,
   contextHealthEnabled,
   contextHealthFeature,
@@ -2115,6 +2124,7 @@ export function UsageView({
     [summaryCurrency, summaryFxRate],
   )
   const canInspectCall = focusId === sessionId && typeof inspectCall === 'function'
+  const canInspectRequest = focusId === sessionId && typeof inspectRequest === 'function'
   const handleInspectCall = useCallback((callId: string, seq?: number): void => {
     if (typeof inspectCall !== 'function') return
     const token = inspectTokenRef.current + 1
@@ -2480,6 +2490,7 @@ export function UsageView({
           view={view}
           {...shouldAnimateReveal ? { revealFade: true } : {}}
           {...staleAt !== undefined ? { staleAt } : {}}
+          {...canInspectRequest ? { onInspectRequest: inspectRequest } : {}}
           {...effectiveContextHealthEnabled && summary.contextHealth !== undefined ? {
             compactionRois: summary.contextHealth.compactionRois,
             compactionCurrency: summary.contextHealth.currency,
@@ -2592,6 +2603,7 @@ export function UsageView({
                     // direct subagents, so the table signals before the
                     // drill-in that the row has a subtree of its own.
                     const nestedCount = directSubagentIds(byId, row.id, childIndex).length
+                    const showOpenSubagent = onOpenSubagent !== undefined && canOpenSubagent?.(row.id) === true
                     return (
                       <tr key={row.id}>
                         <td className={styles['childCell']}>
@@ -2604,6 +2616,23 @@ export function UsageView({
                               >
                                 ({nestedCount})
                               </span>
+                            )
+                            : null}
+                          {showOpenSubagent
+                            ? (
+                              <HoverHint label={t('view.subagents.openSession')} side="top" nowrap>
+                                <button
+                                  type="button"
+                                  className={styles['subagentJumpBtn']}
+                                  data-open-subagent={row.id}
+                                  aria-label={t('view.subagents.openSession')}
+                                  onClick={() => onOpenSubagent(row.id)}
+                                >
+                                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                    <path d="M6 3.5H12.5V10M12.5 3.5L4.5 11.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                                  </svg>
+                                </button>
+                              </HoverHint>
                             )
                             : null}
                         </td>

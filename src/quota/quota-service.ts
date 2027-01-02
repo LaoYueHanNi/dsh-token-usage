@@ -31,7 +31,7 @@ import { magpieAdapter, MagpieDetector, magpieQuotaUrl } from './adapters/magpie
 import type { ProviderSighting } from './provider-tracking.ts'
 import type { QuotaAdapter } from './types.ts'
 import { QuotaQueryError } from './types.ts'
-import { withCatalogBaseUrl, type ResolvedQuotaCredentials } from './credentials.ts'
+import { settingsNsOfProvider, withCatalogBaseUrl, type ResolvedQuotaCredentials } from './credentials.ts'
 import type { AccountBalanceReader } from './types.ts'
 
 /** Default cache lifetime of one provider's ok result. */
@@ -93,6 +93,8 @@ export interface QuotaServiceDeps {
   listCustomProviders?: () => readonly string[]
   /** Read host-stored secrets for a custom quota provider (called ONLY when enabled). */
   readCustomSecrets?: (provider: string) => Promise<CustomQuotaSecretPayload | undefined>
+  /** Optional resolver returning the settings namespace owning one provider route (used for targeted cache invalidation). */
+  resolveSettingsNs?: (provider: string) => string | undefined
   /** Optional hook decorating a cached/fresh ok snapshot right before returning it. */
   decorateSnapshot?: (snapshot: QuotaSnapshot) => QuotaSnapshot
 }
@@ -100,6 +102,10 @@ export interface QuotaServiceDeps {
 /** One cached provider ok result. */
 interface CacheEntry {
   at: number
+  provider: string
+  usesApiKey: boolean
+  apiKeyEnv?: string
+  settingsNs?: string
   payload: QuotaSnapshot
 }
 
@@ -284,10 +290,56 @@ export class QuotaService {
     return this.#deps.intervalSec ?? 60
   }
 
-  /** Clear cached quota snapshots (called when custom rules or credentials change). */
+  /** Clear cached quota snapshots (called when custom rules, adapters, or global credentials change). */
   clearCache(): void {
     this.#cache.clear()
+    this.#magpieDetector.clear()
     invalidateCustomQuotaTokenCache()
+  }
+
+  /** Precisely invalidate every cached snapshot belonging to one provider route. */
+  invalidateProvider(provider: string): void {
+    if (provider === '') return
+    const prefix = `${provider}\u0000`
+    for (const key of [...this.#cache.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.#cache.delete(key)
+      }
+    }
+    invalidateCustomQuotaTokenCache()
+  }
+
+  /**
+   * Precisely invalidate cached snapshots whose resolved credential reference
+   * matches `ref` (plus any API-key-backed entry whose reference was not recorded).
+   */
+  invalidateByCredentialRef(ref: string): void {
+    if (ref === '') return
+    for (const [key, entry] of [...this.#cache.entries()]) {
+      if (entry.apiKeyEnv === ref || (entry.usesApiKey && entry.apiKeyEnv === undefined)) {
+        this.#cache.delete(key)
+      }
+    }
+    invalidateCustomQuotaTokenCache()
+  }
+
+  /**
+   * Precisely invalidate cached snapshots whose provider profile belongs to
+   * `settingsNs` (or whose provider is listed in `affectedProviders`).
+   */
+  invalidateBySettingsNamespace(settingsNs: string, affectedProviders?: readonly string[]): void {
+    if (settingsNs === '') return
+    const affected = affectedProviders !== undefined ? new Set(affectedProviders) : undefined
+    let removedAny = false
+    for (const [key, entry] of [...this.#cache.entries()]) {
+      if (entry.settingsNs === settingsNs || (affected !== undefined && affected.has(entry.provider))) {
+        this.#cache.delete(key)
+        removedAny = true
+      }
+    }
+    if (removedAny || settingsNs === 'llm-pi-ai') {
+      this.#magpieDetector.clear()
+    }
   }
 
   /** Peek the newest cached reset-card summary for one adapter id (zero network). */
@@ -637,7 +689,15 @@ export class QuotaService {
         windows: result.windows,
         ...(result.resetCards !== undefined ? { resetCards: result.resetCards } : {}),
       }
-      this.#cache.set(`${provider}\u0000${model ?? ''}`, { at: this.#now(), payload })
+      const settingsNs = this.#deps.resolveSettingsNs?.(provider) ?? settingsNsOfProvider(provider)
+      this.#cache.set(`${provider}\u0000${model ?? ''}`, {
+        at: this.#now(),
+        provider,
+        usesApiKey: adapter.usesApiKey !== false,
+        ...(credentials.apiKeyEnv !== undefined && credentials.apiKeyEnv !== '' ? { apiKeyEnv: credentials.apiKeyEnv } : {}),
+        ...(settingsNs !== '' ? { settingsNs } : {}),
+        payload,
+      })
       return payload
     } catch (error) {
       // Errors do not cache: the panel's retry must actually re-query.

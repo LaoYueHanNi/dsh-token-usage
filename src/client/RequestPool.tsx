@@ -54,7 +54,217 @@ export interface RequestPoolProps {
   /** True when the pool mounts from an empty first-paint placeholder so the
    * outer reveal fade runs once without stacking `.latestPanel`'s arrival motion. */
   revealFade?: boolean
+  /** Optional host callback (`ConvViewOwnerProps.inspectRequest`) opening one
+   * model request directly in Trajectory when `(turn, step)` is known. */
+  onInspectRequest?: ((turn: number, step: number) => void) | undefined
   t: TranslateNS<'token-usage'>
+}
+
+function hasRequestDiagnostics(detail: RequestDetailView): boolean {
+  return detail.providerRequestId !== undefined
+    || detail.providerTraceId !== undefined
+    || detail.httpStatus !== undefined
+    || detail.providerRetryAfterMs !== undefined
+    || detail.finishMaxTokens !== undefined
+    || detail.truncated === true
+}
+
+function canInspectDetailRequest(
+  detail: RequestDetailView,
+  focusId: string,
+  onInspectRequest: ((turn: number, step: number) => void) | undefined,
+): boolean {
+  return onInspectRequest !== undefined
+    && detail.sessionId === focusId
+    && detail.kind !== 'aux'
+    && detail.kind !== 'compaction'
+    && detail.turn !== undefined
+    && detail.step !== undefined
+}
+
+async function copyDiagnosticText(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Fall through to execCommand fallback below.
+    }
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      const textarea = document.createElement('textarea')
+      textarea.value = text
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+      const ok = typeof document.execCommand === 'function' && document.execCommand('copy')
+      document.body.removeChild(textarea)
+      return ok
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+function TruncatedTag({ detail, t }: { detail: RequestDetailView; t: TranslateNS<'token-usage'> }): ReactNode {
+  if (detail.truncated !== true && detail.finishMaxTokens === undefined) return null
+  const label = detail.finishMaxTokens !== undefined
+    ? t('pool.truncated.tooltipCap', { tokens: formatTokens(detail.finishMaxTokens) })
+    : t('pool.truncated.tooltip')
+  return (
+    <HoverHint label={label} side="top" tone="amber">
+      <span className={styles['truncatedTag']} tabIndex={0} data-truncated-tag="true">{t('pool.truncated.badge')}</span>
+    </HoverHint>
+  )
+}
+
+function CopyableDiagnosticField({
+  label,
+  value,
+  fieldKey,
+  t,
+}: {
+  label: string
+  value: string
+  fieldKey: 'requestId' | 'traceId'
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timerRef.current), [])
+
+  const handleCopy = (): void => {
+    void copyDiagnosticText(value).then((ok) => {
+      if (!ok) return
+      setCopied(true)
+      window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => setCopied(false), 1_500)
+    })
+  }
+
+  return (
+    <span className={styles['diagItem']} data-diag-field={fieldKey}>
+      <span className={styles['diagLabel']}>{label}</span>
+      <code className={styles['diagCode']} title={value}>{value}</code>
+      <button
+        type="button"
+        className={styles['diagCopyBtn']}
+        data-diag-copy={fieldKey}
+        aria-label={`${t('pool.diag.copy')} ${label}`}
+        onClick={handleCopy}
+      >
+        {copied ? t('pool.diag.copied') : t('pool.diag.copy')}
+      </button>
+    </span>
+  )
+}
+
+function RequestDiagnosticsStrip({
+  detail,
+  t,
+}: {
+  detail: RequestDetailView
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  if (!hasRequestDiagnostics(detail)) return null
+  return (
+    <div className={styles['diagStrip']} data-request-diagnostics={detail.id}>
+      {detail.providerRequestId !== undefined && (
+        <CopyableDiagnosticField
+          label={t('pool.diag.requestId')}
+          value={detail.providerRequestId}
+          fieldKey="requestId"
+          t={t}
+        />
+      )}
+      {detail.providerTraceId !== undefined && (
+        <CopyableDiagnosticField
+          label={t('pool.diag.traceId')}
+          value={detail.providerTraceId}
+          fieldKey="traceId"
+          t={t}
+        />
+      )}
+      {detail.httpStatus !== undefined && (
+        <span className={styles['diagItem']} data-diag-field="httpStatus">
+          <span className={styles['diagLabel']}>{t('pool.diag.httpStatus')}</span>
+          <code className={styles['diagCode']}>{String(detail.httpStatus)}</code>
+        </span>
+      )}
+      {detail.providerRetryAfterMs !== undefined && (
+        <span className={styles['diagItem']} data-diag-field="retryAfter">
+          <span className={styles['diagLabel']}>{t('pool.diag.retryAfter')}</span>
+          <code className={styles['diagCode']}>{`${String(Math.max(1, Math.round(detail.providerRetryAfterMs / 1000)))}s`}</code>
+        </span>
+      )}
+      {(detail.truncated === true || detail.finishMaxTokens !== undefined) && (
+        <span className={styles['diagItem']} data-diag-field="maxTokens">
+          <span className={styles['diagLabel']}>{t('pool.diag.maxTokens')}</span>
+          <code className={styles['diagCode']}>
+            {detail.finishMaxTokens !== undefined ? `${formatTokens(detail.finishMaxTokens)} tok` : 'max-tokens'}
+          </code>
+        </span>
+      )}
+    </div>
+  )
+}
+
+function InspectRequestButton({
+  turn,
+  step,
+  onInspectRequest,
+  t,
+}: {
+  turn: number
+  step: number
+  onInspectRequest: (turn: number, step: number) => void
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  return (
+    <HoverHint label={t('pool.inspectRequest')} side="top" nowrap>
+      <button
+        type="button"
+        className={styles['poolActionBtn']}
+        data-inspect-request={`${String(turn)}:${String(step)}`}
+        aria-label={t('pool.inspectRequest')}
+        onClick={() => onInspectRequest(turn, step)}
+      >
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M6 3.5H12.5V10M12.5 3.5L4.5 11.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+    </HoverHint>
+  )
+}
+
+function DiagnosticsToggleButton({
+  id,
+  expanded,
+  onToggle,
+  t,
+}: {
+  id: string
+  expanded: boolean
+  onToggle: () => void
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  return (
+    <HoverHint label={t('pool.diag.toggle')} side="top" nowrap>
+      <button
+        type="button"
+        className={expanded ? `${styles['poolActionBtn']} ${styles['poolActionBtnActive']}` : styles['poolActionBtn']}
+        data-diag-toggle={id}
+        aria-expanded={expanded}
+        aria-label={t('pool.diag.toggle')}
+        onClick={onToggle}
+      >
+        ID
+      </button>
+    </HoverHint>
+  )
 }
 
 /** The state pill's color class (state is never color-only — the label text
@@ -154,12 +364,14 @@ function ModelCell({ detail, cache, t }: { detail: RequestDetailView; cache: Req
     return <span className={styles['modelInline']}>
       {name}
       {kindLabel !== undefined && <span className={styles['auxKind']} aria-label={kindLabel}>{kindLabel}</span>}
+      <TruncatedTag detail={detail} t={t} />
     </span>
   }
   return (
     <span className={styles['modelInline']}>
       {name}
       {kindLabel !== undefined && <span className={styles['auxKind']} aria-label={kindLabel}>{kindLabel}</span>}
+      <TruncatedTag detail={detail} t={t} />
       <HoverHint label={hitTooltipOf(cache, t, detail.compactionAttribution)} side="top" tone="amber">
         <span className={styles['cacheLoss']} tabIndex={0}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m10.3 3.8-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3.2l-8-14a2 2 0 0 0-3.4 0Z" /><path d="M12 9v4m0 4h.01" /></svg>
@@ -297,12 +509,23 @@ function hasReportedUsage(detail: RequestDetailView): boolean {
 }
 
 function failureNoticeOf(detail: RequestDetailView, t: TranslateNS<'token-usage'>): PanelNotice {
-  const text = failureReasonOf(detail.failureCode, t) ?? t('pool.note.failed')
+  const baseText = failureReasonOf(detail.failureCode, t) ?? t('pool.note.failed')
+  const statusText = detail.httpStatus !== undefined
+    ? t('pool.note.httpStatus', { status: String(detail.httpStatus) })
+    : ''
+  const retryAfterText = detail.providerRetryAfterMs !== undefined
+    ? t('pool.note.retryAfter', { seconds: String(Math.max(1, Math.round(detail.providerRetryAfterMs / 1000))) })
+    : ''
+  const text = statusText !== '' ? `${baseText} (${statusText})` : baseText
   const usage = hasReportedUsage(detail) ? t('pool.note.failedUsageRecorded')
     : detail.cost === undefined && detail.excludedCost === undefined
       ? t('pool.note.failedUsageMissing')
       : ''
-  return { text, full: [text, usage, t('pool.note.failedAttempt')].filter(Boolean).join(' · '), tone: 'error' }
+  return {
+    text,
+    full: [text, retryAfterText, usage, t('pool.note.failedAttempt')].filter(Boolean).join(' · '),
+    tone: 'error',
+  }
 }
 
 /** 已结算请求自身的诊断说明：辅助请求不重复解释（紧凑标记已经说明），
@@ -499,7 +722,8 @@ function isoDateTimeOf(time: number): string | undefined {
 }
 
 function PoolRow({
-  detail, focusId, sideSessionIds, view, showCacheWrite, fresh, colCount, roi, roiCurrency, t,
+  detail, focusId, sideSessionIds, view, showCacheWrite, fresh, colCount, roi, roiCurrency,
+  diagExpanded, onToggleDiag, onInspectRequest, t,
 }: {
   detail: RequestDetailView
   focusId: string
@@ -510,6 +734,9 @@ function PoolRow({
   colCount: number
   roi: CompactionRoiRecord | undefined
   roiCurrency: 'CNY' | 'USD' | null
+  diagExpanded: boolean
+  onToggleDiag: () => void
+  onInspectRequest?: ((turn: number, step: number) => void) | undefined
   t: TranslateNS<'token-usage'>
 }): ReactNode {
   const originKey = originLabelKeyOf(detail.sessionId, focusId, sideSessionIds)
@@ -517,12 +744,34 @@ function PoolRow({
   const outputEstimated = isOutputEstimated(detail)
   const speedEstimated = isSpeedEstimated(detail)
   const speedText = speedTextOf(detail)
+  const showDiag = hasRequestDiagnostics(detail)
+  const showInspect = canInspectDetailRequest(detail, focusId, onInspectRequest)
   return (
     <Fragment>
       <tr className={fresh ? styles['poolRowFresh'] : undefined}>
         <td data-label={t('pool.col.origin')} className={styles['poolOrigin']}>{t(originKey)}</td>
         <td data-label={t('pool.col.state')} className={`${styles['poolState']} ${stateClassOf(detail.state)}`}>{stateTextOf(detail, t)}</td>
-        <td data-label={t('pool.col.time')} className={styles['poolTime']}><time dateTime={isoDateTimeOf(time)}>{formatTimeOfDay(time)}</time></td>
+        <td data-label={t('pool.col.time')} className={styles['poolTime']}>
+          <span className={styles['poolTimeInline']}>
+            <time dateTime={isoDateTimeOf(time)}>{formatTimeOfDay(time)}</time>
+            {showDiag && (
+              <DiagnosticsToggleButton
+                id={detail.id}
+                expanded={diagExpanded}
+                onToggle={onToggleDiag}
+                t={t}
+              />
+            )}
+            {showInspect && (
+              <InspectRequestButton
+                turn={detail.turn!}
+                step={detail.step!}
+                onInspectRequest={onInspectRequest!}
+                t={t}
+              />
+            )}
+          </span>
+        </td>
         <td data-label={t('pool.col.model')} className={styles['poolModel']}><ModelCell detail={detail} cache={detail.cache} t={t} /></td>
         <td data-label={t('pool.col.hit')}><HitCell cache={detail.cache} attribution={detail.compactionAttribution} t={t} /></td>
         <td data-label={t('pool.col.input')} title={t('pool.metric.hitInput')}>{tokenTextOf(detail.inputTokens)}</td>
@@ -559,6 +808,13 @@ function PoolRow({
             )}
         </td>
       </tr>
+      {showDiag && diagExpanded && (
+        <tr className={styles['diagRow']}>
+          <td colSpan={colCount}>
+            <RequestDiagnosticsStrip detail={detail} t={t} />
+          </td>
+        </tr>
+      )}
       {detail.kind === 'compaction' && roi !== undefined && (
         <tr className={healthStyles['roiRow']}>
           <td colSpan={colCount}>
@@ -640,14 +896,24 @@ function DayDividerRow({ time, now, colCount, t }: {
  * zero completed requests but one waiting must still show the area, with
  * the waiting row in it.
  */
-export const RequestPoolSections = memo(function RequestPoolSections({ details, focusId, sideSessionIds, view, staleAt, compactionRois, compactionCurrency = null, revealFade = false, t }: RequestPoolProps): ReactNode {
+export const RequestPoolSections = memo(function RequestPoolSections({ details, focusId, sideSessionIds, view, staleAt, compactionRois, compactionCurrency = null, revealFade = false, onInspectRequest, t }: RequestPoolProps): ReactNode {
   const { items, limit, activeCount } = details
   const latest = items[0]
   const history = items.slice(1)
   const [historyFilter, setHistoryFilter] = useState<PoolHistoryFilter>('all')
+  const [expandedDiagIds, setExpandedDiagIds] = useState<ReadonlySet<string>>(() => new Set())
   useEffect(() => {
     setHistoryFilter('all')
+    setExpandedDiagIds(new Set())
   }, [focusId])
+  const toggleDiagId = (id: string): void => {
+    setExpandedDiagIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
   const failedHistoryCount = history.reduce((sum, item) => sum + (item.state === 'failed' ? 1 : 0), 0)
   const lowCacheHistoryCount = history.reduce((sum, item) => sum + (isLowCacheHistoryRow(item) ? 1 : 0), 0)
   const hasQuickFilter = failedHistoryCount > 0 || lowCacheHistoryCount > 0
@@ -770,13 +1036,34 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
               const speedEstimated = isSpeedEstimated(latest)
               const outputMetric = <MetricValue text={outputTextOf(latest)} unit="tok" estimated={outputEstimated} />
               const speedMetric = <MetricValue text={speedTextOf(latest)} estimated={speedEstimated} />
+              const latestHasDiag = hasRequestDiagnostics(latest)
+              const latestDiagExpanded = latestHasDiag && expandedDiagIds.has(latest.id)
+              const latestCanInspect = canInspectDetailRequest(latest, focusId, onInspectRequest)
               return (
                 <div className={latestClass}>
                   <div className={styles['requestIdentity']}>
                     <span className={styles['poolBadge']}>{t(originKey)}</span>
                     <span className={`${styles['poolState']} ${stateClassOf(latest.state)}`}><span className={dotClass} aria-hidden="true" />{stateTextOf(latest, t)}</span>
                     <ModelCell detail={latest} cache={latest.cache} t={t} />
-                    <span className={styles['poolContext']}><time dateTime={isoDateTimeOf(time)}>{formatTimeOfDay(time)}</time></span>
+                    <span className={styles['requestIdentityActions']}>
+                      <span className={styles['poolContext']}><time dateTime={isoDateTimeOf(time)}>{formatTimeOfDay(time)}</time></span>
+                      {latestHasDiag && (
+                        <DiagnosticsToggleButton
+                          id={latest.id}
+                          expanded={latestDiagExpanded}
+                          onToggle={() => toggleDiagId(latest.id)}
+                          t={t}
+                        />
+                      )}
+                      {latestCanInspect && (
+                        <InspectRequestButton
+                          turn={latest.turn!}
+                          step={latest.step!}
+                          onInspectRequest={onInspectRequest!}
+                          t={t}
+                        />
+                      )}
+                    </span>
                   </div>
                   <div className={styles['requestMetrics']}>
                     <div>
@@ -835,6 +1122,7 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
                         ? <span className={styles['poolContext']}>{t('pool.asOf', { time: formatTimeOfDay(staleAt) })}</span>
                         : null}
                   </div>
+                  {latestDiagExpanded && <RequestDiagnosticsStrip detail={latest} t={t} />}
                   {(() => {
                     const latestRoi = roiOf(latest)
                     if (latestRoi === undefined) return null
@@ -959,6 +1247,9 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
                           colCount={colFloors.length}
                           roi={roiOf(detail)}
                           roiCurrency={compactionCurrency}
+                          diagExpanded={expandedDiagIds.has(detail.id)}
+                          onToggleDiag={() => toggleDiagId(detail.id)}
+                          {...(onInspectRequest !== undefined ? { onInspectRequest } : {})}
                           t={t}
                         />
                       </Fragment>
