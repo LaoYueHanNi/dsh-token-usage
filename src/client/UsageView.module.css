@@ -2015,10 +2015,11 @@
 }
 
 .poolModel .modelInline {
-  max-width: 200px;
+  max-width: min(200px, 100%);
 }
 
 .poolModel .modelName {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
