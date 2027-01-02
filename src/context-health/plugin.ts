@@ -342,6 +342,7 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
     config: effectiveHealthThresholds,
     isSessionStreaming: sessionId => core.isSessionStreaming(sessionId),
     persistRollup: (sessionId, summary) => core.persistSessionContextHealth(sessionId, summary),
+    getPricingContext: () => core.getPricingContext(),
     logger,
   })
 

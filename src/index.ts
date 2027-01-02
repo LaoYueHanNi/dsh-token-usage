@@ -76,7 +76,7 @@ import { consoleLogger, type LoggerLike } from './log.ts'
 import { mountDshGo } from './dsh-go/mount.ts'
 import type { DshGoBridge } from './dsh-go/types.ts'
 import { connectionAdmissionOf } from './route-admission.ts'
-import { patchRollupContextHealth } from './rollup.ts'
+import { patchRollupContextHealth, withRollupLock } from './rollup.ts'
 import type { SessionEventLike } from './context-health-service.ts'
 import { WORKING_SET_GRACE_MAX, WORKING_SET_GRACE_MIN } from './context-health.ts'
 import type {
@@ -841,8 +841,9 @@ export function apply(ctx: Context, config: Config = {}) {
    * `force` reads the directory right away — the startup and the llm attach
    * path use it so a rename lands on disk without waiting for a request. */
   const rememberProviderNames = (only?: readonly string[], force = false): void => {
-    const store = current?.names
-    if (store === undefined) return
+    const target = current
+    if (target === undefined || target.dir === relocatingSourceDir) return
+    const store = target.names
     const now = Date.now()
     if (force || now - namedProvidersAt >= PROVIDER_REFRESH_MS) {
       namedProvidersAt = now
@@ -862,6 +863,13 @@ export function apply(ctx: Context, config: Config = {}) {
   // Serialized relocations: a move runs to settlement before the next begins,
   // so two quick edits cannot interleave two migrations of the same files.
   let relocating: Promise<void> = Promise.resolve()
+  // Latest requested target directory (tracks rapid A -> B -> A switches while
+  // the first relocation is still running).
+  let desiredDir: string | undefined
+  // Non-undefined while a relocation is actively copying/cleaning this source
+  // directory, blocking concurrent manual full-syncs and late background writes
+  // to the outgoing source directory.
+  let relocatingSourceDir: string | undefined
   // Live migration progress, polled by the browser card while a move runs.
   let migration: MigrationProgress | undefined
   // Live full-sync state, polled by the browser card while a manual scan runs.
@@ -913,58 +921,67 @@ export function apply(ctx: Context, config: Config = {}) {
       throw new Error(`cannot move the data directory while ${String(interacting)} session(s) are mid-conversation; let them finish and save again`)
     }
 
-    await withPricingDirectoryMigration(previous.dir, nextDir, async () => {
-      // Quiesce the source: drain queued appends so the files on disk are final.
-      await previous.log.flush()
-      // The metadata index writes on its own queue; drain it too, so the
-      // sessions.json that migrates is final.
-      await previous.meta.flush()
-      await previous.names.flush()
-      // The startup chain writes the sync markers into the directory it
-      // started in. It must finish before the copy: a marker written
-      // afterwards lands in the source only, and the size check would then
-      // refuse to delete it — the source directory would keep a stale
-      // marker and never be emptied.
-      await startup
-      await fullSyncPromise
-      // Drain context-health telemetry ledgers (image compressions & advisories)
-      // right before copying so queued appends land in the source before the
-      // snapshot is taken and never create orphan files after cleanup.
-      await contextHealthProvider?.flushLogs?.()
+    relocatingSourceDir = previous.dir
+    try {
+      await withPricingDirectoryMigration(previous.dir, nextDir, async () => {
+        // Quiesce the source: drain queued appends so the files on disk are final.
+        await previous.log.flush()
+        // The metadata index writes on its own queue; drain it too, so the
+        // sessions.json that migrates is final.
+        await previous.meta.flush()
+        await previous.names.flush()
+        // The startup chain writes the sync markers into the directory it
+        // started in. It must finish before the copy: a marker written
+        // afterwards lands in the source only, and the size check would then
+        // refuse to delete it — the source directory would keep a stale
+        // marker and never be emptied.
+        await startup
+        await fullSyncPromise
+        // Drain context-health telemetry ledgers (image compressions & advisories)
+        // right before copying so queued appends land in the source before the
+        // snapshot is taken and never create orphan files after cleanup.
+        await contextHealthProvider?.flushLogs?.()
 
-      migration = { phase: 'copying', done: 0, total: 0 }
-      const report = (progress: MigrationProgress): void => {
-        migration = { ...progress }
-        logger.info(`[token-usage] moving ${String(progress.done)}/${String(progress.total)} (${progress.phase})`)
-      }
-      // Phase 1: copy everything, verbatim. An existing same-named target file
-      // wins (live data or a user placement); a failure aborts before the flip.
-      await copyData(previous.dir, nextDir, report)
+        await withRollupLock(previous.dir, async () => {
+          migration = { phase: 'copying', done: 0, total: 0 }
+          const report = (progress: MigrationProgress): void => {
+            migration = { ...progress }
+            logger.info(`[token-usage] moving ${String(progress.done)}/${String(progress.total)} (${progress.phase})`)
+          }
+          // Phase 1: copy everything, verbatim. An existing same-named target file
+          // wins (live data or a user placement); a failure aborts before the flip.
+          await copyData(previous.dir, nextDir, report)
 
-      // Phase 2: flip the running configuration. A fresh log knows the rows the
-      // target already holds, so post-flip events dedupe against them; a fresh
-      // metadata index points at the copied sessions.json (mtime-stamped).
-      const log = new UsageLog(nextDir, logger)
-      await log.scan()
-      const moved = await log.refileByEventDay()
-      current = { dir: nextDir, log, meta: new SessionMetaStore(nextDir, logger), names: new ProviderNameStore(nextDir, logger) }
-      associations.directoryChanged()
-      customPricing.directoryChanged()
-      liveSessionRecords.clear()
-      notifyInvalidated()
-      budgetGuard.clear()
-      clearRecordCache(previous.dir)
-      clearCacheSurvivalStore(previous.dir)
-      if (moved > 0) invalidateDerivedState(nextDir)
-      void warmRecordCache(nextDir, undefined, logger)
+          // Phase 2: flip the running configuration. A fresh log knows the rows the
+          // target already holds, so post-flip events dedupe against them; a fresh
+          // metadata index points at the copied sessions.json (mtime-stamped).
+          const log = new UsageLog(nextDir, logger)
+          await log.scan()
+          const moved = await log.refileByEventDay()
+          current = { dir: nextDir, log, meta: new SessionMetaStore(nextDir, logger), names: new ProviderNameStore(nextDir, logger) }
+          rememberProviderNames(undefined, true)
+          associations.directoryChanged()
+          customPricing.directoryChanged()
+          liveSessionRecords.clear()
+          notifyInvalidated()
+          budgetGuard.clear()
+          clearRecordCache(previous.dir)
+          clearCacheSurvivalStore(previous.dir)
+          if (moved > 0) invalidateDerivedState(nextDir)
+          void warmRecordCache(nextDir, undefined, logger)
 
-      // Phase 3: remove the source files that verifiably landed, then the
-      // emptied directory. Nothing unknown is touched.
-      migration = { phase: 'cleaning', done: 0, total: 0 }
-      const result = await cleanSource(previous.dir, nextDir, report, logger)
+          // Phase 3: remove the source files that verifiably landed, then the
+          // emptied directory. Nothing unknown is touched.
+          migration = { phase: 'cleaning', done: 0, total: 0 }
+          const result = await cleanSource(previous.dir, nextDir, report, logger)
+          migration = undefined
+          logger.info(`[token-usage] data directory moved to ${nextDir} (${String(result.cleaned)} files relocated)`)
+        })
+      })
+    } finally {
+      relocatingSourceDir = undefined
       migration = undefined
-      logger.info(`[token-usage] data directory moved to ${nextDir} (${String(result.cleaned)} files relocated)`)
-    })
+    }
     // A download bound to the old directory is now stale. Refresh after the
     // pause ends, so a first mirror or simultaneous region edit reaches the
     // directory that is actually in force.
@@ -1033,7 +1050,7 @@ export function apply(ctx: Context, config: Config = {}) {
         retryAttempt = 0
         clearRetryTimer()
         if (!disposed && currentDir() === dir) {
-          const context = await readPricingContext(dir, logger)
+          const context = await readPricingContext(dir, logger, effectivePeakRules(), effectiveProviderPricingAliases())
           if (!disposed && currentDir() === dir) {
             budgetGuard.invalidateChangedPricing(context)
             refreshBudgetGuardIfNeeded()
@@ -1056,7 +1073,7 @@ export function apply(ctx: Context, config: Config = {}) {
               () => !disposed && currentDir() === dir && usesDefaultPricingSource(effectiveInput()),
             )
             if (seeded && !disposed && currentDir() === dir) {
-              const context = await readPricingContext(dir, logger)
+              const context = await readPricingContext(dir, logger, effectivePeakRules(), effectiveProviderPricingAliases())
               if (!disposed && currentDir() === dir) {
                 budgetGuard.invalidateChangedPricing(context)
                 refreshBudgetGuardIfNeeded()
@@ -1192,6 +1209,9 @@ export function apply(ctx: Context, config: Config = {}) {
 
   const triggerFullSync = (): FullSyncTrigger => {
     if (fullSyncRunning) return { started: false, reason: 'already-running' }
+    if (relocatingSourceDir !== undefined || migration !== undefined) {
+      return { started: false, reason: 'migration-in-progress' }
+    }
     const target = current
     if (target === undefined) return { started: false, reason: 'already-running' }
     fullSyncRunning = true
@@ -1401,12 +1421,12 @@ export function apply(ctx: Context, config: Config = {}) {
     isSessionStreaming,
     persistSessionContextHealth: async (sessionId, summary) => {
       const target = current
-      const dir = target?.dir ?? currentDir()
-      if (target?.meta !== undefined) {
-        await target.meta.upsert(sessionId, { contextHealth: summary }).catch((error: unknown) => {
-          logger.warn('[token-usage] context health session-meta upsert failed:', error)
-        })
-      }
+      if (target === undefined || target.dir === relocatingSourceDir) return
+      const dir = target.dir
+      await target.meta.upsert(sessionId, { contextHealth: summary }).catch((error: unknown) => {
+        logger.warn('[token-usage] context health session-meta upsert failed:', error)
+      })
+      if (current?.dir !== dir || dir === relocatingSourceDir) return
       await patchRollupContextHealth(dir, sessionId, summary, logger).catch((error: unknown) => {
         logger.warn('[token-usage] context health rollup patch failed:', error)
       })
@@ -1644,14 +1664,22 @@ export function apply(ctx: Context, config: Config = {}) {
   const start = (): void => {
     const resolved = resolveDataDir(sectionSource().path)
     if (current !== undefined) {
-      if (resolved !== current.dir) {
-        relocating = relocating.then(() => relocateTo(resolved)).catch((error: unknown) => {
-          migration = undefined
-          logger.error('[token-usage] data directory move failed:', error)
-        })
+      const expected = desiredDir ?? current.dir
+      if (resolved !== expected) {
+        desiredDir = resolved
+        relocating = relocating
+          .then(() => relocateTo(resolved))
+          .catch((error: unknown) => {
+            migration = undefined
+            if (desiredDir === resolved) {
+              desiredDir = current?.dir
+            }
+            logger.error('[token-usage] data directory move failed:', error)
+          })
       }
       return
     }
+    desiredDir = resolved
     const dir = resolved
     const log = new UsageLog(dir, logger)
     const meta = new SessionMetaStore(dir, logger)
@@ -2126,6 +2154,7 @@ export function apply(ctx: Context, config: Config = {}) {
           excludedCostProviders: effectiveExcludedCostProviders,
           providerCostMultipliers: effectiveProviderCostMultipliers,
           peakRules: effectivePeakRules,
+          providerPricingAliases: effectiveProviderPricingAliases,
           logger,
         }),
       ), 'token-usage: annual report route')
@@ -2135,6 +2164,7 @@ export function apply(ctx: Context, config: Config = {}) {
           excludedCostProviders: effectiveExcludedCostProviders,
           providerCostMultipliers: effectiveProviderCostMultipliers,
           peakRules: effectivePeakRules,
+          providerPricingAliases: effectiveProviderPricingAliases,
           logger,
         }),
       ), 'token-usage: bill share route')
@@ -2171,6 +2201,7 @@ export function apply(ctx: Context, config: Config = {}) {
       excludedCostProviders: effectiveExcludedCostProviders,
       providerCostMultipliers: effectiveProviderCostMultipliers,
       peakRules: effectivePeakRules,
+      providerPricingAliases: effectiveProviderPricingAliases,
       contextHealthEnabled: isContextHealthEnabled,
       contextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),
       quotaOverview: options => quotaProvider !== undefined
@@ -2255,6 +2286,7 @@ export function apply(ctx: Context, config: Config = {}) {
       excludedCostProviders: effectiveExcludedCostProviders,
       providerCostMultipliers: effectiveProviderCostMultipliers,
       peakRules: effectivePeakRules,
+      providerPricingAliases: effectiveProviderPricingAliases,
       ensurePricingReady,
       contextHealthEnabled: isContextHealthEnabled,
       readContextHealth: input => contextHealthProvider?.getSnapshot(input) ?? Promise.resolve(undefined),

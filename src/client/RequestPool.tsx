@@ -491,6 +491,12 @@ function requestTimeOf(detail: RequestDetailView): number {
     : detail.startedAt ?? detail.orderAt
 }
 
+function isoDateTimeOf(time: number): string | undefined {
+  if (!Number.isFinite(time)) return undefined
+  const date = new Date(time)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+}
+
 function PoolRow({
   detail, focusId, sideSessionIds, view, showCacheWrite, fresh, colCount, roi, roiCurrency, t,
 }: {
@@ -515,7 +521,7 @@ function PoolRow({
       <tr className={fresh ? styles['poolRowFresh'] : undefined}>
         <td data-label={t('pool.col.origin')} className={styles['poolOrigin']}>{t(originKey)}</td>
         <td data-label={t('pool.col.state')} className={`${styles['poolState']} ${stateClassOf(detail.state)}`}>{stateTextOf(detail, t)}</td>
-        <td data-label={t('pool.col.time')} className={styles['poolTime']}><time dateTime={new Date(time).toISOString()}>{formatTimeOfDay(time)}</time></td>
+        <td data-label={t('pool.col.time')} className={styles['poolTime']}><time dateTime={isoDateTimeOf(time)}>{formatTimeOfDay(time)}</time></td>
         <td data-label={t('pool.col.model')} className={styles['poolModel']}><ModelCell detail={detail} cache={detail.cache} t={t} /></td>
         <td data-label={t('pool.col.hit')}><HitCell cache={detail.cache} attribution={detail.compactionAttribution} t={t} /></td>
         <td data-label={t('pool.col.input')} title={t('pool.metric.hitInput')}>{tokenTextOf(detail.inputTokens)}</td>
@@ -618,7 +624,7 @@ function DayDividerRow({ time, now, colCount, t }: {
     <tr className={styles['poolDayRow']} data-day-divider={requestDayKey(time)}>
       <td colSpan={colCount}>
         <div className={styles['poolDaySep']}>
-          <time className={styles['poolDayText']} dateTime={new Date(time).toISOString()}>
+          <time className={styles['poolDayText']} dateTime={isoDateTimeOf(time)}>
             {formatRequestDay(time, now, t)}
           </time>
         </div>
@@ -769,7 +775,7 @@ export const RequestPoolSections = memo(function RequestPoolSections({ details, 
                     <span className={styles['poolBadge']}>{t(originKey)}</span>
                     <span className={`${styles['poolState']} ${stateClassOf(latest.state)}`}><span className={dotClass} aria-hidden="true" />{stateTextOf(latest, t)}</span>
                     <ModelCell detail={latest} cache={latest.cache} t={t} />
-                    <span className={styles['poolContext']}><time dateTime={new Date(time).toISOString()}>{formatTimeOfDay(time)}</time></span>
+                    <span className={styles['poolContext']}><time dateTime={isoDateTimeOf(time)}>{formatTimeOfDay(time)}</time></span>
                   </div>
                   <div className={styles['requestMetrics']}>
                     <div>

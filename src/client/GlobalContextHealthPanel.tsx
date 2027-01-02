@@ -26,10 +26,9 @@ import type {
   GlobalContextHealthOverview,
   GlobalImageCompressionOverview,
 } from '../wire.ts'
-import { formatTimeOfDay, formatTokens } from './format.ts'
+import { COST_SUB_CENT_THRESHOLD, COST_ZERO_EPSILON, formatCompactBytes, formatTimeOfDay, formatTokens } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
 import { MenuSelect } from './MenuSelect.tsx'
-import { formatCompactBytes } from './format.ts'
 import { belongedCwdOf, dirTailOf } from './project-rows.ts'
 import { ToolAttributionPanel } from './ToolAttributionPanel.tsx'
 import shared from './PricingDialog.module.css'
@@ -823,7 +822,8 @@ function buildPageItems(currentPage: number, totalPages: number): readonly PageI
 /** Format a monetary figure already denominated in `currency` (no FX division). */
 export function formatHealthAmount(amount: number, currency: DisplayCurrency): string {
   const symbol = currency === 'USD' ? '$' : '￥'
-  if (amount > 0 && amount < 0.005) return `<${symbol}0.01`
+  if (!Number.isFinite(amount) || amount <= COST_ZERO_EPSILON) return `${symbol}0.00`
+  if (amount < COST_SUB_CENT_THRESHOLD) return `<${symbol}0.01`
   return `${symbol}${amount.toFixed(2)}`
 }
 

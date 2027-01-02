@@ -73,6 +73,7 @@ export interface DshGoMountDeps {
   excludedCostProviders: () => ReadonlySet<string>
   providerCostMultipliers: () => ReadonlyMap<string, number>
   peakRules: () => readonly PeakRuleOverride[]
+  providerPricingAliases?: () => Readonly<Record<string, string>>
   ensurePricingReady?: (dir: string) => Promise<void>
   contextHealthEnabled?: () => boolean
   readContextHealth?: (input: ContextHealthSnapshotRequest) => Promise<SessionContextHealthSnapshot | undefined>
@@ -251,6 +252,7 @@ export function mountDshGo(bridge: DshGoBridge, deps: DshGoMountDeps): () => voi
     const dataDir = deps.dir()
     await deps.ensurePricingReady?.(dataDir)
     const today = shiftedDayKey(0, nowDate)
+    const providerPricingAliases = deps.providerPricingAliases?.()
     const common = {
       dataDir,
       isCurrentDir: () => deps.dir() === dataDir,
@@ -258,6 +260,7 @@ export function mountDshGo(bridge: DshGoBridge, deps: DshGoMountDeps): () => voi
       excludedCostProviders: deps.excludedCostProviders(),
       providerCostMultipliers: deps.providerCostMultipliers(),
       peakRules: deps.peakRules(),
+      ...(providerPricingAliases !== undefined ? { providerPricingAliases } : {}),
       includeHeatmap: false,
       includeComparison: false,
       nowMs: now(),

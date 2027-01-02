@@ -21,6 +21,7 @@ import { TokenUsageSection } from '../src/client/TokenUsageSection.tsx'
 import { clearUiPrefsCache } from '../src/client/ui-prefs.ts'
 import {
   ABNORMAL_REVIEW_PAGE_SIZE,
+  formatHealthAmount,
   GlobalAdvisorySection,
   GlobalContextHealthPanel,
   groupAbnormalRowsByProject,
@@ -1188,5 +1189,14 @@ describe('groupAbnormalRowsByProject', () => {
     Object.defineProperty(composingEnter, 'isComposing', { value: true })
     searchInput.dispatchEvent(composingEnter)
     expect(screen.getByPlaceholderText('搜索项目…')).toBeTruthy()
+  })
+
+  it('formats sub-cent health amounts uniformly with <0.01 cutoff and clamps floating-point residue to 0.00', () => {
+    expect(formatHealthAmount(0, 'CNY')).toBe('￥0.00')
+    expect(formatHealthAmount(1e-12, 'CNY')).toBe('￥0.00')
+    expect(formatHealthAmount(0.004, 'CNY')).toBe('<￥0.01')
+    expect(formatHealthAmount(0.006, 'CNY')).toBe('<￥0.01')
+    expect(formatHealthAmount(0.0099, 'USD')).toBe('<$0.01')
+    expect(formatHealthAmount(0.01, 'CNY')).toBe('￥0.01')
   })
 })

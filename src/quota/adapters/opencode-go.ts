@@ -43,7 +43,7 @@ export function isOpenCodeGoUrl(baseUrl: string | undefined): boolean {
     const url = new URL(baseUrl)
     const host = url.hostname.toLowerCase()
     if (host !== 'opencode.ai' && !host.endsWith('.opencode.ai')) return false
-    return url.pathname.toLowerCase().includes('/zen/go')
+    return /(?:^|\/)zen\/go(?:\/|$)/u.test(url.pathname.toLowerCase())
   } catch {
     return false
   }

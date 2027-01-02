@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCompactBytes, formatCost, formatCostAxisTick, formatCostExact, formatDuration, formatRate, formatRateWithSymbol, formatRequestDay, isSubCentCost, overheadTooltip, providerLabel, requestDayKey } from '../src/client/format.ts'
+import { currencyViewOf, failuresTooltip, formatBudgetAmount, formatBudgetNumber, formatBudgetPair, formatCompactBytes, formatCost, formatCostAxisTick, formatCostExact, formatDuration, formatRate, formatRateWithSymbol, formatRequestDay, formatTtft, isSubCentCost, overheadTooltip, providerLabel, requestDayKey } from '../src/client/format.ts'
 import { en, zh } from '../src/client/locales.ts'
 
 const t = ((key: string): string => (zh as Record<string, string>)[key] ?? key) as TranslateNS<'token-usage'>
@@ -360,9 +360,20 @@ describe('formatCompactBytes', () => {
   })
 
   it('carries KB rounding into MB and GB rounding into TB', () => {
+    expect(formatCompactBytes(1023.6)).toBe('1 KB')
     expect(formatCompactBytes(1023.6 * KB)).toBe('1.00 MB')
     expect(formatCompactBytes(1023.999 * GB)).toBe('1.00 TB')
     expect(formatCompactBytes(1024 * GB)).toBe('1.00 TB')
     expect(formatCompactBytes(2.5 * TB)).toBe('2.50 TB')
+  })
+})
+
+describe('formatTtft', () => {
+  it('guards invalid inputs and carries 59.95s+ into minute notation instead of 60s', () => {
+    expect(formatTtft(Number.NaN)).toBe('—')
+    expect(formatTtft(-10)).toBe('—')
+    expect(formatTtft(59_940)).toBe('59.9s')
+    expect(formatTtft(59_960)).toBe('1m0s')
+    expect(formatTtft(162_000)).toBe('2m42s')
   })
 })

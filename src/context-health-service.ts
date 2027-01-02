@@ -1466,6 +1466,8 @@ export interface ContextHealthServiceOptions {
   isSessionStreaming: (sessionId: string) => boolean
   /** Optional persistence sink (delegated to `tokenUsageCore` by the sub-component). */
   persistRollup?: (sessionId: string, summary: ContextHealthRollupSummary) => Promise<void>
+  /** Optional host pricing-context reader carrying active peak rules and runtime provider aliases. */
+  getPricingContext?: () => Promise<PricingContext>
   logger?: LoggerLike
 }
 
@@ -1498,7 +1500,9 @@ export class ContextHealthService {
     if ((session as { header?: { origin?: string } }).header?.origin === 'subagent') return undefined
     try {
       const dir = this.options.currentDir()
-      const pricing = await readPricingContext(dir, this.logger)
+      const pricing = this.options.getPricingContext !== undefined
+        ? await this.options.getPricingContext()
+        : await readPricingContext(dir, this.logger)
       const currency = this.options.currency()
       const costState: CostState = pricing.available ? 'ready' : 'pricing-unavailable'
       const snapshot = await this.computeForSession({

@@ -1819,4 +1819,86 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
       await fork.dispose()
     }
   })
+
+  it('skips unresized ratio tightening for animated GIFs and parameterized MIME types, avoids fake low-BPP skips without ref dimensions, and never relaxes routeTarget.imageTargetBytes on fallback', async () => {
+    const balanced = resolveImageCompressionPolicy({ enabled: true, preset: 'balanced' })
+    const routeTarget: ImageRequestTargetLike = {
+      width: 2048,
+      height: 2048,
+      maxImageBytes: 1024 * 1024,
+      imageTargetBytes: 1024 * 1024,
+    }
+
+    // Animated GIF and parameterized JPEG within targetBytes skip unresized ratio tightening.
+    const gifRef: ImageAttachmentRefLike = {
+      width: 800,
+      height: 600,
+      bytes: 180_000,
+      mediaType: 'IMAGE/GIF; charset=binary',
+    }
+    expect(tightenImageRequestTarget(gifRef, routeTarget, balanced).imageTargetBytes).toBe(250 * 1024)
+
+    const paramJpegRef: ImageAttachmentRefLike = {
+      width: 800,
+      height: 600,
+      bytes: 180_000,
+      mediaType: 'image/jpeg; quality=85',
+    }
+    expect(tightenImageRequestTarget(paramJpegRef, routeTarget, balanced).imageTargetBytes).toBe(250 * 1024)
+
+    // Missing source dimensions must not compute low-BPP from routeTarget (2048x2048) to wrongly skip tightening.
+    const unknownDimsPng: ImageAttachmentRefLike = {
+      bytes: 180_000,
+      mediaType: 'image/png',
+    }
+    expect(tightenImageRequestTarget(unknownDimsPng, routeTarget, balanced).imageTargetBytes).toBe(Math.floor(180_000 * 0.60))
+
+    // Fallback must NOT relax routeTarget.imageTargetBytes when original exceeds it (even if <= maxImageBytes).
+    const ctx = new Context()
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'llm' as never, true) }
+    })(ctx)
+    const calls: ImageRequestTargetLike[] = []
+    const attachments = new (class extends Service {
+      constructor(c: Context) { super(c, 'attachments' as never, true) }
+      async readImageRequest(_ref: ImageAttachmentRefLike, target: ImageRequestTargetLike) {
+        calls.push(target)
+        return { variantId: 'var:tight', width: target.width, height: target.height, bytes: 395 * 1024, mediaType: 'image/jpeg' }
+      }
+    })(ctx)
+    const fork = ctx.plugin({
+      name: 'test-image-target-budget-guard',
+      apply(subCtx) {
+        mountRequestImageCompression({
+          ctx: subCtx,
+          isEnabled: () => true,
+          getPolicy: () => balanced,
+        })
+      },
+    })
+    await fork
+    await vi.waitFor(() => {
+      expect(Object.prototype.hasOwnProperty.call(attachments, 'readImageRequest')).toBe(true)
+    }, { timeout: 5_000 })
+    try {
+      const overTargetRef: ImageAttachmentRefLike = {
+        attachmentId: 'sha256:over-image-target-bytes',
+        width: 1200,
+        height: 800,
+        bytes: 400 * 1024,
+        mediaType: 'image/png',
+      }
+      const routeWithTightTarget: ImageRequestTargetLike = {
+        width: 2048,
+        height: 2048,
+        maxImageBytes: 1024 * 1024,
+        imageTargetBytes: 300 * 1024,
+      }
+      const res = await attachments.readImageRequest(overTargetRef, routeWithTightTarget) as { variantId: string }
+      expect(res.variantId).toBe('var:tight')
+      expect(calls).toHaveLength(1)
+    } finally {
+      await fork.dispose()
+    }
+  })
 })

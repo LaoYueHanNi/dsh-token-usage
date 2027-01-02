@@ -1262,7 +1262,8 @@ export function attachCosts(
       costExcluded: boolean
       pricedExcluded: boolean
     } | undefined
-    if (canonicalModelKey !== '' && row.totals.requests > 0) {
+    const rowTokens = row.totals.inputTokens + row.totals.outputTokens + row.totals.cacheReadTokens + row.totals.cacheWriteTokens
+    if (canonicalModelKey !== '' && (row.totals.requests > 0 || rowTokens > 0)) {
       const splitKey = `${canonicalModelKey}\n${provider}`
       splitCell = modelProviderTotals.get(splitKey) ?? {
         model: canonicalModelKey,

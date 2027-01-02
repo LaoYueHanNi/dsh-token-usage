@@ -3374,4 +3374,70 @@ describe('UsageView first-paint placeholder & session snapshot cache', () => {
       vi.useRealTimers()
     }
   })
+
+  it('degrades zero wallMs with positive cumulative duration and tolerates non-finite request timestamps without crashing', async () => {
+    const degradedSummary: UsageSummary = {
+      ...ROOT_SUMMARY,
+      executionTiming: {
+        llmMs: 4_000,
+        toolMs: 2_000,
+        ttftMs: 1_000,
+        decodeMs: 3_000,
+        turns: 1,
+        steps: 1,
+        wallMs: 0,
+        activeTurnCount: 0,
+        contributingSessions: 1,
+      },
+      requestDetails: {
+        limit: 50,
+        activeCount: 0,
+        items: [
+          {
+            requestId: 'bad-time-1',
+            sessionId: 'root',
+            state: 'completed',
+            orderBasis: 'record',
+            orderAt: Number.NaN,
+            recordTime: Number.NaN,
+            model: 'deepseek-chat',
+            inputTokens: 100,
+            outputTokens: 50,
+            cache: { band: 'healthy', rate: 0.5 },
+            pricingStatus: 'ready',
+            cost: 0.01,
+          },
+          {
+            requestId: 'bad-time-2',
+            sessionId: 'root',
+            state: 'completed',
+            orderBasis: 'record',
+            orderAt: 1e20,
+            recordTime: 1e20,
+            model: 'deepseek-chat',
+            inputTokens: 100,
+            outputTokens: 50,
+            cache: { band: 'healthy', rate: 0.5 },
+            pricingStatus: 'ready',
+            cost: 0.01,
+          },
+        ],
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => degradedSummary,
+    })))
+
+    renderView({ liveStats: LIVE_STATS })
+    await waitFor(() => {
+      expect(document.querySelector('[data-duration-primary="true"]')?.textContent).toBe('6s')
+    })
+    const card = document.querySelector('[data-kpi-card="duration"]') as HTMLElement
+    // Degraded card shows cumulative title and omits false overlap/cumulative badges.
+    expect(card.textContent).toContain('累计耗时')
+    expect(card.textContent).not.toContain('重叠')
+    expect(card.querySelector('[data-duration-cumulative="true"]')).toBeNull()
+  })
 })

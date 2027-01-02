@@ -146,7 +146,10 @@ describe('dsh-go i18n and formatting', () => {
     expect(resolveDshGoLocale(undefined)).toBe('zh')
 
     expect(formatCnyCost(0.00005, 'CNY', 7.2)).toBe('<¥0.0001')
+    expect(formatCnyCost(1e-12, 'CNY', 7.2)).toBe('¥0.00')
     expect(formatCnyCost(0.0025, 'CNY', 7.2)).toBe('¥0.0025')
+    expect(formatCnyCost(0.00996, 'CNY', 7.2)).toBe('¥0.0099')
+    expect(formatCnyCost(0.0095, 'CNY', 7.2, true)).toBe('¥0.009')
     expect(formatCnyCost(7.2, 'USD', 7.2)).toBe('$1.00')
     expect(formatCompactTokens(980)).toBe('980')
     expect(formatCompactTokens(12_400)).toBe('12.4K')

@@ -16,7 +16,7 @@ import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/c
 import type { SessionStatsProjection } from '@deepseek-ai/dsh-session-stats/client'
 import { UsageView } from '../src/client/UsageView.tsx'
 import { clearUsageViewCache } from '../src/client/usage-view-cache.ts'
-import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard } from '../src/client/ContextHealthCard.tsx'
+import { CONTEXT_HEALTH_SECTION_ID, ContextHealthCard, formatHealthAmount } from '../src/client/ContextHealthCard.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import type {
   ContextCompositionBreakdown,
@@ -1537,5 +1537,14 @@ describe('UsageView — R2-b context composition breakdown UI', () => {
       expect(zh).toHaveProperty(key)
       expect(en).toHaveProperty(key)
     }
+  })
+
+  it('formats sub-cent health amounts consistently without rounding 0.006 up to 0.01 or leaking -0.00', () => {
+    expect(formatHealthAmount(0, 'CNY')).toBe('￥0.00')
+    expect(formatHealthAmount(-1e-12, 'CNY', { signed: true })).toBe('￥0.00')
+    expect(formatHealthAmount(0.006, 'CNY')).toBe('<￥0.01')
+    expect(formatHealthAmount(0.006, 'USD', { signed: true })).toBe('+<$0.01')
+    expect(formatHealthAmount(0.0002, 'CNY', { preciseSmall: true })).toBe('<￥0.001')
+    expect(formatHealthAmount(0.005, 'CNY', { preciseSmall: true })).toBe('￥0.005')
   })
 })

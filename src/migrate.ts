@@ -233,7 +233,7 @@ export async function copyData(
       onProgress?.({ done: copied.length, total, phase: 'copying' })
       continue
     }
-    await mkdir(dirname(destination), { recursive: true })
+    await mkdir(dirname(destination), { recursive: true, mode: 0o700 })
     await copyFile(join(oldDir, relPath), destination)
     const [source, target] = await Promise.all([stat(join(oldDir, relPath)), stat(destination)])
     if (source.size !== target.size) {
@@ -249,7 +249,7 @@ export async function copyData(
       onProgress?.({ done: copied.length, total, phase: 'copying' })
       continue
     }
-    await mkdir(dirname(destination), { recursive: true })
+    await mkdir(dirname(destination), { recursive: true, mode: 0o700 })
     await copyFile(join(oldDir, relPath), destination)
     const [source, target] = await Promise.all([stat(join(oldDir, relPath)), stat(destination)])
     if (source.size !== target.size) {
@@ -358,10 +358,19 @@ export async function cleanSource(
   if ((await readdir(backupsRoot).catch(() => null))?.length === 0) {
     await rmdir(backupsRoot).catch(() => undefined)
   }
-  // The preview directory leaves with the source when every owned preview
-  // landed; unknown files the user placed inside keep it in place.
-  if ((await readdir(join(oldDir, IMAGE_PREVIEWS_DIR)).catch(() => null))?.length === 0) {
-    await rmdir(join(oldDir, IMAGE_PREVIEWS_DIR)).catch(() => undefined)
+  // Clean crash-leftover `.tmp` siblings inside `image-previews/` (written by
+  // `writeImageCompressedPreview` as `<64hex>.<uuid>.tmp`), keeping any unknown
+  // user files intact. The preview directory leaves when empty.
+  const previewsRoot = join(oldDir, IMAGE_PREVIEWS_DIR)
+  const previewTmpEntries = await readdir(previewsRoot, { withFileTypes: true }).catch(() => [])
+  for (const entry of previewTmpEntries) {
+    if (!entry.isFile()) continue
+    if (/^[0-9a-f]{64}\.[0-9a-f-]+\.tmp$/u.test(entry.name)) {
+      await unlink(join(previewsRoot, entry.name)).catch(() => undefined)
+    }
+  }
+  if ((await readdir(previewsRoot).catch(() => null))?.length === 0) {
+    await rmdir(previewsRoot).catch(() => undefined)
   }
   // The directory itself goes only when nothing owned or unknown remains.
   if ((await readdir(oldDir).catch(() => null))?.length === 0) {

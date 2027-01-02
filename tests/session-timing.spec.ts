@@ -338,4 +338,83 @@ describe('aggregateSessionTimings & SessionTimingStore', () => {
     for (const e of events) applySessionTimingEvent(inc, e)
     expect(inc).toEqual(foldOwnSessionEvents(events))
   })
+
+  it('caps unclosed turns at prevLastEventTime on next turn/start, handles clock skew, and ignores imported step/end', () => {
+    const events: SessionEvent[] = [
+      // Turn 1 crashes without turn/end after a step at t=3_000 and an orphan tool/call.
+      ev('turn/start', 0, 1_000, { turn: 1 }),
+      ev('step/start', 1, 1_000, { turn: 1, step: 1 }),
+      assistantMsg(2, 3_000, 1, 1, { firstTokenTime: 1_500, outputTokens: 10 }),
+      ev('tool/call', 3, 3_000, { callId: 'orphan-call' }),
+      // Next day turn/start arrives at t=1_000_000: must cap turn 1 at t=3_000 (not 1_000_000) and drop orphan-call.
+      ev('turn/start', 4, 1_000_000, { turn: 2 }),
+      ev('tool/result', 5, 1_000_500, { message: { source: { callId: 'orphan-call' } } }),
+      ev('step/start', 6, 1_001_000, { turn: 2, step: 1 }),
+      assistantMsg(7, 1_004_000, 2, 1, { firstTokenTime: 1_001_500, outputTokens: 20 }),
+      ev('step/end', 8, 1_004_000, { turn: 2, step: 1 }),
+      // Clock rollback on turn/end (999_500 < openTurnStart 1_000_000): must fall back to prevLastEventTime (1_004_000).
+      ev('turn/end', 9, 999_500, { turn: 2, reason: { kind: 'completed' } }),
+      // Imported turn with imported step/end (no openStep) must not inflate turns or steps.
+      ev('turn/start', 10, 2_000_000, { turn: 3 }),
+      ev('assistant/message', 11, 2_001_000, { turn: 3, step: 1, message: { source: { provider: 'deepseek-chat-export' } } }),
+      ev('step/end', 12, 2_001_000, { turn: 3, step: 1 }),
+      ev('turn/end', 13, 2_001_000, { turn: 3, reason: { kind: 'completed' } }),
+    ]
+
+    const folded = foldOwnSessionEvents(events)
+    expect(folded.settledIntervals).toEqual([[1_000, 3_000], [1_000_000, 1_004_000]])
+    expect(folded.toolMs).toBe(0)
+    expect(folded.turns).toBe(1)
+    expect(folded.steps).toBe(1)
+  })
+
+  it('isolates caller AbortSignal during shared hydration and refuses stale writes after live events or invalidate', async () => {
+    let resolveRead!: (res: { events: SessionEvent[] }) => void
+    const readPromise = new Promise<{ events: SessionEvent[] }>(resolve => { resolveRead = resolve })
+    const openSpy = vi.fn(async (_id: SessionId): Promise<SyncSessionHandle> => ({
+      inheritedEventCount: 0,
+      read: () => readPromise,
+      close: async () => {},
+    }))
+    const liveSession: LiveTimingSessionLike = {
+      id: 'shared-1',
+      inheritedEventCount: 0,
+    }
+    const store = new SessionTimingStore({
+      sessions: () => ({ get: () => undefined }),
+      persistence: () => ({ open: openSpy }),
+    })
+
+    const acA = new AbortController()
+    const callerA = store.summarize(['shared-1'], { rootSessionId: 'shared-1', asOf: 10_000, signal: acA.signal })
+    const callerB = store.summarize(['shared-1'], { rootSessionId: 'shared-1', asOf: 10_000 })
+
+    // Caller A aborts while the shared disk read is still in flight; caller B must still succeed.
+    acA.abort()
+    expect(await callerA).toBeUndefined()
+
+    // A live event arrives before the slow disk read finishes, so the stale snapshot must not pollute cache.
+    store.observeEvent(liveSession, ev('turn/start', 0, 5_000, { turn: 1 }))
+    resolveRead({
+      events: [
+        ev('turn/start', 0, 1_000, { turn: 1 }),
+        ev('turn/end', 1, 2_000, { turn: 1, reason: { kind: 'completed' } }),
+      ],
+    })
+    const resB = await callerB
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(resB?.wallMs).toBe(1_000)
+
+    // Subsequent summarize re-hydrates because the stale read was not cached after the live event.
+    store.invalidate('shared-1')
+    const storeLiveOnly = new SessionTimingStore({
+      sessions: () => ({ get: () => liveSession }),
+      persistence: () => ({ open: openSpy }),
+    })
+    storeLiveOnly.observeEvent(liveSession, ev('turn/start', 0, 10_000, { turn: 1 }))
+    storeLiveOnly.invalidate()
+    // After invalidate(), liveOpenTurns is cleared so an offline unclosed turn won't be treated as live open.
+    const afterInvalidate = await storeLiveOnly.summarize(['shared-1'], { rootSessionId: 'shared-1', asOf: 50_000 })
+    expect(afterInvalidate?.activeTurnCount).toBe(0)
+  })
 })

@@ -2225,6 +2225,12 @@
   }
 }
 
+@container usage (max-width: 900px) {
+  .skelLatestMetrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @container usage (max-width: 390px) {
   .requestMetrics,
   .skelLatestMetrics {
@@ -2478,12 +2484,6 @@
   width: 84px;
   height: 14px;
   margin-block: 2px;
-}
-
-@container usage (max-width: 900px) {
-  .skelLatestMetrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 }
 
 .latestPanel.latestPanelStatic {

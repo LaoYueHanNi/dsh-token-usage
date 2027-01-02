@@ -123,11 +123,18 @@ function pushMergedInterval(target: Array<[number, number]>, start: number, end:
   const clampedEnd = Math.max(start, end)
   if (clampedEnd <= start) return
   const last = target[target.length - 1]
-  if (last !== undefined && start <= last[1] && start >= last[0]) {
+  if (last === undefined || start > last[1]) {
+    target.push([start, clampedEnd])
+    return
+  }
+  if (start >= last[0]) {
     if (clampedEnd > last[1]) last[1] = clampedEnd
     return
   }
   target.push([start, clampedEnd])
+  const merged = mergeIntervals(target)
+  target.length = 0
+  for (const pair of merged) target.push(pair)
 }
 
 /**
@@ -180,6 +187,7 @@ export function applySessionTimingEvent(state: SessionTimingFoldState, event: Se
   if (seq !== undefined && seq > state.watermarkSeq) {
     state.watermarkSeq = seq
   }
+  const prevLastEventTime = state.lastEventTime
   if (time !== undefined) {
     state.lastEventTime = state.lastEventTime === null ? time : Math.max(state.lastEventTime, time)
   }
@@ -187,7 +195,9 @@ export function applySessionTimingEvent(state: SessionTimingFoldState, event: Se
   switch (event.type) {
     case 'turn/start': {
       if (state.openTurnStart !== null) {
-        const cap = time ?? state.lastEventTime ?? state.openTurnStart
+        // Close an unclosed prior turn at the last event seen before this new
+        // turn rather than `time`, so idle offline gaps never inflate wallMs.
+        const cap = Math.max(state.openTurnStart, prevLastEventTime ?? state.openTurnStart)
         if (!state.openTurnSawImported || state.openTurnHasRealWork) {
           pushMergedInterval(state.settledIntervals, state.openTurnStart, cap)
         }
@@ -196,6 +206,9 @@ export function applySessionTimingEvent(state: SessionTimingFoldState, event: Se
       state.openTurnHasRealWork = false
       state.openTurnSawImported = false
       state.openStep = null
+      if (Object.keys(state.pendingCalls).length > 0) {
+        state.pendingCalls = {}
+      }
       break
     }
     case 'step/start': {
@@ -267,10 +280,12 @@ export function applySessionTimingEvent(state: SessionTimingFoldState, event: Se
     }
     case 'step/end': {
       const open = state.openStep
-      const wasImported = open !== null
-        && open.turn === event.data.turn
-        && open.step === event.data.step
-        && open.imported
+      const wasImported = isImportedHistoryEvent(event)
+        || (open !== null
+          && open.turn === event.data.turn
+          && open.step === event.data.step
+          && open.imported)
+        || (open === null && state.openTurnSawImported && !state.openTurnHasRealWork)
       state.openStep = null
       if (wasImported) break
       if (state.lastTurn !== event.data.turn) {
@@ -283,9 +298,12 @@ export function applySessionTimingEvent(state: SessionTimingFoldState, event: Se
     case 'turn/end': {
       const importedEnd = isImportedHistoryEvent(event)
       if (importedEnd) state.openTurnSawImported = true
-      if (state.openTurnStart !== null && time !== undefined) {
+      if (state.openTurnStart !== null) {
+        const end = time !== undefined && time >= state.openTurnStart
+          ? time
+          : Math.max(state.openTurnStart, prevLastEventTime ?? state.openTurnStart)
         if (!state.openTurnSawImported || state.openTurnHasRealWork) {
-          pushMergedInterval(state.settledIntervals, state.openTurnStart, time)
+          pushMergedInterval(state.settledIntervals, state.openTurnStart, end)
         }
       }
       state.openTurnStart = null
@@ -414,6 +432,29 @@ interface CacheRecord {
   cold: boolean
 }
 
+const MAX_EPOCH_ENTRIES = MAX_CACHED_SESSIONS * 4
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+  if (signal === undefined) return promise
+  if (signal.aborted) return Promise.resolve(undefined)
+  return new Promise<T | undefined>((resolve, reject) => {
+    const onAbort = (): void => {
+      resolve(undefined)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 /**
  * Bounded in-memory LRU cache + live event observer for session execution
  * timing. Never writes to disk and always releases persistence read handles.
@@ -423,6 +464,10 @@ export class SessionTimingStore {
   /** Session ids that observed a live `turn/start` in this process without a matching `turn/end`. */
   private readonly liveOpenTurns = new Set<string>()
   private readonly inFlightHydrations = new Map<string, Promise<SessionTimingFoldState | undefined>>()
+  /** Monotonic per-session mutation counter preventing stale disk hydrations from overwriting live updates. */
+  private eventEpoch = 0
+  private invalidationEpoch = 0
+  private readonly lastEventEpoch = new Map<string, number>()
 
   constructor(private readonly deps: {
     sessions?: () => SessionTimingDirectory | undefined
@@ -431,10 +476,22 @@ export class SessionTimingStore {
     isLiveSessionOpen?: (session: LiveTimingSessionLike) => boolean | undefined
   } = {}) {}
 
+  private bumpSessionEpoch(id: string): void {
+    this.eventEpoch += 1
+    this.lastEventEpoch.delete(id)
+    this.lastEventEpoch.set(id, this.eventEpoch)
+    while (this.lastEventEpoch.size > MAX_EPOCH_ENTRIES) {
+      const oldest = this.lastEventEpoch.keys().next().value
+      if (oldest === undefined) break
+      this.lastEventEpoch.delete(oldest)
+    }
+  }
+
   /** Observe one committed live session event (called from `ctx.on('session/event')`). */
   observeEvent(session: LiveTimingSessionLike, event: SessionEvent): void {
     if (!isOwnSessionEvent(session, event)) return
     const id = session.id
+    this.bumpSessionEpoch(id)
     if (event.type === 'turn/end') {
       this.liveOpenTurns.delete(id)
     } else if (
@@ -455,7 +512,15 @@ export class SessionTimingStore {
     const seq = typeof event.seq === 'number' && Number.isSafeInteger(event.seq) ? event.seq : undefined
     if (seq !== undefined) {
       if (seq <= existing.state.watermarkSeq) return
-      if (existing.state.watermarkSeq >= 0 && seq !== existing.state.watermarkSeq + 1) {
+      const inherited = typeof session.inheritedEventCount === 'number'
+        && Number.isSafeInteger(session.inheritedEventCount)
+        && session.inheritedEventCount >= 0
+        ? session.inheritedEventCount
+        : undefined
+      if (
+        (existing.state.watermarkSeq >= 0 && seq !== existing.state.watermarkSeq + 1)
+        || (existing.state.watermarkSeq === -1 && inherited !== undefined && seq > inherited)
+      ) {
         // Gap detected (e.g. cold cache missed intermediate events): drop so next read re-folds cleanly.
         this.cache.delete(id)
         return
@@ -477,10 +542,15 @@ export class SessionTimingStore {
   /** Invalidate one session or the entire cache (e.g. HMR reload or full sync). */
   invalidate(sessionId?: string): void {
     if (sessionId === undefined) {
+      this.invalidationEpoch += 1
       this.cache.clear()
+      this.liveOpenTurns.clear()
+      this.lastEventEpoch.clear()
       return
     }
+    this.bumpSessionEpoch(sessionId)
     this.cache.delete(sessionId)
+    this.liveOpenTurns.delete(sessionId)
   }
 
   /** Compute the execution-timing summary over `sessionIds` at snapshot cut `asOf`. */
@@ -602,26 +672,34 @@ export class SessionTimingStore {
     cold: boolean,
     signal?: AbortSignal,
   ): Promise<SessionTimingFoldState | undefined> {
+    if (signal?.aborted) return undefined
     const existing = this.inFlightHydrations.get(id)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) return raceWithAbort(existing, signal)
 
     const persistence = this.deps.persistence?.()
     if (persistence === undefined) return undefined
 
+    const epochBefore = this.lastEventEpoch.get(id) ?? 0
+    const invBefore = this.invalidationEpoch
+
+    // Do not bind a single caller's AbortSignal to the shared persistence read:
+    // if caller A aborts, caller B coalesced onto the same task must still finish.
     const task = (async (): Promise<SessionTimingFoldState | undefined> => {
       let handle: SyncSessionHandle | undefined
       try {
-        handle = await persistence.open(id as SessionId, 'read', signal !== undefined ? { signal } : undefined)
+        handle = await persistence.open(id as SessionId, 'read')
         const inherited = typeof handle.inheritedEventCount === 'number'
           && Number.isSafeInteger(handle.inheritedEventCount)
           && handle.inheritedEventCount >= 0
           ? handle.inheritedEventCount
           : undefined
         const readResult = inherited !== undefined && inherited > 0
-          ? await handle.read(inherited, undefined, signal !== undefined ? { signal } : undefined)
-          : await handle.read(undefined, undefined, signal !== undefined ? { signal } : undefined)
+          ? await handle.read(inherited, undefined, undefined)
+          : await handle.read(undefined, undefined, undefined)
         const state = foldOwnSessionEvents(readResult.events, inherited)
-        this.put(id, { state, cold })
+        if (this.invalidationEpoch === invBefore && (this.lastEventEpoch.get(id) ?? 0) === epochBefore) {
+          this.put(id, { state, cold })
+        }
         return state
       } catch {
         return undefined
@@ -631,13 +709,12 @@ export class SessionTimingStore {
     })()
 
     this.inFlightHydrations.set(id, task)
-    try {
-      return await task
-    } finally {
+    void task.finally(() => {
       if (this.inFlightHydrations.get(id) === task) {
         this.inFlightHydrations.delete(id)
       }
-    }
+    })
+    return raceWithAbort(task, signal)
   }
 
   private touch(id: string, record: CacheRecord): void {

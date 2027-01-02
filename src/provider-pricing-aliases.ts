@@ -14,6 +14,13 @@
 import { isCommandCodeUrl } from './quota/adapters/command-code.ts'
 import { isOpenCodeGoUrl } from './quota/adapters/opencode-go.ts'
 
+function firstNonEmptyString(...values: readonly unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim() !== '') return value
+  }
+  return undefined
+}
+
 /** Whether a base URL points at OpenCode Console (pay-as-you-go), excluding Go. */
 function isOpenCodeConsoleUrl(baseUrl: string | undefined): boolean {
   if (baseUrl === undefined || baseUrl === '' || isOpenCodeGoUrl(baseUrl)) return false
@@ -22,7 +29,7 @@ function isOpenCodeConsoleUrl(baseUrl: string | undefined): boolean {
     const host = url.hostname.toLowerCase()
     if (host !== 'opencode.ai' && !host.endsWith('.opencode.ai')) return false
     const path = url.pathname.toLowerCase()
-    return path.includes('/zen') || path.includes('/inference')
+    return /(?:^|\/)(?:zen|inference)(?:\/|$)/u.test(path)
   } catch {
     return false
   }
@@ -64,7 +71,7 @@ export function inferProviderPricingAliases(input: {
   }
   for (const entry of input.configurableProviders ?? []) {
     if (typeof entry.id !== 'string' || entry.id === '') continue
-    recordIfRecognized(entry.id, entry.baseUrl ?? entry.defaultBaseURL)
+    recordIfRecognized(entry.id, firstNonEmptyString(entry.baseUrl, entry.defaultBaseURL))
   }
   const settingsObj = typeof input.piAiSettings === 'object' && input.piAiSettings !== null
     ? input.piAiSettings as Record<string, unknown>
@@ -76,7 +83,7 @@ export function inferProviderPricingAliases(input: {
     for (const [routeKey, raw] of Object.entries(providersDict)) {
       if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
       const entry = raw as Record<string, unknown>
-      recordIfRecognized(routeKey, entry.baseUrl ?? entry.baseURL ?? entry.url)
+      recordIfRecognized(routeKey, firstNonEmptyString(entry.baseUrl, entry.baseURL, entry.url))
     }
   }
   return aliases

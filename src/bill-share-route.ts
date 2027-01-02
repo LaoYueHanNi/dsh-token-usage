@@ -35,6 +35,8 @@ export interface BillShareRouteOptions {
   providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Reads the active user peak-pricing overrides. */
   peakRules?: () => readonly PeakRuleOverride[]
+  /** Reads runtime URL-inferred custom route → canonical pricing provider aliases. */
+  providerPricingAliases?: () => Readonly<Record<string, string>>
   /** Clock for the previous-range window and `generatedAt`; defaults to now. */
   now?: () => Date
   /** Diagnostic sink; defaults to console. */
@@ -106,6 +108,7 @@ async function loadBillShare(
     : options.excludedCostProviders?.()
   const providerCostMultipliers = options.providerCostMultipliers?.()
   const peakRules = options.peakRules?.()
+  const providerPricingAliases = options.providerPricingAliases?.()
   const shared = {
     dataDir,
     isCurrentDir: () => dir() === dataDir,
@@ -113,6 +116,7 @@ async function loadBillShare(
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
     ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     ...(peakRules !== undefined ? { peakRules } : {}),
+    ...(providerPricingAliases !== undefined ? { providerPricingAliases } : {}),
     includeHeatmap: false,
     includeComparison: false,
     nowMs: now.getTime(),

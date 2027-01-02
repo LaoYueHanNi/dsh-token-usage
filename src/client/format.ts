@@ -107,7 +107,7 @@ const BYTE_UNITS = ['MB', 'GB', 'TB', 'PB'] as const
  */
 export function formatCompactBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (Math.round(bytes) < 1024) return `${Math.round(bytes)} B`
   const kb = bytes / 1024
   if (Math.round(kb) < 1024) return `${Math.round(kb)} KB`
   let value = kb / 1024
@@ -382,8 +382,9 @@ export function formatRateWithSymbol(rate: number, view: CurrencyView = CNY_VIEW
  * @returns the display string.
  */
 export function formatTtft(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '—'
   const s = ms / 1000
-  if (s < 60) return `${String(Math.round(s * 10) / 10)}s`
+  if (s < 59.95) return `${String(Math.round(s * 10) / 10)}s`
   const whole = Math.round(s)
   return `${Math.floor(whole / 60)}m${whole % 60}s`
 }

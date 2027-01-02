@@ -23,7 +23,7 @@ import type {
   ToolAttributionSizeBuckets,
   ToolDefGroupKind,
 } from '../wire.ts'
-import { formatTokens } from './format.ts'
+import { COST_SUB_CENT_THRESHOLD, COST_ZERO_EPSILON, formatTokens } from './format.ts'
 import { HoverHint } from './HoverHint.tsx'
 import { useFloatingOverlay } from './use-floating-overlay.ts'
 import shared from './PricingDialog.module.css'
@@ -70,9 +70,14 @@ function formatCostAmount(amount: number | null, currency: DisplayCurrency | nul
   if (amount === null || currency === null || !Number.isFinite(amount)) return null
   const symbol = currency === 'USD' ? '$' : '￥'
   const abs = Math.abs(amount)
-  if (!preciseSmall && abs > 0 && abs < 0.005) return `<${symbol}0.01`
-  const digits = preciseSmall && abs > 0 && abs < 0.1 ? 3 : 2
-  return `${symbol}${abs.toFixed(digits)}`
+  if (abs <= COST_ZERO_EPSILON) return `${symbol}0.00`
+  if (preciseSmall) {
+    if (abs < 0.001) return `<${symbol}0.001`
+    const digits = abs < 0.1 ? 3 : 2
+    return `${symbol}${abs.toFixed(digits)}`
+  }
+  if (abs < COST_SUB_CENT_THRESHOLD) return `<${symbol}0.01`
+  return `${symbol}${abs.toFixed(2)}`
 }
 
 function formatOneDecimal(value: number): string {

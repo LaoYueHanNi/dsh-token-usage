@@ -484,7 +484,7 @@ export function createPricingRoute(dir: () => string, options: PricingRouteOptio
  */
 export type FullSyncTrigger =
   | { started: true }
-  | { started: false; reason: 'already-running' }
+  | { started: false; reason: 'already-running' | 'migration-in-progress' }
 
 /**
  * Build the full-sync route backing the card's manual "scan again" button.

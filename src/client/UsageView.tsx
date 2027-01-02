@@ -713,41 +713,51 @@ function buildStagePresentation(
   return { visibleStages, barSegments }
 }
 
-function DurationBreakdownPopover({
-  stats,
-  snapshotReceivedAt,
-  t,
-}: {
-  stats: HeaderExecutionStats
-  snapshotReceivedAt: number
-  t: TranslateNS<'token-usage'>
-}): ReactNode {
-  const { breakdown, wallMs, activeTurnCount, isTreeScope, turns, steps, selfTurns } = stats
+function useLiveWallClock(
+  wallMs: number | undefined,
+  activeTurnCount: number,
+  snapshotReceivedAt: number,
+): { readonly liveWallMs: number | undefined; readonly isLiveWall: boolean } {
   const isLiveWall = wallMs !== undefined && activeTurnCount > 0
-  const [liveExtraMs, setLiveExtraMs] = useState<number>(() => (
-    isLiveWall ? Math.max(0, monotonicNow() - snapshotReceivedAt) : 0
-  ))
+  const [, setTick] = useState(0)
 
   useEffect(() => {
-    if (!isLiveWall) {
-      setLiveExtraMs(0)
-      return
-    }
-    const update = (): void => {
-      setLiveExtraMs(Math.max(0, monotonicNow() - snapshotReceivedAt))
-    }
-    update()
-    const timer = window.setInterval(update, 1_000)
+    if (!isLiveWall) return
+    const timer = window.setInterval(() => {
+      setTick(n => (n + 1) % 1_000_000)
+    }, 1_000)
     return () => {
       window.clearInterval(timer)
     }
   }, [isLiveWall, snapshotReceivedAt])
 
+  const liveExtraMs = isLiveWall ? Math.max(0, monotonicNow() - snapshotReceivedAt) : 0
+  const liveWallMs = wallMs !== undefined ? wallMs + liveExtraMs : undefined
+  return { liveWallMs, isLiveWall }
+}
+
+function DurationBreakdownPopover({
+  stats,
+  snapshotReceivedAt,
+  showWall,
+  t,
+}: {
+  stats: HeaderExecutionStats
+  snapshotReceivedAt: number
+  showWall: boolean
+  t: TranslateNS<'token-usage'>
+}): ReactNode {
+  const { breakdown, wallMs, activeTurnCount, isTreeScope, turns, steps, selfTurns } = stats
+  const { liveWallMs, isLiveWall } = useLiveWallClock(
+    showWall ? wallMs : undefined,
+    activeTurnCount,
+    snapshotReceivedAt,
+  )
   const { visibleStages, barSegments } = buildStagePresentation(breakdown, t)
-  const liveWallMs = wallMs !== undefined ? wallMs + (isLiveWall ? liveExtraMs : 0) : undefined
   const wallDiffMs = liveWallMs !== undefined && breakdown.totalMs > 0
     ? breakdown.totalMs - liveWallMs
     : undefined
+  const showWallDiff = wallDiffMs !== undefined && Math.abs(wallDiffMs) >= WALL_DIFF_DISPLAY_FLOOR_MS
   const showTurns = turns > 0 || steps > 0
   const childTurns = isTreeScope && selfTurns !== undefined ? Math.max(0, turns - selfTurns) : undefined
 
@@ -814,7 +824,7 @@ function DurationBreakdownPopover({
                 {formatDuration(liveWallMs)}
               </span>
             </div>
-            {wallDiffMs !== undefined && Math.abs(wallDiffMs) >= WALL_DIFF_DISPLAY_FLOOR_MS
+            {showWallDiff
               ? (
                 <div
                   className={wallDiffMs > 0 ? styles['execPopDiffOverlap'] : styles['execPopDiffGap']}
@@ -872,7 +882,9 @@ function ExecutionDurationCard({
   snapshotReceivedAt: number
   t: TranslateNS<'token-usage'>
 }): ReactNode {
+  const totalMs = stats?.breakdown.totalMs ?? 0
   const hasHostWall = stats?.wallMs !== undefined
+    && !(stats.wallMs === 0 && totalMs > 0 && stats.activeTurnCount === 0)
   const label = stats !== undefined && !hasHostWall
     ? t('view.duration.cumulativeTitle')
     : t('view.duration')
@@ -884,7 +896,6 @@ function ExecutionDurationCard({
   const primaryText = primaryMs !== undefined && (primaryMs > 0 || (stats !== undefined && stats.activeTurnCount > 0))
     ? formatDuration(primaryMs)
     : '—'
-  const totalMs = stats?.breakdown.totalMs ?? 0
   const showCumulativeMeta = hasHostWall && totalMs > 0
   const stageVisual = stats !== undefined && totalMs > 0
     ? buildStagePresentation(stats.breakdown, t)
@@ -965,7 +976,7 @@ function ExecutionDurationCard({
   if (stats === undefined) return cardElement
   return (
     <HoverHint
-      content={<DurationBreakdownPopover stats={stats} snapshotReceivedAt={snapshotReceivedAt} t={t} />}
+      content={<DurationBreakdownPopover stats={stats} snapshotReceivedAt={snapshotReceivedAt} showWall={hasHostWall} t={t} />}
       side="bottom"
       tone="neutral"
       maxWidth={288}
@@ -1507,7 +1518,7 @@ export function UsageView({
     if (el === null) return
     const syncWidth = (width: number): void => {
       if (width > 0) {
-        const nextNarrow = width < NARROW_TREND_BREAKPOINT
+        const nextNarrow = width <= NARROW_TREND_BREAKPOINT
         setIsNarrowTrend(current => (current === nextNarrow ? current : nextNarrow))
       }
     }

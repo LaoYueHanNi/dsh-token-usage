@@ -141,7 +141,9 @@ export function createModelResolver(
     const explicitProvider = normalizeProviderKey(providerIndex, rawProvider, runtimeProviderAliases)
     const segments = routeSegments(rawName)
     const suffix = segments !== undefined ? segments.at(-1) : undefined
-    const leadingProvider = segments !== undefined ? providerIndex.get(modelKey(segments[0]!)) : undefined
+    const leadingProvider = segments !== undefined
+      ? normalizeProviderKey(providerIndex, segments[0]!, runtimeProviderAliases)
+      : undefined
     const restAfterProvider = leadingProvider !== undefined && segments !== undefined
       ? segments.slice(1).join('/')
       : undefined

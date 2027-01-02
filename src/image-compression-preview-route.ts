@@ -110,7 +110,13 @@ export function createImageCompressionPreviewRoute(
         writeText(res, 500, 'preview ledger unavailable')
         return
       }
-      const record = records.find(item => item.variantId === query.variantId)
+      let record: ImageCompressionLogRecord | undefined
+      for (let i = records.length - 1; i >= 0; i -= 1) {
+        if (records[i]?.variantId === query.variantId) {
+          record = records[i]
+          break
+        }
+      }
       if (record === undefined) {
         writeText(res, 404, 'preview not found')
         return

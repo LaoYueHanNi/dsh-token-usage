@@ -496,4 +496,69 @@ describe('relocateTo() flushes context-health logs and evaluates directory lazil
       await rm(newDir, { recursive: true, force: true })
     }
   })
+
+  it('tracks desiredDir across rapid A -> B -> A relocations without dropping the switch back to A', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })))
+    const ctx = new Context()
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'sessions' as never) }
+      list() { return [] }
+      get() { return undefined }
+      find() { return undefined }
+    })(ctx)
+    new (class extends Service {
+      constructor(c: Context) { super(c, 'sessionPersistence' as never) }
+      async list() { return [] }
+      async open() { throw new Error('not persisted') }
+    })(ctx)
+    const dirA = await mkdtemp(join(tmpdir(), 'token-usage-aba-a-'))
+    const dirB = await mkdtemp(join(tmpdir(), 'token-usage-aba-b-'))
+    const pluginConfig = {
+      path: dirA,
+      pricingUrl: 'http://127.0.0.1:1/pricing.json',
+    }
+    const fork = ctx.plugin(mainPlugin, pluginConfig)
+    await waitUntil(() => ctx.tokenUsageCore !== undefined)
+
+    let markBlocked!: () => void
+    let releaseBlock!: () => void
+    const blockedPromise = new Promise<void>(resolve => { markBlocked = resolve })
+    const releasePromise = new Promise<void>(resolve => { releaseBlock = resolve })
+    const flushLogs = vi.fn(async () => {
+      if (flushLogs.mock.calls.length === 1) {
+        markBlocked()
+        await releasePromise
+      }
+    })
+    const unregister = ctx.tokenUsageCore.registerContextHealthProvider({
+      isEnabled: () => true,
+      getSnapshot: async () => undefined,
+      evaluateHistoricalSession: () => null,
+      onSessionSettled: async () => undefined,
+      flushLogs,
+      clear: () => {},
+    })
+
+    try {
+      // Kick off A -> B and pause inside flushLogs while current.dir is still A.
+      pluginConfig.path = dirB
+      ctx.emit('loader/volatile-update' as never)
+      await blockedPromise
+      expect(ctx.tokenUsageCore.getDataDir()).toBe(dirA)
+
+      // Rapidly switch back B -> A before A -> B flips current.dir.
+      pluginConfig.path = dirA
+      ctx.emit('loader/volatile-update' as never)
+
+      releaseBlock()
+      await waitUntil(() => flushLogs.mock.calls.length === 2 && ctx.tokenUsageCore.getDataDir() === dirA)
+      expect(ctx.tokenUsageCore.getDataDir()).toBe(dirA)
+    } finally {
+      releaseBlock()
+      unregister()
+      await fork.dispose()
+      await rm(dirA, { recursive: true, force: true })
+      await rm(dirB, { recursive: true, force: true })
+    }
+  })
 })

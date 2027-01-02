@@ -133,6 +133,8 @@ export interface TokenUsageToolOptions {
   providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Reads the active user peak-pricing overrides. */
   peakRules?: () => readonly PeakRuleOverride[]
+  /** Reads runtime URL-inferred custom route → canonical pricing provider aliases. */
+  providerPricingAliases?: () => Readonly<Record<string, string>>
   /** Whether single-session & global context health reporting is enabled. */
   contextHealthEnabled?: () => boolean
   /** Single-session runtime context health snapshot provider. */
@@ -1359,6 +1361,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
       const excludedCostProviders = options.excludedCostProviders?.()
       const providerCostMultipliers = options.providerCostMultipliers?.()
       const peakRules = options.peakRules?.()
+      const providerPricingAliases = options.providerPricingAliases?.()
       const loaded = await loadCostedStats({
         dataDir,
         isCurrentDir: () => options.dir() === dataDir,
@@ -1373,6 +1376,7 @@ export function createTokenUsageStatsTool(options: TokenUsageToolOptions): ToolD
         ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
         ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
         ...(peakRules !== undefined ? { peakRules } : {}),
+        ...(providerPricingAliases !== undefined ? { providerPricingAliases } : {}),
         includeHeatmap: false,
         includeComparison: wantComparison,
         nowMs,

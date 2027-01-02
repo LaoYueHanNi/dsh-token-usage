@@ -37,6 +37,8 @@ export interface AnnualReportRouteOptions {
   providerCostMultipliers?: () => ReadonlyMap<string, number>
   /** Reads the active user peak-pricing overrides. */
   peakRules?: () => readonly PeakRuleOverride[]
+  /** Reads runtime URL-inferred custom route → canonical pricing provider aliases. */
+  providerPricingAliases?: () => Readonly<Record<string, string>>
   /** Clock provider for default year & YTD calculations; defaults to `() => new Date()`. */
   now?: () => Date
   /** Diagnostic sink; defaults to console. */
@@ -109,6 +111,7 @@ async function loadAnnualReport(
     : options.excludedCostProviders?.()
   const providerCostMultipliers = options.providerCostMultipliers?.()
   const peakRules = options.peakRules?.()
+  const providerPricingAliases = options.providerPricingAliases?.()
   const loaded = await loadCostedStats({
     dataDir,
     isCurrentDir: () => dir() === dataDir,
@@ -119,6 +122,7 @@ async function loadAnnualReport(
     ...(excludedCostProviders !== undefined ? { excludedCostProviders } : {}),
     ...(providerCostMultipliers !== undefined ? { providerCostMultipliers } : {}),
     ...(peakRules !== undefined ? { peakRules } : {}),
+    ...(providerPricingAliases !== undefined ? { providerPricingAliases } : {}),
     includeHeatmap: false,
     includeComparison: false,
     nowMs: now.getTime(),

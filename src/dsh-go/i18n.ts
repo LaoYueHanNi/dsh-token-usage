@@ -294,6 +294,9 @@ export function currencySymbol(currency: DisplayCurrency): string {
   return currency === 'USD' ? '$' : '¥'
 }
 
+/** Floating-point residue cutoff aligned with `format.ts`'s `COST_ZERO_EPSILON`. */
+const MONEY_ZERO_EPSILON = 1e-9
+
 /**
  * Format a monetary value preserving sub-cent precision when positive and tiny
  * (aligned with the web UI's sub-cent precision rules).
@@ -304,10 +307,14 @@ export function formatDisplayMoney(
   compact = false,
 ): string {
   const sym = currencySymbol(currency)
-  if (!Number.isFinite(amount) || amount <= 0) return `${sym}0.00`
+  if (!Number.isFinite(amount) || amount <= MONEY_ZERO_EPSILON) return `${sym}0.00`
   if (amount < 0.0001) return `<${sym}0.0001`
   if (amount < 0.01) {
-    return `${sym}${amount.toFixed(compact ? 3 : 4).replace(/0+$/, '')}`
+    const fixed = amount.toFixed(compact ? 3 : 4)
+    if (Number(fixed) >= 0.01) {
+      return `${sym}${compact ? '0.009' : '0.0099'}`
+    }
+    return `${sym}${fixed.replace(/\.?0+$/, '')}`
   }
   if (compact && amount >= 100) {
     return `${sym}${Math.round(amount)}`

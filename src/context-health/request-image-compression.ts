@@ -260,10 +260,15 @@ function capLongEdge(width: number, height: number, maxLongEdge: number): { widt
   }
 }
 
-function isLossyMediaType(mediaType: string | undefined): boolean {
-  if (typeof mediaType !== 'string') return false
-  const normalized = mediaType.toLowerCase()
-  return normalized === 'image/jpeg' || normalized === 'image/webp'
+function normalizeMediaType(mediaType: string | undefined): string | undefined {
+  if (typeof mediaType !== 'string') return undefined
+  const base = mediaType.split(';', 1)[0]?.trim().toLowerCase()
+  return base !== undefined && base !== '' ? base : undefined
+}
+
+function isLossyOrAnimatedMediaType(mediaType: string | undefined): boolean {
+  const normalized = normalizeMediaType(mediaType)
+  return normalized === 'image/jpeg' || normalized === 'image/webp' || normalized === 'image/gif'
 }
 
 function minRatioBytesWithoutResize(policy: ResolvedImageCompressionPolicy): number {
@@ -286,8 +291,6 @@ function minRatioBytesWithoutResize(policy: ResolvedImageCompressionPolicy): num
 
 function shouldApplyTargetByteRatio(
   ref: ImageAttachmentRefLike,
-  sourceWidth: number,
-  sourceHeight: number,
   needsResize: boolean,
   policy: ResolvedImageCompressionPolicy,
 ): boolean {
@@ -301,19 +304,24 @@ function shouldApplyTargetByteRatio(
   if (needsResize || ref.bytes > policy.targetBytes) {
     return true
   }
-  // Already-lossy images within the absolute byte budget skip secondary lossy
-  // re-encoding so DSH passes the original bytes through without generation loss.
-  if (isLossyMediaType(ref.mediaType)) {
+  // Already-lossy images (and animated GIFs) within the absolute byte budget
+  // skip secondary re-encoding so DSH passes the original bytes through without
+  // generation loss or animation frame flattening.
+  if (isLossyOrAnimatedMediaType(ref.mediaType)) {
     return false
   }
   if (ref.bytes < minRatioBytesWithoutResize(policy)) {
     return false
   }
-  const sourcePixels = sourceWidth * sourceHeight
-  if (Number.isFinite(sourcePixels)
-    && sourcePixels > 0
-    && (ref.bytes / sourcePixels) < MIN_RATIO_TIGHTEN_BPP_WITHOUT_RESIZE) {
-    return false
+  // Only evaluate byte-per-pixel density from genuine attachment dimensions;
+  // fallback target dimensions must never manufacture a false low-BPP skip.
+  if (isPositiveSafeInt(ref.width) && isPositiveSafeInt(ref.height)) {
+    const sourcePixels = ref.width * ref.height
+    if (Number.isFinite(sourcePixels)
+      && sourcePixels > 0
+      && (ref.bytes / sourcePixels) < MIN_RATIO_TIGHTEN_BPP_WITHOUT_RESIZE) {
+      return false
+    }
   }
   return true
 }
@@ -352,7 +360,7 @@ export function tightenImageRequestTarget<T extends ImageRequestTargetLike>(
   const maxImageBytes = Math.max(1, Math.min(target.maxImageBytes, policy.maxBytes))
   const needsResize = width < sourceWidth || height < sourceHeight
   let effectiveTargetBytes = policy.targetBytes
-  if (shouldApplyTargetByteRatio(ref, sourceWidth, sourceHeight, needsResize, policy)) {
+  if (shouldApplyTargetByteRatio(ref, needsResize, policy)) {
     const relativeTarget = Math.max(1024, Math.floor(ref.bytes! * policy.targetByteRatio!))
     effectiveTargetBytes = Math.min(effectiveTargetBytes, relativeTarget)
   }
@@ -470,6 +478,7 @@ function canFallbackToOriginal(
     && isPositiveSafeInt(ref.height)
     && ref.width <= routeTarget.width
     && ref.height <= routeTarget.height
+    && ref.bytes <= routeTarget.imageTargetBytes
     && ref.bytes <= routeTarget.maxImageBytes
 }
 
@@ -520,12 +529,14 @@ function buildPassthroughTarget(
 
 function fallbackCacheKey(
   ref: ImageAttachmentRefLike,
+  routeTarget: ImageRequestTargetLike,
   tighter: ImageRequestTargetLike,
   policy: ResolvedImageCompressionPolicy,
 ): string | undefined {
   if (typeof ref.attachmentId !== 'string' || ref.attachmentId === '') return undefined
   return [
     ref.attachmentId,
+    routeTarget.imageTargetBytes,
     tighter.width,
     tighter.height,
     tighter.imageTargetBytes,
@@ -795,7 +806,7 @@ export function mountRequestImageCompression(options: RequestImageCompressionOpt
         const canFallback = canFallbackToOriginal(ref, target)
         const alreadyPassthrough = isHostOriginalPassthrough(ref, tighter)
         const fbKey = (canFallback && !alreadyPassthrough)
-          ? fallbackCacheKey(ref, tighter, policy)
+          ? fallbackCacheKey(ref, target, tighter, policy)
           : undefined
 
         // Memoized in-process fallback: skip redundant reads of the low-savings

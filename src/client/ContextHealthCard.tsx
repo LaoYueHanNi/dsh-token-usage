@@ -30,7 +30,7 @@ import {
   LastStaticShiftBanner,
 } from './ContextCompositionBreakdown.tsx'
 import type { BreakdownColumn } from './ContextCompositionBreakdown.tsx'
-import { formatTokens } from './format.ts'
+import { COST_SUB_CENT_THRESHOLD, COST_ZERO_EPSILON, formatTokens } from './format.ts'
 import { ToolAttributionPanel } from './ToolAttributionPanel.tsx'
 import styles from './ContextHealthCard.module.css'
 import surface from './surface.module.css'
@@ -76,9 +76,15 @@ export function formatHealthAmount(
   if (amount === null || currency === null || !Number.isFinite(amount)) return '—'
   const sym = currency === 'USD' ? '$' : '￥'
   const abs = Math.abs(amount)
-  const digits = options?.preciseSmall === true && abs > 0 && abs < 0.1 ? 3 : 2
+  if (abs <= COST_ZERO_EPSILON) return `${sym}0.00`
   const sign = amount < 0 ? '−' : options?.signed === true && amount > 0 ? '+' : ''
-  return `${sign}${sym}${abs.toFixed(digits)}`
+  if (options?.preciseSmall === true) {
+    if (abs < 0.001) return `${sign}<${sym}0.001`
+    const digits = abs < 0.1 ? 3 : 2
+    return `${sign}${sym}${abs.toFixed(digits)}`
+  }
+  if (abs < COST_SUB_CENT_THRESHOLD) return `${sign}<${sym}0.01`
+  return `${sign}${sym}${abs.toFixed(2)}`
 }
 
 function formatPct(ratio: number): string {

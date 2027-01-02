@@ -365,4 +365,70 @@ describe('two-dimensional provider pricing resolution', () => {
     expect(ctx.ratesForModel('deepseek-v4.1-flash-fast', 'opencode-go')?.base.inputPerMillion).toBe(2.1)
     expect(ctx.ratesForModel('deepseek-v4.1-flash-fast')).toBeUndefined()
   })
+
+  it('enforces path segment boundaries for OpenCode URLs, ignores empty baseUrl, resolves aliased route prefixes, and reconciles billed refusal routes in byProvider', () => {
+    expect(canonicalProviderIdFromBaseUrl('https://opencode.ai/zen/google/v1')).toBe('opencode')
+    expect(canonicalProviderIdFromBaseUrl('https://opencode.ai/zendesk/v1')).toBeUndefined()
+    expect(canonicalProviderIdFromBaseUrl('https://opencode.ai/my-inference-v1')).toBeUndefined()
+    expect(canonicalProviderIdFromBaseUrl('https://opencode.ai/zen/go/v1')).toBe('opencode-go')
+
+    const aliases = inferProviderPricingAliases({
+      configurableProviders: [
+        { id: 'my-cc', baseUrl: '', defaultBaseURL: 'https://api.commandcode.ai/v1' },
+      ],
+      piAiSettings: {
+        providers: {
+          'my-go': { baseUrl: '  ', url: 'https://opencode.ai/zen/go/v1' },
+        },
+      },
+    })
+    expect(aliases).toEqual({
+      'my-cc': 'commandcode',
+      'my-go': 'opencode-go',
+    })
+
+    // Runtime provider aliases also apply to leading route segments in raw model names.
+    const parsed = coerceCloudPricing(SAMPLE_FEED)!
+    const aliasedCtx = pricingContextOf(parsed, undefined, undefined, undefined, undefined, aliases)
+    expect(aliasedCtx.resolveModel('my-cc/deepseek-v4.1-flash-fast')).toMatchObject({
+      status: 'matched',
+      modelId: 'deepseek-v4.1-flash-fast',
+      providerId: 'commandcode',
+    })
+
+    // A billed CONTENT_REFUSED row (requests: 0, inputTokens > 0) still appears in byProvider so route costs reconcile.
+    const offMs = Date.parse('2026-10-08T10:00:00+08:00')
+    const resolver = createPricingRateResolver(context)
+    const refusedCosted = attachCosts(
+      {
+        dataDir: '/tmp',
+        ...summarizeRecords([
+          {
+            requestId: 'ok-1',
+            time: offMs,
+            sessionId: 's1',
+            model: 'deepseek-v4.1-flash-fast',
+            provider: 'commandcode',
+            usage: { inputTokens: 1_000_000, outputTokens: 0 },
+          },
+          {
+            requestId: 'refused-1',
+            time: offMs + 1_000,
+            sessionId: 's1',
+            model: 'deepseek-v4.1-flash-fast',
+            provider: 'opencode-go',
+            failureCode: 'CONTENT_REFUSED',
+            usage: { inputTokens: 1_000_000, outputTokens: 0 },
+          },
+        ], resolver),
+      },
+      context.table,
+      context.canonical,
+      context,
+    )
+    const row = refusedCosted.byModel.find(r => r.model === 'deepseek-v4.1-flash-fast')
+    expect(row?.byProvider?.map(p => p.provider)).toEqual(['opencode-go', 'commandcode'])
+    const splitCostSum = row?.byProvider?.reduce((sum, p) => sum + p.cost, 0) ?? 0
+    expect(splitCostSum).toBeCloseTo(row?.cost ?? 0, 6)
+  })
 })

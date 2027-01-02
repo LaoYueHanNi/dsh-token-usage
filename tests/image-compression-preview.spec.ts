@@ -442,4 +442,60 @@ describe('image-previews data-dir migration', () => {
     expect(existsSync(join(oldDir, IMAGE_PREVIEWS_DIR))).toBe(false)
     expect(existsSync(join(newDir, relPath))).toBe(true)
   })
+
+  it('prefers the latest ledger record on duplicate variantId and removes crash-leftover preview .tmp files during cleanSource', async () => {
+    const staleRec = {
+      ...{
+        ts: 1_000,
+        sessionId: 'sess-dup',
+        attachmentId: 'sha256:' + 'c'.repeat(64),
+        variantId: VARIANT_ID,
+        source: 'user' as const,
+        originalBytes: 20_000,
+        compressedBytes: 10_000,
+        originalWidth: 800,
+        originalHeight: 600,
+        compressedWidth: 640,
+        compressedHeight: 480,
+        preset: 'balanced' as const,
+      },
+    }
+    const freshRec = {
+      ...staleRec,
+      ts: 2_000,
+      attachmentId: ATTACHMENT_ID,
+      originalMediaType: 'image/png' as const,
+    }
+    const readImage = vi.fn(async (ref: PreviewAttachmentRef) =>
+      ref.attachmentId === ATTACHMENT_ID ? { data: PNG } : undefined)
+    const route = createImageCompressionPreviewRoute({
+      dataDir: () => oldDir,
+      attachments: () => ({ readImage }),
+      records: async () => [staleRec, freshRec],
+    })
+    let status = 0
+    const res = {
+      writeHead: (code: number) => { status = code; return res },
+      end: () => res,
+    } as unknown as ServerResponse
+    await route.handler(
+      {
+        method: 'GET',
+        url: `${IMAGE_PREVIEW_PATH}?sessionId=sess-dup&variantId=${encodeURIComponent(VARIANT_ID)}&kind=original`,
+        headers: {},
+      } as unknown as IncomingMessage,
+      res,
+    )
+    expect(status).toBe(200)
+    expect(readImage).toHaveBeenCalledTimes(1)
+
+    // Crash-leftover `<64hex>.<uuid>.tmp` inside image-previews/ is cleaned while unknown files stay untouched.
+    await writeImageCompressedPreview(oldDir, VARIANT_ID, JPEG)
+    const tmpName = `${'a'.repeat(64)}.12345678-1234-4123-8123-123456789abc.tmp`
+    await writeFile(join(oldDir, IMAGE_PREVIEWS_DIR, tmpName), JPEG)
+    await copyData(oldDir, newDir)
+    await cleanSource(oldDir, newDir)
+    expect(existsSync(join(oldDir, IMAGE_PREVIEWS_DIR, tmpName))).toBe(false)
+    expect(existsSync(join(oldDir, IMAGE_PREVIEWS_DIR))).toBe(false)
+  })
 })
