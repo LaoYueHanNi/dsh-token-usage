@@ -16,7 +16,14 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import * as plugin from '../src/index.ts'
 import * as quotaPlugin from '../src/quota/plugin.ts'
-import { QUOTA_CUSTOM_CONFIG_PATH, type CustomQuotaConfigPayload, type QuotaPayload } from '../src/wire.ts'
+import {
+  DEFAULT_GLM_AUTO_REDEEM_CONFIG,
+  QUOTA_CUSTOM_CONFIG_PATH,
+  QUOTA_GLM_AUTO_REDEEM_PATH,
+  type CustomQuotaConfigPayload,
+  type GlmAutoRedeemConfigPayload,
+  type QuotaPayload,
+} from '../src/wire.ts'
 import { MockConnection, OWNER_PEER_VERDICT } from './helpers.ts'
 
 /** Returns persisted sessions from a shared mutable list. */
@@ -57,7 +64,8 @@ class MockSessions extends Service {
  * host), matching the host's SettingsForms.
  */
 class FakeSettings extends Service {
-  private readonly descriptors = new Map<string, unknown>()
+  private readonly descriptors = new Map<string, { value: unknown; revision: number }>()
+  readonly writable = true
 
   constructor(ctx: Context) {
     super(ctx, 'settings')
@@ -65,11 +73,31 @@ class FakeSettings extends Service {
 
   /** Simulate another plugin registering a namespace (its base layer). */
   declare(ns: string, section: Record<string, unknown>): void {
-    this.descriptors.set(ns, section)
+    this.descriptors.set(ns, { value: section, revision: 1 })
   }
 
-  describe(): Array<{ ns: string; value?: unknown }> {
-    return Array.from(this.descriptors.entries()).map(([ns, value]) => ({ ns, value }))
+  describe(): Array<{ ns: string; value?: unknown; revision?: number }> {
+    return Array.from(this.descriptors.entries()).map(([ns, entry]) => ({
+      ns,
+      value: entry.value,
+      revision: entry.revision,
+    }))
+  }
+
+  async mutate(
+    ns: string,
+    ops: ReadonlyArray<{ op: 'set'; path: readonly string[]; value: unknown }>,
+  ): Promise<void> {
+    const entry = this.descriptors.get(ns) ?? { value: {}, revision: 0 }
+    const root = typeof entry.value === 'object' && entry.value !== null
+      ? { ...(entry.value as Record<string, unknown>) }
+      : {}
+    for (const op of ops) {
+      if (op.op === 'set' && op.path.length === 1) {
+        root[op.path[0]!] = structuredClone(op.value)
+      }
+    }
+    this.descriptors.set(ns, { value: root, revision: entry.revision + 1 })
   }
 
   configure(_presentation: { auto?: boolean }, _owner?: unknown): () => void {
@@ -91,7 +119,7 @@ class FakeAgentDefaultModel extends Service {
 /** Credentials seam over stored references plus the newer record store. */
 class FakeCredentials extends Service {
   private readonly values = new Map<string, string>()
-  private readonly records = new Map<string, { key?: string }>()
+  private readonly records = new Map<string, Record<string, unknown>>()
 
   constructor(ctx: Context) {
     super(ctx, 'credentials')
@@ -101,7 +129,7 @@ class FakeCredentials extends Service {
     this.values.set(ref, value)
   }
 
-  setRecord(key: string, record: { key?: string }): void {
+  setRecord(key: string, record: Record<string, unknown>): void {
     this.records.set(key, record)
   }
 
@@ -110,8 +138,25 @@ class FakeCredentials extends Service {
     return value === undefined ? undefined : { value, source: 'test' }
   }
 
-  async readRecord(key: string): Promise<{ key?: string } | undefined> {
+  async readRecord(key: string): Promise<Record<string, unknown> | undefined> {
     return structuredClone(this.records.get(key))
+  }
+
+  async modifyRecord(
+    key: string,
+    mutate: (current: Record<string, unknown> | undefined) => Promise<Record<string, unknown> | undefined>,
+  ): Promise<Record<string, unknown> | undefined> {
+    const next = await mutate(structuredClone(this.records.get(key)))
+    if (next === undefined) {
+      this.records.delete(key)
+    } else {
+      this.records.set(key, structuredClone(next))
+    }
+    return structuredClone(next)
+  }
+
+  async deleteRecord(key: string): Promise<void> {
+    this.records.delete(key)
   }
 }
 
@@ -560,6 +605,130 @@ describe('quota integration', () => {
           suggestedParams: { region: 'cn-beijing' },
         },
       ])
+    }
+  })
+
+  it('reflects external volatile updates and unsets after local route saves without locking stale overrides', async () => {
+    const next = new Context()
+    await next.plugin(MockSessions)
+    await next.plugin(persistenceService([]))
+    await next.plugin(FakeSettings)
+    settings = next.get('settings') as FakeSettings
+    settings.declare('token-usage-quota', {})
+    await next.plugin(FakeCredentials)
+    await next.plugin(FakeLlm)
+    await next.plugin(FakeDeepSeekAccount)
+    await next.plugin(MockWebServer)
+    await next.plugin(MockConnection)
+    webServer = next.get('webServer') as MockWebServer
+    const fork = await next.plugin(quotaPlugin, {})
+    host = next
+
+    const fiber = fork as unknown as { config: quotaPlugin.QuotaPluginConfig }
+    const setFiberConfig = (update: Partial<quotaPlugin.QuotaPluginConfig>, emitPaths?: readonly (readonly string[])[]): void => {
+      fiber.config = { ...fiber.config, ...update }
+      if (emitPaths !== undefined) {
+        ;(fork.ctx.emit as (event: string, ...args: unknown[]) => void)('loader/volatile-update', emitPaths)
+      }
+    }
+
+    const jsonReq = (path: string, method: 'GET' | 'PUT', body?: unknown): IncomingMessage => {
+      const text = body === undefined ? '' : JSON.stringify(body)
+      return {
+        method,
+        url: path,
+        headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        async *[Symbol.asyncIterator]() {
+          if (text !== '') yield Buffer.from(text, 'utf8')
+        },
+      } as unknown as IncomingMessage
+    }
+
+    const customRoute = webServer.routes.find(item => item.path === QUOTA_CUSTOM_CONFIG_PATH)!
+    const glmRoute = webServer.routes.find(item => item.path === QUOTA_GLM_AUTO_REDEEM_PATH)!
+
+    const getCustom = async (): Promise<CustomQuotaConfigPayload> => {
+      const { res, captured } = fakeResponse()
+      await customRoute.handler(jsonReq(QUOTA_CUSTOM_CONFIG_PATH, 'GET'), res)
+      expect(captured.status).toBe(200)
+      return JSON.parse(captured.body) as CustomQuotaConfigPayload
+    }
+    const getGlm = async (): Promise<GlmAutoRedeemConfigPayload> => {
+      const { res, captured } = fakeResponse()
+      await glmRoute.handler(jsonReq(QUOTA_GLM_AUTO_REDEEM_PATH, 'GET'), res)
+      expect(captured.status).toBe(200)
+      return JSON.parse(captured.body) as GlmAutoRedeemConfigPayload
+    }
+
+    // 1. Save a custom rule and enable GLM auto-redeem locally (volatile still unprojected).
+    {
+      const { res, captured } = fakeResponse()
+      await customRoute.handler(jsonReq(QUOTA_CUSTOM_CONFIG_PATH, 'PUT', {
+        provider: 'ark-custom',
+        template: 'volcengine-coding-plan',
+        enabled: true,
+        params: { region: 'cn-beijing' },
+        secrets: { accessKeyId: 'AK_TEST', secretAccessKey: 'SK_TEST' },
+      }), res)
+      expect(captured.status).toBe(200)
+    }
+    {
+      const { res, captured } = fakeResponse()
+      await glmRoute.handler(jsonReq(QUOTA_GLM_AUTO_REDEEM_PATH, 'PUT', {
+        enabled: true,
+        before: '6h',
+      }), res)
+      expect(captured.status).toBe(200)
+    }
+
+    // Read-after-write sees both locally committed values before volatile projection lands.
+    const afterLocalCustom = await getCustom()
+    expect(afterLocalCustom.status).toBe('ok')
+    if (afterLocalCustom.status === 'ok') {
+      expect(afterLocalCustom.entries.map(r => r.provider)).toEqual(['ark-custom'])
+    }
+    const afterLocalGlm = await getGlm()
+    expect(afterLocalGlm).toMatchObject({ status: 'ok', config: { enabled: true, before: '6h' } })
+
+    // 2. Scoped volatile-update for `glmAutoRedeem` unset (back to undefined) resets GLM to default
+    //    without clobbering the still-unprojected local `customQuotas` override.
+    setFiberConfig({ glmAutoRedeem: undefined }, [['glmAutoRedeem']])
+    expect(await getGlm()).toMatchObject({ status: 'ok', config: DEFAULT_GLM_AUTO_REDEEM_CONFIG })
+    const customStillKept = await getCustom()
+    expect(customStillKept.status).toBe('ok')
+    if (customStillKept.status === 'ok') {
+      expect(customStillKept.entries.map(r => r.provider)).toEqual(['ark-custom'])
+    }
+
+    // 3. Direct external change on a volatile wrapper is detected immediately on read, even without an event.
+    let liveCustom: quotaPlugin.QuotaPluginConfig['customQuotas'] = {
+      'ark-external': { template: 'volcengine-agent-plan', enabled: true, params: { region: 'cn-shanghai' } },
+    }
+    setFiberConfig({ customQuotas: { get: () => liveCustom } as never })
+    const afterExternalUpdate = await getCustom()
+    expect(afterExternalUpdate.status).toBe('ok')
+    if (afterExternalUpdate.status === 'ok') {
+      expect(afterExternalUpdate.entries.map(r => r.provider)).toEqual(['ark-external'])
+    }
+
+    // 4. Local save again followed by external unset to `undefined` + volatile-update cleanly clears rules.
+    {
+      const { res, captured } = fakeResponse()
+      await customRoute.handler(jsonReq(QUOTA_CUSTOM_CONFIG_PATH, 'PUT', {
+        provider: 'ark-local-2',
+        template: 'volcengine-coding-plan',
+        enabled: true,
+        params: { region: 'cn-beijing' },
+        secrets: { accessKeyId: 'AK_TEST_2', secretAccessKey: 'SK_TEST_2' },
+      }), res)
+      expect(captured.status).toBe(200)
+    }
+    liveCustom = undefined
+    ;(fork.ctx.emit as (event: string, ...args: unknown[]) => void)('loader/volatile-update', [['customQuotas']])
+    const afterExternalClear = await getCustom()
+    expect(afterExternalClear.status).toBe('ok')
+    if (afterExternalClear.status === 'ok') {
+      expect(afterExternalClear.entries).toEqual([])
     }
   })
 })

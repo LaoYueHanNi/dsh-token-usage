@@ -28,7 +28,7 @@ import { BACKUPS_DIR, isBackupSnapshotName } from './backup.ts'
 import { consoleLogger, type LoggerLike } from './log.ts'
 import { ASSOCIATIONS_FILE } from './pricing-associations.ts'
 import { CUSTOM_PRICING_FILE } from './custom-pricing.ts'
-import { IMAGE_PREVIEWS_DIR, IMAGE_PREVIEW_FILE_PATTERN } from './context-health/image-compression-preview.ts'
+import { IMAGE_PREVIEWS_DIR, IMAGE_PREVIEW_FILE_PATTERN, IMAGE_PREVIEW_TMP_FILE_PATTERN } from './context-health/image-compression-preview.ts'
 
 const BACKUP_DAY_FILE = /^usage-\d{4}-\d{2}-\d{2}\.jsonl$/u
 
@@ -365,7 +365,7 @@ export async function cleanSource(
   const previewTmpEntries = await readdir(previewsRoot, { withFileTypes: true }).catch(() => [])
   for (const entry of previewTmpEntries) {
     if (!entry.isFile()) continue
-    if (/^[0-9a-f]{64}\.[0-9a-f-]+\.tmp$/u.test(entry.name)) {
+    if (IMAGE_PREVIEW_TMP_FILE_PATTERN.test(entry.name)) {
       await unlink(join(previewsRoot, entry.name)).catch(() => undefined)
     }
   }

@@ -108,8 +108,6 @@ export const Config: z<any> = z.object({
 function validateQuotaConfig(config: QuotaPluginConfig): {
   enabled: boolean
   intervalSec: number
-  initialCustomQuotas: CustomQuotaConfigMap
-  initialGlmAutoRedeem: GlmAutoRedeemConfig
 } {
   const unknown = Object.keys(config).find(
     key => key !== 'enabled' && key !== 'intervalSec' && key !== 'customQuotas' && key !== 'glmAutoRedeem',
@@ -144,8 +142,6 @@ function validateQuotaConfig(config: QuotaPluginConfig): {
   return {
     enabled: enabled !== false,
     intervalSec: Math.min(3600, Math.max(15, Math.round(intervalSec ?? 60))),
-    initialCustomQuotas: normalizeCustomQuotaConfigMap(rawCustom),
-    initialGlmAutoRedeem: normalizeGlmAutoRedeemConfig(rawGlmAutoRedeem),
   }
 }
 
@@ -154,8 +150,30 @@ function defaultTokenUsageDataDir(): string {
   return join(dshHome !== undefined && dshHome !== '' ? dshHome : join(homedir(), '.dsh'), 'token-usage')
 }
 
+function customRulesSignature(rules: CustomQuotaConfigMap): string {
+  const ordered = Object.keys(rules).sort().map((provider) => {
+    const rule = rules[provider]!
+    const params = rule.params !== undefined
+      ? Object.keys(rule.params).sort().map(key => [key, rule.params![key]])
+      : []
+    return [provider, rule.template, rule.enabled !== false, params]
+  })
+  return JSON.stringify(ordered)
+}
+
+function glmAutoRedeemSignature(value: GlmAutoRedeemConfig): string {
+  return `${value.enabled ? '1' : '0'}:${value.before}`
+}
+
+function volatilePathsTouchKey(paths: unknown, key: string): boolean {
+  if (!Array.isArray(paths) || paths.length === 0) return true
+  return paths.some(entry => Array.isArray(entry) && entry[0] === key)
+}
+
 export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
-  const { enabled, intervalSec, initialCustomQuotas, initialGlmAutoRedeem } = validateQuotaConfig(config)
+  const { enabled, intervalSec } = validateQuotaConfig(config)
+  const currentConfig = (): QuotaPluginConfig =>
+    (ctx.fiber?.config as QuotaPluginConfig | undefined) ?? config
 
   if (!enabled) {
     // Mounted only with both services, like the main entry's routes: a route
@@ -216,33 +234,45 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     update?: (ns: string, patch: object, expectedRevision?: number) => Promise<void>
   } | undefined
 
-  // Live non-secret custom quota rules mirror: synced from volatile config on
-  // reload and updated immediately when saved via the host management route.
-  let cachedCustomRules: CustomQuotaConfigMap = initialCustomQuotas
-  let customRulesLocallyCommitted = false
+  // Optimistic read-after-write mirrors bridging the window between an in-app
+  // settings save and Cordis projecting the updated volatile field back onto
+  // `ctx.fiber.config`. Each override records the pre-projection volatile
+  // signature so any external volatile change (even without an event) or a
+  // matching `loader/volatile-update` (including unsetting back to `undefined`)
+  // automatically supersedes the local mirror instead of locking it forever.
+  interface LocalConfigOverride<T> {
+    readonly value: T
+    readonly baseVolatileSig: string
+  }
+  let localCustomOverride: LocalConfigOverride<CustomQuotaConfigMap> | undefined
+  let localGlmOverride: LocalConfigOverride<GlmAutoRedeemConfig> | undefined
 
-  // Live GLM reset-card auto-redeem settings mirror (disabled by default).
-  let cachedGlmAutoRedeem: GlmAutoRedeemConfig = initialGlmAutoRedeem
-  let glmAutoRedeemLocallyCommitted = false
+  const readVolatileCustomRules = (): CustomQuotaConfigMap =>
+    normalizeCustomQuotaConfigMap(readVolatile(currentConfig().customQuotas))
+
+  const readVolatileGlmAutoRedeem = (): GlmAutoRedeemConfig =>
+    normalizeGlmAutoRedeemConfig(readVolatile(currentConfig().glmAutoRedeem))
 
   const readCustomRules = (): CustomQuotaConfigMap => {
-    if (!customRulesLocallyCommitted) {
-      const volatileNow = readVolatile(config.customQuotas)
-      if (volatileNow !== undefined) {
-        return normalizeCustomQuotaConfigMap(volatileNow)
+    const volatileNow = readVolatileCustomRules()
+    if (localCustomOverride !== undefined) {
+      if (customRulesSignature(volatileNow) === localCustomOverride.baseVolatileSig) {
+        return localCustomOverride.value
       }
+      localCustomOverride = undefined
     }
-    return cachedCustomRules
+    return volatileNow
   }
 
   const readGlmAutoRedeem = (): GlmAutoRedeemConfig => {
-    if (!glmAutoRedeemLocallyCommitted) {
-      const volatileNow = readVolatile(config.glmAutoRedeem)
-      if (volatileNow !== undefined) {
-        return normalizeGlmAutoRedeemConfig(volatileNow)
+    const volatileNow = readVolatileGlmAutoRedeem()
+    if (localGlmOverride !== undefined) {
+      if (glmAutoRedeemSignature(volatileNow) === localGlmOverride.baseVolatileSig) {
+        return localGlmOverride.value
       }
+      localGlmOverride = undefined
     }
-    return cachedGlmAutoRedeem
+    return volatileNow
   }
 
   const findOwnSettingsDescriptor = (): { ns: string; revision?: number } | undefined => {
@@ -283,8 +313,12 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     } else {
       throw new Error('token-usage-quota settings service is read-only')
     }
-    cachedCustomRules = next
-    customRulesLocallyCommitted = true
+    const normalizedNext = normalizeCustomQuotaConfigMap(next)
+    const volatileAfter = readVolatileCustomRules()
+    const afterSig = customRulesSignature(volatileAfter)
+    localCustomOverride = afterSig === customRulesSignature(normalizedNext)
+      ? undefined
+      : { value: normalizedNext, baseVolatileSig: afterSig }
   }
 
   const writeGlmAutoRedeem = async (next: GlmAutoRedeemConfig): Promise<void> => {
@@ -306,8 +340,12 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     } else {
       throw new CustomQuotaConfigError(403, 'settings-read-only', 'token-usage-quota settings service is read-only')
     }
-    cachedGlmAutoRedeem = next
-    glmAutoRedeemLocallyCommitted = true
+    const normalizedNext = normalizeGlmAutoRedeemConfig(next)
+    const volatileAfter = readVolatileGlmAutoRedeem()
+    const afterSig = glmAutoRedeemSignature(volatileAfter)
+    localGlmOverride = afterSig === glmAutoRedeemSignature(normalizedNext)
+      ? undefined
+      : { value: normalizedNext, baseVolatileSig: afterSig }
   }
 
   ctx.inject(['llm'], (llmCtx) => {
@@ -635,19 +673,19 @@ export function apply(ctx: Context, config: QuotaPluginConfig = {}): void {
     onRulesChanged: () => { quotaService.clearCache() },
   })
 
-  ctx.on('loader/volatile-update', () => {
-    const next = readVolatile(config.customQuotas)
-    if (next !== undefined) {
-      cachedCustomRules = normalizeCustomQuotaConfigMap(next)
-      customRulesLocallyCommitted = false
+  ctx.on('loader/volatile-update', (paths?: readonly (readonly string[])[]) => {
+    const customTouched = volatilePathsTouchKey(paths, 'customQuotas')
+    const glmTouched = volatilePathsTouchKey(paths, 'glmAutoRedeem')
+    if (customTouched) {
+      localCustomOverride = undefined
     }
-    const nextGlm = readVolatile(config.glmAutoRedeem)
-    if (nextGlm !== undefined) {
-      cachedGlmAutoRedeem = normalizeGlmAutoRedeemConfig(nextGlm)
-      glmAutoRedeemLocallyCommitted = false
+    if (glmTouched) {
+      localGlmOverride = undefined
+      glmScheduler?.invalidateConfig()
     }
-    glmScheduler?.invalidateConfig()
-    quotaService.clearCache()
+    if (customTouched || glmTouched) {
+      quotaService.clearCache()
+    }
   })
 
   ctx.inject(['webServer', 'connection'], (webCtx) => {

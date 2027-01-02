@@ -11,7 +11,7 @@
  * @module token-usage/context-health/image-compression-log
  */
 
-import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { consoleLogger, type LoggerLike } from '../log.ts'
 import { localDayKeyOf } from './advisory-log.ts'
@@ -119,14 +119,50 @@ function parseLine(raw: string): ImageCompressionLogRecord | undefined {
   }
 }
 
+interface LedgerFileStat {
+  readonly ino: number
+  readonly size: number
+  readonly mtimeMs: number
+}
+
+function statSignatureOf(st: { ino: number; size: number; mtimeMs: number }): LedgerFileStat {
+  return {
+    ino: st.ino,
+    size: st.size,
+    mtimeMs: st.mtimeMs,
+  }
+}
+
+function statSignatureEquals(left: LedgerFileStat | undefined, right: LedgerFileStat | undefined): boolean {
+  return left !== undefined
+    && right !== undefined
+    && left.ino === right.ino
+    && left.size === right.size
+    && left.mtimeMs === right.mtimeMs
+}
+
 /**
- * Append-only JSONL ledger under `<dataDir>/image-compressions.jsonl`.
- * Serializes appends through a promise chain and swallows disk errors after
- * logging so telemetry never blocks model requests.
+ * Directory-aware, serialized append-only JSONL ledger under
+ * `<dataDir>/image-compressions.jsonl` with an in-memory record cache and
+ * per-session index validated by lightweight `stat()` signatures (`ino`,
+ * `size`, `mtimeMs`). Safe across directory relocations, concurrent calls,
+ * and external writes; disk errors are logged and swallowed so telemetry
+ * never blocks model requests.
  */
 export class ImageCompressionLog {
   private writeChain: Promise<void> = Promise.resolve()
   private readonly logger: LoggerLike
+  private cachedDir: string | undefined
+  private cachedState: 'missing' | 'loaded' | undefined
+  private cachedStat: LedgerFileStat | undefined
+  private cachedRecords: ImageCompressionLogRecord[] = []
+  private cachedBySession = new Map<string, ImageCompressionLogRecord[]>()
+  private inFlightLoad: {
+    readonly dir: string
+    readonly sig: LedgerFileStat
+    readonly promise: Promise<readonly ImageCompressionLogRecord[]>
+  } | undefined
+  private mutationEpoch = 0
 
   constructor(
     private readonly currentDir: () => string,
@@ -135,19 +171,80 @@ export class ImageCompressionLog {
     this.logger = logger ?? consoleLogger
   }
 
-  private filePath(): string {
-    return join(this.currentDir(), IMAGE_COMPRESSIONS_FILE)
+  /** Clear in-memory cache (directory relocation or invalidation). */
+  clear(): void {
+    this.mutationEpoch += 1
+    this.cachedDir = undefined
+    this.cachedState = undefined
+    this.cachedStat = undefined
+    this.cachedRecords = []
+    this.cachedBySession.clear()
+    this.inFlightLoad = undefined
+  }
+
+  private resetForDir(dir: string): void {
+    this.cachedDir = dir
+    this.cachedState = undefined
+    this.cachedStat = undefined
+    this.cachedRecords = []
+    this.cachedBySession.clear()
+    this.inFlightLoad = undefined
+  }
+
+  private indexRecord(record: ImageCompressionLogRecord): void {
+    this.cachedRecords.push(record)
+    let bucket = this.cachedBySession.get(record.sessionId)
+    if (bucket === undefined) {
+      bucket = []
+      this.cachedBySession.set(record.sessionId, bucket)
+    }
+    bucket.push(record)
   }
 
   /** Enqueue one record for append-only persistence. */
   append(record: ImageCompressionLogRecord): Promise<void> {
-    const line = `${JSON.stringify(record)}\n`
+    const copy: ImageCompressionLogRecord = { ...record }
+    const line = `${JSON.stringify(copy)}\n`
+    const lineBytes = Buffer.byteLength(line, 'utf8')
     const next = this.writeChain.then(async () => {
       try {
         const dir = this.currentDir()
         const path = join(dir, IMAGE_COMPRESSIONS_FILE)
         await mkdir(dir, { recursive: true })
         await appendFile(path, line, 'utf8')
+        this.mutationEpoch += 1
+        if (this.cachedDir === dir && this.cachedState !== undefined) {
+          const st = await stat(path).catch(() => undefined)
+          if (st !== undefined) {
+            const nextSig = statSignatureOf(st)
+            if (this.cachedState === 'missing' && nextSig.size === lineBytes) {
+              this.cachedState = 'loaded'
+              this.cachedStat = nextSig
+              this.cachedRecords = []
+              this.cachedBySession.clear()
+              this.indexRecord(copy)
+            } else if (
+              this.cachedState === 'loaded'
+              && this.cachedStat !== undefined
+              && nextSig.ino === this.cachedStat.ino
+              && nextSig.size === this.cachedStat.size + lineBytes
+            ) {
+              this.cachedStat = nextSig
+              this.indexRecord(copy)
+            } else {
+              // Concurrent external write or truncation: force a clean reload on next read.
+              this.cachedState = undefined
+              this.cachedStat = undefined
+              this.cachedRecords = []
+              this.cachedBySession.clear()
+            }
+          } else {
+            this.cachedState = undefined
+            this.cachedStat = undefined
+            this.cachedRecords = []
+            this.cachedBySession.clear()
+          }
+        }
       } catch (err) {
         this.logger.warn(
           `[token-usage-context-health] failed to append ${IMAGE_COMPRESSIONS_FILE}: ${err instanceof Error ? err.message : String(err)}`,
@@ -163,33 +260,124 @@ export class ImageCompressionLog {
     await this.writeChain.catch(() => {})
   }
 
-  /** Read all valid compression records in append order. */
-  async readAll(): Promise<readonly ImageCompressionLogRecord[]> {
+  private async ensureLoaded(): Promise<readonly ImageCompressionLogRecord[]> {
     await this.writeChain.catch(() => {})
-    let raw: string
+    const dir = this.currentDir()
+    if (this.cachedDir !== dir) {
+      this.resetForDir(dir)
+    }
+    const path = join(dir, IMAGE_COMPRESSIONS_FILE)
+    let st: { ino: number; size: number; mtimeMs: number }
     try {
-      raw = await readFile(this.filePath(), 'utf8')
+      st = await stat(path)
     } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return []
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        if (this.cachedDir === dir) {
+          this.cachedState = 'missing'
+          this.cachedStat = undefined
+          this.cachedRecords = []
+          this.cachedBySession.clear()
+        }
+        return []
+      }
       this.logger.warn(
         `[token-usage-context-health] failed to read ${IMAGE_COMPRESSIONS_FILE}: ${err instanceof Error ? err.message : String(err)}`,
       )
       return []
     }
-    const out: ImageCompressionLogRecord[] = []
-    for (const line of raw.split('\n')) {
-      const record = parseLine(line)
-      if (record !== undefined) out.push(record)
+
+    const sig = statSignatureOf(st)
+    if (
+      this.cachedDir === dir
+      && this.cachedState === 'loaded'
+      && statSignatureEquals(this.cachedStat, sig)
+    ) {
+      return this.cachedRecords
     }
-    return out
+
+    if (
+      this.inFlightLoad !== undefined
+      && this.inFlightLoad.dir === dir
+      && statSignatureEquals(this.inFlightLoad.sig, sig)
+    ) {
+      return this.inFlightLoad.promise
+    }
+
+    const epochAtStart = this.mutationEpoch
+    const loadTask = (async (): Promise<readonly ImageCompressionLogRecord[]> => {
+      let raw: string
+      try {
+        raw = await readFile(path, 'utf8')
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+          if (this.cachedDir === dir && this.mutationEpoch === epochAtStart) {
+            this.cachedState = 'missing'
+            this.cachedStat = undefined
+            this.cachedRecords = []
+            this.cachedBySession.clear()
+          }
+          return []
+        }
+        this.logger.warn(
+          `[token-usage-context-health] failed to read ${IMAGE_COMPRESSIONS_FILE}: ${err instanceof Error ? err.message : String(err)}`,
+        )
+        return []
+      }
+      const out: ImageCompressionLogRecord[] = []
+      const bySession = new Map<string, ImageCompressionLogRecord[]>()
+      for (const line of raw.split('\n')) {
+        const record = parseLine(line)
+        if (record !== undefined) {
+          out.push(record)
+          let bucket = bySession.get(record.sessionId)
+          if (bucket === undefined) {
+            bucket = []
+            bySession.set(record.sessionId, bucket)
+          }
+          bucket.push(record)
+        }
+      }
+      if (this.cachedDir === dir && this.mutationEpoch === epochAtStart) {
+        this.cachedState = 'loaded'
+        this.cachedStat = sig
+        this.cachedRecords = out
+        this.cachedBySession = bySession
+      }
+      return out
+    })()
+
+    const entry = { dir, sig, promise: loadTask }
+    this.inFlightLoad = entry
+    void loadTask.finally(() => {
+      if (this.inFlightLoad === entry) {
+        this.inFlightLoad = undefined
+      }
+    })
+    return loadTask
+  }
+
+  /** Read all valid compression records in append order. */
+  async readAll(): Promise<readonly ImageCompressionLogRecord[]> {
+    const records = await this.ensureLoaded()
+    return records.slice()
   }
 
   /** Read all compression records belonging to the given session ids. */
   async readForSessions(sessionIds: readonly string[]): Promise<readonly ImageCompressionLogRecord[]> {
     if (sessionIds.length === 0) return []
+    const dirBefore = this.currentDir()
+    const records = await this.ensureLoaded()
+    if (
+      sessionIds.length === 1
+      && this.cachedDir === dirBefore
+      && this.cachedState === 'loaded'
+      && records === this.cachedRecords
+    ) {
+      const bucket = this.cachedBySession.get(sessionIds[0]!)
+      return bucket !== undefined ? bucket.slice() : []
+    }
     const wanted = new Set(sessionIds)
-    const all = await this.readAll()
-    return all.filter(rec => wanted.has(rec.sessionId))
+    return records.filter(rec => wanted.has(rec.sessionId))
   }
 }
 

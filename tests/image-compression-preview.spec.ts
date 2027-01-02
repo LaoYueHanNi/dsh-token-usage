@@ -5,7 +5,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -16,6 +16,7 @@ import {
   IMAGE_PREVIEWS_DIR,
   imagePreviewFileName,
   imagePreviewPath,
+  pruneImageCompressedPreviews,
   readImageCompressedPreview,
   readImageCompressionPreview,
   sniffImageMediaType,
@@ -133,6 +134,84 @@ describe('image compression preview storage', () => {
   it('ignores empty data', async () => {
     await writeImageCompressedPreview(dir, VARIANT_ID, new Uint8Array(0))
     expect(await readImageCompressedPreview(dir, VARIANT_ID)).toBeUndefined()
+  })
+
+  it('evicts expired, over-count, and over-byte previews oldest-first while protecting fresh writes and unknown files', async () => {
+    const v1 = `sha256:${'1'.repeat(64)}`
+    const v2 = `sha256:${'2'.repeat(64)}`
+    const v3 = `sha256:${'3'.repeat(64)}`
+    const v4 = `sha256:${'4'.repeat(64)}`
+    const payload = new Uint8Array(100)
+    payload.set(JPEG, 0)
+
+    const nowMs = 1_800_000_000_000
+    await writeImageCompressedPreview(dir, v1, payload, { prune: false })
+    await writeImageCompressedPreview(dir, v2, payload, { prune: false })
+    await writeImageCompressedPreview(dir, v3, payload, { prune: false })
+    await writeImageCompressedPreview(dir, v4, payload, { prune: false })
+
+    // Set deterministic ages: v1 expired (40d), v2 5d, v3 2d, v4 1d.
+    const setAgeMs = async (variant: string, ageMs: number): Promise<void> => {
+      const ts = new Date(nowMs - ageMs)
+      await utimes(imagePreviewPath(dir, variant), ts, ts)
+    }
+    const day = 24 * 60 * 60 * 1000
+    await setAgeMs(v1, 40 * day)
+    await setAgeMs(v2, 5 * day)
+    await setAgeMs(v3, 2 * day)
+    await setAgeMs(v4, 1 * day)
+
+    // Place a stale tmp, a fresh in-flight tmp, and an unknown user file.
+    const previewsDir = join(dir, IMAGE_PREVIEWS_DIR)
+    const staleTmp = join(previewsDir, `${'5'.repeat(64)}.12345678-1234-4123-8123-123456789abc.tmp`)
+    const freshTmp = join(previewsDir, `${'6'.repeat(64)}.12345678-1234-4123-8123-123456789abc.tmp`)
+    const userNote = join(previewsDir, 'keep-me.txt')
+    await writeFile(staleTmp, payload)
+    await writeFile(freshTmp, payload)
+    await writeFile(userNote, 'user-owned')
+    await utimes(staleTmp, new Date(nowMs - 2 * 60 * 60 * 1000), new Date(nowMs - 2 * 60 * 60 * 1000))
+    await utimes(freshTmp, new Date(nowMs - 60_000), new Date(nowMs - 60_000))
+
+    // Enforce 30d TTL + maxTotalBytes=200 (fits 2 files of 100B) -> evicts v1 (TTL) & v2 (oldest over byte cap).
+    const res = await pruneImageCompressedPreviews(dir, {
+      nowMs,
+      maxAgeMs: 30 * day,
+      maxTotalBytes: 200,
+      maxFiles: 10,
+      staleTmpAgeMs: 60 * 60 * 1000,
+    })
+    expect(res).toEqual({ removed: 2, freedBytes: 200, removedTmp: 1 })
+    expect(existsSync(imagePreviewPath(dir, v1))).toBe(false)
+    expect(existsSync(imagePreviewPath(dir, v2))).toBe(false)
+    expect(existsSync(imagePreviewPath(dir, v3))).toBe(true)
+    expect(existsSync(imagePreviewPath(dir, v4))).toBe(true)
+    expect(existsSync(staleTmp)).toBe(false)
+    expect(existsSync(freshTmp)).toBe(true)
+    expect(existsSync(userNote)).toBe(true)
+
+    // Touching an existing variant via writeImageCompressedPreview refreshes its mtime so it survives count eviction.
+    await writeImageCompressedPreview(dir, v3, payload, { nowMs: nowMs + 10_000, prune: false })
+    const st3 = await stat(imagePreviewPath(dir, v3))
+    expect(Math.abs(st3.mtimeMs - (nowMs + 10_000))).toBeLessThan(1_000)
+
+    // Writing a brand-new v5 with maxFiles=2 evicts v4 (now older than refreshed v3) and protects v5 itself.
+    const v5 = `sha256:${'7'.repeat(64)}`
+    await writeImageCompressedPreview(dir, v5, payload, {
+      nowMs: nowMs + 20_000,
+      prune: { maxFiles: 2, maxTotalBytes: 1024 * 1024, maxAgeMs: 30 * day },
+    })
+    expect(existsSync(imagePreviewPath(dir, v4))).toBe(false)
+    expect(existsSync(imagePreviewPath(dir, v3))).toBe(true)
+    expect(existsSync(imagePreviewPath(dir, v5))).toBe(true)
+  })
+
+  it('never evicts a protected variant even when its single-file size exceeds maxTotalBytes', async () => {
+    const big = new Uint8Array(512)
+    big.set(JPEG, 0)
+    await writeImageCompressedPreview(dir, VARIANT_ID, big, {
+      prune: { maxTotalBytes: 100, maxFiles: 1 },
+    })
+    expect(existsSync(imagePreviewPath(dir, VARIANT_ID))).toBe(true)
   })
 })
 

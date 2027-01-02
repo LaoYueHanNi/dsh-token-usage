@@ -9,12 +9,17 @@ const appendGate = vi.hoisted(() => ({
   matcher: undefined as ((path: string) => boolean) | undefined,
   entered: undefined as (() => void) | undefined,
   wait: undefined as Promise<void> | undefined,
+  onReadFile: undefined as ((path: string) => void) | undefined,
 }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return {
     ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      appendGate.onReadFile?.(String(args[0]))
+      return actual.readFile(...args)
+    },
     appendFile: async (...args: Parameters<typeof actual.appendFile>) => {
       const target = String(args[0])
       if (appendGate.matcher?.(target)) {
@@ -1899,6 +1904,81 @@ describe('ImageCompressionLog lazy dir resolution & migration safety', () => {
       expect(calls).toHaveLength(1)
     } finally {
       await fork.dispose()
+    }
+  })
+
+  it('caches parsed ImageCompressionLog entries in memory, incrementally indexes appends, and reloads on external writes or dir flips', async () => {
+    const dirA = await mkdtemp(join(tmpdir(), 'dsh-img-cache-a-'))
+    const dirB = await mkdtemp(join(tmpdir(), 'dsh-img-cache-b-'))
+    let activeDir = dirA
+    const log = new ImageCompressionLog(() => activeDir)
+    const { appendFile: fsAppendFile, unlink } = await import('node:fs/promises')
+    let ledgerReads = 0
+    appendGate.onReadFile = (path) => {
+      if (path.endsWith(IMAGE_COMPRESSIONS_FILE)) ledgerReads += 1
+    }
+
+    try {
+      // Missing file: zero readFile calls on repeated checks.
+      expect(await log.readAll()).toEqual([])
+      expect(await log.readForSessions(['sess-1'])).toEqual([])
+      expect(ledgerReads).toBe(0)
+
+      // First append transitions cached state from 'missing' -> 'loaded' incrementally.
+      const rec1 = { ...makeCompressionRecord('img-1', 1_000), sessionId: 'sess-1' }
+      const rec2 = { ...makeCompressionRecord('img-2', 2_000), sessionId: 'sess-2' }
+      await log.append(rec1)
+      await log.append(rec2)
+      expect((await log.readAll()).map(r => r.attachmentId)).toEqual(['img-1', 'img-2'])
+      expect((await log.readForSessions(['sess-1'])).map(r => r.attachmentId)).toEqual(['img-1'])
+      expect((await log.readForSessions(['sess-2'])).map(r => r.attachmentId)).toEqual(['img-2'])
+      expect(ledgerReads).toBe(0)
+
+      // Fresh instance cold-reads disk once, then serves repeated reads from memory.
+      const fresh = new ImageCompressionLog(() => activeDir)
+      expect((await fresh.readAll()).map(r => r.attachmentId)).toEqual(['img-1', 'img-2'])
+      expect(ledgerReads).toBe(1)
+      expect((await fresh.readAll()).map(r => r.attachmentId)).toEqual(['img-1', 'img-2'])
+      expect((await fresh.readForSessions(['sess-1'])).map(r => r.attachmentId)).toEqual(['img-1'])
+      expect(ledgerReads).toBe(1)
+
+      // Mutating a returned copy must never corrupt the internal cache.
+      const returned = (await fresh.readAll()) as ImageCompressionLogRecord[]
+      returned.pop()
+      expect((await fresh.readAll()).map(r => r.attachmentId)).toEqual(['img-1', 'img-2'])
+      expect(ledgerReads).toBe(1)
+
+      // Appending through `fresh` updates its cache in place with zero extra readFile.
+      const rec3 = { ...makeCompressionRecord('img-3', 3_000), sessionId: 'sess-1' }
+      await fresh.append(rec3)
+      expect((await fresh.readForSessions(['sess-1'])).map(r => r.attachmentId)).toEqual(['img-1', 'img-3'])
+      expect(ledgerReads).toBe(1)
+
+      // External write changes file stat signature -> reloads from disk automatically.
+      const externalRec = { ...makeCompressionRecord('img-ext', 4_000), sessionId: 'sess-3' }
+      await fsAppendFile(join(dirA, IMAGE_COMPRESSIONS_FILE), `${JSON.stringify(externalRec)}\n`, 'utf8')
+      expect((await fresh.readAll()).map(r => r.attachmentId)).toEqual(['img-1', 'img-2', 'img-3', 'img-ext'])
+      expect(ledgerReads).toBe(2)
+
+      // Explicit clear() forces a fresh read from disk.
+      fresh.clear()
+      expect((await fresh.readAll()).map(r => r.attachmentId)).toEqual(['img-1', 'img-2', 'img-3', 'img-ext'])
+      expect(ledgerReads).toBe(3)
+
+      // Directory switch resets cache to the new directory.
+      const recB = { ...makeCompressionRecord('img-b', 5_000), sessionId: 'sess-b' }
+      await fsAppendFile(join(dirB, IMAGE_COMPRESSIONS_FILE), `${JSON.stringify(recB)}\n`, 'utf8')
+      activeDir = dirB
+      expect((await fresh.readAll()).map(r => r.attachmentId)).toEqual(['img-b'])
+      expect(ledgerReads).toBe(4)
+
+      // External file deletion falls back cleanly to empty.
+      await unlink(join(dirB, IMAGE_COMPRESSIONS_FILE))
+      expect(await fresh.readAll()).toEqual([])
+    } finally {
+      appendGate.onReadFile = undefined
+      await rm(dirA, { recursive: true, force: true })
+      await rm(dirB, { recursive: true, force: true })
     }
   })
 })

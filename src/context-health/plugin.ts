@@ -28,7 +28,7 @@ import {
 } from './contract.ts'
 import { ActiveCompactionCoordinator } from './coordinator.ts'
 import { buildGlobalImageCompressionOverview, ImageCompressionLog } from './image-compression-log.ts'
-import { writeImageCompressedPreview } from './image-compression-preview.ts'
+import { pruneImageCompressedPreviews, writeImageCompressedPreview } from './image-compression-preview.ts'
 import {
   IMAGE_COMPRESSION_PRESETS,
   isImageCompressionPreset,
@@ -349,6 +349,14 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
   const advisoryLog = new ContextAdvisoryLog(() => core.getDataDir(), logger)
   const imageCompressionLog = new ImageCompressionLog(() => core.getDataDir(), logger)
   let flushImagePreviews: (() => Promise<void>) | undefined
+  // One-shot background retention pass at startup so expired previews are
+  // reclaimed even when image compression is later disabled or idle. Tracked
+  // inside `flushLogs()` so data-directory migration never races with pruning.
+  const startupPruneTask = pruneImageCompressedPreviews(core.getDataDir()).catch((err: unknown) => {
+    logger.warn(
+      `[token-usage-context-health] startup preview prune failed: ${err instanceof Error ? err.message : String(err)}`,
+    )
+  })
 
   const provider: ContextHealthProvider = {
     isEnabled: isHealthEnabled,
@@ -369,12 +377,14 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
       await Promise.all([
         imageCompressionLog.flush(),
         advisoryLog.flush(),
+        startupPruneTask,
         flushImagePreviews?.() ?? Promise.resolve(),
       ])
     },
     clear: () => {
       healthService.clear()
       advisoryLog.clear()
+      imageCompressionLog.clear()
     },
   }
 
@@ -382,6 +392,7 @@ export function apply(ctx: Context, config: ContextHealthPluginConfig = {}): voi
   ctx.effect(() => core.onInvalidated(() => {
     healthService.clear()
     advisoryLog.clear()
+    imageCompressionLog.clear()
   }), 'token-usage-context-health: invalidation hook')
 
   const coordinator = new ActiveCompactionCoordinator({

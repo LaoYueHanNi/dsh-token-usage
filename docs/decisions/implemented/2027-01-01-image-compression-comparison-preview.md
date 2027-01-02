@@ -16,7 +16,8 @@ Status: implemented
    - 解释性文案收敛到标题右侧的 `?`（复用 `HoverHint`）；图片加载失败时对应位置常驻显示「预览不可用，原图或压缩缓存可能已被清理。」。
 2. **对比数据来源：原图走 DSH 附件服务，压缩图走插件自有副本并兼容旧缓存**（[image-compression-preview.ts](../../../src/context-health/image-compression-preview.ts)）：
    - 原图：由 `image-compressions.jsonl` 记录重建 `ImageAttachmentRef`，通过 `ctx.attachments.readImage(ref)` 读取并校验；旧记录缺少原图媒体类型时，从 `imageHostPath` 指向的宿主附件对象读取并按文件头嗅探格式。
-   - 压缩图：`mountRequestImageCompression` 在首次压缩（`kind: 'compressed'`）且拿到 `data` 字节时，额外原子写入 `<dataDir>/image-previews/<variantId sha256>`（无扩展名，文件名即 64 位十六进制哈希；幂等，已有则保留）；不重新调用 `readImageRequest`，因此不依赖预设或编码器的当前状态。
+   - 压缩图：`mountRequestImageCompression` 在首次压缩（`kind: 'compressed'`）且拿到 `data` 字节时，额外原子写入 `<dataDir>/image-previews/<variantId sha256>`（无扩展名，文件名即 64 位十六进制哈希；幂等，已有则保留内容并刷新 mtime 以保鲜跨会话复用热图）；不重新调用 `readImageRequest`，因此不依赖预设或编码器的当前状态。
+   - 有界自动滚动清理：`image-previews/` 实行自动有界淘汰（默认保留 30 天 TTL、总容量上限 100 MiB、文件数上限 500，同时回收超过 1 小时的崩溃遗留 `.tmp` 文件，绝不触碰未知用户文件）；启动时后台执行一次并纳入 `flushLogs()` 等待链，运行期写入新预览按目录节流（每 8 次新写或间隔 60 秒）触发并保护刚写入的 `variantId`，确保目录迁移前所有写入与清理均已静止。
    - 旧记录（升级前产生，无插件副本）回退读取 DSH 可丢弃缓存 `<dshHome>/cache/attachments/request-images/<2位>/<variantId hash>`（由 `imageHostPath` 向上推导同一 DSH home）；读不到时返回不可用。
    - 压缩日志记录新增可选字段 `originalMediaType`（原附件媒体类型），读取旧行时兼容缺省；历史事件解码与 `SessionImageCompressionSummaryItem` 不变。
 3. **受控的预览路由**（[image-compression-preview-route.ts](../../../src/image-compression-preview-route.ts)，路径常量 `IMAGE_PREVIEW_PATH` 位于 [wire.ts](../../../src/wire.ts)）：
@@ -37,7 +38,7 @@ Status: implemented
 ## Consequences
 
 - 代价：
-  - 首次压缩多一次压缩字节副本写入 `image-previews/`（压缩后大小，通常几十到几百 KB），当前不做自动清理，与台账一同增长；迁移和手动备份会一并携带。
+  - 首次压缩多一次压缩字节副本写入 `image-previews/`（压缩后大小，通常几十到几百 KB），按 30 天 TTL / 100 MiB / 500 文件自动滚动淘汰最旧预览（仅保留近期对比缓存，避免长期无限增长与拖慢迁移），迁移和手动备份会一并携带当前留存文件。
   - 打开对比弹窗会按需发起两个带准入的图片请求；不可用（文件被清理/旧记录无缓存）时只能回退提示。
   - 对比预览仅在压缩明细有记录时可用；聊天界面的原图展示链路保持不变。
 - 换来：
