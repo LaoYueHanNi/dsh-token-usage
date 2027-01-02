@@ -1040,10 +1040,12 @@ export interface CardState {
   overridden: Record<CardField, boolean>
   /** Whether the form holds an edit that a save would write. */
   dirty: boolean
-  /** Whether a TEXT field holds an unsaved edit. The pricing-sync gate reads
-   * this, not `dirty`: the staged pin toggle has no say over the pricing
-   * source, so it must not block a sync. */
+  /** Whether a TEXT field holds an unsaved edit. */
   textDirty: boolean
+  /** Whether a pricing-source field (`path` or `pricingRegion`) holds an unsaved
+   * edit; gates the manual pricing-sync button without false positives from
+   * unrelated fields such as `updateChannel`. */
+  pricingSyncDirty?: boolean
   /** Whether a save is crossing the wire. */
   saving: boolean
   /** Whether the last save did not land as staged; cleared by the next edit or save. */
@@ -2057,6 +2059,7 @@ export class CardForm {
     const fields = {} as Record<CardField, string>
     const overridden = {} as Record<CardField, boolean>
     let textDirty = false
+    let pricingSyncDirty = false
     for (const field of CARD_FIELDS) {
       fields[field] = this.textOf(field)
       // A staged edit answers for itself, so the override badge previews the
@@ -2066,6 +2069,7 @@ export class CardForm {
         : this.stored(field)
       if (this.drafts[field] !== undefined && this.drafts[field] !== this.effectiveOf(field)) {
         textDirty = true
+        if (field === 'path' || field === 'pricingRegion') pricingSyncDirty = true
       }
     }
     const activeCurrency: DisplayCurrency = fields.pricingRegion === 'overseas' ? 'USD' : 'CNY'
@@ -2155,6 +2159,7 @@ export class CardForm {
         || budgetEval.dirty
         || alertsEval.dirty,
       textDirty,
+      pricingSyncDirty,
       saving: this.saving,
       failed: this.failed,
       refusal: this.refusal,

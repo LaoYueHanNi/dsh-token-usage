@@ -115,7 +115,10 @@ export function MenuSelect({
         pinned.push(option)
         continue
       }
-      if (q === '' || option.label.toLowerCase().includes(q) || option.value.toLowerCase().includes(q)) {
+      // Skip internal NUL-prefixed sentinel values (e.g. `\u0000untitled`) so
+      // searching English tokens never matches localized labels unexpectedly.
+      const searchableValue = option.value.startsWith('\u0000') ? '' : option.value.toLowerCase()
+      if (q === '' || option.label.toLowerCase().includes(q) || searchableValue.includes(q)) {
         regular.push(option)
       }
     }
@@ -279,6 +282,7 @@ export function MenuSelect({
 
   // Roving keys on the panel (events bubble from the search box or option buttons).
   const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       moveFocus((searchable ? activeIndex : focusIndexRef.current) + 1)

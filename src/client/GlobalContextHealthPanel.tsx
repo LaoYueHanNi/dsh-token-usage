@@ -462,15 +462,14 @@ export function GlobalAdvisorySection({
   const [page, setPage] = useState(1)
   const [expandedSessions, setExpandedSessions] = useState<ReadonlySet<string>>(() => new Set())
   const [detailState, setDetailState] = useState<{ row: GlobalAdvisoryRow; anchorEl: HTMLElement } | null>(null)
+  const advGroupsRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setPage(1)
     setDetailState(null)
-  }, [filter, advisories.total])
-
-  useEffect(() => {
     setExpandedSessions(new Set())
-  }, [filter])
+    if (advGroupsRef.current !== null) advGroupsRef.current.scrollTop = 0
+  }, [filter, advisories])
 
   const filtered = useMemo(() => {
     if (filter === 'all') return advisories.rows
@@ -600,7 +599,12 @@ export function GlobalAdvisorySection({
         )
         : (
           <>
-            <div className={styles['advGroups']} role="list" aria-label={t('globalContext.advisories.title')}>
+            <div
+              ref={advGroupsRef}
+              className={styles['advGroups']}
+              role="list"
+              aria-label={t('globalContext.advisories.title')}
+            >
               {visibleGroups.map(group => {
                 const openable = canOpen(group.sessionId)
                 const expanded = expandedSessions.has(group.sessionId)
@@ -702,11 +706,12 @@ export function GlobalAdvisorySection({
                     type="button"
                     className={styles['pageBtn']}
                     disabled={currentPage <= 1}
-                  onClick={() => {
-                    setDetailState(null)
-                    setExpandedSessions(new Set())
-                    setPage(p => Math.max(1, p - 1))
-                  }}
+                    onClick={() => {
+                      setDetailState(null)
+                      setExpandedSessions(new Set())
+                      setPage(p => Math.max(1, p - 1))
+                      if (advGroupsRef.current !== null) advGroupsRef.current.scrollTop = 0
+                    }}
                   >
                     {t('globalContext.list.prevPage')}
                   </button>
@@ -714,11 +719,12 @@ export function GlobalAdvisorySection({
                     type="button"
                     className={styles['pageBtn']}
                     disabled={currentPage >= totalPages}
-                  onClick={() => {
-                    setDetailState(null)
-                    setExpandedSessions(new Set())
-                    setPage(p => Math.min(totalPages, p + 1))
-                  }}
+                    onClick={() => {
+                      setDetailState(null)
+                      setExpandedSessions(new Set())
+                      setPage(p => Math.min(totalPages, p + 1))
+                      if (advGroupsRef.current !== null) advGroupsRef.current.scrollTop = 0
+                    }}
                   >
                     {t('globalContext.list.nextPage')}
                   </button>
@@ -768,7 +774,9 @@ export interface AbnormalProjectGroup {
 
 /** Project bucket of one abnormal row: directory tail after worktree folding. */
 function abnormalProjectKeyOf(row: GlobalAbnormalSessionRow): string {
-  return row.cwd === undefined ? UNASSIGNED_PROJECT_KEY : dirTailOf(belongedCwdOf(row.cwd))
+  if (row.cwd === undefined || row.cwd.trim() === '') return UNASSIGNED_PROJECT_KEY
+  const tail = dirTailOf(belongedCwdOf(row.cwd))
+  return tail === '' ? UNASSIGNED_PROJECT_KEY : tail
 }
 
 /** Group abnormal sessions by project, preserving each group's first-seen order
@@ -780,12 +788,14 @@ export function groupAbnormalRowsByProject(
 ): readonly AbnormalProjectGroup[] {
   const groups = new Map<string, { key: string; label: string | undefined; title: string | undefined; rows: GlobalAbnormalSessionRow[] }>()
   for (const row of rows) {
-    const owned = row.cwd === undefined ? undefined : belongedCwdOf(row.cwd)
-    const label = owned === undefined ? undefined : dirTailOf(owned)
+    const hasCwd = row.cwd !== undefined && row.cwd.trim() !== ''
+    const owned = hasCwd ? belongedCwdOf(row.cwd!) : undefined
+    const rawLabel = owned === undefined ? undefined : dirTailOf(owned)
+    const label = rawLabel !== undefined && rawLabel !== '' ? rawLabel : undefined
     const key = abnormalProjectKeyOf(row)
     let group = groups.get(key)
     if (group === undefined) {
-      group = { key, label, title: owned, rows: [] }
+      group = { key, label, title: label !== undefined ? owned : undefined, rows: [] }
       groups.set(key, group)
     }
     group.rows.push(row)
@@ -1147,9 +1157,11 @@ export function GlobalContextHealthPanel({
   const [page, setPage] = useState(1)
   const [switchDialogRow, setSwitchDialogRow] = useState<GlobalAbnormalSessionRow | null>(null)
   const listSectionRef = useRef<HTMLElement | null>(null)
+  const rowsListRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setPage(1)
+    if (rowsListRef.current !== null) rowsListRef.current.scrollTop = 0
   }, [overview, reasonFilter, severityFilter, reviewSort, projectFilter])
 
   const total = overview?.totalSessions ?? 0
@@ -1181,16 +1193,20 @@ export function GlobalContextHealthPanel({
       .sort((a, b) => a.label.localeCompare(b.label))
   }, [reasonMatchedRows, t])
 
+  const effectiveProjectFilter = projectFilter !== '' && projectOptions.some(option => option.value === projectFilter)
+    ? projectFilter
+    : ''
+
   useEffect(() => {
-    if (projectFilter !== '' && !projectOptions.some(option => option.value === projectFilter)) {
+    if (projectFilter !== '' && effectiveProjectFilter === '') {
       setProjectFilter('')
     }
-  }, [projectFilter, projectOptions])
+  }, [projectFilter, effectiveProjectFilter])
 
   const projectMatchedRows = useMemo<readonly GlobalAbnormalSessionRow[]>(() => {
-    if (projectFilter === '') return reasonMatchedRows
-    return reasonMatchedRows.filter(row => abnormalProjectKeyOf(row) === projectFilter)
-  }, [reasonMatchedRows, projectFilter])
+    if (effectiveProjectFilter === '') return reasonMatchedRows
+    return reasonMatchedRows.filter(row => abnormalProjectKeyOf(row) === effectiveProjectFilter)
+  }, [reasonMatchedRows, effectiveProjectFilter])
 
   const filteredRows = useMemo<readonly GlobalAbnormalSessionRow[]>(() => {
     const base = severityFilter === 'all'
@@ -1219,6 +1235,7 @@ export function GlobalContextHealthPanel({
     const clamped = Math.min(Math.max(1, next), totalPages)
     if (clamped === currentPage) return
     setPage(clamped)
+    if (rowsListRef.current !== null) rowsListRef.current.scrollTop = 0
     listSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
   }
 
@@ -1472,10 +1489,11 @@ export function GlobalContextHealthPanel({
                 ariaLabel={t('globalContext.list.projectFilter')}
                 grow
                 compact
+                floating
                 searchable
                 searchPlaceholder={t('globalContext.list.projectSearch')}
                 emptyText={t('globalContext.list.projectSearchEmpty')}
-                value={projectFilter}
+                value={effectiveProjectFilter}
                 options={[{ value: '', label: t('filter.allProjects') }, ...projectOptions]}
                 onChange={setProjectFilter}
               />
@@ -1535,6 +1553,7 @@ export function GlobalContextHealthPanel({
               : (
                 <>
                   <div
+                    ref={rowsListRef}
                     className={fullPage ? `${styles['rows']} ${styles['rowsExpanded']}` : styles['rows']}
                     role="list"
                     aria-label={t('globalContext.list.title')}

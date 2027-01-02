@@ -12,7 +12,7 @@
 import type { RefObject } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ActivityInsights, AuxSummary, CostState, CostedModelRow, CostedProviderRow, ModelResolution, PricingTable, SessionUsageRow, WebSearchSummary } from '../wire.ts'
+import type { ActivityInsights, AuxSummary, CostState, CostedModelRow, CostedProviderRow, ModelPricingDetail, ModelResolution, PricingTable, SessionUsageRow, WebSearchSummary } from '../wire.ts'
 import { ActivityInsightsCard } from './ActivityInsightsCard.tsx'
 import { OverheadRows } from './OverheadRows.tsx'
 import { UsageRows, RowSortControl, PerfToggle, PerfSpeedControl, PerfSpeedHint, AbnormalFilterToggle } from './UsageRows.tsx'
@@ -88,6 +88,7 @@ export interface DashboardCardsProps {
   /** Usage-habit insights (activity habits card; omitted on legacy payloads). */
   activity?: ActivityInsights | undefined
   pricing: PricingTable
+  pricingModels?: Readonly<Record<string, ModelPricingDetail>> | undefined
   costState: CostState
   view: CurrencyView
   t: TranslateNS<'token-usage'>
@@ -95,7 +96,7 @@ export interface DashboardCardsProps {
   sessionListed?: ((id: string) => boolean) | undefined
   onSessionOpen?: ((id: string) => void) | undefined
   onToggleModel?: ((model: string) => void) | undefined
-  onModelName?: ((model: string) => void) | undefined
+  onModelName?: ((model: string, providerId?: string) => void) | undefined
   /** Server-reported unpriced models excluding models only appearing under excluded-cost providers. */
   unpricedModels?: readonly string[] | undefined
   /** Immediate serialized toggle for provider cost inclusion; omitted when config is read-only/unavailable. */
@@ -142,6 +143,7 @@ export function DashboardCards({
   web,
   activity,
   pricing,
+  pricingModels,
   costState,
   view,
   t,
@@ -280,6 +282,7 @@ export function DashboardCards({
           perfView={modelPerfView}
           perfSpeedMode={modelPerfSpeedMode}
           pricing={pricing}
+          pricingModels={pricingModels}
           modelResolutions={modelResolutions}
           costState={costState}
           view={view}

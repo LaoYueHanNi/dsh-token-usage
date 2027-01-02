@@ -14,7 +14,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { IMAGE_PREVIEW_PATH } from '../wire.ts'
 import type { ImageCompressedRecord } from './ImageCompressedViews.tsx'
@@ -126,6 +126,19 @@ export function ImageCompressionCompareDialog({
   const originalAlt = t('imageComp.compare.imageAltOriginal', { title })
   const compressedAlt = t('imageComp.compare.imageAltCompressed', { title })
   const sliderBlocked = failed.original || failed.compressed
+  const hasNaturalDims = record.originalWidth > 0 && record.originalHeight > 0
+  // Cap both side-by-side images to the original's natural pixels while still
+  // letting a downscaled compressed image match the original's display box.
+  const sideImageCapStyle: CSSProperties | undefined = hasNaturalDims
+    ? { maxWidth: `min(100%, ${String(record.originalWidth)}px)`, maxHeight: `min(100%, ${String(record.originalHeight)}px)` }
+    : undefined
+  const sliderBoxStyle: CSSProperties | undefined = hasNaturalDims
+    ? ({
+      '--img-ratio': String(record.originalWidth / record.originalHeight),
+      maxWidth: `min(100%, ${String(record.originalWidth)}px)`,
+      maxHeight: `min(100%, ${String(record.originalHeight)}px)`,
+    } as CSSProperties)
+    : undefined
 
   return (
     <dialog
@@ -228,6 +241,7 @@ export function ImageCompressionCompareDialog({
                       src={originalUrl}
                       alt={originalAlt}
                       draggable={false}
+                      style={sideImageCapStyle}
                       onError={() => { markFailed('original') }}
                     />
                   )}
@@ -247,6 +261,7 @@ export function ImageCompressionCompareDialog({
                       src={compressedUrl}
                       alt={compressedAlt}
                       draggable={false}
+                      style={sideImageCapStyle}
                       onError={() => { markFailed('compressed') }}
                     />
                   )}
@@ -259,12 +274,13 @@ export function ImageCompressionCompareDialog({
             {sliderBlocked
               ? <span className={css['unavailable']}>{t('imageComp.compare.unavailable')}</span>
               : (
-                <div className={css['sliderBox']}>
+                <div className={css['sliderBox']} style={sliderBoxStyle}>
                   <img
                     className={css['sliderImage']}
                     src={compressedUrl}
                     alt={compressedAlt}
                     draggable={false}
+                    style={{ clipPath: `inset(0 0 0 ${String(split)}%)` }}
                     onError={() => { markFailed('compressed') }}
                   />
                   <img

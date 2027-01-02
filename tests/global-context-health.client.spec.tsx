@@ -1121,4 +1121,72 @@ describe('groupAbnormalRowsByProject', () => {
     // Rows without cwd get a non-empty key distinct from the "all projects" value.
     expect(groups[2]?.key).not.toBe('')
   })
+
+  it('folds empty-string and whitespace cwd into the untitled bucket without colliding with all-projects', () => {
+    const groups = groupAbnormalRowsByProject([
+      row('s1', ''),
+      row('s2', '   '),
+      row('s3'),
+    ])
+    expect(groups).toHaveLength(1)
+    expect(groups[0]?.label).toBeUndefined()
+    expect(groups[0]?.key).not.toBe('')
+    expect(groups[0]?.rows.map(r => r.sessionId)).toEqual(['s1', 's2', 's3'])
+  })
+
+  it('resets list scrollTop on pagination, skips sentinel values in search, and ignores IME Enter while composing', () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      sessionId: `sess-scroll-${String(i + 1)}`,
+      title: `会话 ${String(i + 1)}`,
+      cwd: i === 0 ? '' : '/code/project-a',
+      modelSummary: 'deepseek-chat',
+      healthLevel: 'critical' as const,
+      triggerReason: 'axis-rot' as const,
+      currency: 'CNY' as const,
+      pricingReliable: true,
+      extraLossTotal: 1,
+      oldToolReread: 1,
+      cacheMissDiff: 0,
+      retryCost: 0,
+      activeContextTokens: 80_000,
+      contextWindow: 128_000,
+      effectivePressure: 0.62,
+      oldToolRatio: 0.5,
+      prefixRetention: 0.9,
+      latestCompactionPageFaults: 0,
+      modelSwitchCount: 0,
+      lastTime: now - i * 1_000,
+    }))
+    const overview: GlobalContextHealthOverview = {
+      totalSessions: 12,
+      scannedSessions: 12,
+      unscannedSessions: 0,
+      distribution: { ok: 0, warn: 0, critical: 12 },
+      extraLossByCurrency: [],
+      unpricedAbnormalCount: 0,
+      aggregates: { avgOldToolRatio: 0.5, avgCacheReuseRate: 0.9, highPressureSessionCount: 0 },
+      abnormalSessions: rows,
+      abnormalTotalCount: 12,
+    }
+    const { container } = render(<GlobalContextHealthPanel overview={overview} fullPage t={t} />)
+
+    // Pagination resets internal list scrollTop back to 0.
+    const listEl = container.querySelector('[role="list"]') as HTMLDivElement
+    listEl.scrollTop = 240
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect(listEl.scrollTop).toBe(0)
+
+    // Searching English internal sentinel "untitled" must not match the Chinese "未指定目录" label,
+    // and pressing Enter while IME is composing must not commit/close the dropdown.
+    fireEvent.click(screen.getByRole('button', { name: '按项目筛选' }))
+    const searchInput = screen.getByPlaceholderText('搜索项目…')
+    fireEvent.change(searchInput, { target: { value: 'untitled' } })
+    expect(screen.queryByRole('option', { name: '未指定目录' })).toBeNull()
+
+    fireEvent.change(searchInput, { target: { value: 'project-a' } })
+    const composingEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(composingEnter, 'isComposing', { value: true })
+    searchInput.dispatchEvent(composingEnter)
+    expect(screen.getByPlaceholderText('搜索项目…')).toBeTruthy()
+  })
 })

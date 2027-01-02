@@ -296,8 +296,9 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
   // The simulated-cost column's sort: default family order, then a
   // three-state cycle (desc → asc → back to family) on header clicks.
   const [sortMode, setSortMode] = useState<'family' | 'cost-desc' | 'cost-asc'>('family')
-  // The drilled-in model whose full price table is open above the overview.
-  const [detail, setDetail] = useState<PricingOverviewModel | null>(null)
+  // The drilled-in model (plus optional clicked provider tab) whose full price
+  // table is open above the overview.
+  const [detail, setDetail] = useState<{ model: PricingOverviewModel; providerId?: string } | null>(null)
   const [associationsOpen, setAssociationsOpen] = useState(false)
   const [customPricingOpen, setCustomPricingOpen] = useState(false)
   // The wall clock the effective-world hits are judged at: taken once on
@@ -376,6 +377,7 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
           hasAnySlotOverride: anySlot,
           specials: providerNodes.map(item => ({
             kind: 'provider' as const,
+            providerId: item.providerId as string | undefined,
             providerLabel: item.label,
             providerPeak: item.node.activeSlotIndex >= 0,
             tier: undefined as ContextTier | undefined,
@@ -398,18 +400,19 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
         hasAnySlotOverride: false,
         specials: [
           ...(node.tier !== undefined
-            ? [{ kind: 'tier' as const, providerLabel: undefined as string | undefined, providerPeak: false, tier: node.tier, slot: undefined as DailySlot | undefined, rates: node.tier.rates, cost: simCostOf(scenario, node.tier.rates) }]
+            ? [{ kind: 'tier' as const, providerId: undefined as string | undefined, providerLabel: undefined as string | undefined, providerPeak: false, tier: node.tier, slot: undefined as DailySlot | undefined, rates: node.tier.rates, cost: simCostOf(scenario, node.tier.rates) }]
             : []),
           ...(isPeakNow
-            ? [{ kind: 'off-peak' as const, providerLabel: undefined as string | undefined, providerPeak: false, tier: undefined as ContextTier | undefined, slot: undefined as DailySlot | undefined, rates: node.baseRates, cost: simCostOf(scenario, node.baseRates) }]
+            ? [{ kind: 'off-peak' as const, providerId: undefined as string | undefined, providerLabel: undefined as string | undefined, providerPeak: false, tier: undefined as ContextTier | undefined, slot: undefined as DailySlot | undefined, rates: node.baseRates, cost: simCostOf(scenario, node.baseRates) }]
             : []),
           ...node.slots
             .filter((_, slotIndex) => slotIndex !== node.activeSlotIndex)
-            .map(slot => ({ kind: 'slot' as const, providerLabel: undefined as string | undefined, providerPeak: false, tier: undefined as ContextTier | undefined, slot, rates: slot.rates, cost: simCostOf(scenario, slot.rates) })),
+            .map(slot => ({ kind: 'slot' as const, providerId: undefined as string | undefined, providerLabel: undefined as string | undefined, providerPeak: false, tier: undefined as ContextTier | undefined, slot, rates: slot.rates, cost: simCostOf(scenario, slot.rates) })),
           ...providerEntries.map(entry => {
             const entryNode = hitNodeOf(entry.rules, ctxTokens, nowMs)
             return {
               kind: 'provider' as const,
+              providerId: entry.providerId as string | undefined,
               providerLabel: pricingProviders?.[entry.providerId]?.label ?? entry.providerId,
               providerPeak: entryNode.activeSlotIndex >= 0,
               tier: undefined as ContextTier | undefined,
@@ -676,11 +679,11 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
                           role="button"
                           tabIndex={0}
                           aria-label={t('pricing.view', { model: model.modelId })}
-                          onClick={() => setDetail(model)}
+                          onClick={() => setDetail({ model })}
                           onKeyDown={event => {
                             if (event.key === 'Enter' || event.key === ' ') {
                               event.preventDefault()
-                              setDetail(model)
+                              setDetail({ model })
                             }
                           }}
                         >
@@ -754,6 +757,32 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
                                         : special.kind === 'off-peak'
                                           ? t('pricing.offPeak')
                                           : slotCondition(special.slot!, t)
+                                    const providerId = special.kind === 'provider' ? special.providerId : undefined
+                                    if (providerId !== undefined) {
+                                      return (
+                                        <div
+                                          key={index}
+                                          role="button"
+                                          tabIndex={0}
+                                          className={`${styles['specialRow']} ${styles['specialRowClickable']}`}
+                                          aria-label={t('pricing.view', { model: `${model.modelId} · ${special.providerLabel!}` })}
+                                          onClick={() => setDetail({ model, providerId })}
+                                          onKeyDown={event => {
+                                            if (event.key === 'Enter' || event.key === ' ') {
+                                              event.preventDefault()
+                                              setDetail({ model, providerId })
+                                            }
+                                          }}
+                                        >
+                                          <span className={styles['specialLabel']}>{label}</span>
+                                          <span className={styles['specialRate']}>{specialBilled.input}</span>
+                                          <span className={styles['specialRate']}>{specialBilled.output}</span>
+                                          <span className={styles['specialRate']}>{specialBilled.cacheRead}</span>
+                                          <span className={styles['specialRate']}>{specialBilled.cacheWrite}</span>
+                                          <span className={styles['specialRate']}>{formatCost(special.cost, view)}</span>
+                                        </div>
+                                      )
+                                    }
                                     return (
                                       <div key={index} className={styles['specialRow']}>
                                         <span className={styles['specialLabel']}>{label}</span>
@@ -788,11 +817,12 @@ export function PricingOverviewDialog({ usedModels, view, onClose, t, nowMs: fix
       {detail !== null
         ? (
           <PricingDialog
-            model={detail.modelId}
-            rules={detail.rules}
-            providerOnly={detail.providerOnly}
-            providerEntries={detail.providers}
+            model={detail.model.modelId}
+            rules={detail.model.rules}
+            providerOnly={detail.model.providerOnly}
+            providerEntries={detail.model.providers}
             providers={pricingProviders}
+            initialProviderId={detail.providerId}
             view={view}
             onClose={() => setDetail(null)}
             t={t}

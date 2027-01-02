@@ -314,14 +314,14 @@ function FilterBar({
         grow
         value={filters.project}
         options={[{ value: '', label: t('filter.allProjects') }, ...projects]}
-        onChange={project => onChange({ ...filters, project }, activePreset)}
+        onChange={project => onChange({ ...filters, project })}
       />
       <MenuSelect
         ariaLabel={t('filter.provider')}
         grow
         value={filters.provider}
         options={[{ value: '', label: t('filter.allProviders') }, ...providers]}
-        onChange={provider => onChange({ ...filters, provider }, activePreset)}
+        onChange={provider => onChange({ ...filters, provider })}
       />
       {contextMode
         ? (
@@ -345,7 +345,7 @@ function FilterBar({
             grow
             value={filters.model}
             options={[{ value: '', label: t('filter.allModels') }, ...models.map(model => ({ value: model, label: model }))]}
-            onChange={model => onChange({ ...filters, model }, activePreset)}
+            onChange={model => onChange({ ...filters, model })}
           />
         )}
       {/* The tail actions of the tool row: optional CSV export menu followed
@@ -523,12 +523,17 @@ export function TokenUsageSection({
   const datePresetRef = useRef(datePreset)
   datePresetRef.current = datePreset
   const handleFilterChange = useCallback((next: Filters, presetHint?: DatePreset) => {
-    setDrillOrigin(null)
     const prev = filtersRef.current
+    const dateChanged = next.from !== prev.from || next.to !== prev.to
+    setFilters(next)
+    // Pure project / provider / model changes never alter the date range: keep
+    // any active single-day drill origin and the persisted datePreset intact
+    // (including across midnight and on overlapping boundaries like Sundays).
+    if (!dateChanged && presetHint === undefined) return
+    setDrillOrigin(null)
     const effectiveHint = presetHint !== undefined
       ? presetHint
       : (next.from === prev.from && next.to === prev.to ? datePresetRef.current : undefined)
-    setFilters(next)
     const nextPreset = detectDatePreset(next, effectiveHint)
     setDatePreset(nextPreset)
     updateUiPrefs(
@@ -651,9 +656,12 @@ export function TokenUsageSection({
   const [models, setModels] = useState<string[]>([])
   const [projects, setProjects] = useState<{ value: string; label: string }[]>([])
   const [providers, setProviders] = useState<{ value: string; label: string }[]>([])
-  // The model whose pricing dialog is open (null = none). Refetched
-  // summaries keep the dialog's rules in sync with the latest pricing.
-  const [detailModel, setDetailModel] = useState<string | null>(null)
+  // The model (plus optional provider tab) whose pricing dialog is open.
+  // Refetched summaries keep the dialog's rules in sync with the latest pricing.
+  const [detailTarget, setDetailTarget] = useState<{ model: string; providerId?: string } | null>(null)
+  const handleOpenModelPricing = useCallback((model: string, providerId?: string) => {
+    setDetailTarget(providerId !== undefined ? { model, providerId } : { model })
+  }, [])
   // The pricing-overview dialog (opened by the filter row's tail link).
   // `usedSnapshot` is taken at open time: the modal's backdrop covers the
   // filter row, so the filters cannot change while it is open and the
@@ -1221,6 +1229,7 @@ export function TokenUsageSection({
                   web={state.value.web}
                   activity={state.value.activity}
                   pricing={state.value.pricing}
+                  pricingModels={state.value.pricingModels}
                   costState={state.value.costState}
                   view={view}
                   t={t}
@@ -1228,7 +1237,7 @@ export function TokenUsageSection({
                     ? { sessionListed, onSessionOpen: handleOpenSession }
                     : {}}
                   onToggleModel={handleToggleModel}
-                  onModelName={setDetailModel}
+                  onModelName={handleOpenModelPricing}
                   unpricedModels={state.value.unpricedModels}
                   onToggleProviderCost={onToggleProviderCost}
                   onOpenSettings={openPluginSettingsAction}
@@ -1300,11 +1309,12 @@ export function TokenUsageSection({
                           perfView={detailMode === 'model' && modelPerfView}
                           perfSpeedMode={modelPerfSpeedMode}
                           pricing={state.value.pricing}
+                          pricingModels={state.value.pricingModels}
                           costState={state.value.costState}
                           view={view}
                           t={t}
                           onToggleModel={handleToggleModel}
-                          onModelName={setDetailModel}
+                          onModelName={handleOpenModelPricing}
                           unpricedModels={state.value.unpricedModels}
                           onToggleProviderCost={onToggleProviderCost}
                           {...sessionListed !== undefined && openSession !== undefined
@@ -1315,17 +1325,25 @@ export function TokenUsageSection({
                 </section>
               )
               : null}
-            {detailModel !== null && state.value.pricing[detailModel] !== undefined
-              ? (
+            {(() => {
+              if (detailTarget === null) return null
+              const detailMeta = state.value.pricingModels?.[detailTarget.model]
+              const detailRules = state.value.pricing[detailTarget.model] ?? detailMeta?.rules
+              if (detailRules === undefined) return null
+              return (
                 <PricingDialog
-                  model={detailModel}
-                  rules={state.value.pricing[detailModel]!}
+                  model={detailTarget.model}
+                  rules={detailRules}
+                  providerOnly={detailMeta?.providerOnly}
+                  providerEntries={detailMeta?.providers}
+                  providers={state.value.pricingProviders}
+                  initialProviderId={detailTarget.providerId}
                   view={view}
-                  onClose={() => setDetailModel(null)}
+                  onClose={() => setDetailTarget(null)}
                   t={t}
                 />
               )
-              : null}
+            })()}
           </>
         )}
       {shareModalOpen && (

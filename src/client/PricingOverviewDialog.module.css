@@ -4,10 +4,10 @@
  * width, the search field, and the flat family-sorted model table. */
 
 /* The overview is a wide browsing table: model + 4 rate columns + cost.
- * 780px gives all four inline simulated-cost buckets (including the longer
- * cache-read / cache-write labels) roomy equal-width inputs. */
-.overview {
-  width: min(780px, calc(100vw - 48px));
+ * Element+class outranks shared PricingDialog `.dialog`, and 880px gives
+ * multi-provider range strings (e.g. `￥4.06–￥16.80`) clean breathing room. */
+dialog.overview {
+  width: min(880px, calc(100vw - 48px));
 }
 
 .titleActions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
@@ -359,8 +359,8 @@
 .table {
   width: 100%;
   /* Six columns now (model + 4 rates + simulated cost); the floor grows
-   * so the rate figures keep their room. */
-  min-width: 560px;
+   * so multi-provider range figures never collide across adjacent cells. */
+  min-width: 720px;
   /* Fixed layout: column widths come from the header row and never move
    * with cell content, search, or the cost sort. */
   table-layout: fixed;
@@ -371,7 +371,7 @@
 
 .table th,
 .table td {
-  padding: 4px 6px;
+  padding: 4px 8px;
   text-align: right;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
   white-space: nowrap;
@@ -399,7 +399,7 @@ td.modelCell {
 }
 
 th.modelHead {
-  width: 40%;
+  width: 31%;
 }
 
 /* The simulated-cost header doubles as the sort trigger: transparent over
@@ -539,18 +539,33 @@ th.modelHead {
 
 .specialRow {
   display: grid;
-  grid-template-columns: 3.2fr 1fr 1fr 1fr 1fr 1fr;
-  gap: 4px;
+  grid-template-columns: 31% repeat(5, minmax(0, 1fr));
+  gap: 0;
   /* The label starts where the model name does (arrow column + gap),
    * left-aligned — a right-aligned long label read as a deep indent. */
-  padding: 1px 0 1px 28px;
+  padding: 2px 0 2px 24px;
   font-size: 11px;
   color: var(--dsw-alias-label-primary);
   font-variant-numeric: tabular-nums;
+  border-radius: 5px;
+}
+
+.specialRowClickable {
+  cursor: pointer;
+}
+
+.specialRowClickable:hover {
+  background: var(--dsw-interactive-bg-hover);
+}
+
+.specialRowClickable:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -1px;
 }
 
 .specialLabel {
   overflow: hidden;
+  padding-right: 8px;
   color: var(--dsw-alias-label-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -559,6 +574,7 @@ th.modelHead {
 
 .specialRate {
   overflow: hidden;
+  padding: 0 8px;
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -282,7 +282,28 @@ export function ModelPriceTable({ rules, view, t }: {
  * every close path funnels through the dialog's `close` event, which clears
  * the selection and unmounts it.
  */
-export function PricingDialog({ model, rules, view, onClose, t, providerOnly, providerEntries, providers }: {
+/** Resolve an initial provider selection against available provider entries
+ * (matching canonical id or declared aliases case-insensitively). */
+function resolveInitialProviderId(
+  initialProviderId: string | undefined,
+  providerOnly: boolean | undefined,
+  providerEntries: readonly ProviderModelRates[] | undefined,
+  providers: Readonly<Record<string, ProviderPricingMeta>> | undefined,
+): string {
+  if (providerEntries === undefined || providerEntries.length === 0) return ''
+  if (initialProviderId !== undefined && initialProviderId !== '') {
+    const needle = initialProviderId.toLowerCase()
+    const matched = providerEntries.find(entry => {
+      if (entry.providerId.toLowerCase() === needle) return true
+      const aliases = providers?.[entry.providerId]?.aliases
+      return aliases?.some(alias => alias.toLowerCase() === needle) ?? false
+    })
+    if (matched !== undefined) return matched.providerId
+  }
+  return providerOnly === true ? providerEntries[0]!.providerId : ''
+}
+
+export function PricingDialog({ model, rules, view, onClose, t, providerOnly, providerEntries, providers, initialProviderId }: {
   model: string
   rules: ModelRates
   view: CurrencyView
@@ -291,12 +312,12 @@ export function PricingDialog({ model, rules, view, onClose, t, providerOnly, pr
   providerOnly?: boolean | undefined
   providerEntries?: readonly ProviderModelRates[] | undefined
   providers?: Readonly<Record<string, ProviderPricingMeta>> | undefined
+  initialProviderId?: string | undefined
 }): ReactNode {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const closeBtnRef = useRef<HTMLButtonElement>(null)
   const [selectedProviderId, setSelectedProviderId] = useState<string>(() =>
-    providerOnly === true && providerEntries !== undefined && providerEntries.length > 0
-      ? providerEntries[0]!.providerId
-      : '',
+    resolveInitialProviderId(initialProviderId, providerOnly, providerEntries, providers),
   )
   // The backdrop-close press guard: a text-selection drag released outside
   // the dialog lands its click on the dialog element (the click fires on
@@ -307,15 +328,18 @@ export function PricingDialog({ model, rules, view, onClose, t, providerOnly, pr
   const backdropPress = useRef(false)
   useEffect(() => {
     const dialog = dialogRef.current
-    if (dialog !== null && !dialog.open) dialog.showModal()
+    if (dialog !== null && !dialog.open) {
+      dialog.showModal()
+      // Focus the close button AFTER showModal() opens the dialog so browsers
+      // never fall back to the title's `?` HoverHint on keyboard open.
+      closeBtnRef.current?.focus({ preventScroll: true })
+    }
   }, [])
   useEffect(() => {
     setSelectedProviderId(
-      providerOnly === true && providerEntries !== undefined && providerEntries.length > 0
-        ? providerEntries[0]!.providerId
-        : '',
+      resolveInitialProviderId(initialProviderId, providerOnly, providerEntries, providers),
     )
-  }, [model, providerOnly, providerEntries])
+  }, [model, providerOnly, providerEntries, providers, initialProviderId])
   const hasProviders = providerEntries !== undefined && providerEntries.length > 0
   const activeEntry = hasProviders && selectedProviderId !== ''
     ? providerEntries.find(entry => entry.providerId === selectedProviderId)
@@ -349,6 +373,7 @@ export function PricingDialog({ model, rules, view, onClose, t, providerOnly, pr
             : null}
         </span>
         <button
+          ref={closeBtnRef}
           type="button"
           className={styles['dialogClose']}
           aria-label={t('pricing.close')}

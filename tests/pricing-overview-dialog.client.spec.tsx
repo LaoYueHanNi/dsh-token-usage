@@ -233,6 +233,29 @@ describe('matchesPricingSearch', () => {
       expect(matchesPricingSearch(model, query)).toBe(false)
     }
   })
+
+  it('validates provider prefix on provider/model queries and supports partial model suffix matching', () => {
+    const providerModel: PricingOverviewModel = {
+      modelId: 'deepseek-v4.1-flash-fast',
+      family: 'deepseek',
+      aliasPatterns: ['^deepseek-v4(\\.|-)?1-flash-1214-fast$'],
+      providerOnly: true,
+      rules: RATES,
+      providers: [
+        { providerId: 'commandcode', rules: RATES },
+        { providerId: 'opencode-go', rules: CHEAP_RATES },
+      ],
+    }
+    const providers = {
+      commandcode: { label: 'Command Code', kind: 'gateway' as const, aliases: ['command-code'] },
+      'opencode-go': { label: 'OpenCode Go', kind: 'subscription' as const },
+    }
+    expect(matchesPricingSearch(providerModel, 'commandcode/deepseek', providers)).toBe(true)
+    expect(matchesPricingSearch(providerModel, 'command-code/flash-fast', providers)).toBe(true)
+    expect(matchesPricingSearch(providerModel, 'commandcode/', providers)).toBe(true)
+    expect(matchesPricingSearch(providerModel, 'fake-provider/deepseek-v4.1-flash-fast', providers)).toBe(false)
+    expect(matchesPricingSearch(MODELS[0]!, 'fake-provider/glm-4.7', providers)).toBe(false)
+  })
 })
 
 describe('PricingOverviewDialog', () => {
@@ -668,9 +691,12 @@ describe('PricingOverviewDialog', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '展开定价条件' }))
     expect(within(dialog).getByText('Command Code')).toBeTruthy()
     expect(within(dialog).getByText('OpenCode Go')).toBeTruthy()
-    // Clicking the model row opens the detail dialog with provider tabs
+    // Clicking the model row opens the detail dialog with provider tabs and focuses the close button (not the `?` hint)
     fireEvent.click(within(dialog).getByRole('button', { name: '查看 deepseek-v4.1-flash-fast 定价' }))
     const detail = await screen.findByRole('dialog', { name: '模型定价' })
+    const closeBtn = within(detail).getByRole('button', { name: '关闭' })
+    expect(document.activeElement).toBe(closeBtn)
+    expect(screen.queryByRole('tooltip')).toBeNull()
     const ccTab = within(detail).getByRole('tab', { name: 'Command Code' })
     const goTab = within(detail).getByRole('tab', { name: 'OpenCode Go' })
     expect(ccTab.getAttribute('aria-selected')).toBe('true')
@@ -678,5 +704,13 @@ describe('PricingOverviewDialog', () => {
     fireEvent.click(goTab)
     expect(goTab.getAttribute('aria-selected')).toBe('true')
     expect(within(detail).getByText('￥2.10')).toBeTruthy()
+
+    // Close detail, then click an expanded provider subrow directly to open straight to that provider tab
+    fireEvent.click(closeBtn)
+    expect(screen.queryByRole('dialog', { name: '模型定价' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: '查看 deepseek-v4.1-flash-fast · OpenCode Go 定价' }))
+    const directDetail = await screen.findByRole('dialog', { name: '模型定价' })
+    expect(within(directDetail).getByRole('tab', { name: 'OpenCode Go' }).getAttribute('aria-selected')).toBe('true')
+    expect(within(directDetail).getByText('￥2.10')).toBeTruthy()
   })
 })

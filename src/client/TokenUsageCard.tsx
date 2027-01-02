@@ -134,11 +134,12 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
 
   // Track the last committed pricingRegion so an unsaved region switch draft
   // can surface a gentle notice inside the budget management dialog.
+  const pricingSyncDirty = state.pricingSyncDirty ?? state.textDirty
   const committedRegionRef = useRef<string>(state.fields.pricingRegion)
-  if (state.available && !state.textDirty) {
+  if (state.available && !pricingSyncDirty) {
     committedRegionRef.current = state.fields.pricingRegion
   }
-  const regionDraftPending = state.available && state.textDirty && state.fields.pricingRegion !== committedRegionRef.current
+  const regionDraftPending = state.available && pricingSyncDirty && state.fields.pricingRegion !== committedRegionRef.current
 
   if (!state.available) return null
   if (!onPage) {
@@ -308,6 +309,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
             value={state.fields.pricingRegion}
             disabled={lockInput}
             fullWidth
+            floating
             options={[
               { value: '', label: t('card.regionDefault') },
               { value: 'domestic', label: t('card.region.domestic') },
@@ -315,7 +317,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
             ]}
             onChange={next => { props.editField('pricingRegion', next) }}
           />
-          <PricingSyncButton disabled={lockInput || state.saving || state.textDirty} dirty={state.textDirty} t={t} />
+          <PricingSyncButton disabled={lockInput || state.saving || pricingSyncDirty} dirty={pricingSyncDirty} t={t} />
         </div>
       </div>
       <div className={css.field}>
@@ -331,6 +333,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
           value={state.sidebarEntryMode}
           disabled={lockInput}
           fullWidth
+          floating
           options={[
             { value: 'more', label: t('card.sidebarEntry.more') },
             { value: 'pinned', label: t('card.sidebarEntry.pinned') },
@@ -448,6 +451,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
                         value={imageCompressionPreset}
                         disabled={lockHealthInput}
                         fullWidth
+                        floating
                         options={[
                           { value: 'compact', label: t('card.imageCompression.preset.compact') },
                           { value: 'balanced', label: t('card.imageCompression.preset.balanced') },
@@ -749,7 +753,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
           <button
             type="button"
             className={css.actionButton}
-            disabled={fullSyncRunning}
+            disabled={fullSyncRunning || migrating}
             onClick={() => { void startFullSync() }}
           >
             {t(fullSyncRunning ? 'card.fullSync.running' : 'card.fullSync.button')}
@@ -832,6 +836,7 @@ export function TokenUsageCard(props: TokenUsageCardProps) {
           value={state.fields.updateChannel === 'auto' ? '' : state.fields.updateChannel}
           disabled={lockInput}
           fullWidth
+          floating
           options={[
             { value: '', label: t('card.updateChannel.auto') },
             { value: 'latest', label: t('card.updateChannel.latest') },

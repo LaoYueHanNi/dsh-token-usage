@@ -7,7 +7,7 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
-  container-type: inline-size;
+  container: gch-root / inline-size;
 }
 
 .compact {
@@ -1424,19 +1424,36 @@
   background: light-dark(#2563eb, #60a5fa);
 }
 
-@container (max-width: 959px) {
+@container gch-root (max-width: 959px) {
   .detailGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Release the single-viewport height cap once stacked vertically so narrow
+   * screens do not trap two nested full-height scroll boxes. */
+  .detailGridFullPage .listSection,
+  .detailGridFullPage .advisorySection {
+    max-height: none;
+  }
+
+  .detailGridFullPage .rowsExpanded,
+  .detailGridFullPage .advGroups {
+    overflow-y: visible;
+  }
+}
+
+@container gch-root (max-width: 640px) {
+  .kpiGrid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@container (max-width: 640px) {
+/* Card-local breakpoints: keep 4-column advisory KPIs in standard desktop
+ * two-column layouts (~480–620px cards) and only fold to 2×2 on truly narrow
+ * cards. */
+@container (max-width: 440px) {
   .advKpiGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .kpiGrid {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .itemTop {

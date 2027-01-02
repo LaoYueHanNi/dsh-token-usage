@@ -2,8 +2,15 @@
  * shell, backdrop, header and close-button tokens from PricingDialog.module.css;
  * tokens only, no literal colors. */
 
-.dialog {
+/* Element+class raises specificity above shared PricingDialog `.dialog` so
+ * CSS bundle order can never collapse this dialog back to 600px. */
+dialog.dialog {
   width: min(920px, calc(100vw - 48px));
+  overscroll-behavior: contain;
+}
+
+dialog.dialog:focus {
+  outline: none;
 }
 
 .titleGroup {
@@ -191,6 +198,8 @@
 
 .image {
   display: block;
+  width: 100%;
+  height: 100%;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
@@ -211,17 +220,29 @@
   height: min(56vh, 520px);
   min-height: 160px;
   overflow: hidden;
+  container-type: size;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px;
   background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-module-platform));
 }
 
+/* Shrink-wrap the slider stage to the image's real aspect ratio so dragging
+ * 0–100% never slides across empty margins and corner badges hug the photo. */
 .sliderBox {
   position: relative;
   width: 100%;
   height: 100%;
+  max-width: 100%;
+  max-height: 100%;
   overflow: hidden;
   border-radius: 7px;
+}
+
+@supports (width: 1cqw) and (height: 1cqh) {
+  .sliderBox {
+    width: min(100cqw, calc(100cqh * var(--img-ratio, 1)));
+    height: min(100cqh, calc(100cqw / var(--img-ratio, 1)));
+  }
 }
 
 .sliderBox:focus-within {
@@ -280,12 +301,13 @@
   margin: 0;
   opacity: 0;
   cursor: ew-resize;
+  touch-action: none;
 }
 
 /* Enlarged layout (in-page viewport only; never the browser Fullscreen API):
  * the dialog fills the viewport and the comparison area takes every pixel left
  * below the header, so both the side-by-side and slider modes gain the space. */
-.dialog.dialogMaximized {
+dialog.dialog.dialogMaximized {
   display: flex;
   flex-direction: column;
   inset: 0;
@@ -301,6 +323,16 @@
   overflow: hidden;
   border: none;
   border-radius: 0;
+}
+
+@media (max-width: 560px) {
+  .sideBySide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .imageBox {
+    height: min(36vh, 300px);
+  }
 }
 
 .dialogMaximized .sideBySide {

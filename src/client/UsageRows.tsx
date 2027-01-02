@@ -26,7 +26,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, ModelProviderPerf, ModelResolution, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
+import type { ContextHealthRollupSummary, CostState, CostedModelRow, CostedProviderRow, DisplayCurrency, ModelPerf, ModelPricingDetail, ModelProviderPerf, ModelResolution, PricingTable, SessionUsageRow, UsageTotals } from '../wire.ts'
 import { formatCostMultiplier, hasReliableContextLoss, MIN_PERF_SAMPLES, MISSING_PROVIDER_KEY, sortSessionRowsByLoss } from '../wire.ts'
 import { costsAvailable } from './PricingStatus.tsx'
 import { ExcludedCostValue } from './ExcludedCostText.tsx'
@@ -371,6 +371,9 @@ export interface UsageRowsProps {
   /** The pricing table: which models are priced (name is the price
    * affordance) and the rates a model row's cost splits against. */
   pricing?: PricingTable | undefined
+  /** Optional provider-scoped pricing metadata for models in `modelRows`,
+   * enabling `providerOnly` models and provider subrows to open `PricingDialog`. */
+  pricingModels?: Readonly<Record<string, ModelPricingDetail>> | undefined
   /** The cost layer's state; not `ready`, every cost cell reads `—`. */
   costState?: CostState | undefined
   /** Currency display view (symbol + rate). */
@@ -390,8 +393,8 @@ export interface UsageRowsProps {
   onSessionOpen?: ((id: string) => void) | undefined
   /** Ctrl+click on a model row: toggle the section's model filter. */
   onToggleModel?: ((model: string) => void) | undefined
-  /** Plain click on a priced model's name: open the price dialog. */
-  onModelName?: ((model: string) => void) | undefined
+  /** Plain click on a priced model's name (or provider subrow): open the price dialog. */
+  onModelName?: ((model: string, providerId?: string) => void) | undefined
   /** Server-reported unpriced models excluding models that only appeared under excluded-cost providers. */
   unpricedModels?: readonly string[] | undefined
   /** Provider rows only: immediate serialized toggle for `excludedCostProviders`; omitted when read-only/unavailable. */
@@ -417,6 +420,7 @@ export function UsageRows({
   perfView,
   perfSpeedMode = 'total',
   pricing,
+  pricingModels,
   costState,
   view,
   t,
@@ -828,16 +832,23 @@ export function UsageRows({
             if (kind === 'model') {
               const model = row as CostedModelRow
               const rules = pricing?.[model.model]
-              const usageRoutes = !perfMode ? model.byProvider : undefined
+              const pricingDetail = pricingModels?.[model.model]
+              const rawUsageRoutes = !perfMode ? model.byProvider : undefined
+              const usageRoutes = rawUsageRoutes !== undefined && rawUsageRoutes.length > 1 && active === 'tokens'
+                ? [...rawUsageRoutes].sort((a, b) => totalTokens(b.totals) - totalTokens(a.totals) || b.cost - a.cost || a.provider.localeCompare(b.provider))
+                : rawUsageRoutes
               const hasUsageRoutes = usageRoutes !== undefined && usageRoutes.length > 0
               const hasPricedRoute = hasUsageRoutes && usageRoutes.some(r => r.unpriced !== true && r.costExcluded !== true)
               const hasBilledCost = costsAvailable(costState) && (rules !== undefined || hasPricedRoute || model.cost > 0)
               const rawIsUnpriced = costsAvailable(costState) && (unpricedSet !== undefined ? unpricedSet.has(model.model) : !hasBilledCost)
               // When provider subrows are shown and at least one route billed cleanly,
-              // attach the unpriced badge only to the specific unpriced subrow(s)
-              // rather than flagging the entire model aggregate row.
-              const isUnpriced = hasPricedRoute ? false : rawIsUnpriced
-              const canOpenPricing = rules !== undefined || (model.byProvider !== undefined && model.byProvider.length > 0)
+              // or every unpriced route is already tagged on its own subrow, avoid
+              // duplicating the unpriced badge on the aggregate model header row.
+              const allUnpricedTaggedOnSubrows = hasUsageRoutes && usageRoutes.some(r => r.unpriced === true)
+              const isUnpriced = (hasPricedRoute || allUnpricedTaggedOnSubrows) ? false : rawIsUnpriced
+              const canOpenPricing = rules !== undefined
+                || pricingDetail !== undefined
+                || (pricingModels === undefined && model.byProvider !== undefined && model.byProvider.length > 0)
               const filterJump = ctrlHeld && onToggleModel !== undefined
               // Under the performance view a row that cannot rank honestly
               // (too few streaming samples, or no timing) drops its bar and
@@ -955,16 +966,34 @@ export function UsageRows({
                                     </HoverHint>
                                   </span>
                                 )
-                                : (
-                                  <HoverHint
-                                    label={displayName === route.provider ? route.provider : `${displayName}\n${route.provider}`}
-                                    side="top"
-                                    align="start"
-                                    onlyWhenTruncated
-                                  >
-                                    <span className={styles['nameText']}>{displayName}</span>
-                                  </HoverHint>
-                                )}
+                                : canOpenPricing && onModelName !== undefined && route.unpriced !== true
+                                  ? (
+                                    <HoverHint
+                                      label={displayName === route.provider ? route.provider : `${displayName}\n${route.provider}`}
+                                      side="top"
+                                      align="start"
+                                      onlyWhenTruncated
+                                    >
+                                      <button
+                                        type="button"
+                                        className={styles['nameText']}
+                                        aria-label={t('pricing.view', { model: `${model.model} · ${displayName}` })}
+                                        onClick={() => onModelName(model.model, route.provider)}
+                                      >
+                                        {displayName}
+                                      </button>
+                                    </HoverHint>
+                                  )
+                                  : (
+                                    <HoverHint
+                                      label={displayName === route.provider ? route.provider : `${displayName}\n${route.provider}`}
+                                      side="top"
+                                      align="start"
+                                      onlyWhenTruncated
+                                    >
+                                      <span className={styles['nameText']}>{displayName}</span>
+                                    </HoverHint>
+                                  )}
                               {route.unpriced === true ? <UnpricedModelTag model={model.model} t={t} /> : null}
                             </span>
                           </span>

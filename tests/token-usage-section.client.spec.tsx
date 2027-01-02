@@ -2112,4 +2112,96 @@ describe('TokenUsageSection provider cost integration', () => {
     expect(screen.getByRole('button', { name: '快捷区间' }).textContent).toBe('1d')
     expect(loadUiPrefs().datePreset).toBe('1d')
   })
+
+  it('opens PricingDialog with provider tabs for providerOnly models and selects the clicked provider subrow directly', async () => {
+    const providerOnlyRules = {
+      base: { inputPerMillion: 1.12, outputPerMillion: 4.06, cacheReadPerMillion: 0.112 },
+      contextTiers: [],
+      dailySlots: [],
+      timeRules: [],
+    }
+    const altRules = {
+      base: { inputPerMillion: 2.1, outputPerMillion: 8.4, cacheReadPerMillion: 0.042 },
+      contextTiers: [],
+      dailySlots: [],
+      timeRules: [],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      ...SUMMARY,
+      pricing: {},
+      pricingModels: {
+        'deepseek-v4.1-flash-fast': {
+          rules: { base: { inputPerMillion: 0, outputPerMillion: 0 }, contextTiers: [], dailySlots: [], timeRules: [] },
+          providerOnly: true,
+          providers: [
+            { providerId: 'commandcode', rules: providerOnlyRules },
+            { providerId: 'opencode-go', rules: altRules },
+          ],
+        },
+      },
+      pricingProviders: {
+        commandcode: { label: 'Command Code', kind: 'gateway' },
+        'opencode-go': { label: 'OpenCode Go', kind: 'subscription' },
+      },
+      byModel: [{
+        model: 'deepseek-v4.1-flash-fast',
+        totals: { requests: 3, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        cost: 0.5,
+        byProvider: [
+          { provider: 'commandcode', totals: { requests: 2, inputTokens: 600, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0.3 },
+          { provider: 'opencode-go', totals: { requests: 1, inputTokens: 400, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }, cost: 0.2 },
+        ],
+      }],
+      providerNames: { commandcode: 'Command Code', 'opencode-go': 'OpenCode Go' },
+    })))
+
+    render(<TokenUsageSection t={t} variant="page" />)
+    const modelBtn = await screen.findByRole('button', { name: '查看 deepseek-v4.1-flash-fast 定价' })
+    fireEvent.click(modelBtn)
+    const dialog = await screen.findByRole('dialog', { name: '模型定价' })
+    expect(within(dialog).getByRole('tab', { name: 'Command Code' }).getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+
+    // Clicking a specific provider subrow opens directly to that provider tab.
+    fireEvent.click(screen.getByRole('button', { name: '查看 deepseek-v4.1-flash-fast · OpenCode Go 定价' }))
+    const dialog2 = await screen.findByRole('dialog', { name: '模型定价' })
+    expect(within(dialog2).getByRole('tab', { name: 'OpenCode Go' }).getAttribute('aria-selected')).toBe('true')
+    expect(within(dialog2).getByText('￥8.40')).toBeTruthy()
+  })
+
+  it('preserves drillOrigin and datePreset when switching provider during a single-day drill-in', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 30, 12, 0, 0))
+    const fetch = vi.fn(async () => Response.json({
+      ...SUMMARY,
+      byDay: [
+        { day: '2026-12-28', totals: SUMMARY.total, cost: 0.1 },
+        { day: '2026-12-29', totals: SUMMARY.total, cost: 0.2 },
+      ],
+    }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<TokenUsageSection t={t} variant="page" />)
+    await screen.findAllByText('总 token')
+
+    // Pick '本周' first.
+    fireEvent.click(screen.getByRole('button', { name: '快捷区间' }))
+    fireEvent.click(screen.getByRole('option', { name: zh['filter.thisWeek'] }))
+    await waitForCall(fetch, 2)
+    expect(loadUiPrefs().datePreset).toBe('thisWeek')
+
+    // Click the 2026-12-28 bar to drill into a single day.
+    const bar = document.querySelector('[data-trend-bar-day="2026-12-28"]')
+      ?? screen.getByRole('button', { name: /2026-12-28/ })
+    fireEvent.click(bar)
+    await waitForCall(fetch, 3)
+    expect(screen.getByRole('button', { name: /返回/ })).toBeTruthy()
+
+    // Switching provider while drilled in must preserve the back-to-range button and 'thisWeek' preset.
+    fireEvent.click(screen.getByRole('button', { name: '供应商' }))
+    fireEvent.click(screen.getByRole('option', { name: 'DeepSeek API' }))
+    await waitForCall(fetch, 4)
+    expect(screen.getByRole('button', { name: /返回/ })).toBeTruthy()
+    expect(loadUiPrefs().datePreset).toBe('thisWeek')
+  })
 })

@@ -126,11 +126,13 @@ describe('ImageCompressionCompareDialog', () => {
     const original = screen.getByAltText(`压缩前的原图：${TITLE}`) as HTMLImageElement
     const compressed = screen.getByAltText(`压缩后的图片：${TITLE}`) as HTMLImageElement
     expect(original.style.clipPath).toBe('inset(0 50% 0 0)')
-    expect(compressed.style.clipPath).toBe('')
+    expect(compressed.style.clipPath).toBe('inset(0 0 0 50%)')
+    expect(original.parentElement?.style.getPropertyValue('--img-ratio')).toBe(String(1280 / 720))
 
     fireEvent.change(slider, { target: { value: '30' } })
     expect((screen.getByRole('slider') as HTMLInputElement).value).toBe('30')
     expect((screen.getByAltText(`压缩前的原图：${TITLE}`) as HTMLImageElement).style.clipPath).toBe('inset(0 70% 0 0)')
+    expect((screen.getByAltText(`压缩后的图片：${TITLE}`) as HTMLImageElement).style.clipPath).toBe('inset(0 0 0 30%)')
 
     fireEvent.click(screen.getByRole('button', { name: '并排' }))
     expect(dialog.querySelector('[data-compare-mode="side"]')).not.toBeNull()

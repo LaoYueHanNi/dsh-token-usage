@@ -2269,10 +2269,24 @@ export interface AvailableProviderOption {
   name?: string
 }
 
+/** Per-model provider-pricing metadata attached to whole-scope stats so
+ * `PricingDialog` opened from the main dashboard renders provider tabs and
+ * supports `providerOnly` models without a second round trip. */
+export interface ModelPricingDetail {
+  readonly rules: ModelRates
+  readonly providerOnly?: boolean
+  readonly providers?: readonly ProviderModelRates[]
+}
+
 /** Whole-log analytics payload (`fields=full`, no session selector). */
 type CostedSummaryWire = Omit<CostedSummary, 'bySession'>
 export type WholeStatsPayload = CostedSummaryWire & {
   scope: 'whole'
+  /** Optional provider-scoped pricing details for models appearing in `byModel`
+   * (covers `providerOnly` models absent from root `pricing` and multi-provider tabs). */
+  pricingModels?: Readonly<Record<string, ModelPricingDetail>>
+  /** Provider metadata (display labels / aliases) referenced by `pricingModels`. */
+  pricingProviders?: Readonly<Record<string, ProviderPricingMeta>>
   /** The session table's final rows: folded over subagent subtrees,
    * cost-sorted, top-N truncated, metadata attached. */
   sessionRows: readonly SessionUsageRow[]

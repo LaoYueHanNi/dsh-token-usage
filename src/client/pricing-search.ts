@@ -20,6 +20,14 @@ export function sortPricingModels(models: readonly PricingOverviewModel[]): Pric
   })
 }
 
+function providerNamesOf(
+  providerId: string,
+  providers?: Readonly<Record<string, ProviderPricingMeta>>,
+): string[] {
+  const meta = providers?.[providerId]
+  return [providerId, meta?.label ?? '', ...(meta?.aliases ?? [])].filter(name => name !== '')
+}
+
 /** Substrings are a search aid only; server resolution determines identity. */
 export function matchesPricingSearch(
   model: PricingOverviewModel,
@@ -28,20 +36,45 @@ export function matchesPricingSearch(
 ): boolean {
   if (query === '') return true
   const needle = query.toLowerCase()
-  const suffix = providerSuffix(query)
-  if (model.modelId.toLowerCase().includes(needle) || (model.family ?? 'other').toLowerCase().includes(needle)) {
+  const modelIdLower = model.modelId.toLowerCase()
+  const slashIdx = needle.indexOf('/')
+  if (slashIdx >= 0) {
+    // Direct match on modelId or full regex alias (e.g. model ids that contain `/`).
+    if (modelIdLower.includes(needle) || patternsOf(model).some(regex => matchesAliasPattern(regex, query))) {
+      return true
+    }
+    const prefix = needle.slice(0, slashIdx).trim()
+    const rest = query.slice(slashIdx + 1).trim()
+    const restLower = rest.toLowerCase()
+    if (prefix === '') {
+      if (restLower === '') return true
+      return modelIdLower.includes(restLower) || patternsOf(model).some(regex => matchesAliasPattern(regex, rest))
+    }
+    const entries = model.providers
+    if (entries === undefined || entries.length === 0) return false
+    const providerMatched = entries.some(entry =>
+      providerNamesOf(entry.providerId, providers).some(name => name.toLowerCase().includes(prefix)),
+    )
+    if (!providerMatched) return false
+    if (restLower === '') return true
+    const restSuffix = providerSuffix(rest)
+    return modelIdLower.includes(restLower)
+      || (restSuffix !== undefined && modelIdLower.includes(restSuffix.toLowerCase()))
+      || patternsOf(model).some(regex =>
+        matchesAliasPattern(regex, rest) || (restSuffix !== undefined && matchesAliasPattern(regex, restSuffix)),
+      )
+  }
+
+  if (modelIdLower.includes(needle) || (model.family ?? 'other').toLowerCase().includes(needle)) {
     return true
   }
-  if (suffix !== undefined && model.modelId.toLowerCase() === suffix.toLowerCase()) return true
-  if (patternsOf(model).some(regex => matchesAliasPattern(regex, query) || (suffix !== undefined && matchesAliasPattern(regex, suffix)))) {
+  if (patternsOf(model).some(regex => matchesAliasPattern(regex, query))) {
     return true
   }
   if (model.providers !== undefined && model.providers.length > 0) {
-    return model.providers.some(entry => {
-      const meta = providers?.[entry.providerId]
-      const names = [entry.providerId, meta?.label ?? '', ...(meta?.aliases ?? [])]
-      return names.some(name => name !== '' && name.toLowerCase().includes(needle))
-    })
+    return model.providers.some(entry =>
+      providerNamesOf(entry.providerId, providers).some(name => name.toLowerCase().includes(needle)),
+    )
   }
   return false
 }

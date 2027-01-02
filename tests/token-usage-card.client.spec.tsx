@@ -1337,6 +1337,10 @@ describe('TokenUsageCard', () => {
 
     fireEvent.click(selectBtn)
     fireEvent.click(screen.getByRole('option', { name: '包含预览版 (alpha)' }))
+    // Staging an updateChannel edit must NOT disable the pricing sync button or show the pricing unsaved hint.
+    const syncBtn = screen.getByRole('button', { name: '同步定价表' }) as HTMLButtonElement
+    expect(syncBtn.disabled).toBe(false)
+    expect(screen.queryByText(t('card.pricingSync.unsaved'))).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => {
       expect(scope.set).toHaveBeenCalledWith('updateChannel', 'alpha')

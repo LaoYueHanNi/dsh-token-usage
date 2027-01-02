@@ -37,19 +37,36 @@
 }
 
 .helpBadge {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
   width: 15px;
   height: 15px;
+  margin: 0;
+  padding: 0;
+  font: inherit;
   font-size: 10px;
   font-weight: 600;
   line-height: 1;
   color: var(--dsw-alias-label-secondary);
+  background: transparent;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 50%;
   cursor: help;
+}
+
+.helpBadge:hover,
+.helpBadge:focus-visible {
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-label-dimmed, var(--dsw-alias-border-l2));
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.helpBadge:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
 }
 
 .dialogTitle {

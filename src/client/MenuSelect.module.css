@@ -25,8 +25,10 @@
   box-sizing: border-box;
   flex: none;
   padding: 4px 24px 4px 8px;
+  font-family: inherit;
   font-size: 13px;
   line-height: 20px;
+  text-align: left;
   color: var(--dsw-alias-label-primary);
   background-color: var(--dsw-alias-bg-layer-2);
   border: 1px solid var(--dsw-alias-border-l2);
@@ -66,11 +68,12 @@
   max-width: 220px;
 }
 
-/* Compact variant: matches the surrounding small filter chips (11px). */
+/* Compact variant: matches the surrounding small filter chip groups (25px outer height). */
 .triggerCompact {
-  padding: 2px 20px 2px 8px;
+  padding: 3px 20px 3px 8px;
   font-size: 11px;
   line-height: 17px;
+  border-radius: 7px;
   background-position: right 5px center;
   background-size: 10px 10px;
 }
@@ -114,7 +117,7 @@
 }
 
 .panelFloating {
-  z-index: 1000;
+  z-index: 1100;
   min-width: 160px;
   max-width: min(360px, calc(100vw - 20px));
 }
@@ -189,6 +192,7 @@
 }
 
 .optionsList {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;

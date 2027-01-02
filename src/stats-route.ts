@@ -55,7 +55,7 @@ import {
 } from './cache-survival.ts'
 import { readRecentCacheSamples } from './cache-survival-store.ts'
 import { activePeakScheduleOf, decodeChildGroups, decodeSessionScope, decodeStatsScope, DIR_GUARD_PATH, FULL_SYNC_PATH, isProviderCostExcluded, MIGRATION_PATH, MISSING_PROVIDER_KEY, PRICING_PATH, serializeProviderCostMultipliers, STATS_PATH } from './wire.ts'
-import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, CacheSurvivalOverviewPayload, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, ExecutionTimingSummary, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ParentSessionRef, PeakRuleOverride, PeriodCompareMode, PricingOverviewPayload, PricingTable, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, SidebarSummaryPayload, SidebarSummaryProviderItem, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
+import type { ActivePeakSchedule, AlertsStatsPayload, AvailableProviderOption, BudgetConfig, BudgetSnapshot, CacheSurvivalOverviewPayload, ChildGroup, ChildTiming, ChildUsageSummary, ContextAnomalySignal, CostedSummary, DailySlot, DirectoryGuardView, DisplayCurrency, ExecutionTimingSummary, FullSyncView, GlobalAdvisoryOverview, GlobalImageCompressionOverview, ModelPricingDetail, ParentSessionRef, PeakRuleOverride, PeriodCompareMode, PricingOverviewPayload, PricingTable, ProviderModelRates, ProviderPricingMeta, ProvidersStatsPayload, RequestPoint, SessionAuxSummary, SessionChipStatsPayload, SessionContextHealthSnapshot, SessionDetailStatsPayload, SessionFullStatsPayload, SessionImageCompressionSummaryItem, SessionRequestDetails, SessionUsageRow, SideConversationIdentity, SidebarSummaryPayload, SidebarSummaryProviderItem, StatsFields, StatsScope, SubagentRoster, TokenSummary, WholeStatsPayload } from './wire.ts'
 import { effectiveModelOf, type UsageRecord } from './usage-record.ts'
 import { AssociationError } from './pricing-associations.ts'
 import { PRICING_SYNC_PATH, type PricingSyncResult } from './wire.ts'
@@ -1604,6 +1604,42 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             cacheSurvival = { anchor, survival }
           }
         }
+        const wholePricingMeta = scoped === undefined && summary.byModel.length > 0 && context.models.length > 0
+          ? (() => {
+            const byCatalogId = new Map(context.models.map(item => [item.modelId, item] as const))
+            const pricingModels: Record<string, ModelPricingDetail> = {}
+            const pricingProviders: Record<string, ProviderPricingMeta> = {}
+            for (const row of summary.byModel) {
+              const res = context.resolveModel(row.model)
+              const catalogId = res.modelId ?? row.model
+              const catalogModel = byCatalogId.get(catalogId)
+              if (catalogModel === undefined) continue
+              const hasProviders = catalogModel.providers !== undefined && catalogModel.providers.length > 0
+              if (catalogModel.providerOnly !== true && !hasProviders) continue
+              const providerEntries: ProviderModelRates[] | undefined = hasProviders
+                ? catalogModel.providers!.map(entry => ({
+                  providerId: entry.providerId,
+                  rules: context.ratesForModel(row.model, entry.providerId) ?? entry.rules,
+                }))
+                : undefined
+              pricingModels[row.model] = {
+                rules: summary.pricing[row.model] ?? catalogModel.rules,
+                ...(catalogModel.providerOnly === true ? { providerOnly: true } : {}),
+                ...(providerEntries !== undefined ? { providers: providerEntries } : {}),
+              }
+              if (providerEntries !== undefined) {
+                for (const entry of providerEntries) {
+                  const metaEntry = context.providers[entry.providerId]
+                  if (metaEntry !== undefined) pricingProviders[entry.providerId] = metaEntry
+                }
+              }
+            }
+            return {
+              pricingModels: Object.keys(pricingModels).length > 0 ? pricingModels : undefined,
+              pricingProviders: Object.keys(pricingProviders).length > 0 ? pricingProviders : undefined,
+            }
+          })()
+          : undefined
         const payload = scoped !== undefined
           ? slimSessionPayload({
             summary,
@@ -1638,6 +1674,8 @@ export function createStatsRoute(dir: () => string, options: StatsRouteOptions =
             availableProviders,
             currency,
             usdExchangeRate,
+            ...(wholePricingMeta?.pricingModels !== undefined ? { pricingModels: wholePricingMeta.pricingModels } : {}),
+            ...(wholePricingMeta?.pricingProviders !== undefined ? { pricingProviders: wholePricingMeta.pricingProviders } : {}),
             ...(providerNames !== undefined ? { providerNames } : {}),
             ...(serializedMultipliers !== undefined ? { providerCostMultipliers: serializedMultipliers } : {}),
             ...(contextHealthOverview !== undefined ? { contextHealthOverview } : {}),

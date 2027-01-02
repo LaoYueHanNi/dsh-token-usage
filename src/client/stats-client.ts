@@ -853,6 +853,10 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
   if (recent === null) throw invalidResponse('whole', 'invalid recent')
   const pricing = decodeOptionalObject<PricingTable>(value['pricing'])
   if (pricing === null) throw invalidResponse('whole', 'invalid pricing')
+  const pricingModels = decodeOptionalObject<Readonly<Record<string, import('../wire.ts').ModelPricingDetail>>>(value['pricingModels'])
+  if (pricingModels === null) throw invalidResponse('whole', 'invalid pricingModels')
+  const pricingProviders = decodeOptionalObject<Readonly<Record<string, import('../wire.ts').ProviderPricingMeta>>>(value['pricingProviders'])
+  if (pricingProviders === null) throw invalidResponse('whole', 'invalid pricingProviders')
   const aux = decodeOptionalObject<AuxSummary>(value['aux'])
   if (aux === null) throw invalidResponse('whole', 'invalid aux')
   const web = decodeOptionalObject<WebSearchSummary>(value['web'])
@@ -941,6 +945,8 @@ export function decodeWholeStats(value: unknown): WholeStatsView {
     auxRows: auxRows ?? [],
     recent: recent ?? [],
     pricing: pricing ?? {},
+    ...(pricingModels !== undefined ? { pricingModels } : {}),
+    ...(pricingProviders !== undefined ? { pricingProviders } : {}),
     aux: aux ?? EMPTY_AUX,
     web: web ?? EMPTY_WEB,
     sessionRows: sessionRows ?? [],

@@ -174,4 +174,17 @@ describe('HoverHint', () => {
     fireEvent.blur(trigger)
     expect(onBlur).toHaveBeenCalledTimes(1)
   })
+
+  it('does not inject tabIndex=0 onto plain non-focusable spans when onlyWhenTruncated is enabled', () => {
+    render(
+      <>
+        <HoverHint label="短渠道" onlyWhenTruncated><span>Magpie</span></HoverHint>
+        <HoverHint label="显式聚焦" onlyWhenTruncated><span tabIndex={0}>Custom</span></HoverHint>
+        <HoverHint label="按钮" onlyWhenTruncated><button type="button">Action</button></HoverHint>
+      </>,
+    )
+    expect(screen.getByText('Magpie').hasAttribute('tabindex')).toBe(false)
+    expect(screen.getByText('Custom').getAttribute('tabindex')).toBe('0')
+    expect(screen.getByRole('button', { name: 'Action' })).toBeTruthy()
+  })
 })

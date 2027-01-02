@@ -50,6 +50,8 @@ export interface HoverHintProps {
   disabled?: boolean | undefined
 }
 
+const NATIVE_FOCUSABLE_TAGS = new Set(['button', 'a', 'input', 'select', 'textarea', 'summary'])
+
 const INTERACTIVE_CLOSE_DELAY_MS = 150
 
 function invokeHandler(handler: unknown, event: unknown): void {
@@ -186,7 +188,11 @@ export function HoverHint({
   if (!isValidElement(children)) return children
   const child = children as ReactElement<Record<string, unknown>>
   const childProps = child.props
-  const existingTabIndex = typeof childProps['tabIndex'] === 'number' ? childProps['tabIndex'] : 0
+  const childTag = typeof child.type === 'string' ? child.type : ''
+  const skipInjectTabIndex = onlyWhenTruncated && !NATIVE_FOCUSABLE_TAGS.has(childTag)
+  const existingTabIndex = typeof childProps['tabIndex'] === 'number'
+    ? childProps['tabIndex']
+    : (skipInjectTabIndex ? undefined : 0)
   const existingDescribedBy = typeof childProps['aria-describedby'] === 'string' && childProps['aria-describedby'] !== ''
     ? childProps['aria-describedby']
     : undefined
@@ -196,7 +202,7 @@ export function HoverHint({
 
   const trigger = cloneElement(child, {
     ref: anchorRef,
-    tabIndex: existingTabIndex,
+    ...(existingTabIndex !== undefined ? { tabIndex: existingTabIndex } : {}),
     'aria-describedby': describedBy,
     onMouseEnter: (event: MouseEvent<HTMLElement>) => {
       invokeHandler(childProps['onMouseEnter'], event)

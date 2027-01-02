@@ -30,7 +30,8 @@
 .sectionTitle {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   margin-top: 8px;
   padding-bottom: 4px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
@@ -179,7 +180,8 @@
 .input {
   box-sizing: border-box;
   width: 100%;
-  padding: 6px 10px;
+  height: 30px;
+  padding: 4px 10px;
   font: inherit;
   font-size: 13px;
   line-height: 20px;
@@ -282,11 +284,16 @@
 }
 
 .actionButton {
+  box-sizing: border-box;
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
+  height: 30px;
   border: 0.5px solid var(--dsw-alias-border-l4);
   border-radius: var(--dsw-radius-sm, 8px);
-  padding: 5px 12px;
+  padding: 0 12px;
   font: inherit;
   font-size: 12px;
   font-weight: 500;
