@@ -1,6 +1,6 @@
 {
   "name": "@laoyuehanni/dsh-token-usage",
-  "version": "0.5.14",
+  "version": "0.5.15",
   "description": "All-in-one DeepSeek Harness (dsh) plugin for token usage analytics, DeepSeek peak/off-peak billing, 19+ provider quotas & balances, budgets, context health, bill share cards, and dsh-go native UI.",
   "icon": "./icon.svg",
   "keywords": [

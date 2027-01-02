@@ -4,6 +4,36 @@
 
 ## [Unreleased]
 
+## [0.5.15] - 2027-01-02
+
+### 新增功能
+
+- **定价表「当前真实用量」一键比价与快捷排序**：
+  - 打开模型定价表时自动带入看板当前筛选区间的真实四桶 Token 用量与实际支出摘要，新增紧凑「当前真实用量」按钮与「按费用排」快捷切换；升/降序同步排序模型级多渠道子行并按 `providerOnly` 最低/最高渠道价排序，零后端请求即可完成个人真实流量的跨模型、跨渠道比价。
+- **缓存节省金额（`cacheSavedCost`）上浮至主聚合层并贯通全端**：
+  - 在 `attachCosts` 主聚合阶段按生效 `rateRow` 与实际渠道倍率统一累计缓存省钱金额（排除不计费渠道与非折扣缓存价），贯通大屏「命中率」卡片右侧紧凑胶囊与悬停明细浮层、对话栏 `CostPill` 详情面板、按日/模型/供应商 CSV 导出及 `token_usage_stats` Agent 工具。
+- **DSH `0.4.0-rc.1` 宿主闭环与实时缓存失效（兼容 `0.3.x` 双代静默降级）**：
+  - 接入 `ctx.conversation.blocks`，预算硬熔断触发时原生锁定当前会话输入框并展示原因提示，同时保留模型/渠道选择器可用，切到免费/排除计费渠道或恢复预算后即时解锁。
+  - 接入 `inspectRequest(turn, step)` 与 `openSession(SubagentAddress)`：单会话请求池支持一键直跳宿主 Trajectory 对应请求体，子会话用量表支持点击直跳子代理会话。
+  - 按需透出供应商排障追踪字段（`Request ID` / `Trace ID` / HTTP 状态码 / `Retry-After` / `max_tokens` 截断标记），请求池支持按需展开紧凑排障条并一键复制 ID。
+  - 监听 `llm/{adapters,models}-updated`、`credentials/{reference,record}-updated` 与 `settings/document-updated` 宿主事件，切换密钥、模型或渠道配置后精准失效配额与定价别名缓存。
+- **缓存存活 × 上下文体检 × 主动压缩与会话执行用时全链路打通**：
+  - 结合压图台账剔除首次压图、切换预设与关闭压图造成的伪缓存失效样本，以按 `(provider, model)` 拟合出的真实 `missFromMs` 取代上下文体检中硬编码的 5 分钟 TTL（无样本时优雅回退），并识别缓存自然过期后的「无痛压缩窗口」（免除边际缓存重建惩罚，卡片以紧凑徽标与 `?` 提示展示并放行主动压缩）。
+  - 将 `SessionTimingStore` 去重墙钟用时、轮次与首字耗时贯通全局会话榜、范围账单分享图（消除并发子代理累加 `latencyMs` 耗时虚高）、CSV 导出与 `token_usage_stats` Agent 工具。
+- **全局上下文体检交互增强**：
+  - 主动压缩协同记录按会话组默认折叠并在组头汇总严重/警告与决策数量；异常会话复盘新增可搜索的项目筛选下拉。
+
+### 优化与修复
+
+- **性能与存储加固**：
+  - 压图台账新增基于 `stat` 签名的进程内内存缓存与按会话 O(1) 索引，避免高频 `fields=chip` 路径反复全量读盘；`image-previews` 目录新增有界滚动淘汰（30 天 TTL / 100 MiB / 500 文件上限与孤儿 `.tmp` 回收）并改为异步非阻塞落盘。
+  - 修复配额子组件在路由保存后被本地布尔锁永久掩盖外部 `customQuotas` / `glmAutoRedeem` 热更新或恢复默认的问题。
+- **多端兼容与交互细节修复**：
+  - 修复实时请求表「模型」列在窄列下裁切右侧「缓存过低 / 截断」徽标的问题；请求池跨天分隔行横向滚动时保持 sticky 吸附。
+  - 统一大屏总览、单会话卡片与趋势图的完整 Token 桶名标签，优化字节数满 `1024 MB` 自动进位至 `GB`；统一各端极小额展示与 DSH Go 缓存命中率口径，修复 DSH Go 会话健康提示首开丢失与英文单复数文案。
+  - 集中修复压图对比弹窗（全屏 1:1 原尺寸同步滚屏、透明 PNG 互补裁切、初始聚焦）、定价弹窗、菜单搜索 IME 回车、目录连续切换迁移与会话计时边界等回归问题。
+  - 重写插件市场中英文简介并扩充检索关键词。
+
 ## [0.5.14] - 2027-01-01
 
 ### 新增功能
@@ -997,7 +1027,8 @@
 
 - **初始版本发布**：实时监听每次模型请求并持久化 token 用量，首次运行时自动回填历史会话。
 
-[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.14...HEAD
+[Unreleased]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.15...HEAD
+[0.5.15]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.14...v0.5.15
 [0.5.14]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.13...v0.5.14
 [0.5.13]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.12...v0.5.13
 [0.5.12]: https://github.com/LaoYueHanNi/dsh-token-usage/compare/v0.5.11...v0.5.12
